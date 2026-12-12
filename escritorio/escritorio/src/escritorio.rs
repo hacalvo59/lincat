@@ -1,6 +1,7 @@
 
 use bus::Bus;
 use bus::evento_registro::Evento;
+use crate::contenido::{Contenido, ErrorContenido};
 use crate::logica::ejecutar_logica;
 use crate::objeto::{ObjetoUniversal, RegistroObjetos, ACTIVO, CON_MARCO, VISIBLE};
 use rustgraph_aspecto::Paleta;
@@ -15,16 +16,51 @@ use rustgraph_render::Surface;
 // - Cambios: convierte los bits `sucio` de cada objeto en flags de cambio de
 //   capa sobre el bus de dibujo (`publicar_cambios`).
 
-pub struct Escritorio {
+pub struct Escritorio<'a> {
     /// Bus de requests/responses de cómputo.
     pub bus: Bus,
     pub objetos: RegistroObjetos,
+    /// La reserva de donde salen las matrices de contenido de los objetos (la da `main`).
+    pub contenido: Contenido<'a>,
     activo: Option<u8>,
 }
 
-impl Escritorio {
-    pub fn nuevo() -> Self {
-        Self { bus: Bus::nuevo(), objetos: RegistroObjetos::nuevo(), activo: None }
+impl<'a> Escritorio<'a> {
+    /// Con la reserva de contenido `contenido` (la da `main`).
+    pub fn nuevo(contenido: Contenido<'a>) -> Self {
+        Self { bus: Bus::nuevo(), objetos: RegistroObjetos::nuevo(), contenido, activo: None }
+    }
+
+    /// Sin reserva de contenido (objetos de cómputo y ventanas sin capas de contenido).
+    pub fn sin_contenido() -> Escritorio<'static> {
+        Escritorio::nuevo(Contenido::vacio())
+    }
+
+    /// Crea la capa de contenido `capa` del objeto `id` con `ancho` × `alto` celdas.
+    pub fn crear_capa(&mut self, id: u8, capa: u8, ancho: u32, alto: u32) -> Result<(), ErrorContenido> {
+        match self.objetos.buscar_mut(id) {
+            Some(o) => o.crear_capa(&mut self.contenido, capa, ancho, alto),
+            None => Err(ErrorContenido::Capa),
+        }
+    }
+
+    /// Escribe una celda de la capa `capa` del objeto `id`.
+    pub fn poner_celda(&mut self, id: u8, capa: u8, x: u32, y: u32, color: u32) {
+        if let Some(o) = self.objetos.buscar_mut(id) {
+            o.poner_celda(&mut self.contenido, capa, x, y, color);
+        }
+    }
+
+    /// Llena la capa `capa` del objeto `id`.
+    pub fn llenar_capa(&mut self, id: u8, capa: u8, color: u32) {
+        if let Some(o) = self.objetos.buscar_mut(id) {
+            o.llenar_capa(&mut self.contenido, capa, color);
+        }
+    }
+
+    /// Las celdas de la capa `capa` del objeto `id`.
+    pub fn capa(&self, id: u8, capa: u8) -> Option<&[u32]> {
+        self.objetos.buscar(id)?.capa(&self.contenido, capa)
     }
 
     /// Registra un objeto (ventana o de cómputo). `false` si no hay lugar o el id existe.
@@ -100,7 +136,7 @@ impl Escritorio {
 
     /// Dibuja todos los objetos con marco.
     pub fn dibujar(&self, s: &Surface, p: &Paleta) {
-        self.objetos.dibujar(s, p);
+        self.objetos.dibujar(s, p, &self.contenido);
     }
 
     // ── Cambios → flags del bus ──────────────────────────────────────
@@ -155,9 +191,9 @@ impl Escritorio {
     }
 }
 
-impl Default for Escritorio {
+impl Default for Escritorio<'static> {
     fn default() -> Self {
-        Self::nuevo()
+        Escritorio::sin_contenido()
     }
 }
 
@@ -175,7 +211,7 @@ mod tests {
 
     #[test]
     fn escritorio_procesa_request_con_linea_y_entidad_registrada() {
-        let mut esc = Escritorio::nuevo();
+        let mut esc = Escritorio::sin_contenido();
         esc.registrar(ObjetoUniversal::calculo(1));
 
         let raw = armar_request(1, 0, COMPUTO_LINEA, 100);
@@ -185,7 +221,7 @@ mod tests {
 
     #[test]
     fn escritorio_ignora_evento_de_entidad_no_registrada() {
-        let esc = Escritorio::nuevo();
+        let esc = Escritorio::sin_contenido();
         // No hay ninguna entidad registrada
         let raw = armar_request(99, 0, COMPUTO_LINEA, 100);
         let resultado = esc.procesar_registro(raw);
@@ -194,7 +230,7 @@ mod tests {
 
     #[test]
     fn escritorio_publica_respuesta_en_bus_con_entidad() {
-        let mut esc = Escritorio::nuevo();
+        let mut esc = Escritorio::sin_contenido();
         esc.registrar(ObjetoUniversal::calculo(5));
         let raw_req = armar_request(5, 2, COMPUTO_LINEA | COMPUTO_ARCO, 100);
         esc.bus.publicar_registro(raw_req);
@@ -212,7 +248,7 @@ mod tests {
 
     #[test]
     fn escritorio_procesa_varios_eventos_distintas_entidades() {
-        let mut esc = Escritorio::nuevo();
+        let mut esc = Escritorio::sin_contenido();
         esc.registrar(ObjetoUniversal::calculo(10));
         esc.registrar(ObjetoUniversal::calculo(20));
 
@@ -227,7 +263,7 @@ mod tests {
 
     #[test]
     fn escritorio_entidad_invisible_no_procesa() {
-        let mut esc = Escritorio::nuevo();
+        let mut esc = Escritorio::sin_contenido();
         let mut e = ObjetoUniversal::calculo(7);
         e.cerrar();
         assert!(esc.registrar(e), "registrar debe retornar true");
@@ -258,7 +294,7 @@ mod tests {
 
     #[test]
     fn escritorio_bus_vacio_devuelve_none() {
-        let esc = Escritorio::nuevo();
+        let esc = Escritorio::sin_contenido();
         let resultado = esc.procesar_un_evento();
         assert_eq!(resultado, None);
     }
@@ -266,7 +302,7 @@ mod tests {
     #[test]
     fn activar_marca_viejo_y_nuevo_y_publica_flags() {
         use motor::Rect;
-        let mut esc = Escritorio::nuevo();
+        let mut esc = Escritorio::sin_contenido();
         esc.registrar(ObjetoUniversal::ventana(10, Rect::new(0, 0, 100, 80), "a"));
         esc.registrar(ObjetoUniversal::ventana(11, Rect::new(200, 0, 100, 80), "b"));
         let bus = Bus::nuevo();
@@ -321,11 +357,13 @@ mod tests {
             esc.dibujar(s, &p);
         };
 
-        let mut esc = Escritorio::nuevo();
-        let mut a = ObjetoUniversal::ventana(10, Rect::new(20, 20, 120, 80), "A");
-        a.llenar_capa(1, 0x004400);
-        a.poner_celda(2, 5, 5, 0xFFFFFF);
-        esc.registrar(a);
+        let reserva = std::vec::Vec::leak(std::vec![0u32; crate::contenido::CELDAS_BLOQUE * 4]);
+        let mut esc = Escritorio::nuevo(Contenido::nuevo(reserva));
+        esc.registrar(ObjetoUniversal::ventana(10, Rect::new(20, 20, 120, 80), "A"));
+        esc.crear_capa(10, 1, 16, 16).unwrap();
+        esc.crear_capa(10, 2, 32, 32).unwrap();
+        esc.llenar_capa(10, 1, 0x004400);
+        esc.poner_celda(10, 2, 5, 5, 0xFFFFFF);
         esc.registrar(ObjetoUniversal::ventana(11, Rect::new(150, 60, 120, 90), "B"));
         esc.registrar(ObjetoUniversal::calculo(1));
         esc.activar(Some(10));
@@ -345,7 +383,7 @@ mod tests {
             |e| e.buscar_mut(10).unwrap().mover(60, 30),                // mover (capa 0)
             |e| { e.activar(Some(11)); },                               // activar otra
             |e| e.buscar_mut(11).unwrap().rotar(motor::q64::Q64::de_fraccion(1, 4)),               // rotar con cuaternión
-            |e| e.buscar_mut(10).unwrap().llenar_capa(1, 0x880000),     // contenido (capa 1)
+            |e| e.llenar_capa(10, 1, 0x880000),                         // contenido (capa 1)
             |e| e.buscar_mut(11).unwrap().escalar(motor::q64::Q64::de_fraccion(5, 4)),       // escalar
             |e| e.buscar_mut(10).unwrap().minimizar(),                  // minimizar
             |_| {},                                                     // sin cambios

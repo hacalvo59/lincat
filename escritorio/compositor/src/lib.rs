@@ -151,6 +151,29 @@ pub trait Widget {
     fn rasterizar(&self, id_matriz: u8, s: &Surface, r: Rect, densidad: Q64, p: &Paleta);
 }
 
+/// Una referencia a un widget también es un widget (para pasar `&cuadro` o un valor armado en
+/// el momento, como un objeto con su contenido).
+impl<T: Widget + ?Sized> Widget for &T {
+    fn id(&self) -> u8 {
+        (**self).id()
+    }
+    fn activas(&self) -> u8 {
+        (**self).activas()
+    }
+    fn tamano(&self) -> (u32, u32) {
+        (**self).tamano()
+    }
+    fn margen(&self, m: u8) -> u32 {
+        (**self).margen(m)
+    }
+    fn afin(&self) -> Option<Afin> {
+        (**self).afin()
+    }
+    fn rasterizar(&self, m: u8, s: &Surface, r: Rect, densidad: Q64, p: &Paleta) {
+        (**self).rasterizar(m, s, r, densidad, p)
+    }
+}
+
 /// Una capa: dónde están sus píxeles en la reserva y qué tamaño tiene.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct Capa {
@@ -499,12 +522,12 @@ impl<'a> Compositor<'a> {
     ///   por su ciclo, en orden de jerarquía; lo que no toca, espera.
     ///
     /// `buscar(id)` da el widget; `marcar(r)` recibe cada zona dañada.
-    pub fn atender<'o, W: Widget + ?Sized + 'o>(
+    pub fn atender<W: Widget>(
         &mut self,
         bus: &Bus,
         t: u32,
         p: &Paleta,
-        buscar: impl Fn(u8) -> Option<&'o W>,
+        buscar: impl Fn(u8) -> Option<W>,
         mut marcar: impl FnMut(Rect),
     ) -> Result<(), Error> {
         while let Some(ev) = bus.recibir() {
@@ -519,13 +542,13 @@ impl<'a> Compositor<'a> {
     /// Un aviso suelto («la matriz `m` del objeto `oid` cambió»), para quien
     /// lee el bus por su cuenta. La transformación marca su zona enseguida;
     /// lo demás queda pendiente para `atender_pendientes`.
-    pub fn aviso<'o, W: Widget + ?Sized + 'o>(&mut self, oid: u8, m: u8, buscar: impl Fn(u8) -> Option<&'o W>, mut marcar: impl FnMut(Rect)) {
+    pub fn aviso<W: Widget>(&mut self, oid: u8, m: u8, buscar: impl Fn(u8) -> Option<W>, mut marcar: impl FnMut(Rect)) {
         if oid as usize >= MAX_IDS || m as usize >= N_MATRICES {
             return;
         }
         if m == id::TRANSFORMACION {
             if let Some(w) = buscar(oid) {
-                let (antes, ahora) = self.tomar_danio(w);
+                let (antes, ahora) = self.tomar_danio(&w);
                 marcar(antes);
                 marcar(ahora);
                 // ¿Se agrandó (o achicó) mucho? Sus capas se vuelven a dibujar a la escala nueva,
@@ -550,7 +573,7 @@ impl<'a> Compositor<'a> {
 
     /// Redibuja las capas pendientes a las que les toca la vuelta `t`, en
     /// orden de jerarquía; lo que no toca, espera.
-    pub fn atender_pendientes<'o, W: Widget + ?Sized + 'o>(&mut self, t: u32, p: &Paleta, buscar: impl Fn(u8) -> Option<&'o W>, mut marcar: impl FnMut(Rect)) -> Result<(), Error> {
+    pub fn atender_pendientes<W: Widget>(&mut self, t: u32, p: &Paleta, buscar: impl Fn(u8) -> Option<W>, mut marcar: impl FnMut(Rect)) -> Result<(), Error> {
         for oid in 0..MAX_IDS {
             if self.pendientes[oid] == 0 {
                 continue;
@@ -562,13 +585,13 @@ impl<'a> Compositor<'a> {
             let mut hecho = false;
             for &m in &ORDEN_JERARQUIA {
                 if self.pendientes[oid] & (1 << m) != 0 && tabla_ids::toca_en(m, t) {
-                    self.rasterizar(w, m, p)?;
+                    self.rasterizar(&w, m, p)?;
                     self.pendientes[oid] &= !(1 << m);
                     hecho = true;
                 }
             }
             if hecho {
-                let (antes, ahora) = self.tomar_danio(w);
+                let (antes, ahora) = self.tomar_danio(&w);
                 marcar(antes);
                 marcar(ahora);
             }
@@ -586,7 +609,7 @@ impl<'a> Compositor<'a> {
     /// Arma `zona` de `salida`: la ventana abajo (copiada, no dibujada) y
     /// encima los widgets en el orden que vienen, cada uno con sus capas por
     /// z, a través de su transformación.
-    pub fn componer<'o, W: Widget + ?Sized + 'o>(&mut self, salida: &Surface, zona: Rect, widgets: impl Iterator<Item = &'o W>) {
+    pub fn componer<W: Widget>(&mut self, salida: &Surface, zona: Rect, widgets: impl Iterator<Item = W>) {
         let Some(z) = zona.intersect(&salida.bounds()).and_then(|z| z.intersect(&self.pantalla())) else { return };
         let stride = salida.stride_px() as usize;
         let destino = salida.puntero();
@@ -606,7 +629,7 @@ impl<'a> Compositor<'a> {
     /// Pone los widgets encima de lo que ya tiene `salida` en `zona` (sin
     /// copiar la ventana): para quien dibuja la ventana de cero, como la
     /// referencia de las pruebas.
-    pub fn poner_widgets<'o, W: Widget + ?Sized + 'o>(&self, salida: &Surface, zona: Rect, widgets: impl Iterator<Item = &'o W>) {
+    pub fn poner_widgets<W: Widget>(&self, salida: &Surface, zona: Rect, widgets: impl Iterator<Item = W>) {
         let Some(z) = zona.intersect(&salida.bounds()).and_then(|z| z.intersect(&self.pantalla())) else { return };
         let stride = salida.stride_px() as usize;
         let destino = salida.puntero();
@@ -685,27 +708,27 @@ impl<'a> Compositor<'a> {
     }
 }
 
-/// El objeto universal del bus es un widget: sus matrices se dibujan rectas
-/// y a escala 1 y el compositor pone su transformación (capa 0).
-impl Widget for escritorio::objeto::ObjetoUniversal {
+/// El objeto universal del bus (con la reserva de su contenido) es un widget: sus matrices se
+/// dibujan rectas y el compositor pone su transformación (capa 0).
+impl Widget for escritorio::objeto::ConContenido<'_, '_> {
     fn id(&self) -> u8 {
-        self.id
+        self.objeto.id
     }
     fn activas(&self) -> u8 {
-        escritorio::objeto::ObjetoUniversal::activas(self)
+        self.objeto.activas()
     }
     fn tamano(&self) -> (u32, u32) {
-        self.tamano_dibujado()
+        self.objeto.tamano_dibujado()
     }
     fn margen(&self, m: u8) -> u32 {
-        escritorio::objeto::ObjetoUniversal::margen(self, m)
+        self.objeto.margen(m)
     }
     fn afin(&self) -> Option<Afin> {
-        let (centro_x, centro_y, [a, b, c, d]) = self.afin_2d();
+        let (centro_x, centro_y, [a, b, c, d]) = self.objeto.afin_2d();
         Some(Afin { centro_x, centro_y, a, b, c, d })
     }
     fn rasterizar(&self, m: u8, s: &Surface, r: Rect, densidad: Q64, p: &Paleta) {
-        escritorio::objeto::ObjetoUniversal::rasterizar(self, m, s, r, densidad, p);
+        self.objeto.rasterizar(m, s, r, densidad, p, self.contenido);
     }
 }
 

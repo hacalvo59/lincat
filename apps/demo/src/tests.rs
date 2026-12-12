@@ -21,8 +21,8 @@ fn surf(b: &mut [u32]) -> Surface {
 
 /// App con su memoria de capas (de `Vec`, solo en pruebas).
 fn app_nueva() -> App {
-    let (pv, pb) = Memoria::tamanos(W, H);
-    App::nuevo(W, H, Memoria { ventana: Vec::leak(vec![0u32; pv]), bloques: Vec::leak(vec![0u32; pb]) }).unwrap()
+    let (pv, pb, pc) = Memoria::tamanos(W, H);
+    App::nuevo(W, H, Memoria { ventana: Vec::leak(vec![0u32; pv]), bloques: Vec::leak(vec![0u32; pb]), contenido: Vec::leak(vec![0u32; pc]) }).unwrap()
 }
 
 /// Generador xorshift: reproducible, sin dependencias.
@@ -224,9 +224,9 @@ fn escenario_guiado() {
             paso(&mut app, &mut pant, Evento::TeclaPresionada(k as u32), "tecla");
         }
         // Tab no pinta la ventana (antes 0x0F = Tab estaba mapeado a "verde").
-        let antes = *app.escritorio.buscar(10).unwrap().capa(1).unwrap();
+        let antes = app.escritorio.capa(10, 1).unwrap().to_vec();
         paso(&mut app, &mut pant, Evento::TeclaPresionada(tecla::KEY_TAB as u32), "tab");
-        assert_eq!(*app.escritorio.buscar(10).unwrap().capa(1).unwrap(), antes);
+        assert_eq!(app.escritorio.capa(10, 1).unwrap(), &antes[..]);
         // Cambiar el tema con el botón (recalibra los sprites).
         let b = centro_boton(&app, 0);
         paso(&mut app, &mut pant, Evento::MouseMove(b), "ir a Tema");

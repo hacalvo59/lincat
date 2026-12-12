@@ -19,8 +19,8 @@ fn main() {
     let s = unsafe { Surface::new(buf.as_mut_ptr(), W, H, W, 16, 8, 0) };
 
     // App con tema OSCURO (usar_claro = false por defecto) → estilo Adwaita-like.
-    let (pv, pb) = Memoria::tamanos(W, H);
-    let mem = Memoria { ventana: Vec::leak(vec![0u32; pv]), bloques: Vec::leak(vec![0u32; pb]) };
+    let (pv, pb, pc) = Memoria::tamanos(W, H);
+    let mem = Memoria { ventana: Vec::leak(vec![0u32; pv]), bloques: Vec::leak(vec![0u32; pb]), contenido: Vec::leak(vec![0u32; pc]) };
     let mut app = Box::new(App::nuevo(W, H, mem).expect("capas"));
     // Ventana 11: girada 45° y ampliada 2× (el caso que dejaba agujeros y,
     // ampliado más aún, mataba el proceso con el índice fuera de rango).

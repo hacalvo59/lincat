@@ -9,6 +9,7 @@
 //! - `tabla_ids`: los ids de los widgets.
 #![no_std]
 
+pub mod contenido;
 pub mod escritorio;
 pub mod logica;
 pub mod objeto;

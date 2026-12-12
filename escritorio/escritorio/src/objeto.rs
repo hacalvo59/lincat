@@ -4,8 +4,10 @@
 //!
 //! ```text
 //!   capa 0      → transformación (posición, rotación por cuaternión, escala)
-//!   capa 1..=N  → matrices de contenido CAPA_LADO×CAPA_LADO (z = profundidad:
-//!                 la capa de número más alto se dibuja encima; 0 = transparente)
+//!   capa 1..=N  → matrices de contenido de ancho × alto celdas, del tamaño que se pida (z =
+//!                 profundidad: la de número más alto se dibuja encima; 0 = transparente).
+//!                 Sus celdas están en la reserva de contenido ([`crate::contenido`]) que da
+//!                 `main`; una capa que no se creó no ocupa nada.
 //! ```
 //!
 //! Cambiar la transformación (mover, rotar, escalar) toca SOLO la capa 0: las
@@ -15,6 +17,7 @@
 //! el bus nunca transporta matrices, solo el aviso de qué capa de qué objeto cambió.
 //! Quien dibuja usa el flag para repintar solo la zona vieja y la nueva del objeto.
 
+use crate::contenido::{Contenido, ErrorContenido, Lamina};
 use crate::tabla_ids::{self, id as matriz, CONTROL, N_MATRICES, SENALES};
 use rustgraph_aspecto::{mezclar, Icono, Paleta};
 /// 1,0 en Q16.16: solo para el dibujo local de la ventana girada (la excepción
@@ -29,10 +32,6 @@ use rustgraph_texto::{alto_texto, ancho_texto_con, dibujar_texto_con, Fuente};
 
 // ── Tamaños fijos ────────────────────────────────────────────────────
 
-/// Lado de cada matriz de contenido.
-pub const CAPA_LADO: u32 = 16;
-/// Celdas de cada matriz de contenido.
-pub const CAPA_TAMANIO: usize = (CAPA_LADO * CAPA_LADO) as usize;
 /// Cantidad de capas de contenido (1..=CAPAS_CONTENIDO). La capa 0 es la transformación.
 pub const CAPAS_CONTENIDO: usize = 3;
 /// Número de la capa de transformación.
@@ -134,8 +133,8 @@ pub struct ObjetoUniversal {
     alto: u32,
     /// Capa 0.
     transformacion: Transformacion,
-    /// Capas 1..=CAPAS_CONTENIDO (índice = capa − 1).
-    capas: [[u32; CAPA_TAMANIO]; CAPAS_CONTENIDO],
+    /// Capas 1..=CAPAS_CONTENIDO (índice = capa − 1): sus láminas en la reserva de contenido.
+    laminas: [Option<Lamina>; CAPAS_CONTENIDO],
     /// Bit n = la matriz n cambió y todavía no se avisó por el bus (ids de
     /// `tabla_ids`: las celdas de contenido son de la matriz CONTENIDO).
     sucio: u8,
@@ -180,7 +179,7 @@ impl ObjetoUniversal {
             ancho: 0,
             alto: 0,
             transformacion: Transformacion::en(0, 0),
-            capas: [[0; CAPA_TAMANIO]; CAPAS_CONTENIDO],
+            laminas: [None; CAPAS_CONTENIDO],
             sucio: 0,
             activas: 0,
             pintado: Rect::new(0, 0, 0, 0),
@@ -295,18 +294,51 @@ impl ObjetoUniversal {
 
     // ── Capas 1..=N: contenido ───────────────────────────────────────
 
-    /// Matriz de la capa `capa` (1..=CAPAS_CONTENIDO).
-    pub fn capa(&self, capa: u8) -> Option<&[u32; CAPA_TAMANIO]> {
-        self.capas.get((capa as usize).wrapping_sub(1))
+    /// Crea (o rehace) la capa de contenido `capa` (1..=CAPAS_CONTENIDO) con `ancho` × `alto`
+    /// celdas transparentes, tomadas de la reserva `c`. Si ya tenía una, la devuelve antes.
+    pub fn crear_capa(&mut self, c: &mut Contenido, capa: u8, ancho: u32, alto: u32) -> Result<(), ErrorContenido> {
+        let i = indice_capa(capa).ok_or(ErrorContenido::Capa)?;
+        if let Some(vieja) = self.laminas[i].take() {
+            c.soltar(vieja);
+        }
+        self.laminas[i] = Some(c.tomar(ancho, alto)?);
+        self.marcar(matriz::CONTENIDO);
+        Ok(())
+    }
+
+    /// Quita la capa `capa` y devuelve sus bloques a la reserva.
+    pub fn quitar_capa(&mut self, c: &mut Contenido, capa: u8) {
+        if let Some(l) = indice_capa(capa).and_then(|i| self.laminas[i].take()) {
+            c.soltar(l);
+            self.marcar(matriz::CONTENIDO);
+        }
+    }
+
+    /// Devuelve todas sus capas a la reserva (al cerrar el objeto).
+    pub fn soltar_capas(&mut self, c: &mut Contenido) {
+        for capa in 1..=CAPAS_CONTENIDO as u8 {
+            self.quitar_capa(c, capa);
+        }
+    }
+
+    /// La lámina de la capa `capa` (su tamaño), si existe.
+    pub fn lamina(&self, capa: u8) -> Option<Lamina> {
+        indice_capa(capa).and_then(|i| self.laminas[i])
+    }
+
+    /// Las celdas de la capa `capa` (por filas), si existe.
+    pub fn capa<'c>(&self, c: &'c Contenido, capa: u8) -> Option<&'c [u32]> {
+        self.lamina(capa).map(|l| c.celdas(&l))
     }
 
     /// Escribe una celda. Solo marca la capa si el valor cambió.
-    pub fn poner_celda(&mut self, capa: u8, x: u32, y: u32, color: u32) {
-        if x >= CAPA_LADO || y >= CAPA_LADO {
+    pub fn poner_celda(&mut self, c: &mut Contenido, capa: u8, x: u32, y: u32, color: u32) {
+        let Some(l) = self.lamina(capa) else { return };
+        if x >= l.ancho as u32 || y >= l.alto as u32 {
             return;
         }
-        let Some(m) = self.capas.get_mut((capa as usize).wrapping_sub(1)) else { return };
-        let i = (y * CAPA_LADO + x) as usize;
+        let m = c.celdas_mut(&l);
+        let i = (y * l.ancho as u32 + x) as usize;
         if m[i] != color {
             m[i] = color;
             self.marcar(matriz::CONTENIDO);
@@ -314,8 +346,9 @@ impl ObjetoUniversal {
     }
 
     /// Llena toda la capa. Solo marca la capa si algo cambió.
-    pub fn llenar_capa(&mut self, capa: u8, color: u32) {
-        let Some(m) = self.capas.get_mut((capa as usize).wrapping_sub(1)) else { return };
+    pub fn llenar_capa(&mut self, c: &mut Contenido, capa: u8, color: u32) {
+        let Some(l) = self.lamina(capa) else { return };
+        let m = c.celdas_mut(&l);
         if m.iter().any(|&p| p != color) {
             m.fill(color);
             self.marcar(matriz::CONTENIDO);
@@ -474,7 +507,7 @@ impl ObjetoUniversal {
     /// Sin rotación el camino alineado estampa todo recto (el que el usuario
     /// ya probó); con rotación, el cuerpo rígido mapea cada píxel de pantalla
     /// de vuelta a coordenadas locales. La transformación de la capa 0 decide.
-    pub fn dibujar(&self, s: &Surface, p: &Paleta) {
+    pub fn dibujar(&self, s: &Surface, p: &Paleta, c: &Contenido) {
         if !self.tiene(VISIBLE) || !self.tiene(CON_MARCO) {
             return;
         }
@@ -483,23 +516,23 @@ impl ObjetoUniversal {
             return;
         }
         if self.transformacion.rota() {
-            self.dibujar_rigido(s, p);
+            self.dibujar_rigido(s, p, c);
         } else {
-            self.dibujar_alineado(s, p);
+            self.dibujar_alineado(s, p, c);
         }
     }
 
     /// Camino alineado (sin rotación): sombra + marco con `pintar_estilo`,
     /// estampas de celdas contiguas, título e íconos rectos. Intacto a propósito.
-    fn dibujar_alineado(&self, s: &Surface, p: &Paleta) {
-        self.pintar_partes(s, p, self.rect_marco(), self.transformacion.escala_q16(), ONE as i64, Partes::TODAS);
+    fn dibujar_alineado(&self, s: &Surface, p: &Paleta, c: &Contenido) {
+        self.pintar_partes(s, p, self.rect_marco(), self.transformacion.escala_q16(), ONE as i64, Partes::TODAS, c);
     }
 
     /// Lo que pinta la matriz `m` de la tabla de ids, recto, con el marco en `r` (para la capa
     /// del compositor, que pone la transformación). `densidad`: cuántos píxeles de la capa por
     /// píxel base (1 = tamaño base; más, cuando la ventana se agrandó mucho: todo se dibuja más
     /// grande y nítido, no estirado). La transformación (0) no pinta nada.
-    pub fn rasterizar(&self, m: u8, s: &Surface, r: Rect, densidad: Q64, p: &Paleta) {
+    pub fn rasterizar(&self, m: u8, s: &Surface, r: Rect, densidad: Q64, p: &Paleta, c: &Contenido) {
         let partes = match m {
             matriz::SOMBRA => Partes::SOMBRA,
             matriz::CONTENIDO => Partes::CONTENIDO,
@@ -511,7 +544,7 @@ impl ObjetoUniversal {
         let d = ((densidad.0 + (1 << 47)) >> 48) as i64;
         let d = d.max(1);
         let r = if self.esta_minimizado() { Rect::new(r.x, r.y, r.w, px_marco(Self::ALTO_CABECERA, d).min(r.h)) } else { r };
-        self.pintar_partes(s, p, r, d, d, partes);
+        self.pintar_partes(s, p, r, d, d, partes, c);
     }
 
     /// Lo que la matriz `m` pinta fuera del marco (a tamaño base: a otra densidad, por ella).
@@ -536,7 +569,7 @@ impl ObjetoUniversal {
     /// botones (1 en el dibujo directo, que queda como siempre; la densidad en la capa del
     /// compositor).
     #[allow(clippy::too_many_arguments)]
-    fn pintar_partes(&self, s: &Surface, p: &Paleta, r: Rect, escala: i64, marco: i64, partes: Partes) {
+    fn pintar_partes(&self, s: &Surface, p: &Paleta, r: Rect, escala: i64, marco: i64, partes: Partes, c: &Contenido) {
         let px = |v: u32| px_marco(v, marco);
         let radio = px(Self::RADIO);
         let activa = self.tiene(ACTIVO);
@@ -598,7 +631,7 @@ impl ObjetoUniversal {
             Icono::Cerrar.dibujar(s, bcer.x + off, bcer.y + off, li, texto);
 
             if !minimizado {
-                self.dibujar_contenido(s, r, hc, escala, marco);
+                self.dibujar_contenido(s, r, hc, escala, marco, c);
             }
         }
         if partes != Partes::TODAS && partes.tiene(Partes::BORDE) {
@@ -629,7 +662,7 @@ impl ObjetoUniversal {
     /// construcción. Recortado al área de cliente. Con rotación el dibujo va
     /// por [`ObjetoUniversal::dibujar_rigido`], que muestrea las celdas con el
     /// mapeo inverso (estampar cuadrados girados deja agujeros).
-    fn dibujar_contenido(&self, s: &Surface, r: Rect, hc: u32, escala: i64, marco: i64) {
+    fn dibujar_contenido(&self, s: &Surface, r: Rect, hc: u32, escala: i64, marco: i64, ct: &Contenido) {
         let uno = px_marco(1, marco).max(1);
         let medio_radio = px_marco(Self::RADIO, marco) / 2;
         let cliente = Rect::new(
@@ -645,25 +678,27 @@ impl ObjetoUniversal {
         if sc.bounds().is_empty() {
             return;
         }
-        // Tamaño de celda con el tamaño base escalado (sin girar).
+        // Tamaño del cliente con el tamaño base escalado (sin girar).
         let esc = escala;
         let cw = ((self.ancho as i64 * esc) >> 16) - 2 * uno as i64;
         let ch = ((self.alto as i64 * esc) >> 16) - hc as i64 - medio_radio as i64;
-        let celda = (cw.min(ch) / CAPA_LADO as i64).max(1) as i32;
-        let lado = CAPA_LADO as i32 * celda;
         let c = cliente.centro();
         let color = |px: u32| Rgb::new((px >> 16) as u8, (px >> 8) as u8, px as u8);
 
         for n in 1..=CAPAS_CONTENIDO as u8 {
-            let Some(m) = self.capa(n) else { continue };
-            for fy in 0..CAPA_LADO as i32 {
-                for fx in 0..CAPA_LADO as i32 {
-                    let px = m[(fy as u32 * CAPA_LADO + fx as u32) as usize];
+            let (Some(l), Some(m)) = (self.lamina(n), self.capa(ct, n)) else { continue };
+            // Cada capa llena el cliente con su propia resolución (celdas cuadradas).
+            let (aw, ah) = (l.ancho as i32, l.alto as i32);
+            let celda = (cw / aw as i64).min(ch / ah as i64).max(1) as i32;
+            let (lw, lh) = (aw * celda, ah * celda);
+            for fy in 0..ah {
+                for fx in 0..aw {
+                    let px = m[(fy * aw + fx) as usize];
                     if px == 0 {
                         continue;
                     }
-                    let lx = fx * celda - lado / 2;
-                    let ly = fy * celda - lado / 2;
+                    let lx = fx * celda - lw / 2;
+                    let ly = fy * celda - lh / 2;
                     sc.fill_rect(Rect::new(c.x + lx, c.y + ly, celda as u32, celda as u32), color(px));
                 }
             }
@@ -681,8 +716,19 @@ impl ObjetoUniversal {
     /// Sombra y bordes suavizados replican `pintar_estilo`: SDF en 1/16 px de
     /// PANTALLA (la distancia local se multiplica por la escala) y la misma
     /// curva `lut_sombra((sdf + blur/2)·255/blur)` para la sombra.
-    fn dibujar_rigido(&self, s: &Surface, p: &Paleta) {
+    fn dibujar_rigido(&self, s: &Surface, p: &Paleta, ct: &Contenido) {
         let g = GeomLocal::de(self);
+        // Cada capa de contenido: su celda (píxeles base) y su bloque, centrado en el cliente.
+        let mut bloques: [Option<BloqueCapa>; CAPAS_CONTENIDO] = [None; CAPAS_CONTENIDO];
+        for (i, b) in bloques.iter_mut().enumerate() {
+            if let Some(l) = self.lamina(i as u8 + 1) {
+                let (aw, ah) = (l.ancho as i64, l.alto as i64);
+                let celda = (g.cw / aw).min(g.ch / ah).max(1);
+                let (lw, lh) = (aw * celda, ah * celda);
+                let (u0, v0) = (1 + (g.cw - lw) / 2, g.hc + (g.ch - lh) / 2);
+                *b = Some(BloqueCapa { celda, ancho: aw, u0, v0, u1: (u0 + lw).min(g.w - 1), v1: (v0 + lh).min(g.hc + g.ch), u0c: u0.max(1), v0c: v0.max(g.hc) });
+            }
+        }
         if g.w == 0 || g.h == 0 {
             return;
         }
@@ -744,9 +790,7 @@ impl ObjetoUniversal {
         // y del bloque de contenido, acotado al cliente como en el alineado.
         let tu = (((g.w - tw) / 2).min(g.minim_u - 8 - tw)).max(10);
         let tv = (g.hc - th) / 2;
-        let (blu0, blu1) = (g.bu0.max(1), (g.bu0 + g.lado).min(g.w - 1));
-        let (blv0, blv1) = (g.bv0.max(g.hc), (g.bv0 + g.lado).min(g.hc + g.ch));
-        let bloque_ok = g.cw > 0 && g.ch > 0 && blu1 > blu0 && blv1 > blv0;
+        let bloque_ok = g.cw > 0 && g.ch > 0;
         let cuerpo_ok = !minimizado && g.h > g.hc + 1;
         let botones_ok = g.hc >= g.d;
         let rad = g.d / 2;
@@ -817,21 +861,19 @@ impl ObjetoUniversal {
                         if abd > 0 {
                             s.blend_pixel(pxx as i32, py as i32, p.vista, abd);
                         }
-                        if bloque_ok && ui >= blu0 && ui < blu1 && vi >= blv0 && vi < blv1 {
-                            // Celda dueña del píxel: gana la capa más alta.
-                            let idx = (((vi - g.bv0) / g.celda) * CAPA_LADO as i64
-                                + (ui - g.bu0) / g.celda) as usize;
+                        if bloque_ok {
+                            // Celda dueña del píxel: gana la capa más alta que lo cubre.
                             for n in (1..=CAPAS_CONTENIDO as u8).rev() {
-                                if let Some(m) = self.capa(n) {
-                                    let px = m[idx];
-                                    if px != 0 {
-                                        s.set_pixel(
-                                            pxx as i32,
-                                            py as i32,
-                                            Rgb::new((px >> 16) as u8, (px >> 8) as u8, px as u8),
-                                        );
-                                        break;
-                                    }
+                                let Some(b) = bloques[n as usize - 1] else { continue };
+                                if ui < b.u0c || ui >= b.u1 || vi < b.v0c || vi >= b.v1 {
+                                    continue;
+                                }
+                                let Some(m) = self.capa(ct, n) else { continue };
+                                let idx = (((vi - b.v0) / b.celda) * b.ancho + (ui - b.u0) / b.celda) as usize;
+                                let px = m[idx];
+                                if px != 0 {
+                                    s.set_pixel(pxx as i32, py as i32, Rgb::new((px >> 16) as u8, (px >> 8) as u8, px as u8));
+                                    break;
                                 }
                             }
                         }
@@ -901,14 +943,23 @@ struct GeomLocal {
     bm: i64,
     minim_u: i64,
     cerra_u: i64,
-    /// Bloque de contenido: celda en píxeles base, origen y lado.
-    celda: i64,
-    bu0: i64,
-    bv0: i64,
-    lado: i64,
     /// Tamaño del cliente (para acotar el bloque como el camino alineado).
     cw: i64,
     ch: i64,
+}
+
+/// El bloque de una capa de contenido en el dibujo girado (píxeles base): celda, ancho en
+/// celdas, origen (u0, v0), fin (u1, v1) y el origen acotado al cliente (u0c, v0c).
+#[derive(Copy, Clone)]
+struct BloqueCapa {
+    celda: i64,
+    ancho: i64,
+    u0: i64,
+    v0: i64,
+    u1: i64,
+    v1: i64,
+    u0c: i64,
+    v0c: i64,
 }
 
 impl GeomLocal {
@@ -923,11 +974,7 @@ impl GeomLocal {
         let minim_u = cerra_u - d - 8;
         let cw = w - 2;
         let ch = h - hc - (ObjetoUniversal::RADIO / 2) as i64;
-        let celda = (cw.min(ch) / CAPA_LADO as i64).max(1);
-        let lado = celda * CAPA_LADO as i64;
-        let bu0 = 1 + (cw - lado) / 2;
-        let bv0 = hc + (ch - lado) / 2;
-        Self { w, h, hc, hs, r, d, bm, minim_u, cerra_u, celda, bu0, bv0, lado, cw, ch }
+        Self { w, h, hc, hs, r, d, bm, minim_u, cerra_u, cw, ch }
     }
 
     /// Distancias (≥ 0) a los lados del rect interior de un rect redondeado de
@@ -990,6 +1037,19 @@ fn inversa_local(t: &Transformacion) -> Option<(i64, i64, i64, i64)> {
     // 1/escala en Q16.16 (la escala vive acotada en [1/8, 8]).
     let ie = (ONE as i64 * ONE as i64) / t.escala_q16().max(1);
     Some((((i00 * ie) >> 16), ((i01 * ie) >> 16), ((i10 * ie) >> 16), ((i11 * ie) >> 16)))
+}
+
+/// Un objeto con la reserva de su contenido: lo que necesita quien lo dibuja por capas (el
+/// compositor). Se arma al componer: `ConContenido { objeto, contenido: &escritorio.contenido }`.
+#[derive(Copy, Clone)]
+pub struct ConContenido<'o, 'c> {
+    pub objeto: &'o ObjetoUniversal,
+    pub contenido: &'o Contenido<'c>,
+}
+
+/// Índice de una capa de contenido (1..=CAPAS_CONTENIDO → 0..).
+const fn indice_capa(capa: u8) -> Option<usize> {
+    if capa >= 1 && capa as usize <= CAPAS_CONTENIDO { Some(capa as usize - 1) } else { None }
 }
 
 /// Una medida del marco (píxeles a tamaño base) dibujada a `marco` veces (Q16.16), redondeada.
@@ -1104,12 +1164,12 @@ impl RegistroObjetos {
     }
 
     /// Dibuja todos: inactivos en orden, el activo encima.
-    pub fn dibujar(&self, s: &Surface, p: &Paleta) {
+    pub fn dibujar(&self, s: &Surface, p: &Paleta, c: &Contenido) {
         for o in self.iter().filter(|o| !o.tiene(ACTIVO)) {
-            o.dibujar(s, p);
+            o.dibujar(s, p, c);
         }
         for o in self.iter().filter(|o| o.tiene(ACTIVO)) {
-            o.dibujar(s, p);
+            o.dibujar(s, p, c);
         }
     }
 }
@@ -1124,7 +1184,25 @@ impl Default for RegistroObjetos {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
+    use crate::contenido::CELDAS_BLOQUE;
+
+    /// Lado de las capas de las pruebas (el de antes, fijo).
+    const CAPA_LADO: u32 = 16;
+
+    /// Una reserva de prueba (8 bloques).
+    fn reserva() -> Contenido<'static> {
+        Contenido::nuevo(std::vec::Vec::leak(std::vec![0u32; CELDAS_BLOQUE * 8]))
+    }
+
+    /// Las tres capas de contenido de 16 × 16, como eran antes (sin contar como cambio).
+    fn con_capas(o: &mut ObjetoUniversal, c: &mut Contenido) {
+        for k in 1..=CAPAS_CONTENIDO as u8 {
+            o.crear_capa(c, k, CAPA_LADO, CAPA_LADO).unwrap();
+        }
+        o.tomar_cambios();
+    }
 
     /// π/2 dividido `n` (ángulos de las pruebas, en Q64).
     fn cuarto(n: i64) -> Q64 {
@@ -1165,7 +1243,7 @@ mod tests {
         let s = unsafe { Surface::new(buf.as_mut_ptr(), W, H, W, 16, 8, 0) };
         let paleta = Paleta::oscura();
         let o = ObjetoUniversal::ventana(1, Rect::new(100, 60, 200, 140), "t");
-        o.dibujar(&s, &paleta);
+        o.dibujar(&s, &paleta, &Contenido::vacio());
 
         let r = o.rect_pantalla();
         let hc = ObjetoUniversal::ALTO_CABECERA as i32;
@@ -1194,26 +1272,30 @@ mod tests {
     #[test]
     fn mover_toca_solo_la_capa_0() {
         let mut o = ObjetoUniversal::ventana(1, Rect::new(0, 0, 100, 50), "t");
-        o.llenar_capa(1, 0x112233);
+        let mut ct = reserva();
+        con_capas(&mut o, &mut ct);
+        o.llenar_capa(&mut ct, 1, 0x112233);
         o.tomar_cambios();
-        let antes = *o.capa(1).unwrap();
+        let antes = o.capa(&ct, 1).unwrap().to_vec();
         o.mover(30, -10);
         assert_eq!(o.cambios(), 1 << CAPA_TRANSFORMACION);
         assert_eq!(o.rect_pantalla(), Rect::new(30, -10, 100, 50));
-        assert_eq!(*o.capa(1).unwrap(), antes);
+        assert_eq!(o.capa(&ct, 1).unwrap().to_vec(), antes);
     }
 
     #[test]
     fn rotar_con_cuaternion_no_toca_el_contenido() {
         let mut o = ObjetoUniversal::ventana(1, Rect::new(0, 0, 200, 100), "t");
-        o.poner_celda(2, 3, 4, 0xABCDEF);
+        let mut ct = reserva();
+        con_capas(&mut o, &mut ct);
+        o.poner_celda(&mut ct, 2, 3, 4, 0xABCDEF);
         o.tomar_cambios();
-        let c1 = *o.capa(1).unwrap();
-        let c2 = *o.capa(2).unwrap();
+        let c1 = o.capa(&ct, 1).unwrap().to_vec();
+        let c2 = o.capa(&ct, 2).unwrap().to_vec();
         o.rotar(cuarto(1)); // 90°
         assert_eq!(o.cambios(), 1 << CAPA_TRANSFORMACION);
-        assert_eq!(*o.capa(1).unwrap(), c1);
-        assert_eq!(*o.capa(2).unwrap(), c2);
+        assert_eq!(o.capa(&ct, 1).unwrap().to_vec(), c1);
+        assert_eq!(o.capa(&ct, 2).unwrap().to_vec(), c2);
         // 200×100 girado 90° alrededor del centro (100, 50) → caja ~100×200.
         let r = o.rect_pantalla();
         assert!((r.w as i32 - 100).abs() <= 2 && (r.h as i32 - 200).abs() <= 2, "{r:?}");
@@ -1241,9 +1323,11 @@ mod tests {
         let mut buf = vec![0u32; (W * H) as usize];
         let s = unsafe { Surface::new(buf.as_mut_ptr(), W, H, W, 16, 8, 0) };
         let mut o = ObjetoUniversal::ventana(1, Rect::new(100, 100, 240, 160), "t");
+        let mut ct = reserva();
+        con_capas(&mut o, &mut ct);
         o.escalar(Q64::de_entero(2));
-        o.llenar_capa(1, 0xFF00FF);
-        o.dibujar(&s, &Paleta::oscura());
+        o.llenar_capa(&mut ct, 1, 0xFF00FF);
+        o.dibujar(&s, &Paleta::oscura(), &ct);
 
         // celda = min(ancho·2 − 2, alto·2 − cabecera − radio/2) / 16
         //       = min(478, 269) / 16 = 16 → bloque de 256×256 px.
@@ -1268,10 +1352,12 @@ mod tests {
         // dejaba rendijas visibles. La fila de un bloque sólido convexo debe
         // ser un tramo contiguo: si hay agujeros, este test los ve.
         let mut o = ObjetoUniversal::ventana(1, Rect::new(150, 120, 240, 160), "t");
+        let mut ct = reserva();
+        con_capas(&mut o, &mut ct);
         o.escalar(Q64::de_entero(2));
-        o.llenar_capa(1, 0xFF00FF);
+        o.llenar_capa(&mut ct, 1, 0xFF00FF);
         o.rotar(cuarto(2)); // 45°
-        o.dibujar(&s, &Paleta::oscura());
+        o.dibujar(&s, &Paleta::oscura(), &ct);
 
         let magenta = 0x00FF00FFu32; // 0xFF00FF con r<<16 | b
         let r = o.rect_pantalla();
@@ -1327,10 +1413,12 @@ mod tests {
         let mut buf = vec![0u32; (W * H) as usize];
         let s = unsafe { Surface::new(buf.as_mut_ptr(), W, H, W, 16, 8, 0) };
         let mut o = ObjetoUniversal::ventana(1, Rect::new(250, 150, 240, 160), "t");
+        let mut ct = reserva();
+        con_capas(&mut o, &mut ct);
         o.escalar(Q64::de_fraccion(3, 2));
-        o.llenar_capa(1, 0xFF00FF);
+        o.llenar_capa(&mut ct, 1, 0xFF00FF);
         o.rotar(cuarto(2)); // 45°
-        o.dibujar(&s, &Paleta::oscura());
+        o.dibujar(&s, &Paleta::oscura(), &ct);
 
         let magenta = 0x00FF00FFu32;
         let r = o.rect_pantalla();
@@ -1381,15 +1469,17 @@ mod tests {
         let s = unsafe { Surface::new(buf.as_mut_ptr(), W, H, W, 16, 8, 0) };
         let (wx, wy) = (90i32, 20i32);
         let mut o = ObjetoUniversal::ventana(1, Rect::new(wx, wy, 420, 470), "t");
+        let mut ct = reserva();
+        con_capas(&mut o, &mut ct);
         // Color único por celda: rojo codifica la columna, verde la fila.
         for fy in 0..CAPA_LADO as u32 {
             for fx in 0..CAPA_LADO as u32 {
                 let c = ((16 + fx * 15) << 16) | ((16 + fy * 15) << 8) | 244;
-                o.poner_celda(1, fx, fy, c);
+                o.poner_celda(&mut ct, 1, fx, fy, c);
             }
         }
         o.rotar(cuarto(1)); // 90°
-        o.dibujar(&s, &Paleta::oscura());
+        o.dibujar(&s, &Paleta::oscura(), &ct);
 
         // Geometría local (la misma cuenta que GeomLocal, escrita aparte a
         // propósito para no probar el código consigo mismo).
@@ -1438,14 +1528,16 @@ mod tests {
         let s = unsafe { Surface::new(buf.as_mut_ptr(), W, H, W, 16, 8, 0) };
         let (wx, wy) = (160i32, 160i32);
         let mut o = ObjetoUniversal::ventana(1, Rect::new(wx, wy, 240, 160), "t");
+        let mut ct = reserva();
+        con_capas(&mut o, &mut ct);
         for fy in 0..CAPA_LADO as u32 {
             for fx in 0..CAPA_LADO as u32 {
                 let c = ((16 + fx * 15) << 16) | ((16 + fy * 15) << 8) | 244;
-                o.poner_celda(1, fx, fy, c);
+                o.poner_celda(&mut ct, 1, fx, fy, c);
             }
         }
         o.rotar(cuarto(1)); // 90°
-        o.dibujar(&s, &Paleta::oscura());
+        o.dibujar(&s, &Paleta::oscura(), &ct);
 
         let (w, h) = (240i64, 160i64);
         let hc = ObjetoUniversal::ALTO_CABECERA as i64;
@@ -1493,7 +1585,7 @@ mod tests {
             let s = unsafe { Surface::new(buf.as_mut_ptr(), W, H, W, 16, 8, 0) };
             let mut o = ObjetoUniversal::ventana(1, Rect::new(200, 180, 240, 160), "t");
             o.rotar(angulo);
-            o.dibujar(&s, &Paleta::oscura());
+            o.dibujar(&s, &Paleta::oscura(), &Contenido::vacio());
             buf.iter().filter(|&&px| px != fondo).count()
         };
         let base = cuenta(Q64::CERO);
@@ -1609,13 +1701,15 @@ mod tests {
     #[test]
     fn contenido_solo_marca_si_cambia() {
         let mut o = ObjetoUniversal::ventana(1, Rect::new(0, 0, 50, 50), "t");
-        o.llenar_capa(1, 0);
+        let mut ct = reserva();
+        con_capas(&mut o, &mut ct);
+        o.llenar_capa(&mut ct, 1, 0);
         assert_eq!(o.cambios(), 0);
-        o.llenar_capa(3, 0xFF);
+        o.llenar_capa(&mut ct, 3, 0xFF);
         // Las celdas son de la matriz CONTENIDO de la tabla de ids.
         assert_eq!(o.cambios(), 1 << matriz::CONTENIDO);
-        o.poner_celda(9, 0, 0, 1); // capa inexistente: ignorada
-        o.poner_celda(1, 99, 0, 1); // fuera de la matriz: ignorada
+        o.poner_celda(&mut ct, 9, 0, 0, 1); // capa inexistente: ignorada
+        o.poner_celda(&mut ct, 1, 99, 0, 1); // fuera de la matriz: ignorada
         assert_eq!(o.cambios(), 1 << matriz::CONTENIDO);
     }
 

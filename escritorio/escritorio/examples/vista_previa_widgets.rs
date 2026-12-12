@@ -17,7 +17,7 @@ fn escena(s: &Surface, t: &Theme, ox: i32) {
 
     // Ventana de escritorio (bus) inactiva detrás
     let vb = ObjetoUniversal::ventana(2, Rect::new(ox + 420, 300, 300, 180), "Vista 3D");
-    vb.dibujar(s, &p);
+    vb.dibujar(s, &p, &escritorio::contenido::Contenido::vacio());
 
     // Ventana principal
     let x = ox + 30;

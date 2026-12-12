@@ -32,12 +32,12 @@ fn run() -> i32 {
     eprintln!("rustgraph showroom: {}x{} @ {} Hz", w, h, d.refresh_hz());
 
     // Memoria grande: la capa de la ventana y los bloques de las capas.
-    let (px_ventana, px_bloques) = Memoria::tamanos(w, h);
-    let (Some(ventana), Some(bloques)) = (reservar(px_ventana), reservar(px_bloques)) else {
+    let (px_ventana, px_bloques, celdas) = Memoria::tamanos(w, h);
+    let (Some(ventana), Some(bloques), Some(contenido)) = (reservar(px_ventana), reservar(px_bloques), reservar(celdas)) else {
         eprintln!("rustgraph: no hay memoria para las capas");
         return 4;
     };
-    let mut app = match App::nuevo(w, h, Memoria { ventana, bloques }) {
+    let mut app = match App::nuevo(w, h, Memoria { ventana, bloques, contenido }) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("rustgraph: capas: {e:?}");

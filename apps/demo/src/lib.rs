@@ -22,6 +22,8 @@ use bus::evento_registro::Evento as EventoRegistro;
 use escritorio::logica::{COMPUTO_ARCO, COMPUTO_CERRADO, COMPUTO_LINEA};
 use escritorio::objeto::{BotonCabecera, ObjetoUniversal, ACTIVO, CON_MARCO, VISIBLE};
 use compositor::{Compositor, Error as ErrorCapas};
+use escritorio::contenido::{Contenido, ErrorContenido, CELDAS_BLOQUE};
+use escritorio::objeto::ConContenido;
 use bus::{Bus, Evento};
 use input as tecla;
 use motor::q64::Q64;
@@ -64,18 +66,37 @@ const MAX_PTS: usize = 32;
 /// Bloques de capas del compositor (16 KB cada uno: 4 MB).
 pub const BLOQUES: usize = 256;
 
+/// Bloques de la reserva de contenido de las ventanas (64 × 64 celdas cada uno).
+pub const BLOQUES_CONTENIDO: usize = 16;
+
 /// Memoria grande del demo: la da `main` (mmap) o las pruebas.
 pub struct Memoria {
     /// La capa de la ventana: ancho × alto píxeles.
     pub ventana: &'static mut [u32],
     /// Reserva de bloques para las capas de los widgets (`BLOQUES` × `PX_BLOQUE`).
     pub bloques: &'static mut [u32],
+    /// Reserva de contenido de las ventanas (`BLOQUES_CONTENIDO` × `CELDAS_BLOQUE` celdas).
+    pub contenido: &'static mut [u32],
 }
 
 impl Memoria {
-    /// Píxeles que necesita cada parte para una pantalla de `w` × `h`.
-    pub const fn tamanos(w: u32, h: u32) -> (usize, usize) {
-        (compositor::px_ventana(w, h), BLOQUES * compositor::PX_BLOQUE)
+    /// Lo que necesita cada parte (en `u32`) para una pantalla de `w` × `h`: ventana, bloques
+    /// de capas y contenido.
+    pub const fn tamanos(w: u32, h: u32) -> (usize, usize, usize) {
+        (compositor::px_ventana(w, h), BLOQUES * compositor::PX_BLOQUE, BLOQUES_CONTENIDO * CELDAS_BLOQUE)
+    }
+}
+
+/// Lo que puede fallar al armar el demo (nunca callado).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ErrorApp {
+    Capas(ErrorCapas),
+    Contenido(ErrorContenido),
+}
+
+impl From<ErrorCapas> for ErrorApp {
+    fn from(e: ErrorCapas) -> Self {
+        ErrorApp::Capas(e)
     }
 }
 
@@ -141,17 +162,37 @@ fn dibujar_cursor(s: &Surface, x: i32, y: i32, centro: Rgb) {
     s.fill_rect(Rect::new(x, y, 1, 1), centro);
 }
 
-/// Flecha hacia arriba en la capa `capa` (para que se vea la rotación).
-fn dibujar_flecha(v: &mut ObjetoUniversal, capa: u8, color: u32) {
+/// Flecha hacia arriba en la capa `capa` (16 × 16) de la ventana `id` (para que se vea la
+/// rotación).
+fn dibujar_flecha(esc: &mut Escritorio, id: u8, capa: u8, color: u32) {
     for y in 4..13 {
-        v.poner_celda(capa, 7, y, color);
-        v.poner_celda(capa, 8, y, color);
+        esc.poner_celda(id, capa, 7, y, color);
+        esc.poner_celda(id, capa, 8, y, color);
     }
     for i in 0..4 {
         for x in (7 - i)..=(8 + i) {
-            v.poner_celda(capa, x, 1 + i, color);
+            esc.poner_celda(id, capa, x, 1 + i, color);
         }
     }
+}
+
+/// Un aro fino en la capa `capa` (64 × 64) de la ventana `id`: el contenido de más resolución
+/// que 16 × 16 (con 16 celdas el aro sería escalonado).
+fn dibujar_aro(esc: &mut Escritorio, id: u8, capa: u8, color: u32) {
+    for y in 0..64i32 {
+        for x in 0..64i32 {
+            let d2 = (2 * x - 63) * (2 * x - 63) + (2 * y - 63) * (2 * y - 63);
+            // Radio 26 a 28 celdas (en dobles: 52² a 56²).
+            if (52 * 52..=56 * 56).contains(&d2) {
+                esc.poner_celda(id, capa, x as u32, y as u32, color);
+            }
+        }
+    }
+}
+
+/// La ventana `o` con la reserva de contenido del escritorio (para el compositor).
+fn con<'e, 'a>(o: &'e ObjetoUniversal, esc: &'e Escritorio<'a>) -> ConContenido<'e, 'a> {
+    ConContenido { objeto: o, contenido: &esc.contenido }
 }
 
 /// El demo entero: estado, eventos, daño y dibujo. Sin I/O.
@@ -162,7 +203,7 @@ pub struct App {
     tema_claro: Theme,
     usar_claro: bool,
     win: Ventana,
-    escritorio: Escritorio,
+    escritorio: Escritorio<'static>,
     ultimo_resultado: u32,
     saliendo: bool,
 
@@ -225,7 +266,7 @@ pub struct App {
 
 impl App {
     /// `mem`: la capa de la ventana y la reserva de bloques (ver `Memoria`).
-    pub fn nuevo(w: u32, h: u32, mem: Memoria) -> Result<Self, ErrorCapas> {
+    pub fn nuevo(w: u32, h: u32, mem: Memoria) -> Result<Self, ErrorApp> {
         let tema_oscuro = Theme::plano_oscuro();
         let tema_claro = Theme::plano_claro();
 
@@ -260,7 +301,7 @@ impl App {
         win.agregar_label(Label::nuevo("ayuda6", Rect::new(wx0 + 12, wyc + 264, 260, 16), "Botones: 1 rasterización, luego blit"));
 
         // ── Escritorio: un solo registro de ObjetoUniversal ──
-        let mut escritorio = Escritorio::nuevo();
+        let mut escritorio = Escritorio::nuevo(Contenido::nuevo(mem.contenido));
         // Objetos de cómputo (sin marco): destino de los requests de los botones.
         for bi in 0..NBOT {
             escritorio.registrar(ObjetoUniversal::calculo(bi as u8));
@@ -275,10 +316,17 @@ impl App {
         for (id, r, titulo, flag, color) in ventanas {
             let mut v = ObjetoUniversal::ventana(id, r, titulo);
             v.activar_flag(flag);
-            v.llenar_capa(1, color);
-            dibujar_flecha(&mut v, 2, 0xE8E8F0);
-            v.tomar_cambios(); // el estado inicial no es un "cambio"
             escritorio.registrar(v);
+            // Capa 1 (16 × 16): el fondo; capa 2 (16 × 16): la flecha; capa 3 (64 × 64): un aro.
+            for (capa, lado) in [(1, 16), (2, 16), (3, 64)] {
+                escritorio.crear_capa(id, capa, lado, lado).map_err(ErrorApp::Contenido)?;
+            }
+            escritorio.llenar_capa(id, 1, color);
+            dibujar_flecha(&mut escritorio, id, 2, 0xE8E8F0);
+            dibujar_aro(&mut escritorio, id, 3, 0xF0C040);
+            if let Some(v) = escritorio.buscar_mut(id) {
+                v.tomar_cambios(); // el estado inicial no es un "cambio"
+            }
         }
         escritorio.activar(Some(10));
 
@@ -500,6 +548,12 @@ impl App {
             tecla::KEY_S | tecla::KEY_DOWN => self.off_y = (self.off_y + 40).min(2000),
             tecla::KEY_ENTER => { self.off_x = 0; self.off_y = 0; }
             tecla::KEY_C => self.n_pts = 0,
+            // Contenido de la ventana activa (capa 1).
+            tecla::KEY_T | tecla::KEY_Q => {
+                if let Some(id) = self.escritorio.activo() {
+                    self.escritorio.llenar_capa(id, 1, if k == tecla::KEY_T { 0x00FF00 } else { 0xFF0000 });
+                }
+            }
             // Ventana activa: cerrar o minimizar/restaurar.
             tecla::KEY_X => {
                 if let Some(id) = self.escritorio.activo() {
@@ -518,9 +572,6 @@ impl App {
                     tecla::KEY_R => v.rotar(ROTACION_PASO),
                     tecla::KEY_KPPLUS | tecla::KEY_EQUAL => v.escalar(ESCALA_PASO),
                     tecla::KEY_KPMINUS | tecla::KEY_MINUS => v.escalar(ESCALA_PASO_INV),
-                    // Contenido (capa 1).
-                    tecla::KEY_T => v.llenar_capa(1, 0x00FF00),
-                    tecla::KEY_Q => v.llenar_capa(1, 0xFF0000),
                     tecla::KEY_M => {
                         if v.esta_minimizado() { v.restaurar() } else { v.minimizar() }
                     }
@@ -591,10 +642,11 @@ impl App {
     fn rasterizar_widgets(&mut self) {
         let paleta = if self.usar_claro { &self.tema_claro.paleta } else { &self.tema_oscuro.paleta };
         for o in self.escritorio.objetos.iter() {
-            if self.comp.rasterizar_todo(o, paleta).is_err() {
+            let w = con(o, &self.escritorio);
+            if self.comp.rasterizar_todo(&w, paleta).is_err() {
                 self.sin_lugar = true;
             }
-            let (antes, ahora) = self.comp.tomar_danio(o);
+            let (antes, ahora) = self.comp.tomar_danio(&w);
             self.danio.marcar(antes);
             self.danio.marcar(ahora);
         }
@@ -639,9 +691,7 @@ impl App {
         }
         // La ventana C muestra el último cálculo en su capa 1 (solo marca si cambió).
         let color = if self.ultimo_resultado > 0 { 0x00FF00 | ((self.ultimo_resultado & 0xFF) << 16) } else { 0x440000 };
-        if let Some(v) = self.escritorio.buscar_mut(ID_VENTANA_CALCULO) {
-            v.llenar_capa(1, color);
-        }
+        self.escritorio.llenar_capa(ID_VENTANA_CALCULO, 1, color);
     }
 
     /// Cambios → flags → daño.
@@ -666,13 +716,13 @@ impl App {
                 // Widget del escritorio: el compositor decide (transformación =
                 // solo armar la zona; otra matriz = redibujar esa capa).
                 let (comp, esc, danio) = (&mut self.comp, &self.escritorio, &mut self.danio);
-                comp.aviso(id, capa, |i| esc.buscar(i), |r| danio.marcar(r));
+                comp.aviso(id, capa, |i| esc.buscar(i).map(|o| con(o, esc)), |r| danio.marcar(r));
             }
         }
         {
             let paleta = if self.usar_claro { &self.tema_claro.paleta } else { &self.tema_oscuro.paleta };
             let (comp, esc, danio) = (&mut self.comp, &self.escritorio, &mut self.danio);
-            if comp.atender_pendientes(self.t, paleta, |i| esc.buscar(i), |r| danio.marcar(r)).is_err() {
+            if comp.atender_pendientes(self.t, paleta, |i| esc.buscar(i).map(|o| con(o, esc)), |r| danio.marcar(r)).is_err() {
                 self.sin_lugar = true;
             }
             self.t = self.t.wrapping_add(1);
@@ -941,8 +991,8 @@ impl App {
 
 /// Los objetos del escritorio en orden de dibujo: inactivos y el activo encima
 /// (los de cómputo no se componen: su byte de activación no tiene control).
-fn en_orden(esc: &Escritorio) -> impl Iterator<Item = &ObjetoUniversal> {
-    esc.objetos.iter().filter(|o| !o.tiene(ACTIVO)).chain(esc.objetos.iter().filter(|o| o.tiene(ACTIVO)))
+fn en_orden<'e, 'a>(esc: &'e Escritorio<'a>) -> impl Iterator<Item = ConContenido<'e, 'a>> + 'e {
+    esc.objetos.iter().filter(|o| !o.tiene(ACTIVO)).chain(esc.objetos.iter().filter(|o| o.tiene(ACTIVO))).map(move |o| con(o, esc))
 }
 
 /// Apertura de los dispositivos de entrada, compartida por los binarios.

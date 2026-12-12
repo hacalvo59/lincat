@@ -321,24 +321,32 @@ fn las_tablas_de_orden_salen_de_la_tabla_de_ids() {
 
 #[test]
 fn ventanas_reales_rotadas_por_zonas_igual_que_todo() {
-    use escritorio::objeto::{ObjetoUniversal, RegistroObjetos};
+    use escritorio::contenido::{Contenido, CELDAS_BLOQUE};
+    use escritorio::objeto::{ConContenido, ObjetoUniversal, RegistroObjetos};
     let mut c = compositor(W, H, 512);
     pintar_ventana(&mut c);
     let mut reg = RegistroObjetos::nuevo();
+    let mut ct = Contenido::nuevo(Vec::leak(vec![0u32; CELDAS_BLOQUE * 4]));
     for (i, x) in [(10u8, 20), (11, 130)] {
         let mut v = ObjetoUniversal::ventana(i, Rect::new(x, 40, 150, 90), "Ventana");
-        v.llenar_capa(1, 0x004400);
+        v.crear_capa(&mut ct, 1, 16, 16).unwrap();
+        v.llenar_capa(&mut ct, 1, 0x004400);
         v.tomar_cambios(); // el estado inicial no es un cambio: se dibuja abajo
         assert!(reg.agregar(v));
     }
+    let ct = &ct;
+    // Cada uso arma su objeto con contenido (el préstamo dura solo esa llamada).
+    fn con<'o, 'c>(objeto: &'o ObjetoUniversal, contenido: &'o Contenido<'c>) -> ConContenido<'o, 'c> {
+        ConContenido { objeto, contenido }
+    }
     for v in reg.iter() {
-        c.rasterizar_todo(v, &paleta()).unwrap();
-        c.tomar_danio(v);
+        c.rasterizar_todo(&con(v, ct), &paleta()).unwrap();
+        c.tomar_danio(&con(v, ct));
     }
     let dibujadas = c.capas_dibujadas;
     let ventana_antes = c.ventana.to_vec();
     let mut pantalla = vec![0u32; px_ventana(W, H)];
-    c.componer(&vista(&mut pantalla, W, H), Rect::new(0, 0, W, H), reg.iter());
+    c.componer(&vista(&mut pantalla, W, H), Rect::new(0, 0, W, H), reg.iter().map(|o| con(o, ct)));
     let bus = Bus::nuevo();
     for paso in 0..40 {
         let v = reg.buscar_mut(10 + (paso % 2) as u8).unwrap();
@@ -357,12 +365,12 @@ fn ventanas_reales_rotadas_por_zonas_igual_que_todo() {
             }
         }
         let mut zonas = Vec::new();
-        c.atender(&bus, paso, &paleta(), |i| reg.buscar(i), |r| zonas.push(r)).unwrap();
+        c.atender(&bus, paso, &paleta(), |i| reg.buscar(i).map(|o| con(o, ct)), |r| zonas.push(r)).unwrap();
         for z in zonas {
-            c.componer(&vista(&mut pantalla, W, H), z, reg.iter());
+            c.componer(&vista(&mut pantalla, W, H), z, reg.iter().map(|o| con(o, ct)));
         }
         let mut referencia = vec![0u32; px_ventana(W, H)];
-        c.componer(&vista(&mut referencia, W, H), Rect::new(0, 0, W, H), reg.iter());
+        c.componer(&vista(&mut referencia, W, H), Rect::new(0, 0, W, H), reg.iter().map(|o| con(o, ct)));
         assert!(pantalla == referencia, "paso {paso}");
     }
     assert_eq!(c.capas_dibujadas, dibujadas, "rotar y mover ventanas no redibuja ninguna capa");
