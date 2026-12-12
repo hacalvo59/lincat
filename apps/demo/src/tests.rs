@@ -308,3 +308,34 @@ fn mover_y_rotar_ventanas_no_redibuja_capas_ni_la_ventana() {
         assert!(por_frame <= app.barra.area(), "{por_frame} píxeles de la ventana por frame");
     });
 }
+
+#[test]
+fn p_sube_la_ventana_activa_a_un_plano_y_la_baja() {
+    con_pila_grande(|| {
+        let mut app = app_nueva();
+        let mut pant = Pantalla::nueva();
+        pant.frame(&mut app, "inicio");
+        let activa = app.escritorio.activo().unwrap();
+        app.evento(&Evento::TeclaPresionada(tecla::KEY_P as u32));
+        let (id, zona) = app.plano().expect("la activa sube a un plano");
+        assert_eq!(id, activa);
+        assert!(!zona.is_empty());
+        pant.frame(&mut app, "en el plano");
+        // Aplanada en su plano: tiene algo opaco (la ventana) y bordes transparentes (la sombra).
+        let mut buf = vec![0u32; (zona.w * zona.h) as usize];
+        // SAFETY: el buffer tiene zona.w × zona.h u32 y vive mientras se use la vista.
+        let sp = unsafe { Surface::new(buf.as_mut_ptr(), zona.w, zona.h, zona.w, 16, 8, 0) };
+        assert_eq!(app.aplanar_plano(&sp), Some(zona));
+        assert!(buf.iter().any(|&p| p >> 24 == 255) && buf.iter().any(|&p| p >> 24 < 255));
+        assert!(app.plano_sucio(), "recién subida, hay que aplanarla");
+        assert!(!app.plano_sucio());
+        // P de nuevo: vuelve a la pantalla.
+        app.evento(&Evento::TeclaPresionada(tecla::KEY_P as u32));
+        assert!(app.plano().is_none());
+        pant.frame(&mut app, "de vuelta");
+        // Girada no se puede subir.
+        app.evento(&Evento::TeclaPresionada(tecla::KEY_R as u32));
+        app.evento(&Evento::TeclaPresionada(tecla::KEY_P as u32));
+        assert!(app.plano().is_none(), "los planos no giran");
+    });
+}

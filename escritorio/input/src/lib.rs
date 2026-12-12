@@ -38,6 +38,7 @@ pub const KEY_8: u16 = 9;
 pub const KEY_9: u16 = 10;
 pub const KEY_0: u16 = 11;
 pub const KEY_Q: u16 = 16;
+pub const KEY_P: u16 = 25;
 pub const KEY_W: u16 = 17;
 pub const KEY_E: u16 = 18;
 pub const KEY_R: u16 = 19;

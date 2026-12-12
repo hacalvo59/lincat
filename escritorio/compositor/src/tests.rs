@@ -445,3 +445,58 @@ fn sin_bloques_para_tanta_densidad_se_dibuja_con_menos() {
     let grande = Cuadro::nuevo(6, 2000, 2000, 0, 0, Rgb::new(0, 0, 0));
     assert_eq!(c.rasterizar(&grande, id::CONTENIDO, &paleta()), Err(Error::SinBloques));
 }
+
+#[test]
+fn en_un_plano_se_ve_igual_y_moverlo_no_dania_la_pantalla() {
+    let mut c = compositor(W, H, 200);
+    pintar_ventana(&mut c);
+    let mut q = Cuadro::nuevo(7, 60, 40, 150, 90, Rgb::new(200, 80, 40));
+    q.transformar(Q64::CERO, Q64::de_fraccion(3, 2));
+    c.rasterizar_todo(&q, &paleta()).unwrap();
+    // Lo que da el compositor mezclado en la pantalla.
+    let mut pantalla = vec![0u32; px_ventana(W, H)];
+    c.componer(&vista(&mut pantalla, W, H), c.pantalla(), core::iter::once(&q));
+    // Aplanado en un «plano» y puesto encima de la ventana como lo hace la placa
+    // (premultiplicado: color + fondo · (1 − opacidad)).
+    let mut plano = vec![0xDEAD_BEEFu32; px_ventana(W, H)];
+    let zona = c.aplanar(&q, &vista(&mut plano, W, H)).expect("sin giro va a un plano");
+    let mut peor = 0;
+    for y in 0..zona.h {
+        for x in 0..zona.w {
+            let p = plano[(y * W + x) as usize];
+            let (sx, sy) = (zona.x as u32 + x, zona.y as u32 + y);
+            let fondo = c.ventana[(sy * W + sx) as usize];
+            let a = p >> 24;
+            for o in [16, 8, 0] {
+                let encima = ((p >> o) & 0xFF) + (((fondo >> o) & 0xFF) * (255 - a) + 127) / 255;
+                let compuesto = (pantalla[(sy * W + sx) as usize] >> o) & 0xFF;
+                peor = peor.max((encima.min(255) as i32 - compuesto as i32).abs());
+            }
+        }
+    }
+    assert!(peor <= 2, "diferencia {peor}");
+    // Girado no va a un plano.
+    let mut g = Cuadro::nuevo(8, 60, 40, 150, 90, Rgb::new(0, 0, 0));
+    g.transformar(Q64::de_fraccion(1, 3), Q64::UNO);
+    c.rasterizar_todo(&g, &paleta()).unwrap();
+    assert!(c.aplanar(&g, &vista(&mut plano, W, H)).is_none());
+    // En el plano: la pantalla no lo muestra y moverlo no la daña.
+    c.poner_en_plano(7, true);
+    assert!(c.tomar_plano_sucio(7), "recién subido, hay que aplanarlo");
+    let mut sin = vec![0u32; px_ventana(W, H)];
+    c.componer(&vista(&mut sin, W, H), c.pantalla(), core::iter::once(&q));
+    assert_eq!(sin, c.ventana.to_vec(), "la pantalla queda como la ventana sola");
+    q.af.centro_x = q.af.centro_x + Q64::de_entero(30);
+    let mut danios = 0;
+    c.aviso(7, id::TRANSFORMACION, |_| Some(&q), |_| danios += 1);
+    assert_eq!(danios, 0);
+    // Sus capas cambian: no daña la pantalla, pide volver a aplanarlo.
+    c.aviso(7, id::CONTENIDO, |_| Some(&q), |_| ());
+    for t in 0..64 {
+        c.atender_pendientes(t, &paleta(), |_| Some(&q), |_| danios += 1).unwrap();
+    }
+    assert_eq!(danios, 0);
+    assert!(c.tomar_plano_sucio(7));
+    c.poner_en_plano(7, false);
+    assert!(!c.esta_en_plano(7));
+}

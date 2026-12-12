@@ -246,6 +246,10 @@ pub struct Compositor<'a> {
     pendientes: [u8; MAX_IDS],
     /// Densidad con que se dibujan las capas de cada objeto (sigue a su escala).
     densidad: [Q64; MAX_IDS],
+    /// Bit i = el objeto i va en un plano de la placa (no se mezcla en la pantalla).
+    en_plano: u128,
+    /// Bit i = sus capas se redibujaron: hay que volver a aplanarlo en su plano.
+    plano_sucio: u128,
     formato: Surface,
     /// Píxeles de salida armados desde el arranque (prueba de cuánto trabajo hay).
     pub px_armados: u64,
@@ -290,6 +294,8 @@ impl<'a> Compositor<'a> {
             pintado: [Rect::new(0, 0, 0, 0); MAX_IDS],
             pendientes: [0; MAX_IDS],
             densidad: [Q64::UNO; MAX_IDS],
+            en_plano: 0,
+            plano_sucio: 0,
             formato,
             px_armados: 0,
             capas_dibujadas: 0,
@@ -549,8 +555,11 @@ impl<'a> Compositor<'a> {
         if m == id::TRANSFORMACION {
             if let Some(w) = buscar(oid) {
                 let (antes, ahora) = self.tomar_danio(&w);
-                marcar(antes);
-                marcar(ahora);
+                // En un plano, moverlo no daña la pantalla: lo mueve la placa.
+                if !self.esta_en_plano(oid) {
+                    marcar(antes);
+                    marcar(ahora);
+                }
                 // ¿Se agrandó (o achicó) mucho? Sus capas se vuelven a dibujar a la escala nueva,
                 // cada una cuando le toca por su ciclo (mientras, se ve la vieja estirada).
                 if let Some(af) = w.afin() {
@@ -592,8 +601,12 @@ impl<'a> Compositor<'a> {
             }
             if hecho {
                 let (antes, ahora) = self.tomar_danio(&w);
-                marcar(antes);
-                marcar(ahora);
+                if self.esta_en_plano(oid as u8) {
+                    self.plano_sucio |= 1 << oid;
+                } else {
+                    marcar(antes);
+                    marcar(ahora);
+                }
             }
         }
         Ok(())
@@ -602,6 +615,82 @@ impl<'a> Compositor<'a> {
     /// Matrices del objeto que esperan su ciclo (bit n = matriz n).
     pub fn pendientes(&self, id: u8) -> u8 {
         self.pendientes.get(id as usize).copied().unwrap_or(0)
+    }
+
+    // ── Planos de la placa ───────────────────────────────────────────
+
+    /// ¿Puede ir a un plano? Solo sin giro (los planos se mueven y se escalan, no giran).
+    pub fn puede_ir_a_plano(af: &Afin) -> bool {
+        af.b == Q64::CERO && af.c == Q64::CERO && af.a > Q64::CERO && af.d > Q64::CERO
+    }
+
+    /// Pone (o saca) el objeto `id` de un plano: en un plano no se mezcla en la pantalla.
+    /// Quien llama marca la zona del objeto para rearmarla (al subir, para borrarlo de la
+    /// pantalla; al bajar, para dibujarlo de nuevo en ella).
+    pub fn poner_en_plano(&mut self, id: u8, si: bool) {
+        if (id as usize) < MAX_IDS {
+            if si {
+                self.en_plano |= 1 << id;
+                self.plano_sucio |= 1 << id;
+            } else {
+                self.en_plano &= !(1 << id);
+                self.plano_sucio &= !(1 << id);
+            }
+        }
+    }
+
+    pub fn esta_en_plano(&self, id: u8) -> bool {
+        (id as usize) < MAX_IDS && self.en_plano & (1 << id) != 0
+    }
+
+    /// ¿Hay que volver a aplanarlo? (sus capas cambiaron). Lo deja en «no».
+    pub fn tomar_plano_sucio(&mut self, id: u8) -> bool {
+        let sucio = (id as usize) < MAX_IDS && self.plano_sucio & (1 << id) != 0;
+        if sucio {
+            self.plano_sucio &= !(1 << id);
+        }
+        sucio
+    }
+
+    /// Junta las capas del widget, con su opacidad, en `destino` (un plano: ARGB
+    /// premultiplicado, que empieza transparente), con su escala pero sin moverlo: su esquina
+    /// arriba a la izquierda queda en (0, 0). Devuelve dónde va en la pantalla (`None` si no se
+    /// dibuja o gira). Al mostrarlo en ese rectángulo se ve igual que mezclado en la pantalla.
+    pub fn aplanar<W: Widget>(&self, w: &W, destino: &Surface) -> Option<Rect> {
+        let oid = w.id() as usize;
+        let act = w.activas();
+        if oid >= MAX_IDS || act & CONTROL == 0 {
+            return None;
+        }
+        let af = w.afin()?;
+        if !Self::puede_ir_a_plano(&af) {
+            return None;
+        }
+        let zona = self.area(w);
+        if zona.is_empty() {
+            return None;
+        }
+        // El mismo widget corrido a (0, 0) del plano.
+        let corrido = Afin { centro_x: af.centro_x - Q64::de_entero(zona.x as i64), centro_y: af.centro_y - Q64::de_entero(zona.y as i64), ..af };
+        let inv = corrido.inversa()?;
+        let local = Rect::new(0, 0, zona.w, zona.h);
+        let z = local.intersect(&destino.bounds())?;
+        let stride = destino.stride_px() as usize;
+        let ptr = destino.puntero();
+        for y in z.y..z.bottom() as i32 {
+            // SAFETY: la fila y está dentro del destino.
+            let fila = unsafe { core::slice::from_raw_parts_mut(ptr.add(y as usize * stride + z.x as usize), z.w as usize) };
+            fila.fill(0);
+        }
+        let can = canales(&self.formato);
+        for &m in &ORDEN_Z.0[..ORDEN_Z.1] {
+            if !tabla_ids::encendida(act, m) {
+                continue;
+            }
+            let Some(c) = self.capas[oid][m as usize] else { continue };
+            self.poner_capa(ptr, stride, z, &corrido, &inv, &c, can, true);
+        }
+        Some(zona)
     }
 
     // ── Armar la salida ──────────────────────────────────────────────
@@ -637,7 +726,7 @@ impl<'a> Compositor<'a> {
         for w in widgets {
             let oid = w.id() as usize;
             let act = w.activas();
-            if oid >= MAX_IDS || act & CONTROL == 0 {
+            if oid >= MAX_IDS || act & CONTROL == 0 || self.esta_en_plano(oid as u8) {
                 continue;
             }
             let Some(af) = w.afin() else { continue };
@@ -647,14 +736,17 @@ impl<'a> Compositor<'a> {
                     continue;
                 }
                 let Some(c) = self.capas[oid][m as usize] else { continue };
-                self.poner_capa(destino, stride, z, &af, &inv, &c, (ro, go, bo));
+                self.poner_capa(destino, stride, z, &af, &inv, &c, (ro, go, bo), false);
             }
         }
     }
 
     /// Pone una capa en la zona `z` de la salida, muestreando con bilineal.
     #[allow(clippy::too_many_arguments)]
-    fn poner_capa(&self, destino: *mut u32, stride: usize, z: Rect, af: &Afin, inv: &[Q64; 4], c: &Capa, (ro, go, bo): (u32, u32, u32)) {
+    /// `alfa`: también acumula la opacidad en el byte de arriba (para aplanar sobre un plano
+    /// transparente); sin ella, el byte de arriba queda en 0 (la pantalla).
+    #[allow(clippy::too_many_arguments)]
+    fn poner_capa(&self, destino: *mut u32, stride: usize, z: Rect, af: &Afin, inv: &[Q64; 4], c: &Capa, (ro, go, bo): (u32, u32, u32), alfa: bool) {
         let ox = c.base_w as i64 / 2 + c.margen as i64;
         let oy = c.base_h as i64 / 2 + c.margen as i64;
         let base = |v: i64| Q64::de_entero(v) / c.densidad;
@@ -698,7 +790,8 @@ impl<'a> Compositor<'a> {
                             let dst = (*d >> o) & 0xFF;
                             ((s + (dst * ia + 127) / 255).min(255)) << o
                         };
-                        *d = canal(ro) | canal(go) | canal(bo);
+                        let op = if alfa { ((a + (((*d >> 24) & 0xFF) * ia + 127) / 255).min(255)) << 24 } else { 0 };
+                        *d = canal(ro) | canal(go) | canal(bo) | op;
                     }
                 }
                 u += du;

@@ -7,6 +7,10 @@
 
 use core::fmt;
 use kernel as k;
+
+/// Los planos superpuestos de la placa (lo que más se mueve, sin copiar píxeles).
+pub mod planos;
+pub use planos::{planos, InfoPlano, MAX_TOMADOS};
 use rustgraph_render::Surface;
 
 // ── Estructuras del kernel (include/uapi/drm/drm_mode.h) ────────────────
@@ -182,6 +186,8 @@ pub enum DisplayError {
     SinConectorActivo,
     SinCrtc,
     DemasiadosRecursos,
+    /// No queda un plano superpuesto libre para esta salida (o ya hay `MAX_TOMADOS`).
+    SinPlano,
 }
 
 impl fmt::Display for DisplayError {
@@ -191,6 +197,7 @@ impl fmt::Display for DisplayError {
             DisplayError::SinConectorActivo => f.write_str("no hay ningún monitor conectado"),
             DisplayError::SinCrtc => f.write_str("no hay CRTC disponible para el conector"),
             DisplayError::DemasiadosRecursos => f.write_str("la tarjeta expone más recursos de los soportados"),
+            DisplayError::SinPlano => f.write_str("no queda un plano superpuesto libre para esta salida"),
         }
     }
 }
@@ -236,6 +243,8 @@ pub struct Display {
     bufs: [Dumb; 2],
     nbufs: usize, // buffers ya creados (para limpiar bien si falla a medias)
     front: usize,
+    /// Planos superpuestos tomados (por número).
+    planos: [Option<planos::Tomado>; MAX_TOMADOS],
 }
 
 /// La salida de video que se prefiere (una tarjeta puede tener varias: la pantalla de la notebook y
@@ -360,6 +369,7 @@ impl Display {
             bufs: [Dumb { handle: 0, fb_id: 0, size: 0, pitch: 0, map: core::ptr::null_mut() }; 2],
             nbufs: 0,
             front: 0,
+            planos: [None; MAX_TOMADOS],
         };
         d.configurar(salida)?;
         Ok(d)
@@ -476,11 +486,17 @@ impl Display {
     }
 
     fn crear_buffer(fd: i32, w: u32, h: u32) -> R<Dumb> {
+        Self::crear_buffer_con(fd, w, h, 24)
+    }
+
+    /// Un buffer de 32 bits por píxel; `profundidad` 24 = XRGB (la pantalla), 32 = ARGB (con
+    /// opacidad, para los planos).
+    fn crear_buffer_con(fd: i32, w: u32, h: u32, profundidad: u32) -> R<Dumb> {
         let mut c = CreateDumb { height: h, width: w, bpp: 32, flags: 0, handle: 0, pitch: 0, size: 0 };
         drm(fd, CREATE_DUMB, &mut c, "CREATE_DUMB")?;
         let mut b = Dumb { handle: c.handle, fb_id: 0, size: c.size as usize, pitch: c.pitch, map: core::ptr::null_mut() };
 
-        let mut fb = FbCmd { fb_id: 0, width: w, height: h, pitch: c.pitch, bpp: 32, depth: 24, handle: c.handle };
+        let mut fb = FbCmd { fb_id: 0, width: w, height: h, pitch: c.pitch, bpp: 32, depth: profundidad, handle: c.handle };
         if let Err(e) = drm(fd, ADDFB, &mut fb, "ADDFB") {
             let mut dd = c.handle;
             let _ = k::ioctl(fd, DESTROY_DUMB, &mut dd as *mut u32 as usize);
@@ -571,6 +587,7 @@ impl Display {
 
 impl Drop for Display {
     fn drop(&mut self) {
+        self.soltar_planos();
         if self.saved_valid {
             // Restaura el modo previo (o apaga el CRTC si no tenía ninguno).
             let mut conn = self.connector_id;

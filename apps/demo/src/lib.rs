@@ -259,6 +259,8 @@ pub struct App {
     /// Capas dibujadas, y si alguna no tuvo lugar (se muestra, nunca callado).
     capas_mostrado: u32,
     sin_lugar: bool,
+    /// La ventana que va en un plano de la placa (P la sube y la baja).
+    plano: Option<u8>,
     /// Píxeles de la ventana redibujados desde el arranque (prueba de que mover
     /// widgets no la toca).
     px_ventana_redibujados: u64,
@@ -391,6 +393,7 @@ impl App {
             t: 0,
             capas_mostrado: 0,
             sin_lugar: false,
+            plano: None,
             px_ventana_redibujados: 0,
         };
         app.danio_ventana.marcar(Rect::new(0, 0, w, h));
@@ -548,6 +551,21 @@ impl App {
             tecla::KEY_S | tecla::KEY_DOWN => self.off_y = (self.off_y + 40).min(2000),
             tecla::KEY_ENTER => { self.off_x = 0; self.off_y = 0; }
             tecla::KEY_C => self.n_pts = 0,
+            // La ventana activa a un plano de la placa (o de vuelta a la pantalla).
+            tecla::KEY_P => {
+                if self.plano.is_some() {
+                    self.bajar_plano();
+                } else if let Some(id) = self.escritorio.activo() {
+                    let puede = self.escritorio.buscar(id).map(|o| o.afin_2d()).is_some_and(|(cx, cy, [a, b, c, d])| {
+                        Compositor::puede_ir_a_plano(&compositor::Afin { centro_x: cx, centro_y: cy, a, b, c, d })
+                    });
+                    if puede {
+                        self.comp.poner_en_plano(id, true);
+                        self.plano = Some(id);
+                        self.marcar_zona(id);
+                    }
+                }
+            }
             // Contenido de la ventana activa (capa 1).
             tecla::KEY_T | tecla::KEY_Q => {
                 if let Some(id) = self.escritorio.activo() {
@@ -569,7 +587,13 @@ impl App {
                     tecla::KEY_KP6 => v.mover(40, 0),
                     tecla::KEY_KP8 => v.mover(0, -40),
                     tecla::KEY_KP2 => v.mover(0, 40),
-                    tecla::KEY_R => v.rotar(ROTACION_PASO),
+                    tecla::KEY_R => {
+                        v.rotar(ROTACION_PASO);
+                        // Los planos no giran: girada vuelve a la pantalla.
+                        if self.plano.is_some() {
+                            self.bajar_plano();
+                        }
+                    }
                     tecla::KEY_KPPLUS | tecla::KEY_EQUAL => v.escalar(ESCALA_PASO),
                     tecla::KEY_KPMINUS | tecla::KEY_MINUS => v.escalar(ESCALA_PASO_INV),
                     tecla::KEY_M => {
@@ -692,6 +716,40 @@ impl App {
         // La ventana C muestra el último cálculo en su capa 1 (solo marca si cambió).
         let color = if self.ultimo_resultado > 0 { 0x00FF00 | ((self.ultimo_resultado & 0xFF) << 16) } else { 0x440000 };
         self.escritorio.llenar_capa(ID_VENTANA_CALCULO, 1, color);
+    }
+
+    /// Marca para rearmar la zona que ocupa la ventana `id`.
+    fn marcar_zona(&mut self, id: u8) {
+        if let Some(o) = self.escritorio.buscar(id) {
+            let r = self.comp.area(&con(o, &self.escritorio));
+            self.danio.marcar(r);
+        }
+    }
+
+    /// La ventana del plano vuelve a la pantalla (también si la placa no tiene un plano libre).
+    pub fn bajar_plano(&mut self) {
+        if let Some(id) = self.plano.take() {
+            self.comp.poner_en_plano(id, false);
+            self.marcar_zona(id);
+        }
+    }
+
+    /// La ventana que va en un plano y dónde se ve, si hay una.
+    pub fn plano(&self) -> Option<(u8, Rect)> {
+        let id = self.plano?;
+        let o = self.escritorio.buscar(id)?;
+        Some((id, self.comp.area(&con(o, &self.escritorio))))
+    }
+
+    /// ¿Hay que volver a aplanar la ventana del plano? (sus capas cambiaron).
+    pub fn plano_sucio(&mut self) -> bool {
+        self.plano.is_some_and(|id| self.comp.tomar_plano_sucio(id))
+    }
+
+    /// Aplana la ventana del plano en `s` (el buffer del plano). Devuelve dónde va.
+    pub fn aplanar_plano(&self, s: &Surface) -> Option<Rect> {
+        let o = self.escritorio.buscar(self.plano?)?;
+        self.comp.aplanar(&con(o, &self.escritorio), s)
     }
 
     /// Cambios → flags → daño.

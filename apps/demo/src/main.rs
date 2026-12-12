@@ -51,6 +51,9 @@ fn run() -> i32 {
         return 3;
     }
 
+    // El plano de la placa en uso (número, ancho, alto) y dónde se mostró por última vez.
+    let mut plano: Option<(u8, u32, u32)> = None;
+    let mut plano_en: Option<motor::Rect> = None;
     loop {
         // ── 1. Eventos de todos los dispositivos ──
         for inp in ins.iter_mut().flatten() {
@@ -66,7 +69,50 @@ fn run() -> i32 {
 
         // ── 2. Frame: solo dibuja (y presenta) si algo cambió ──
         let s = d.back();
-        if app.frame(&s) {
+        let dibujo = app.frame(&s);
+        // ── La ventana del plano (P): la placa la pone encima; moverla no rearma nada ──
+        match app.plano() {
+            Some((_, zona)) => {
+                // Un buffer del tamaño con que se ve; si cambió (escala), uno nuevo.
+                let rehacer = plano.is_none_or(|(_, w, h)| (w, h) != (zona.w, zona.h));
+                if rehacer {
+                    if let Some((n, _, _)) = plano.take() {
+                        d.soltar_plano(n);
+                    }
+                    match d.crear_plano(zona.w, zona.h) {
+                        Ok(n) => plano = Some((n, zona.w, zona.h)),
+                        Err(e) => {
+                            eprintln!("rustgraph: plano: {e} (la ventana sigue en la pantalla)");
+                            app.bajar_plano();
+                        }
+                    }
+                }
+                if let Some((n, _, _)) = plano {
+                    if rehacer || app.plano_sucio() {
+                        if let Some(sp) = d.superficie_plano(n) {
+                            app.aplanar_plano(&sp);
+                        }
+                    }
+                    if plano_en != Some(zona) {
+                        if let Err(e) = d.mostrar_plano(n, zona.x, zona.y, zona.w, zona.h) {
+                            eprintln!("rustgraph: plano: {e} (la ventana sigue en la pantalla)");
+                            d.soltar_plano(n);
+                            plano = None;
+                            app.bajar_plano();
+                        } else {
+                            plano_en = Some(zona);
+                        }
+                    }
+                }
+            }
+            None => {
+                if let Some((n, _, _)) = plano.take() {
+                    d.soltar_plano(n);
+                }
+                plano_en = None;
+            }
+        }
+        if dibujo {
             if let Err(e) = d.present() {
                 eprintln!("rustgraph: present falló: {e}");
                 return 2;
