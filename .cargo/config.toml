@@ -1,0 +1,8 @@
+[build]
+rustflags = ["-C", "relocation-model=static"]
+
+# Las pruebas corren en hilos de 2 MB; los programas, en el hilo principal (8 MB). La aplicación
+# del CAM arma su App (≈390 KB) por valor y en debug usa ~2 MB de pila: las pruebas usan la misma
+# pila que el programa real.
+[env]
+RUST_MIN_STACK = "8388608"

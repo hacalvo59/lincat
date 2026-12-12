@@ -1,0 +1,15 @@
+[package]
+name = "croquis"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+motor = { path = "../../modulos/motor" }
+fuente = { path = "../fuente" }
+tensor = { path = "../../modulos/tensor" }
+dibujo = { path = "../dibujo" }
+fijos = { path = "../fijos" }
+
+[dev-dependencies]
+codigo-g = { path = "../codigo_g" }

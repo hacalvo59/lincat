@@ -1,0 +1,372 @@
+//! Pruebas del compositor sin hardware: memoria de `Vec` (solo en tests).
+
+extern crate std;
+
+use super::*;
+use motor::q32::Q32;
+use rustgraph_render::Rgb;
+use std::vec;
+use std::vec::Vec;
+
+const W: u32 = 320;
+const H: u32 = 200;
+
+fn vista(b: &mut [u32], w: u32, h: u32) -> Surface {
+    // SAFETY: el buffer tiene w×h u32 y vive mientras se use la vista.
+    unsafe { Surface::new(b.as_mut_ptr(), w, h, w, 16, 8, 0) }
+}
+
+/// Memoria de un compositor de prueba (vive todo el test).
+fn memoria(w: u32, h: u32, bloques: usize) -> (&'static mut [u32], &'static mut [u32]) {
+    (Vec::leak(vec![0u32; px_ventana(w, h)]), Vec::leak(vec![0u32; bloques * PX_BLOQUE]))
+}
+
+fn compositor(w: u32, h: u32, bloques: usize) -> Compositor<'static> {
+    let (v, b) = memoria(w, h, bloques);
+    let mut f = vec![0u32; 1];
+    let formato = vista(&mut f, 1, 1);
+    Compositor::nuevo(w, h, v, b, &formato).unwrap()
+}
+
+/// Una ventana con dibujo (no lisa), para que se note cualquier error.
+fn pintar_ventana(c: &mut Compositor) {
+    let s = c.ventana();
+    s.clear(Rgb::new(30, 32, 36));
+    for k in 0..40 {
+        s.fill_rect(Rect::new(k * 9, 0, 1, H), Rgb::new(70, 70, 80));
+        s.fill_rect(Rect::new(0, k * 7, W, 1), Rgb::new(60, 90, 60));
+    }
+}
+
+/// Widget de prueba: un cuadro con sombra, borde y brillo.
+struct Cuadro {
+    id: u8,
+    w: u32,
+    h: u32,
+    af: Afin,
+    activas: u8,
+    color: Rgb,
+}
+
+impl Cuadro {
+    fn nuevo(id: u8, w: u32, h: u32, x: i32, y: i32, color: Rgb) -> Self {
+        Self { id, w, h, af: Afin::en(x, y), activas: tabla_ids::ACTIVAS_DISENO, color }
+    }
+
+    /// Rota `angulo` (radianes) y escala `escala` alrededor del centro.
+    fn transformar(&mut self, angulo: Q32, escala: Q32) {
+        let (s, c) = angulo.sin_cos();
+        self.af.a = c * escala;
+        self.af.b = -(s * escala);
+        self.af.c = s * escala;
+        self.af.d = c * escala;
+    }
+}
+
+impl Widget for Cuadro {
+    fn id(&self) -> u8 {
+        self.id
+    }
+    fn activas(&self) -> u8 {
+        self.activas
+    }
+    fn tamano(&self) -> (u32, u32) {
+        (self.w, self.h)
+    }
+    fn margen(&self, m: u8) -> u32 {
+        if m == id::SOMBRA { 6 } else { 1 }
+    }
+    fn afin(&self) -> Option<Afin> {
+        Some(self.af)
+    }
+    fn rasterizar(&self, m: u8, s: &Surface, r: Rect, _p: &Paleta) {
+        match m {
+            id::CONTENIDO => {
+                s.fill_rounded_rect(r, 5, self.color);
+                s.fill_rect(Rect::new(r.x + 4, r.y + 4, r.w / 2, 3), Rgb::new(240, 240, 240));
+            }
+            id::SOMBRA => {
+                let o = r.outset(4);
+                for y in o.y..o.bottom() as i32 {
+                    for x in o.x..o.right() as i32 {
+                        s.blend_pixel(x + 2, y + 2, Rgb::new(0, 0, 0), 90);
+                    }
+                }
+            }
+            id::BORDE => s.stroke_rounded_rect(r, 5, 1, Rgb::new(200, 200, 210)),
+            id::BRILLO => {
+                for y in r.y..r.y + r.h as i32 / 3 {
+                    for x in r.x + 2..r.right() as i32 - 2 {
+                        s.blend_pixel(x, y, Rgb::new(255, 255, 255), 40);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn paleta() -> Paleta {
+    Paleta::oscura()
+}
+
+#[test]
+fn bloques_se_toman_seguidos_y_se_devuelven() {
+    let mut c = compositor(W, H, 10);
+    assert_eq!(c.bloques_libres(), 10);
+    let a = c.tomar(4).unwrap();
+    let b = c.tomar(4).unwrap();
+    assert_eq!((a, b), (0, 4));
+    assert_eq!(c.tomar(3), Err(Error::SinBloques), "quedan 2: no alcanzan para 3");
+    c.marcar_bloques(a, 4, true);
+    assert_eq!(c.tomar(3), Ok(0), "reusa el hueco");
+    assert_eq!(c.bloques_libres(), 3);
+}
+
+#[test]
+fn sin_lugar_lo_dice_y_no_pierde_bloques() {
+    let mut c = compositor(W, H, 3);
+    let grande = Cuadro::nuevo(1, 200, 100, 100, 100, Rgb::new(200, 0, 0));
+    // Necesita 6 bloques de capa + 6 de borrador: no hay.
+    assert_eq!(c.rasterizar(&grande, id::CONTENIDO, &paleta()), Err(Error::SinBloques));
+    assert_eq!(c.bloques_libres(), 3, "no quedó nada tomado a medias");
+    assert!(!c.tiene_capa(1, id::CONTENIDO));
+}
+
+#[test]
+fn la_capa_guarda_su_transparencia() {
+    let mut c = compositor(W, H, 64);
+    let q = Cuadro::nuevo(1, 40, 30, 100, 100, Rgb::new(200, 40, 40));
+    c.rasterizar(&q, id::SOMBRA, &paleta()).unwrap();
+    c.rasterizar(&q, id::CONTENIDO, &paleta()).unwrap();
+    let capa = c.capas[1][id::SOMBRA as usize].unwrap();
+    let px = |cp: &Capa, x: u32, y: u32| c.bloques[cp.ini as usize * PX_BLOQUE + (y * cp.ancho as u32 + x) as usize];
+    // Sombra: negra al 90/255 dentro, nada en la esquina de afuera.
+    assert_eq!(px(&capa, 20, 20) >> 24, 90);
+    assert_eq!(px(&capa, 20, 20) & 0xFFFFFF, 0, "negro premultiplicado = 0");
+    assert_eq!(px(&capa, 0, 0), 0, "fuera de todo: transparente");
+    // Contenido: opaco adentro, con su color.
+    let cont = c.capas[1][id::CONTENIDO as usize].unwrap();
+    assert_eq!(px(&cont, 20, 20), 0xFF00_0000 | 0xC82828);
+}
+
+#[test]
+fn sin_transformar_queda_igual_que_dibujado_directo() {
+    let mut c = compositor(W, H, 64);
+    pintar_ventana(&mut c);
+    let mut q = Cuadro::nuevo(1, 41, 27, 150, 90, Rgb::new(40, 120, 200));
+    q.activas = CONTROL | (1 << id::TRANSFORMACION) | (1 << id::CONTENIDO);
+    c.rasterizar_todo(&q, &paleta()).unwrap();
+    let mut salida = vec![0u32; px_ventana(W, H)];
+    c.componer(&vista(&mut salida, W, H), Rect::new(0, 0, W, H), [&q].into_iter());
+    // Lo mismo dibujado a mano sobre la ventana.
+    let mut esperado = c.ventana.to_vec();
+    let r = Rect::new(150 - 41 / 2, 90 - 27 / 2, 41, 27);
+    q.rasterizar(id::CONTENIDO, &vista(&mut esperado, W, H), r, &paleta());
+    assert_eq!(salida, esperado);
+}
+
+/// Arma todo de cero en un buffer nuevo (la referencia).
+fn todo(c: &mut Compositor, ws: &[&Cuadro]) -> Vec<u32> {
+    let mut b = vec![0u32; px_ventana(W, H)];
+    c.componer(&vista(&mut b, W, H), Rect::new(0, 0, W, H), ws.iter().copied());
+    b
+}
+
+struct Azar(u64);
+impl Azar {
+    fn sig(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn hasta(&mut self, n: u32) -> i32 {
+        (self.sig() % n as u64) as i32
+    }
+}
+
+#[test]
+fn por_zonas_es_igual_a_armar_todo_y_la_ventana_no_se_toca() {
+    let mut c = compositor(W, H, 256);
+    pintar_ventana(&mut c);
+    let ventana_antes = c.ventana.to_vec();
+    let mut ws = [
+        Cuadro::nuevo(1, 60, 40, 80, 60, Rgb::new(200, 60, 60)),
+        Cuadro::nuevo(2, 50, 50, 160, 100, Rgb::new(60, 200, 60)),
+        Cuadro::nuevo(3, 30, 70, 240, 130, Rgb::new(60, 60, 200)),
+    ];
+    for w in &ws {
+        c.rasterizar_todo(w, &paleta()).unwrap();
+        c.tomar_danio(w);
+    }
+    let dibujadas = c.capas_dibujadas;
+    let mut pantalla = todo(&mut c, &[&ws[0], &ws[1], &ws[2]]);
+    let mut azar = Azar(0x9E37_79B9_7F4A_7C15);
+    for paso in 0..300 {
+        let k = azar.hasta(3) as usize;
+        let w = &mut ws[k];
+        match azar.hasta(3) {
+            0 => {
+                let mover = |c: Q32, d: i32, max: i32| Q32::de_entero(((c.redondear() as i32) + d - 20).clamp(-30, max + 30) as i64);
+                w.af.centro_x = mover(w.af.centro_x, azar.hasta(41), W as i32);
+                w.af.centro_y = mover(w.af.centro_y, azar.hasta(41), H as i32);
+            }
+            1 => w.transformar(Q32::de_fraccion(azar.hasta(4_000) as i64, 1_000) * Q32::PI_2, Q32::UNO),
+            _ => w.transformar(Q32::de_fraccion(azar.hasta(4_000) as i64, 1_000) * Q32::PI_2, Q32::de_fraccion(32768 + azar.hasta(98304) as i64, 65536)),
+        }
+        let (antes, ahora) = c.tomar_danio(&ws[k]);
+        let orden = [&ws[0], &ws[1], &ws[2]];
+        for zona in [antes, ahora] {
+            c.componer(&vista(&mut pantalla, W, H), zona, orden.iter().copied());
+        }
+        let referencia = todo(&mut c, &orden);
+        if pantalla != referencia {
+            let i = pantalla.iter().zip(&referencia).position(|(a, b)| a != b).unwrap();
+            panic!("paso {paso}: difiere en ({}, {})", i % W as usize, i / W as usize);
+        }
+    }
+    assert_eq!(c.ventana.to_vec(), ventana_antes, "la ventana nunca se escribió");
+    assert_eq!(c.capas_dibujadas, dibujadas, "mover, rotar y escalar no redibuja ninguna capa");
+}
+
+#[test]
+fn mover_un_widget_cuesta_lo_que_mide_no_la_pantalla() {
+    let (w, h) = (1280, 800);
+    let mut c = compositor(w, h, 64);
+    let mut q = Cuadro::nuevo(1, 120, 36, 400, 300, Rgb::new(90, 90, 200));
+    c.rasterizar_todo(&q, &paleta()).unwrap();
+    c.tomar_danio(&q);
+    let mut salida = vec![0u32; px_ventana(w, h)];
+    let s = vista(&mut salida, w, h);
+    c.px_armados = 0;
+    for _ in 0..10 {
+        q.af.centro_x = q.af.centro_x + Q32::de_entero(5);
+        q.transformar(Q32(Q32::PI_2.0 / 10), Q32::UNO);
+        let (antes, ahora) = c.tomar_danio(&q);
+        c.componer(&s, antes, [&q].into_iter());
+        c.componer(&s, ahora, [&q].into_iter());
+    }
+    let por_cuadro = c.px_armados / 10;
+    let pantalla = w as u64 * h as u64;
+    assert!(por_cuadro * 50 < pantalla, "{por_cuadro} píxeles por cuadro de {pantalla}");
+}
+
+#[test]
+fn apagar_una_matriz_suelta_su_capa_y_deja_de_verse() {
+    let mut c = compositor(W, H, 64);
+    let mut q = Cuadro::nuevo(1, 40, 30, 100, 100, Rgb::new(200, 40, 40));
+    c.rasterizar_todo(&q, &paleta()).unwrap();
+    assert!(c.tiene_capa(1, id::SOMBRA) && c.tiene_capa(1, id::BRILLO));
+    assert!(!c.tiene_capa(1, id::TRANSFORMACION), "la transformación no tiene píxeles");
+    let libres = c.bloques_libres();
+    q.activas = tabla_ids::ACTIVAS_CNC;
+    c.rasterizar(&q, id::SOMBRA, &paleta()).unwrap();
+    c.rasterizar(&q, id::BRILLO, &paleta()).unwrap();
+    assert!(!c.tiene_capa(1, id::SOMBRA) && !c.tiene_capa(1, id::BRILLO));
+    assert!(c.bloques_libres() > libres, "la capa apagada no ocupa bloques");
+    // Con la CNC solo se ve el contenido: lejos del cuadro queda la ventana.
+    let mut b = vec![0u32; px_ventana(W, H)];
+    c.componer(&vista(&mut b, W, H), Rect::new(0, 0, W, H), [&q].into_iter());
+    assert_eq!(b[(118 * W + 100) as usize], 0, "donde iba la sombra, la ventana (vacía)");
+    c.quitar(1);
+    assert_eq!(c.bloques_libres(), c.bloques_totales());
+}
+
+#[test]
+fn el_bus_ordena_por_jerarquia_y_ciclo() {
+    let mut c = compositor(W, H, 64);
+    let q = Cuadro::nuevo(7, 40, 30, 100, 100, Rgb::new(200, 40, 40));
+    c.rasterizar_todo(&q, &paleta()).unwrap();
+    c.tomar_danio(&q);
+    let bus = Bus::nuevo();
+    let dibujadas = c.capas_dibujadas;
+    let buscar = |i: u8| if i == 7 { Some(&q) } else { None };
+    // Transformación: solo daño, sin dibujar nada.
+    bus.publicar_cambio_capa(7, id::TRANSFORMACION);
+    let mut zonas = Vec::new();
+    c.atender(&bus, 1, &paleta(), buscar, |r| zonas.push(r)).unwrap();
+    assert_eq!(zonas.len(), 2);
+    assert_eq!(c.capas_dibujadas, dibujadas);
+    // Brillo (ciclo 4) y contenido (ciclo 1) en la vuelta 1: el brillo espera.
+    bus.publicar_cambio_capa(7, id::BRILLO);
+    bus.publicar_cambio_capa(7, id::CONTENIDO);
+    c.atender(&bus, 1, &paleta(), buscar, |_| {}).unwrap();
+    assert_eq!(c.capas_dibujadas, dibujadas + 1, "solo el contenido");
+    assert_eq!(c.pendientes(7), 1 << id::BRILLO, "el brillo no se perdió");
+    for t in 2..4 {
+        c.atender(&bus, t, &paleta(), buscar, |_| {}).unwrap();
+        assert_eq!(c.pendientes(7), 1 << id::BRILLO);
+    }
+    c.atender(&bus, 4, &paleta(), buscar, |_| {}).unwrap();
+    assert_eq!(c.pendientes(7), 0);
+    assert_eq!(c.capas_dibujadas, dibujadas + 2);
+}
+
+#[test]
+fn las_tablas_de_orden_salen_de_la_tabla_de_ids() {
+    // z: de abajo hacia arriba, sin la transformación.
+    let z: Vec<u8> = ORDEN_Z.0[..ORDEN_Z.1].to_vec();
+    assert_eq!(z.len(), N_MATRICES - 1);
+    assert_eq!(z[0], id::SOMBRA);
+    assert!(!z.contains(&id::TRANSFORMACION));
+    // Jerarquía: la transformación primero, todas una vez.
+    assert_eq!(ORDEN_JERARQUIA[0], id::TRANSFORMACION);
+    let mut vistos = [false; N_MATRICES];
+    for &m in &ORDEN_JERARQUIA {
+        assert!(!vistos[m as usize]);
+        vistos[m as usize] = true;
+    }
+}
+
+#[test]
+fn ventanas_reales_rotadas_por_zonas_igual_que_todo() {
+    use escritorio::objeto::{ObjetoUniversal, RegistroObjetos};
+    let mut c = compositor(W, H, 512);
+    pintar_ventana(&mut c);
+    let mut reg = RegistroObjetos::nuevo();
+    for (i, x) in [(10u8, 20), (11, 130)] {
+        let mut v = ObjetoUniversal::ventana(i, Rect::new(x, 40, 150, 90), "Ventana");
+        v.llenar_capa(1, 0x004400);
+        v.tomar_cambios(); // el estado inicial no es un cambio: se dibuja abajo
+        assert!(reg.agregar(v));
+    }
+    for v in reg.iter() {
+        c.rasterizar_todo(v, &paleta()).unwrap();
+        c.tomar_danio(v);
+    }
+    let dibujadas = c.capas_dibujadas;
+    let ventana_antes = c.ventana.to_vec();
+    let mut pantalla = vec![0u32; px_ventana(W, H)];
+    c.componer(&vista(&mut pantalla, W, H), Rect::new(0, 0, W, H), reg.iter());
+    let bus = Bus::nuevo();
+    for paso in 0..40 {
+        let v = reg.buscar_mut(10 + (paso % 2) as u8).unwrap();
+        v.rotar(Q32(Q32::PI_2.0 / 7));
+        v.mover(3, 1);
+        if paso % 5 == 0 {
+            v.escalar(Q32::de_fraccion(65536 + 6000, 65536));
+        }
+        // Avisos por el bus, como en la app: solo la transformación cambió.
+        for o in reg.iter_mut() {
+            let bits = o.tomar_cambios();
+            for m in 0..N_MATRICES as u8 {
+                if bits & (1 << m) != 0 {
+                    bus.publicar_cambio_capa(o.id, m);
+                }
+            }
+        }
+        let mut zonas = Vec::new();
+        c.atender(&bus, paso, &paleta(), |i| reg.buscar(i), |r| zonas.push(r)).unwrap();
+        for z in zonas {
+            c.componer(&vista(&mut pantalla, W, H), z, reg.iter());
+        }
+        let mut referencia = vec![0u32; px_ventana(W, H)];
+        c.componer(&vista(&mut referencia, W, H), Rect::new(0, 0, W, H), reg.iter());
+        assert!(pantalla == referencia, "paso {paso}");
+    }
+    assert_eq!(c.capas_dibujadas, dibujadas, "rotar y mover ventanas no redibuja ninguna capa");
+    assert_eq!(c.ventana.to_vec(), ventana_antes);
+    // Las capas tienen algo: la ventana se ve (no quedó la ventana de abajo sola).
+    assert!(pantalla != ventana_antes);
+}

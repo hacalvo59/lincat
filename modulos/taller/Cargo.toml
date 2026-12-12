@@ -1,0 +1,10 @@
+[package]
+name = "taller"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+motor = { path = "../../modulos/motor" }
+fijos = { path = "../../modulos/fijos" }
+codigo-g = { path = "../../modulos/codigo_g" }

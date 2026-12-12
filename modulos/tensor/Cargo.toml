@@ -1,0 +1,13 @@
+[package]
+name = "tensor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+motor = { path = "../../modulos/motor" }
+tabla = { path = "../../modulos/tabla" }
+funcion-mat = { path = "../../modulos/funcion-mat" }
+
+[dev-dependencies]
+kernel = { path = "../../sistema/kernel" }

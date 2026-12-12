@@ -1,0 +1,1639 @@
+//! ObjetoUniversal: la única pieza del escritorio (antes `Entidad` y `Ventana`).
+//!
+//! Un objeto es una pila de matrices de tamaño fijo, como un registro COBOL:
+//!
+//! ```text
+//!   capa 0      → transformación (posición, rotación por cuaternión, escala)
+//!   capa 1..=N  → matrices de contenido CAPA_LADO×CAPA_LADO (z = profundidad:
+//!                 la capa de número más alto se dibuja encima; 0 = transparente)
+//! ```
+//!
+//! Cambiar la transformación (mover, rotar, escalar) toca SOLO la capa 0: las
+//! matrices de contenido quedan intactas y solo se recompone dónde se dibujan.
+//! Cada cambio levanta un bit en `sucio` (bit n = capa n). El escritorio
+//! convierte esos bits en flags que viajan por el bus (`Bus::publicar_cambio_capa`);
+//! el bus nunca transporta matrices, solo el aviso de qué capa de qué objeto cambió.
+//! Quien dibuja usa el flag para repintar solo la zona vieja y la nueva del objeto.
+
+use crate::tabla_ids::{self, id as matriz, CONTROL, N_MATRICES, SENALES};
+use rustgraph_aspecto::{mezclar, Icono, Paleta};
+/// 1,0 en Q16.16: solo para el dibujo local de la ventana girada (la excepción
+/// de las normas de RustGraph).
+const ONE: i32 = 1 << 16;
+use motor::q32::{Cuaternion, Vector3, Q32};
+use motor::{Point2D, Rect};
+use rustgraph_render::{
+    cobertura16, isqrt64, lut_sombra, Capa, Estilo, Lado, Pintura, Rgb, Surface, NORMAL,
+};
+use rustgraph_texto::{alto_texto, ancho_texto_con, dibujar_texto_con, Fuente};
+
+// ── Tamaños fijos ────────────────────────────────────────────────────
+
+/// Lado de cada matriz de contenido.
+pub const CAPA_LADO: u32 = 16;
+/// Celdas de cada matriz de contenido.
+pub const CAPA_TAMANIO: usize = (CAPA_LADO * CAPA_LADO) as usize;
+/// Cantidad de capas de contenido (1..=CAPAS_CONTENIDO). La capa 0 es la transformación.
+pub const CAPAS_CONTENIDO: usize = 3;
+/// Número de la capa de transformación.
+pub const CAPA_TRANSFORMACION: u8 = 0;
+
+// ── Flags de estado (un byte, como un campo de registro) ────────────
+
+/// Se dibuja y procesa.
+pub const VISIBLE: u8 = 1 << 0;
+/// Solo se ve la cabecera.
+pub const MINIMIZADO: u8 = 1 << 1;
+/// Tiene marco de ventana (cabecera, sombra). Sin este flag el objeto es solo
+/// de cómputo: recibe requests del bus pero no se dibuja.
+pub const CON_MARCO: u8 = 1 << 2;
+/// Es la ventana activa (cabecera resaltada).
+pub const ACTIVO: u8 = 1 << 3;
+
+/// Botones de la cabecera de una ventana.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BotonCabecera {
+    /// Minimizar/restaurar (el ícono cambia según el estado).
+    Minimizar,
+    /// Cerrar.
+    Cerrar,
+}
+
+/// Transformación del objeto (capa 0), toda en Q32.32. La posición es el
+/// CENTRO en pantalla (píxeles); rotación y escala giran/escalan alrededor de él.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Transformacion {
+    pub centro_x: Q32,
+    pub centro_y: Q32,
+    /// Profundidad de la escena (reservado: hoy el orden lo da el registro).
+    pub z: Q32,
+    pub rotacion: Cuaternion,
+    /// Escala uniforme (1 = tamaño base).
+    pub escala: Q32,
+}
+
+impl Transformacion {
+    pub const fn en(centro_x: i32, centro_y: i32) -> Self {
+        Self {
+            centro_x: Q32::de_entero(centro_x as i64),
+            centro_y: Q32::de_entero(centro_y as i64),
+            z: Q32::CERO,
+            rotacion: Cuaternion::IDENTIDAD,
+            escala: Q32::UNO,
+        }
+    }
+
+    /// ¿Hay rotación? (cuaternión distinto de la identidad).
+    pub const fn rota(&self) -> bool {
+        self.rotacion.rota()
+    }
+
+    /// El centro en píxeles enteros (redondeado).
+    pub const fn centro_px(&self) -> (i32, i32) {
+        (self.centro_x.redondear() as i32, self.centro_y.redondear() as i32)
+    }
+
+    /// La parte 2×2 local → pantalla (rotación × escala): `[a, b, c, d]` con
+    /// pantalla = centro + (a·x + b·y, c·x + d·y).
+    pub fn lineal(&self) -> [Q32; 4] {
+        if !self.rota() {
+            return [self.escala, Q32::CERO, Q32::CERO, self.escala];
+        }
+        let m = self.rotacion.matriz();
+        [m[0][0] * self.escala, m[0][1] * self.escala, m[1][0] * self.escala, m[1][1] * self.escala]
+    }
+
+    /// ÚNICO paso a Q16.16, para los bucles por píxel (`dibujar_rigido`,
+    /// `inversa_local`): la parte 2×2 de la rotación sola. Nada de esto se
+    /// guarda ni sale del objeto (ver los principios: todo número es Q32).
+    fn rotacion_q16(&self) -> [i64; 4] {
+        if !self.rota() {
+            return [ONE as i64, 0, 0, ONE as i64];
+        }
+        let m = self.rotacion.matriz();
+        let a = |v: Q32| (v.0 + (1 << 15)) >> 16;
+        [a(m[0][0]), a(m[0][1]), a(m[1][0]), a(m[1][1])]
+    }
+
+    /// La escala en Q16.16, para los mismos bucles por píxel.
+    const fn escala_q16(&self) -> i64 {
+        (self.escala.0 + (1 << 15)) >> 16
+    }
+}
+
+/// El objeto universal del escritorio.
+#[derive(Debug)]
+pub struct ObjetoUniversal {
+    pub id: u8,
+    pub titulo: &'static str,
+    /// Flags de cómputo (COMPUTO_LINEA, …) que usa la tabla de lógica.
+    pub flags_computo: u32,
+    estado: u8,
+    /// Tamaño base, sin transformar.
+    ancho: u32,
+    alto: u32,
+    /// Capa 0.
+    transformacion: Transformacion,
+    /// Capas 1..=CAPAS_CONTENIDO (índice = capa − 1).
+    capas: [[u32; CAPA_TAMANIO]; CAPAS_CONTENIDO],
+    /// Bit n = la matriz n cambió y todavía no se avisó por el bus (ids de
+    /// `tabla_ids`: las celdas de contenido son de la matriz CONTENIDO).
+    sucio: u8,
+    /// Byte de activación: bit n = la matriz n está encendida (`tabla_ids`).
+    /// El bit de control lo pone `activas()` según VISIBLE y CON_MARCO.
+    activas: u8,
+    /// Zona donde quedó pintado la última vez que se tomó su daño.
+    pintado: Rect,
+}
+
+impl ObjetoUniversal {
+    /// Alto de la cabecera del marco (estilo Adwaita: barra generosa, la
+    /// ventana es lo principal).
+    pub const ALTO_CABECERA: u32 = 46;
+    /// Radio de esquina del marco.
+    pub const RADIO: u32 = 10;
+    /// Lo que la sombra sobresale del marco (blur 16 + desplazamiento 4).
+    pub const MARGEN_SOMBRA: u32 = 22;
+    /// Diámetro de los botones redondos de la cabecera.
+    const D_BOTON: u32 = 24;
+
+    /// Objeto con marco de ventana, ocupando `rect` en pantalla.
+    pub fn ventana(id: u8, rect: Rect, titulo: &'static str) -> Self {
+        let mut o = Self::calculo(id);
+        o.titulo = titulo;
+        o.estado = VISIBLE | CON_MARCO;
+        o.activas = tabla_ids::ACTIVAS_DISENO & SENALES;
+        o.ancho = rect.w;
+        o.alto = rect.h;
+        o.transformacion = Transformacion::en(rect.x + (rect.w / 2) as i32, rect.y + (rect.h / 2) as i32);
+        o.pintado = o.area();
+        o
+    }
+
+    /// Objeto solo de cómputo: visible para el bus, sin marco ni dibujo.
+    pub fn calculo(id: u8) -> Self {
+        Self {
+            id,
+            titulo: "",
+            flags_computo: 0,
+            estado: VISIBLE,
+            ancho: 0,
+            alto: 0,
+            transformacion: Transformacion::en(0, 0),
+            capas: [[0; CAPA_TAMANIO]; CAPAS_CONTENIDO],
+            sucio: 0,
+            activas: 0,
+            pintado: Rect::new(0, 0, 0, 0),
+        }
+    }
+
+    // ── Estado ───────────────────────────────────────────────────────
+
+    pub const fn estado(&self) -> u8 {
+        self.estado
+    }
+    pub const fn tiene(&self, flag: u8) -> bool {
+        self.estado & flag != 0
+    }
+    pub const fn es_visible(&self) -> bool {
+        self.tiene(VISIBLE)
+    }
+    pub const fn esta_minimizado(&self) -> bool {
+        self.tiene(MINIMIZADO)
+    }
+
+    /// Cambia un flag de estado. Cambiar cómo se compone el objeto es un cambio
+    /// de la capa 0 (la de transformación/composición). Minimizar o activar
+    /// además cambia cómo se ve: se marcan las matrices que se dibujan.
+    pub fn poner_estado(&mut self, flag: u8, activo: bool) {
+        let nuevo = if activo { self.estado | flag } else { self.estado & !flag };
+        if nuevo != self.estado {
+            self.estado = nuevo;
+            self.marcar(CAPA_TRANSFORMACION);
+            // Activar cambia colores y sombra; minimizar cambia la forma entera.
+            let afectadas: u8 = if flag & MINIMIZADO != 0 {
+                SENALES & !(1 << matriz::TRANSFORMACION)
+            } else if flag & ACTIVO != 0 {
+                (1 << matriz::SOMBRA) | (1 << matriz::CONTENIDO) | (1 << matriz::RESALTADO)
+            } else {
+                0
+            };
+            for m in 1..N_MATRICES as u8 {
+                if afectadas & self.activas & (1 << m) != 0 {
+                    self.marcar(m);
+                }
+            }
+        }
+    }
+
+    // ── Byte de activación (tabla de ids) ────────────────────────────
+
+    /// 7 señales (una por matriz) + control: el control está si el objeto se
+    /// dibuja (visible y con marco).
+    pub const fn activas(&self) -> u8 {
+        let control = if self.tiene(VISIBLE) && self.tiene(CON_MARCO) { CONTROL } else { 0 };
+        (self.activas & SENALES) | control
+    }
+
+    /// Enciende o apaga la matriz `m` (el «ojo» de la capa). Avisa solo si cambió.
+    pub fn encender(&mut self, m: u8, si: bool) {
+        let nuevo = tabla_ids::con(self.activas, m, si);
+        if nuevo != self.activas {
+            self.activas = nuevo;
+            self.marcar(m);
+        }
+    }
+
+    pub fn cerrar(&mut self) { self.poner_estado(VISIBLE, false); }
+    pub fn abrir(&mut self) { self.poner_estado(VISIBLE, true); }
+    pub fn minimizar(&mut self) { self.poner_estado(MINIMIZADO, true); }
+    pub fn restaurar(&mut self) { self.poner_estado(MINIMIZADO, false); }
+
+    pub fn activar_flag(&mut self, flag: u32) { self.flags_computo |= flag; }
+    pub fn desactivar_flag(&mut self, flag: u32) { self.flags_computo &= !flag; }
+    pub const fn tiene_flag(&self, flag: u32) -> bool { self.flags_computo & flag != 0 }
+
+    // ── Capa 0: transformación ───────────────────────────────────────
+
+    pub const fn transformacion(&self) -> &Transformacion {
+        &self.transformacion
+    }
+
+    pub fn mover(&mut self, dx: i32, dy: i32) {
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        self.transformacion.centro_x = self.transformacion.centro_x + Q32::de_entero(dx as i64);
+        self.transformacion.centro_y = self.transformacion.centro_y + Q32::de_entero(dy as i64);
+        self.marcar(CAPA_TRANSFORMACION);
+    }
+
+    /// Rota `angulo` (radianes) alrededor del eje Z de la pantalla.
+    /// Solo cambia el cuaternión: el contenido no se toca.
+    pub fn rotar(&mut self, angulo: Q32) {
+        self.rotar_eje(Vector3::new(Q32::CERO, Q32::CERO, Q32::UNO), angulo);
+    }
+
+    /// Rota alrededor de un eje cualquiera (no hace falta que sea unitario).
+    pub fn rotar_eje(&mut self, eje: Vector3, angulo: Q32) {
+        if angulo == Q32::CERO {
+            return;
+        }
+        let dq = Cuaternion::desde_eje_angulo(eje, angulo);
+        self.transformacion.rotacion = dq.por(&self.transformacion.rotacion).normalizado();
+        self.marcar(CAPA_TRANSFORMACION);
+    }
+
+    /// Multiplica la escala. Se acota a [1/8, 8].
+    pub fn escalar(&mut self, factor: Q32) {
+        let e = (self.transformacion.escala * factor).clamp(Q32::de_fraccion(1, 8), Q32::de_entero(8));
+        if e != self.transformacion.escala {
+            self.transformacion.escala = e;
+            self.marcar(CAPA_TRANSFORMACION);
+        }
+    }
+
+    // ── Capas 1..=N: contenido ───────────────────────────────────────
+
+    /// Matriz de la capa `capa` (1..=CAPAS_CONTENIDO).
+    pub fn capa(&self, capa: u8) -> Option<&[u32; CAPA_TAMANIO]> {
+        self.capas.get((capa as usize).wrapping_sub(1))
+    }
+
+    /// Escribe una celda. Solo marca la capa si el valor cambió.
+    pub fn poner_celda(&mut self, capa: u8, x: u32, y: u32, color: u32) {
+        if x >= CAPA_LADO || y >= CAPA_LADO {
+            return;
+        }
+        let Some(m) = self.capas.get_mut((capa as usize).wrapping_sub(1)) else { return };
+        let i = (y * CAPA_LADO + x) as usize;
+        if m[i] != color {
+            m[i] = color;
+            self.marcar(matriz::CONTENIDO);
+        }
+    }
+
+    /// Llena toda la capa. Solo marca la capa si algo cambió.
+    pub fn llenar_capa(&mut self, capa: u8, color: u32) {
+        let Some(m) = self.capas.get_mut((capa as usize).wrapping_sub(1)) else { return };
+        if m.iter().any(|&p| p != color) {
+            m.fill(color);
+            self.marcar(matriz::CONTENIDO);
+        }
+    }
+
+    // ── Cambios (flags) ──────────────────────────────────────────────
+
+    fn marcar(&mut self, capa: u8) {
+        self.sucio |= 1 << capa;
+    }
+
+    /// Bits de capas cambiadas sin avisar todavía (bit n = capa n).
+    pub const fn cambios(&self) -> u8 {
+        self.sucio
+    }
+
+    /// Devuelve y limpia los bits de capas cambiadas.
+    pub fn tomar_cambios(&mut self) -> u8 {
+        core::mem::take(&mut self.sucio)
+    }
+
+    /// Zona a repintar por un cambio: (donde estaba, donde está ahora).
+    /// Rellenar la vieja con el fondo y redibujar ambas borra lo anterior y
+    /// pinta lo nuevo. Después de llamarla, "donde estaba" pasa a ser "ahora".
+    pub fn tomar_danio(&mut self) -> (Rect, Rect) {
+        let ahora = self.area();
+        let antes = core::mem::replace(&mut self.pintado, ahora);
+        (antes, ahora)
+    }
+
+    // ── Geometría en pantalla ────────────────────────────────────────
+
+    /// Caja en pantalla del objeto transformado (rect girado → su caja).
+    pub fn rect_pantalla(&self) -> Rect {
+        let (w, h) = (self.ancho as i32, self.alto as i32);
+        let t = &self.transformacion;
+        if w == 0 || h == 0 {
+            let (cx, cy) = t.centro_px();
+            return Rect::new(cx, cy, 0, 0);
+        }
+        let (x0, y0) = (-(w / 2), -(h / 2));
+        let (x1, y1) = (w - w / 2, h - h / 2);
+        let [a, b, c, d] = t.lineal();
+        let mut min = (Q32::MAX, Q32::MAX);
+        let mut max = (Q32::MIN, Q32::MIN);
+        for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+            let (x, y) = (Q32::de_entero(x as i64), Q32::de_entero(y as i64));
+            let (px, py) = (t.centro_x + a * x + b * y, t.centro_y + c * x + d * y);
+            min = (min.0.min(px), min.1.min(py));
+            max = (max.0.max(px), max.1.max(py));
+        }
+        // Piso para el mínimo, techo para el máximo (→ píxeles).
+        let piso = |v: Q32| (v.0 >> 32) as i32;
+        let techo = |v: Q32| ((v.0 + 0xFFFF_FFFF) >> 32) as i32;
+        let (ax, ay) = (piso(min.0), piso(min.1));
+        let (bx, by) = (techo(max.0), techo(max.1));
+        Rect::new(ax, ay, (bx - ax).max(0) as u32, (by - ay).max(0) as u32)
+    }
+
+    /// Rect del marco tal como se dibuja (minimizado: solo la cabecera).
+    pub fn rect_marco(&self) -> Rect {
+        let r = self.rect_pantalla();
+        if self.esta_minimizado() {
+            Rect::new(r.x, r.y, r.w, Self::ALTO_CABECERA)
+        } else {
+            r
+        }
+    }
+
+    /// Todo lo que el objeto pinta (marco + sombra). Vacío si no se dibuja.
+    pub fn area(&self) -> Rect {
+        if !self.tiene(VISIBLE) || !self.tiene(CON_MARCO) {
+            return Rect::new(0, 0, 0, 0);
+        }
+        self.rect_marco().outset(Self::MARGEN_SOMBRA)
+    }
+
+    /// Centro en pantalla.
+    pub const fn centro(&self) -> Point2D {
+        let (x, y) = self.transformacion.centro_px();
+        Point2D::new(x, y)
+    }
+
+    /// El cuaternión de la capa 0 (proyecciones en tests y demos).
+    pub const fn rotacion(&self) -> Cuaternion {
+        self.transformacion.rotacion
+    }
+
+    /// Punto de pantalla → coordenadas LOCALES (píxeles de la matriz base,
+    /// origen en la esquina superior izquierda del marco). Aplica la inversa
+    /// de la rotación (parte 2×2 del cuaternión) y de la escala, así que sirve
+    /// igual para ventanas giradas, ampliadas y quietas: la capa 0 manda y el
+    /// contenido no se entera. `None` si el objeto no se dibuja o el plano
+    /// queda de canto (sin área visible).
+    pub fn local_de(&self, x: i32, y: i32) -> Option<(i32, i32)> {
+        if !self.tiene(VISIBLE) || !self.tiene(CON_MARCO) || self.ancho == 0 || self.alto == 0 {
+            return None;
+        }
+        let (s00, s01, s10, s11) = inversa_local(&self.transformacion)?;
+        let (cx, cy) = self.transformacion.centro_px();
+        let dx = (x - cx) as i64;
+        let dy = (y - cy) as i64;
+        let lx = s00 * dx + s01 * dy;
+        let ly = s10 * dx + s11 * dy;
+        Some((
+            (redondear_q(lx) + self.ancho as i64 / 2) as i32,
+            (redondear_q(ly) + self.alto as i64 / 2) as i32,
+        ))
+    }
+
+    /// ¿El punto cae sobre el objeto (para clics)? Con la forma real del marco
+    /// (rect redondeado en locales), no con la caja envolvente: una ventana
+    /// girada 45° no se clickea en las esquinas muertas de su caja.
+    pub fn contiene(&self, x: i32, y: i32) -> bool {
+        let Some((u, v)) = self.local_de(x, y) else { return false };
+        GeomLocal::de(self).en_forma(u as i64, v as i64)
+    }
+
+    /// Botón de la cabecera bajo el punto de pantalla, o `None`.
+    pub fn boton_en(&self, x: i32, y: i32) -> Option<BotonCabecera> {
+        let (u, v) = self.local_de(x, y)?;
+        GeomLocal::de(self).boton_en(u as i64, v as i64)
+    }
+
+    /// ¿El punto cae en la cabecera (la zona que arrastra la ventana)?
+    pub fn sobre_cabecera(&self, x: i32, y: i32) -> bool {
+        let Some((u, v)) = self.local_de(x, y) else { return false };
+        GeomLocal::de(self).en_cabecera(u as i64, v as i64)
+    }
+
+    /// Rects de los botones de la cabecera: (minimizar, cerrar).
+    pub fn rects_controles(&self) -> (Rect, Rect) {
+        Self::controles_en(self.rect_pantalla())
+    }
+
+    /// Botones de la cabecera de un marco en `r`: (minimizar, cerrar).
+    fn controles_en(r: Rect) -> (Rect, Rect) {
+        let d = Self::D_BOTON as i32;
+        let m = (Self::ALTO_CABECERA as i32 - d) / 2;
+        let cerrar = Rect::new(r.x + r.w as i32 - m - d, r.y + m, d as u32, d as u32);
+        let minim = Rect::new(cerrar.x - d - 8, r.y + m, d as u32, d as u32);
+        (minim, cerrar)
+    }
+
+    // ── Dibujo ───────────────────────────────────────────────────────
+
+    /// Dibuja el objeto: sombra, cabecera con título, botones y las capas de
+    /// contenido (1 abajo … N arriba) puestas según la transformación.
+    ///
+    /// Sin rotación el camino alineado estampa todo recto (el que el usuario
+    /// ya probó); con rotación, el cuerpo rígido mapea cada píxel de pantalla
+    /// de vuelta a coordenadas locales. La transformación de la capa 0 decide.
+    pub fn dibujar(&self, s: &Surface, p: &Paleta) {
+        if !self.tiene(VISIBLE) || !self.tiene(CON_MARCO) {
+            return;
+        }
+        // Nada que hacer si el recorte activo no toca al objeto.
+        if self.area().intersect(&s.bounds()).is_none() {
+            return;
+        }
+        if self.transformacion.rota() {
+            self.dibujar_rigido(s, p);
+        } else {
+            self.dibujar_alineado(s, p);
+        }
+    }
+
+    /// Camino alineado (sin rotación): sombra + marco con `pintar_estilo`,
+    /// estampas de celdas contiguas, título e íconos rectos. Intacto a propósito.
+    fn dibujar_alineado(&self, s: &Surface, p: &Paleta) {
+        self.pintar_partes(s, p, self.rect_marco(), self.transformacion.escala_q16(), Partes::TODAS);
+    }
+
+    /// Lo que pinta la matriz `m` de la tabla de ids, recto y a escala 1, con
+    /// el marco en `r` (para la capa del compositor, que pone la
+    /// transformación). La transformación (0) no pinta nada.
+    pub fn rasterizar(&self, m: u8, s: &Surface, r: Rect, p: &Paleta) {
+        let partes = match m {
+            matriz::SOMBRA => Partes::SOMBRA,
+            matriz::CONTENIDO => Partes::CONTENIDO,
+            matriz::BORDE => Partes::BORDE,
+            matriz::RESALTADO => Partes::RESALTADO,
+            matriz::BRILLO => Partes::BRILLO,
+            _ => return,
+        };
+        let r = if self.esta_minimizado() { Rect::new(r.x, r.y, r.w, Self::ALTO_CABECERA.min(r.h)) } else { r };
+        self.pintar_partes(s, p, r, ONE as i64, partes);
+    }
+
+    /// Lo que la matriz `m` pinta fuera del marco.
+    pub const fn margen(&self, m: u8) -> u32 {
+        if m == matriz::SOMBRA { Self::MARGEN_SOMBRA } else { 2 }
+    }
+
+    /// Tamaño base que se dibuja (minimizado: solo la cabecera).
+    pub const fn tamano_dibujado(&self) -> (u32, u32) {
+        if self.esta_minimizado() { (self.ancho, Self::ALTO_CABECERA) } else { (self.ancho, self.alto) }
+    }
+
+    /// La parte 2×2 de la transformación (rotación × escala, local →
+    /// pantalla) y el centro, en Q32: lo que necesita el compositor.
+    pub fn afin_2d(&self) -> (Q32, Q32, [Q32; 4]) {
+        let t = &self.transformacion;
+        (t.centro_x, t.centro_y, t.lineal())
+    }
+
+    /// Pinta las partes pedidas con el marco en `r`. `escala` (Q16.16) solo
+    /// decide el tamaño de las celdas de contenido.
+    fn pintar_partes(&self, s: &Surface, p: &Paleta, r: Rect, escala: i64, partes: Partes) {
+        let activa = self.tiene(ACTIVO);
+        let negro = Rgb::new(0, 0, 0);
+        let blanco = Rgb::new(255, 255, 255);
+        let cabecera = if activa { p.cabecera } else { p.cabecera_inactiva };
+        let texto = if activa { p.texto } else { p.texto_tenue };
+        let borde = if p.oscura { mezclar(blanco, p.fondo, 22) } else { mezclar(negro, p.fondo, 34) };
+        let hc = Self::ALTO_CABECERA.min(r.h);
+
+        // 1. Sombra + forma con color de cabecera + borde. Todo junto, como
+        //    siempre, cuando se pide todo; por separado para las capas.
+        let alfa_sombra: u8 = match (activa, p.oscura) {
+            (true, true) => 160, (true, false) => 80, (false, true) => 90, (false, false) => 40,
+        };
+        let sombra = Capa::Sombra { dx: 0, dy: if activa { 4 } else { 2 }, blur: if activa { 16 } else { 8 }, spread: 0, color: negro, alpha: alfa_sombra };
+        let relleno = Capa::Relleno(Pintura::Solido(cabecera));
+        let contorno = Capa::Borde { grosor: 1, pintura: Pintura::Solido(borde), lado: Lado::Dentro };
+        if partes == Partes::TODAS {
+            let forma = Estilo::vacio().con(sombra, NORMAL).con(relleno, NORMAL).con(contorno, NORMAL);
+            s.pintar_estilo(r, Self::RADIO, &forma, NORMAL);
+        } else {
+            for (parte, capa) in [(Partes::SOMBRA, sombra), (Partes::CONTENIDO, relleno)] {
+                if partes.tiene(parte) {
+                    s.pintar_estilo(r, Self::RADIO, &Estilo::vacio().con(capa, NORMAL), NORMAL);
+                }
+            }
+        }
+        let minimizado = self.esta_minimizado();
+        if partes.tiene(Partes::CONTENIDO) {
+            // 2. Cuerpo: redondeado solo abajo. La unión con la cabecera queda
+            //    RECTA: la banda superior cuadrada tapa las curvas superiores
+            //    (si no, el cuerpo pincha contra la cabecera en las esquinas).
+            if !minimizado && r.h > hc + 1 {
+                let cuerpo = Rect::new(r.x + 1, r.y + hc as i32, r.w.saturating_sub(2), r.h - hc - 1);
+                let relleno = Estilo::vacio().con(Capa::Relleno(Pintura::Solido(p.vista)), NORMAL);
+                s.pintar_estilo(cuerpo, Self::RADIO - 1, &relleno, NORMAL);
+                s.fill_rect(Rect::new(cuerpo.x, cuerpo.y, cuerpo.w, Self::RADIO.min(cuerpo.h)), p.vista);
+                s.fill_rect(Rect::new(r.x + 1, r.y + hc as i32 - 1, r.w.saturating_sub(2), 1), p.borde());
+            }
+
+            // 3. Título centrado (negrita simulada).
+            let (bmin, bcer) = Self::controles_en(r);
+            let w_titulo = ancho_texto_con(self.titulo, &Fuente::NEGRITA) as i32;
+            let tx = (r.x + (r.w as i32 - w_titulo) / 2).min(bmin.x - 8 - w_titulo).max(r.x + 10);
+            let ty = r.y + (hc as i32 - alto_texto() as i32) / 2;
+            dibujar_texto_con(s, tx, ty, self.titulo, &Fuente::NEGRITA, texto);
+
+            // 4. Botones redondos: minimizar/restaurar y cerrar.
+            let fondo_boton = Estilo::vacio().con(Capa::Relleno(Pintura::Solido(mezclar(p.texto, cabecera, 26))), NORMAL);
+            let li = 14u32;
+            let off = (Self::D_BOTON - li) as i32 / 2;
+            s.pintar_estilo(bmin, bmin.w / 2, &fondo_boton, NORMAL);
+            let ic_min = if minimizado { Icono::Restaurar } else { Icono::Minimizar };
+            ic_min.dibujar(s, bmin.x + off, bmin.y + off, li, texto);
+            s.pintar_estilo(bcer, bcer.w / 2, &fondo_boton, NORMAL);
+            Icono::Cerrar.dibujar(s, bcer.x + off, bcer.y + off, li, texto);
+
+            if !minimizado {
+                self.dibujar_contenido(s, r, hc, escala);
+            }
+        }
+        if partes != Partes::TODAS && partes.tiene(Partes::BORDE) {
+            s.pintar_estilo(r, Self::RADIO, &Estilo::vacio().con(contorno, NORMAL), NORMAL);
+        }
+        // 5. Resaltado: la ventana activa con un contorno del color de acento.
+        if partes.tiene(Partes::RESALTADO) && partes != Partes::TODAS && activa {
+            let aro = Capa::Borde { grosor: 2, pintura: Pintura::Solido(p.acento), lado: Lado::Dentro };
+            s.pintar_estilo(r, Self::RADIO, &Estilo::vacio().con(aro, NORMAL), NORMAL);
+        }
+        // 6. Brillo: un reflejo suave arriba de la cabecera.
+        if partes.tiene(Partes::BRILLO) && partes != Partes::TODAS {
+            let alto = (hc / 2) as i32;
+            for k in 0..alto {
+                let a = (28 * (alto - k) / alto.max(1)) as u8;
+                let y = r.y + 2 + k;
+                let x0 = r.x + Self::RADIO as i32 / 2 + if k < 3 { 3 - k } else { 0 };
+                let x1 = r.right() as i32 - Self::RADIO as i32 / 2 - if k < 3 { 3 - k } else { 0 };
+                for x in x0..x1 {
+                    s.blend_pixel(x, y, blanco, a);
+                }
+            }
+        }
+    }
+
+    /// Capas de contenido, camino alineado: cada celda se estampa recta según
+    /// la transformación (la matriz no se modifica nunca), contiguas por
+    /// construcción. Recortado al área de cliente. Con rotación el dibujo va
+    /// por [`ObjetoUniversal::dibujar_rigido`], que muestrea las celdas con el
+    /// mapeo inverso (estampar cuadrados girados deja agujeros).
+    fn dibujar_contenido(&self, s: &Surface, r: Rect, hc: u32, escala: i64) {
+        let cliente = Rect::new(
+            r.x + 1,
+            r.y + hc as i32,
+            r.w.saturating_sub(2),
+            r.h.saturating_sub(hc + Self::RADIO / 2),
+        );
+        if cliente.is_empty() {
+            return;
+        }
+        let sc = s.con_recorte(cliente);
+        if sc.bounds().is_empty() {
+            return;
+        }
+        // Tamaño de celda con el tamaño base escalado (sin girar).
+        let esc = escala;
+        let cw = ((self.ancho as i64 * esc) >> 16) - 2;
+        let ch = ((self.alto as i64 * esc) >> 16) - hc as i64 - (Self::RADIO / 2) as i64;
+        let celda = (cw.min(ch) / CAPA_LADO as i64).max(1) as i32;
+        let lado = CAPA_LADO as i32 * celda;
+        let c = cliente.centro();
+        let color = |px: u32| Rgb::new((px >> 16) as u8, (px >> 8) as u8, px as u8);
+
+        for n in 1..=CAPAS_CONTENIDO as u8 {
+            let Some(m) = self.capa(n) else { continue };
+            for fy in 0..CAPA_LADO as i32 {
+                for fx in 0..CAPA_LADO as i32 {
+                    let px = m[(fy as u32 * CAPA_LADO + fx as u32) as usize];
+                    if px == 0 {
+                        continue;
+                    }
+                    let lx = fx * celda - lado / 2;
+                    let ly = fy * celda - lado / 2;
+                    sc.fill_rect(Rect::new(c.x + lx, c.y + ly, celda as u32, celda as u32), color(px));
+                }
+            }
+        }
+    }
+
+    /// Dibuja la ventana girada como CUERPO RÍGIDO: un solo pase por los
+    /// píxeles de su caja en pantalla con mapeo inverso a coordenadas locales
+    /// (píxeles de la matriz base). Toda la geometría —marco, cabecera,
+    /// botones, título y bloque de contenido— vive en locales, así que rotar
+    /// cambia la orientación y jamás el tamaño; escalar agranda el conjunto
+    /// completo (la escala viaja en el mapeo local↔pantalla, no en la
+    /// geometría, y la rotación no la toca).
+    ///
+    /// Sombra y bordes suavizados replican `pintar_estilo`: SDF en 1/16 px de
+    /// PANTALLA (la distancia local se multiplica por la escala) y la misma
+    /// curva `lut_sombra((sdf + blur/2)·255/blur)` para la sombra.
+    fn dibujar_rigido(&self, s: &Surface, p: &Paleta) {
+        let g = GeomLocal::de(self);
+        if g.w == 0 || g.h == 0 {
+            return;
+        }
+        let t = &self.transformacion;
+        let Some((s00, s01, s10, s11)) = inversa_local(t) else { return };
+        let escala = t.escala_q16();
+        let minimizado = self.esta_minimizado();
+
+        // Colores, idénticos al camino alineado.
+        let activa = self.tiene(ACTIVO);
+        let negro = Rgb::new(0, 0, 0);
+        let blanco = Rgb::new(255, 255, 255);
+        let cabecera = if activa { p.cabecera } else { p.cabecera_inactiva };
+        let texto = if activa { p.texto } else { p.texto_tenue };
+        let borde_c = if p.oscura { mezclar(blanco, p.fondo, 22) } else { mezclar(negro, p.fondo, 34) };
+        let boton_fondo = mezclar(p.texto, cabecera, 26);
+        let (dy_sombra, blur_sombra, alfa_sombra) = (
+            if activa { 4i64 } else { 2 },
+            if activa { 16i64 } else { 8 },
+            match (activa, p.oscura) {
+                (true, true) => 160, (true, false) => 80,
+                (false, true) => 90, (false, false) => 40,
+            },
+        );
+        // Desplazamiento de la sombra en locales: la primera fila de la
+        // inversa aplicada al vector (0, dy) de pantalla (Q16.16 de base).
+        let oxq = s01 * dy_sombra;
+        let oyq = s11 * dy_sombra;
+
+        // Título e íconos: rasterizados rectos en buffers de stack (la fuente
+        // y los íconos solo saben pintar alineado) y muestreados por píxel con
+        // su cobertura (canal verde del buffer, blanco sobre negro).
+        const TIT_LADO: usize = 128;
+        const TIT_ALTO: usize = 24;
+        const ICO_LADO: usize = 14;
+        let mut tbuf = [0u32; TIT_LADO * TIT_ALTO];
+        let mut ibmin = [0u32; ICO_LADO * ICO_LADO];
+        let mut ibcer = [0u32; ICO_LADO * ICO_LADO];
+        let tw = ancho_texto_con(self.titulo, &Fuente::NEGRITA).min(TIT_LADO as u32) as i64;
+        let th = (alto_texto() as i64).min(TIT_ALTO as i64);
+        if tw > 0 && th > 0 {
+            let ts = unsafe {
+                Surface::new(tbuf.as_mut_ptr(), TIT_LADO as u32, TIT_ALTO as u32, TIT_LADO as u32, 16, 8, 0)
+            };
+            dibujar_texto_con(&ts, 0, 0, self.titulo, &Fuente::NEGRITA, blanco);
+        }
+        let li = 14i64;
+        let ic_min = if minimizado { Icono::Restaurar } else { Icono::Minimizar };
+        let smin = unsafe {
+            Surface::new(ibmin.as_mut_ptr(), ICO_LADO as u32, ICO_LADO as u32, ICO_LADO as u32, 16, 8, 0)
+        };
+        ic_min.dibujar(&smin, 0, 0, li as u32, blanco);
+        let scer = unsafe {
+            Surface::new(ibcer.as_mut_ptr(), ICO_LADO as u32, ICO_LADO as u32, ICO_LADO as u32, 16, 8, 0)
+        };
+        Icono::Cerrar.dibujar(&scer, 0, 0, li as u32, blanco);
+
+        // Posición local del título (centrado, a la izquierda de los botones)
+        // y del bloque de contenido, acotado al cliente como en el alineado.
+        let tu = (((g.w - tw) / 2).min(g.minim_u - 8 - tw)).max(10);
+        let tv = (g.hc - th) / 2;
+        let (blu0, blu1) = (g.bu0.max(1), (g.bu0 + g.lado).min(g.w - 1));
+        let (blv0, blv1) = (g.bv0.max(g.hc), (g.bv0 + g.lado).min(g.hc + g.ch));
+        let bloque_ok = g.cw > 0 && g.ch > 0 && blu1 > blu0 && blv1 > blv0;
+        let cuerpo_ok = !minimizado && g.h > g.hc + 1;
+        let botones_ok = g.hc >= g.d;
+        let rad = g.d / 2;
+        let cv = g.bm + rad;
+        let off = (g.d - li) / 2;
+
+        // Caja a barrer: todo lo que pinta el objeto, contra el recorte vivo.
+        let Some(zona) = self.area().intersect(&s.bounds()) else { return };
+        let (x0, y0) = (zona.x as i64, zona.y as i64);
+        let (x1, y1) = (x0 + zona.w as i64, y0 + zona.h as i64);
+        // Locales Q16.16 del primer píxel de cada fila (origen en la esquina
+        // superior izquierda del marco) más media muestra: el SDF de render
+        // mide desde el centro del píxel.
+        let w2q = (g.w / 2) << 16;
+        let h2q = (g.h / 2) << 16;
+        let cx0 = (s00 + s01) / 2;
+        let cy0 = (s10 + s11) / 2;
+        let (cxi, cyi) = (t.centro_px().0 as i64, t.centro_px().1 as i64);
+
+        for py in y0..y1 {
+            let dy = py - cyi;
+            let dx0 = x0 - cxi;
+            let mut ux = s00 * dx0 + s01 * dy + w2q + cx0;
+            let mut uy = s10 * dx0 + s11 * dy + h2q + cy0;
+            for pxx in x0..x1 {
+                // Forma del marco en 1/16 px de pantalla.
+                let s16w = sdf16_local(ux, uy, 0, 0, g.w, g.hs, g.r, escala);
+                if s16w > -16 {
+                    // Sombra: la misma forma desplazada (0, dy) en pantalla,
+                    // con la curva exacta de `pintar_estilo`.
+                    let s16s = sdf16_local(ux - oxq, uy - oyq, 0, 0, g.w, g.hs, g.r, escala);
+                    let t2 = ((((s16s >> 4) + (blur_sombra / 2) as i32).max(0) * 255)
+                        / blur_sombra as i32)
+                        .min(255) as u32;
+                    let a = ((lut_sombra(t2) as u32 * alfa_sombra as u32) / 255) as u8;
+                    if a > 0 {
+                        s.blend_pixel(pxx as i32, py as i32, negro, a);
+                    }
+                }
+                let aw = cobertura16(s16w);
+                if aw > 0 {
+                    // Relleno del marco (color de cabecera) + anillo de borde.
+                    s.blend_pixel(pxx as i32, py as i32, cabecera, aw);
+                    let a_in = cobertura16(sdf16_local(
+                        ux, uy, 1, 1, g.w - 2, g.hs - 2, (g.r - 1).max(0), escala,
+                    ));
+                    let ab = aw.saturating_sub(a_in);
+                    if ab > 0 {
+                        s.blend_pixel(pxx as i32, py as i32, borde_c, ab);
+                    }
+                    // Locales enteros para el título, botones y bloque.
+                    let ui = (ux + 0x8000) >> 16;
+                    let vi = (uy + 0x8000) >> 16;
+                    if cuerpo_ok && vi == g.hc - 1 && ui >= 1 && ui < g.w - 1 {
+                        // Línea separadora cabecera/cuerpo (sólida, como el
+                        // fill_rect del camino alineado).
+                        s.set_pixel(pxx as i32, py as i32, p.borde());
+                    } else if cuerpo_ok && vi >= g.hc {
+                        // Cuerpo: rect (1, hc, w−2, h−hc−1) redondeado solo
+                        // abajo. La unión con la cabecera queda RECTA: banda
+                        // superior de radio 0 (min de SDF = unión) tapa las
+                        // curvas superiores, igual que el camino alineado.
+                        let s16b = sdf16_local(ux, uy, 1, g.hc, g.w - 2, g.h - g.hc - 1, g.r - 1, escala);
+                        let banda = g.r.min(g.h - g.hc - 1);
+                        let s16t = sdf16_local(ux, uy, 1, g.hc, g.w - 2, banda, 0, escala);
+                        let s16b = s16b.min(s16t);
+                        let abd = cobertura16(s16b);
+                        if abd > 0 {
+                            s.blend_pixel(pxx as i32, py as i32, p.vista, abd);
+                        }
+                        if bloque_ok && ui >= blu0 && ui < blu1 && vi >= blv0 && vi < blv1 {
+                            // Celda dueña del píxel: gana la capa más alta.
+                            let idx = (((vi - g.bv0) / g.celda) * CAPA_LADO as i64
+                                + (ui - g.bu0) / g.celda) as usize;
+                            for n in (1..=CAPAS_CONTENIDO as u8).rev() {
+                                if let Some(m) = self.capa(n) {
+                                    let px = m[idx];
+                                    if px != 0 {
+                                        s.set_pixel(
+                                            pxx as i32,
+                                            py as i32,
+                                            Rgb::new((px >> 16) as u8, (px >> 8) as u8, px as u8),
+                                        );
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // Título: cobertura del glifo por canal verde.
+                    if ui >= tu && ui < tu + tw && vi >= tv && vi < tv + th {
+                        let cov = ((tbuf[((vi - tv) * TIT_LADO as i64 + (ui - tu)) as usize]
+                            >> 8) & 0xFF) as u8;
+                        if cov > 0 {
+                            s.blend_pixel(pxx as i32, py as i32, texto, cov);
+                        }
+                    }
+                    // Botones redondos de la cabecera con su ícono.
+                    if botones_ok && vi >= g.bm && vi < g.bm + g.d {
+                        let dvb = vi - cv;
+                        if dvb.abs() <= rad + 1 {
+                            let duc = ui - (g.cerra_u + rad);
+                            let dum = ui - (g.minim_u + rad);
+                            let dc = duc * duc + dvb * dvb;
+                            let dm = dum * dum + dvb * dvb;
+                            let lim = (rad + 1) * (rad + 1);
+                            if dc <= lim || dm <= lim {
+                                let (u0, ib) = if dc <= dm { (g.cerra_u, &ibcer) } else { (g.minim_u, &ibmin) };
+                                let dist = isqrt64(dc.min(dm).max(0) as u64) as i64;
+                                let acov = cobertura16(((dist - rad) * 16) as i32);
+                                if acov > 0 {
+                                    s.blend_pixel(pxx as i32, py as i32, boton_fondo, acov);
+                                    let iu = ui - (u0 + off);
+                                    let iv = vi - (g.bm + off);
+                                    if iu >= 0 && iu < li && iv >= 0 && iv < li {
+                                        let icov =
+                                            ((ib[(iv * ICO_LADO as i64 + iu) as usize] >> 8) & 0xFF) as u8;
+                                        if icov > 0 {
+                                            s.blend_pixel(pxx as i32, py as i32, texto, icov);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                ux += s00;
+                uy += s10;
+            }
+        }
+    }
+}
+
+// ── Geometría local compartida (dibujo rígido + hit-testing) ─────────
+
+/// Medidas del marco en píxeles de la MATRIZ BASE. La capa 0 mueve, rota y
+/// escala el conjunto completo: estas medidas no se enteran de la rotación
+/// (cuerpo rígido) y de la escala solo a través del mapeo local↔pantalla.
+/// El dibujo rígido y el hit-testing usan las mismas cifras.
+struct GeomLocal {
+    /// Ancho y alto base del marco.
+    w: i64,
+    h: i64,
+    /// Alto efectivo de la cabecera.
+    hc: i64,
+    /// Alto de la forma completa (solo la cabecera si está minimizada).
+    hs: i64,
+    /// Radio de esquina del marco.
+    r: i64,
+    /// Botones: diámetro, margen vertical y borde izquierdo de cada uno.
+    d: i64,
+    bm: i64,
+    minim_u: i64,
+    cerra_u: i64,
+    /// Bloque de contenido: celda en píxeles base, origen y lado.
+    celda: i64,
+    bu0: i64,
+    bv0: i64,
+    lado: i64,
+    /// Tamaño del cliente (para acotar el bloque como el camino alineado).
+    cw: i64,
+    ch: i64,
+}
+
+impl GeomLocal {
+    fn de(o: &ObjetoUniversal) -> Self {
+        let (w, h) = (o.ancho as i64, o.alto as i64);
+        let hc = (ObjetoUniversal::ALTO_CABECERA as i64).min(h);
+        let hs = if o.esta_minimizado() { hc } else { h };
+        let r = ObjetoUniversal::RADIO as i64;
+        let d = ObjetoUniversal::D_BOTON as i64;
+        let bm = (hc - d) / 2;
+        let cerra_u = w - bm - d;
+        let minim_u = cerra_u - d - 8;
+        let cw = w - 2;
+        let ch = h - hc - (ObjetoUniversal::RADIO / 2) as i64;
+        let celda = (cw.min(ch) / CAPA_LADO as i64).max(1);
+        let lado = celda * CAPA_LADO as i64;
+        let bu0 = 1 + (cw - lado) / 2;
+        let bv0 = hc + (ch - lado) / 2;
+        Self { w, h, hc, hs, r, d, bm, minim_u, cerra_u, celda, bu0, bv0, lado, cw, ch }
+    }
+
+    /// Distancias (≥ 0) a los lados del rect interior de un rect redondeado de
+    /// esquina `r`: dentro de la forma ⇔ du² + dv² ≤ r².
+    fn bordes(u: i64, v: i64, w: i64, h: i64, r: i64) -> (i64, i64) {
+        ((r - u).max(u - (w - r)).max(0), (r - v).max(v - (h - r)).max(0))
+    }
+
+    /// ¿(u, v) cae dentro de la forma del marco?
+    fn en_forma(&self, u: i64, v: i64) -> bool {
+        if u < 0 || v < 0 || u >= self.w || v >= self.hs {
+            return false;
+        }
+        let (du, dv) = Self::bordes(u, v, self.w, self.hs, self.r);
+        du * du + dv * dv <= self.r * self.r
+    }
+
+    /// ¿(u, v) cae en la cabecera (dentro de la forma)?
+    fn en_cabecera(&self, u: i64, v: i64) -> bool {
+        v >= 0 && v < self.hc && self.en_forma(u, v)
+    }
+
+    /// Botón bajo el punto local: círculos de diámetro `d` en la cabecera.
+    fn boton_en(&self, u: i64, v: i64) -> Option<BotonCabecera> {
+        if self.hc < self.d || v < 0 || v >= self.hc {
+            return None;
+        }
+        let rad = self.d / 2;
+        let cv = self.bm + rad;
+        if (v - cv).abs() > rad {
+            return None;
+        }
+        if (u - self.cerra_u - rad) * (u - self.cerra_u - rad) + (v - cv) * (v - cv) <= rad * rad {
+            return Some(BotonCabecera::Cerrar);
+        }
+        if (u - self.minim_u - rad) * (u - self.minim_u - rad) + (v - cv) * (v - cv) <= rad * rad {
+            return Some(BotonCabecera::Minimizar);
+        }
+        None
+    }
+}
+
+/// Inversa de la parte 2×2 de la rotación combinada con 1/escala, en Q16.16:
+/// `local = (s00·dx + s01·dy, s10·dx + s11·dy)` con (dx, dy) = píxel − centro,
+/// en píxeles de la matriz base. Sin rotación es la identidad (la escala hace
+/// el resto). `None` si el plano queda de canto (sin área visible).
+fn inversa_local(t: &Transformacion) -> Option<(i64, i64, i64, i64)> {
+    let (i00, i01, i10, i11) = if t.rota() {
+        let [aq, bq, cq, dq] = t.rotacion_q16();
+        // Determinante en Q32.32; casi cero = plano de canto.
+        let det = aq * dq - bq * cq;
+        if det.abs() < (ONE as i64 * ONE as i64) / 16 {
+            return None;
+        }
+        // A⁻¹ = cofactores / det (Q16.16).
+        ((dq << 32) / det, (-(bq << 32)) / det, (-(cq << 32)) / det, (aq << 32) / det)
+    } else {
+        (ONE as i64, 0, 0, ONE as i64)
+    };
+    // 1/escala en Q16.16 (la escala vive acotada en [1/8, 8]).
+    let ie = (ONE as i64 * ONE as i64) / t.escala_q16().max(1);
+    Some((((i00 * ie) >> 16), ((i01 * ie) >> 16), ((i10 * ie) >> 16), ((i11 * ie) >> 16)))
+}
+
+/// Q16.16 → entero, redondeando al más cercano.
+const fn redondear_q(v: i64) -> i64 {
+    (v + 0x8000) >> 16
+}
+
+/// SDF de un rect redondeado en coordenadas LOCALES (píxeles base Q16.16, con
+/// el origen del rect en (x0, y0)·2^16 y tamaño w×h), devuelto en 1/16 de
+/// píxel de PANTALLA: la distancia local se multiplica por la escala (en
+/// giros de eje Z es exacta; en caballetes, una aproximación aceptable).
+/// Espeja `sdf16_round_rect` de render: radio acotado por el tamaño, distancia
+/// euclidiana en las esquinas, medición desde el centro del píxel.
+#[inline]
+fn sdf16_local(uq: i64, vq: i64, x0: i64, y0: i64, w: i64, h: i64, r: i64, escala: i64) -> i32 {
+    let rad = r.min(w / 2).min(h / 2).max(0) << 16;
+    let dx = (uq - ((x0 + w / 2) << 16)).abs() - ((w << 15) - rad);
+    let dy = (vq - ((y0 + h / 2) << 16)).abs() - ((h << 15) - rad);
+    // Acotado para el isqrt: los puntos lejísimos no aportan cobertura.
+    let dx = dx.clamp(-(1 << 24), 1 << 24);
+    let dy = dy.clamp(-(1 << 24), 1 << 24);
+    let d = if dx > 0 && dy > 0 {
+        isqrt64((dx * dx + dy * dy) as u64) as i64
+    } else {
+        dx.max(dy)
+    } - rad;
+    // Q16.16 de píxel base → 1/16 de píxel de pantalla: (d·escala) está en
+    // Q32.32 de píxel de pantalla; pasar a 1/16 px es >>32 ·16 = >>28.
+    (((d * escala) >> 28) as i64).clamp(-(1 << 20), 1 << 20) as i32
+}
+
+/// Partes del dibujo de una ventana (una por matriz que se ve).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct Partes(u8);
+
+impl Partes {
+    const SOMBRA: Self = Self(1);
+    const CONTENIDO: Self = Self(2);
+    const BORDE: Self = Self(4);
+    const RESALTADO: Self = Self(8);
+    const BRILLO: Self = Self(16);
+    /// El camino de siempre: sombra, forma, borde y contenido en un pase.
+    const TODAS: Self = Self(1 | 2 | 4);
+
+    const fn tiene(self, o: Self) -> bool {
+        self.0 & o.0 != 0
+    }
+}
+
+// ── Registro de objetos (array fijo, sin alloc) ──────────────────────
+
+pub const MAX_OBJETOS: usize = 16;
+
+/// Registro fijo. El orden del array es el orden de dibujo (z de escena):
+/// primero los inactivos, el activo siempre encima.
+pub struct RegistroObjetos {
+    objetos: [Option<ObjetoUniversal>; MAX_OBJETOS],
+    n: usize,
+}
+
+impl RegistroObjetos {
+    pub fn nuevo() -> Self {
+        Self { objetos: core::array::from_fn(|_| None), n: 0 }
+    }
+
+    /// Agrega un objeto. `false` si está lleno o el id ya existe.
+    pub fn agregar(&mut self, o: ObjetoUniversal) -> bool {
+        if self.n >= MAX_OBJETOS || self.buscar(o.id).is_some() {
+            return false;
+        }
+        self.objetos[self.n] = Some(o);
+        self.n += 1;
+        true
+    }
+
+    pub fn buscar(&self, id: u8) -> Option<&ObjetoUniversal> {
+        self.objetos[..self.n].iter().flatten().find(|o| o.id == id)
+    }
+
+    pub fn buscar_mut(&mut self, id: u8) -> Option<&mut ObjetoUniversal> {
+        self.objetos[..self.n].iter_mut().flatten().find(|o| o.id == id)
+    }
+
+    pub const fn len(&self) -> usize {
+        self.n
+    }
+
+    pub const fn esta_vacio(&self) -> bool {
+        self.n == 0
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &ObjetoUniversal> {
+        self.objetos[..self.n].iter().flatten()
+    }
+
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut ObjetoUniversal> {
+        self.objetos[..self.n].iter_mut().flatten()
+    }
+
+    /// Objeto bajo el punto, respetando el orden de dibujo (el de arriba gana).
+    pub fn en_punto(&self, x: i32, y: i32) -> Option<u8> {
+        if let Some(a) = self.iter().find(|o| o.tiene(ACTIVO) && o.contiene(x, y)) {
+            return Some(a.id);
+        }
+        self.objetos[..self.n].iter().rev().flatten().find(|o| o.contiene(x, y)).map(|o| o.id)
+    }
+
+    /// Dibuja todos: inactivos en orden, el activo encima.
+    pub fn dibujar(&self, s: &Surface, p: &Paleta) {
+        for o in self.iter().filter(|o| !o.tiene(ACTIVO)) {
+            o.dibujar(s, p);
+        }
+        for o in self.iter().filter(|o| o.tiene(ACTIVO)) {
+            o.dibujar(s, p);
+        }
+    }
+}
+
+impl Default for RegistroObjetos {
+    fn default() -> Self {
+        Self::nuevo()
+    }
+}
+
+// ── Tests ───────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// π/2 dividido `n` (ángulos de las pruebas, en Q32).
+    fn cuarto(n: i64) -> Q32 {
+        Q32(Q32::PI_2.0 / n)
+    }
+
+    /// Punto local (píxeles, relativo al centro) girado por `q`, en Q16.16
+    /// (para comparar con lo que pinta el bucle por píxel).
+    struct P16 {
+        x: i64,
+        y: i64,
+    }
+    fn rotar_px(q: Cuaternion, lx: i64, ly: i64) -> P16 {
+        let v = q.rotar(Vector3::new(Q32::de_entero(lx), Q32::de_entero(ly), Q32::CERO));
+        P16 { x: v.x.0 >> 16, y: v.y.0 >> 16 }
+    }
+
+    #[test]
+    fn ventana_ocupa_su_rect_exacto() {
+        for r in [Rect::new(10, 20, 200, 120), Rect::new(-5, 7, 201, 99), Rect::new(0, 0, 1, 1)] {
+            let o = ObjetoUniversal::ventana(1, r, "t");
+            assert_eq!(o.rect_pantalla(), r);
+            assert_eq!(o.area(), r.outset(ObjetoUniversal::MARGEN_SOMBRA));
+            assert_eq!(o.cambios(), 0);
+        }
+    }
+
+    /// La unión cuerpo/cabecera debe ser RECTA: junto al borde superior del
+    /// cuerpo no hay color de cabecera (el pinch de las curvas se tapa).
+    #[test]
+    fn la_union_cabecera_cuerpo_es_recta() {
+        extern crate std;
+        use std::vec;
+
+        const W: u32 = 400;
+        const H: u32 = 300;
+        let mut buf = vec![0u32; (W * H) as usize];
+        let s = unsafe { Surface::new(buf.as_mut_ptr(), W, H, W, 16, 8, 0) };
+        let paleta = Paleta::oscura();
+        let o = ObjetoUniversal::ventana(1, Rect::new(100, 60, 200, 140), "t");
+        o.dibujar(&s, &paleta);
+
+        let r = o.rect_pantalla();
+        let hc = ObjetoUniversal::ALTO_CABECERA as i32;
+        // Un píxel dentro de la esquina superior izquierda del cuerpo: con
+        // el cuerpo redondeado en 4 esquinas quedaba color de cabecera.
+        let (xj, yj) = (r.x + 2, r.y + hc + 1);
+        assert_eq!(buf[yj as usize * W as usize + xj as usize], s.pack(paleta.vista),
+            "la esquina sup-izq del cuerpo es recta (color del cuerpo)");
+        let (xd, yd) = (r.x + r.w as i32 - 3, r.y + hc + 1);
+        assert_eq!(buf[yd as usize * W as usize + xd as usize], s.pack(paleta.vista),
+            "la esquina sup-der del cuerpo es recta (color del cuerpo)");
+        // Y la cabecera justo arriba sigue siendo cabecera (ventana inactiva).
+        let (xc, yc) = (r.x + 10, r.y + hc - 3);
+        assert_eq!(buf[yc as usize * W as usize + xc as usize], s.pack(paleta.cabecera_inactiva),
+            "la cabecera sigue arriba de la unión");
+    }
+
+    #[test]
+    fn objeto_de_calculo_no_se_dibuja() {
+        let o = ObjetoUniversal::calculo(3);
+        assert!(o.es_visible());
+        assert!(o.area().is_empty());
+        assert!(!o.contiene(0, 0));
+    }
+
+    #[test]
+    fn mover_toca_solo_la_capa_0() {
+        let mut o = ObjetoUniversal::ventana(1, Rect::new(0, 0, 100, 50), "t");
+        o.llenar_capa(1, 0x112233);
+        o.tomar_cambios();
+        let antes = *o.capa(1).unwrap();
+        o.mover(30, -10);
+        assert_eq!(o.cambios(), 1 << CAPA_TRANSFORMACION);
+        assert_eq!(o.rect_pantalla(), Rect::new(30, -10, 100, 50));
+        assert_eq!(*o.capa(1).unwrap(), antes);
+    }
+
+    #[test]
+    fn rotar_con_cuaternion_no_toca_el_contenido() {
+        let mut o = ObjetoUniversal::ventana(1, Rect::new(0, 0, 200, 100), "t");
+        o.poner_celda(2, 3, 4, 0xABCDEF);
+        o.tomar_cambios();
+        let c1 = *o.capa(1).unwrap();
+        let c2 = *o.capa(2).unwrap();
+        o.rotar(cuarto(1)); // 90°
+        assert_eq!(o.cambios(), 1 << CAPA_TRANSFORMACION);
+        assert_eq!(*o.capa(1).unwrap(), c1);
+        assert_eq!(*o.capa(2).unwrap(), c2);
+        // 200×100 girado 90° alrededor del centro (100, 50) → caja ~100×200.
+        let r = o.rect_pantalla();
+        assert!((r.w as i32 - 100).abs() <= 2 && (r.h as i32 - 200).abs() <= 2, "{r:?}");
+        assert!((r.centro().x - 100).abs() <= 1 && (r.centro().y - 50).abs() <= 1, "{r:?}");
+    }
+
+    #[test]
+    fn escalar_agranda_alrededor_del_centro() {
+        let mut o = ObjetoUniversal::ventana(1, Rect::new(100, 100, 100, 60), "t");
+        o.escalar(Q32::de_entero(2));
+        assert_eq!(o.rect_pantalla(), Rect::new(50, 70, 200, 120));
+        o.escalar(Q32::UNO); // sin cambio real: no marca nada nuevo
+        o.tomar_cambios();
+        o.escalar(Q32::UNO);
+        assert_eq!(o.cambios(), 0);
+    }
+
+    #[test]
+    fn contenido_sin_rotar_cubre_el_bloque_entero() {
+        extern crate std;
+        use std::vec;
+
+        const W: u32 = 520;
+        const H: u32 = 380;
+        let mut buf = vec![0u32; (W * H) as usize];
+        let s = unsafe { Surface::new(buf.as_mut_ptr(), W, H, W, 16, 8, 0) };
+        let mut o = ObjetoUniversal::ventana(1, Rect::new(100, 100, 240, 160), "t");
+        o.escalar(Q32::de_entero(2));
+        o.llenar_capa(1, 0xFF00FF);
+        o.dibujar(&s, &Paleta::oscura());
+
+        // celda = min(ancho·2 − 2, alto·2 − cabecera − radio/2) / 16
+        //       = min(478, 269) / 16 = 16 → bloque de 256×256 px.
+        let lado = 16 * ((2 * 160 - ObjetoUniversal::ALTO_CABECERA as i32
+            - (ObjetoUniversal::RADIO / 2) as i32) / 16);
+        let cuenta = buf.iter().filter(|&&px| px == 0x00FF00FF).count();
+        assert_eq!(cuenta, (lado * lado) as usize, "el bloque sin rotar es sólido");
+    }
+
+    #[test]
+    fn rotado_y_ampliado_sin_agujeros() {
+        extern crate std;
+        use std::vec;
+
+        const W: u32 = 640;
+        const H: u32 = 520;
+        let mut buf = vec![0u32; (W * H) as usize];
+        let s = unsafe { Surface::new(buf.as_mut_ptr(), W, H, W, 16, 8, 0) };
+
+        // Ventana 240×160 ampliada 2×: celdas de 16 px. A 45° los centros de
+        // celdas vecinas se separan ~22.6 px; estampar cuadrados de celda+1
+        // dejaba rendijas visibles. La fila de un bloque sólido convexo debe
+        // ser un tramo contiguo: si hay agujeros, este test los ve.
+        let mut o = ObjetoUniversal::ventana(1, Rect::new(150, 120, 240, 160), "t");
+        o.escalar(Q32::de_entero(2));
+        o.llenar_capa(1, 0xFF00FF);
+        o.rotar(cuarto(2)); // 45°
+        o.dibujar(&s, &Paleta::oscura());
+
+        let magenta = 0x00FF00FFu32; // 0xFF00FF con r<<16 | b
+        let r = o.rect_pantalla();
+        let hc = ObjetoUniversal::ALTO_CABECERA;
+        let cli = Rect::new(
+            r.x + 1,
+            r.y + hc as i32,
+            r.w.saturating_sub(2),
+            r.h.saturating_sub(hc + ObjetoUniversal::RADIO / 2),
+        );
+        // El cliente puede salirse de la superficie (ventana girada); el
+        // barrido queda dentro de ella (afuera no hay nada pintado).
+        let (xlo, xhi) = (cli.x.max(0), (cli.x + cli.w as i32).min(W as i32));
+        let (ylo, yhi) = (cli.y.max(0), (cli.y + cli.h as i32).min(H as i32));
+        let mut filas_con_bloque = 0;
+        for y in ylo..yhi {
+            let fila = y as usize * W as usize;
+            let mut primera = None;
+            let mut ultima = None;
+            for x in xlo..xhi {
+                if buf[fila + x as usize] == magenta {
+                    if primera.is_none() {
+                        primera = Some(x);
+                    }
+                    ultima = Some(x);
+                }
+            }
+            if let (Some(a), Some(bx)) = (primera, ultima) {
+                filas_con_bloque += 1;
+                for x in a..=bx {
+                    assert_eq!(
+                        buf[fila + x as usize],
+                        magenta,
+                        "agujero en ({x}, {y}): la fila del bloque rotado debe ser contigua",
+                    );
+                }
+            }
+        }
+        assert!(filas_con_bloque > 50, "el bloque rotado debe cubrir muchas filas");
+    }
+
+    #[test]
+    fn rotado_celda_pequena_sin_agujeros() {
+        extern crate std;
+        use std::vec;
+
+        // Ventana 240×160 a 1.5×: celdas base de 6 px (9 px en pantalla, menos
+        // de 16). Con la división de índice equivocada (÷16 en vez de ÷celda)
+        // el muestreo leía la esquina de la matriz; la contigüidad con relleno
+        // sólido sigue igual.
+        const W: u32 = 560;
+        const H: u32 = 460;
+        let mut buf = vec![0u32; (W * H) as usize];
+        let s = unsafe { Surface::new(buf.as_mut_ptr(), W, H, W, 16, 8, 0) };
+        let mut o = ObjetoUniversal::ventana(1, Rect::new(250, 150, 240, 160), "t");
+        o.escalar(Q32::de_fraccion(3, 2));
+        o.llenar_capa(1, 0xFF00FF);
+        o.rotar(cuarto(2)); // 45°
+        o.dibujar(&s, &Paleta::oscura());
+
+        let magenta = 0x00FF00FFu32;
+        let r = o.rect_pantalla();
+        let hc = ObjetoUniversal::ALTO_CABECERA;
+        let cli = Rect::new(
+            r.x + 1,
+            r.y + hc as i32,
+            r.w.saturating_sub(2),
+            r.h.saturating_sub(hc + ObjetoUniversal::RADIO / 2),
+        );
+        let (xlo, xhi) = (cli.x.max(0), (cli.x + cli.w as i32).min(W as i32));
+        let (ylo, yhi) = (cli.y.max(0), (cli.y + cli.h as i32).min(H as i32));
+        let mut filas = 0;
+        for y in ylo..yhi {
+            let fila = y as usize * W as usize;
+            let (mut primera, mut ultima) = (None, None);
+            for x in xlo..xhi {
+                if buf[fila + x as usize] == magenta {
+                    if primera.is_none() {
+                        primera = Some(x);
+                    }
+                    ultima = Some(x);
+                }
+            }
+            if let (Some(a), Some(bx)) = (primera, ultima) {
+                filas += 1;
+                for x in a..=bx {
+                    assert_eq!(buf[fila + x as usize], magenta, "agujero en ({x}, {y})");
+                }
+            }
+        }
+        assert!(filas > 50, "el bloque rotado debe cubrir muchas filas");
+    }
+
+    #[test]
+    fn rotado_muestrea_la_celda_correcta_con_celda_de_26_px() {
+        extern crate std;
+        use std::vec;
+
+        // Ventana 420×470 → celdas base de 26 px (> 16): con el índice dividido
+        // por CAPA_LADO en vez de por la celda, el índice se iba de rango y el
+        // proceso moría al pulsar R en una ventana ampliada; con la geometría
+        // rígida el índice siempre cabe, pero las celdas se leerían cruzadas:
+        // el color exacto de cada celda lo ve igual.
+        const W: u32 = 640;
+        const H: u32 = 560;
+        let mut buf = vec![0u32; (W * H) as usize];
+        let s = unsafe { Surface::new(buf.as_mut_ptr(), W, H, W, 16, 8, 0) };
+        let (wx, wy) = (90i32, 20i32);
+        let mut o = ObjetoUniversal::ventana(1, Rect::new(wx, wy, 420, 470), "t");
+        // Color único por celda: rojo codifica la columna, verde la fila.
+        for fy in 0..CAPA_LADO as u32 {
+            for fx in 0..CAPA_LADO as u32 {
+                let c = ((16 + fx * 15) << 16) | ((16 + fy * 15) << 8) | 244;
+                o.poner_celda(1, fx, fy, c);
+            }
+        }
+        o.rotar(cuarto(1)); // 90°
+        o.dibujar(&s, &Paleta::oscura());
+
+        // Geometría local (la misma cuenta que GeomLocal, escrita aparte a
+        // propósito para no probar el código consigo mismo).
+        let (w, h) = (420i64, 470i64);
+        let hc = ObjetoUniversal::ALTO_CABECERA as i64;
+        let cw = w - 2;
+        let ch = h - hc - (ObjetoUniversal::RADIO / 2) as i64;
+        let celda = cw.min(ch) / 16;
+        assert_eq!(celda, 26, "420×470 → celda base 26");
+        let lado = celda * 16;
+        let bu0 = 1 + (cw - lado) / 2;
+        let bv0 = hc + (ch - lado) / 2;
+        let (cx, cy) = (wx as i64 + w / 2, wy as i64 + h / 2);
+        let q = o.rotacion();
+
+        // Cada centro de celda, proyectado hacia adelante con el cuaternión
+        // (misma matemática que el dibujo, escrita aparte), debe caer sobre un
+        // píxel del color EXACTO de esa celda.
+        for fy in 0..CAPA_LADO as u32 {
+            for fx in 0..CAPA_LADO as u32 {
+                let lx = bu0 + fx as i64 * celda + celda / 2 - w / 2;
+                let ly = bv0 + fy as i64 * celda + celda / 2 - h / 2;
+                let v = rotar_px(q, lx, ly);
+                let sx = (cx + (((v.x + 0x8000) >> 16) as i64)) as u32;
+                let sy = (cy + (((v.y + 0x8000) >> 16) as i64)) as u32;
+                let esperado = ((16 + fx * 15) << 16) | ((16 + fy * 15) << 8) | 244;
+                assert_eq!(
+                    buf[(sy * W + sx) as usize],
+                    esperado,
+                    "celda ({fx},{fy}) proyecta en ({sx},{sy}) con otro color",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rotado_muestrea_la_celda_correcta_con_celda_de_6_px() {
+        extern crate std;
+        use std::vec;
+
+        // 240×160 sin escalar → celdas base de 6 px (≠ 16): la regresión del
+        // índice dividido por CAPA_LADO se ve con color exacto por celda.
+        const W: u32 = 560;
+        const H: u32 = 480;
+        let mut buf = vec![0u32; (W * H) as usize];
+        let s = unsafe { Surface::new(buf.as_mut_ptr(), W, H, W, 16, 8, 0) };
+        let (wx, wy) = (160i32, 160i32);
+        let mut o = ObjetoUniversal::ventana(1, Rect::new(wx, wy, 240, 160), "t");
+        for fy in 0..CAPA_LADO as u32 {
+            for fx in 0..CAPA_LADO as u32 {
+                let c = ((16 + fx * 15) << 16) | ((16 + fy * 15) << 8) | 244;
+                o.poner_celda(1, fx, fy, c);
+            }
+        }
+        o.rotar(cuarto(1)); // 90°
+        o.dibujar(&s, &Paleta::oscura());
+
+        let (w, h) = (240i64, 160i64);
+        let hc = ObjetoUniversal::ALTO_CABECERA as i64;
+        let cw = w - 2;
+        let ch = h - hc - (ObjetoUniversal::RADIO / 2) as i64;
+        let celda = cw.min(ch) / 16;
+        assert_eq!(celda, 6, "240×160 → celda base 6");
+        let lado = celda * 16;
+        let bu0 = 1 + (cw - lado) / 2;
+        let bv0 = hc + (ch - lado) / 2;
+        let (cx, cy) = (wx as i64 + w / 2, wy as i64 + h / 2);
+        let q = o.rotacion();
+        for fy in 0..CAPA_LADO as u32 {
+            for fx in 0..CAPA_LADO as u32 {
+                let lx = bu0 + fx as i64 * celda + celda / 2 - w / 2;
+                let ly = bv0 + fy as i64 * celda + celda / 2 - h / 2;
+                let v = rotar_px(q, lx, ly);
+                let sx = (cx + (((v.x + 0x8000) >> 16) as i64)) as u32;
+                let sy = (cy + (((v.y + 0x8000) >> 16) as i64)) as u32;
+                let esperado = ((16 + fx * 15) << 16) | ((16 + fy * 15) << 8) | 244;
+                assert_eq!(
+                    buf[(sy * W + sx) as usize],
+                    esperado,
+                    "celda ({fx},{fy}) proyecta en ({sx},{sy}) con otro color",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rotar_no_cambia_el_tamano_pintado() {
+        extern crate std;
+        use std::vec;
+
+        // El marco es un cuerpo rígido: la cantidad de píxeles pintados
+        // (ventana + sombra, contra un fondo exclusivo) debe quedar constante
+        // al rotar. El dibujo viejo estampaba la CAJA de la ventana girada:
+        // a 45° pintaba ~2× más píxeles que a 0°. La tolerancia cubre la
+        // rasterización (±perímetro); el bug viejo daba ~+90%.
+        const W: u32 = 640;
+        const H: u32 = 520;
+        let fondo = 0x0011AA22u32; // nadie del tema pinta este verde
+        let cuenta = |angulo: Q32| {
+            let mut buf = vec![fondo; (W * H) as usize];
+            let s = unsafe { Surface::new(buf.as_mut_ptr(), W, H, W, 16, 8, 0) };
+            let mut o = ObjetoUniversal::ventana(1, Rect::new(200, 180, 240, 160), "t");
+            o.rotar(angulo);
+            o.dibujar(&s, &Paleta::oscura());
+            buf.iter().filter(|&&px| px != fondo).count()
+        };
+        let base = cuenta(Q32::CERO);
+        assert!(base > 30_000, "la ventana debe pintar de veras: {base}");
+        for ang in [cuarto(12), cuarto(8), cuarto(6), cuarto(4)] {
+            let c = cuenta(ang);
+            let dif = c.abs_diff(base);
+            assert!(
+                dif * 100 <= base * 5,
+                "rotar {} cambió el tamaño pintado: {c} vs {base} a 0°",
+                (ang.0 as i128 * 90 / Q32::PI_2.0 as i128) as i64,
+            );
+        }
+    }
+
+    #[test]
+    fn ventana_rotada_se_clickea_por_su_forma() {
+
+        // 200×120 a 45°: un punto junto a la esquina girada responde; la
+        // esquina muerta de la caja envolvente (la "forma" del dibujo viejo)
+        // no. A 90° la ventana llena su caja exacta, así que ahí no hay
+        // esquinas muertas que probar.
+        let mut o = ObjetoUniversal::ventana(1, Rect::new(0, 0, 200, 120), "t");
+        o.rotar(cuarto(8)); // 45°
+        let q = o.rotacion();
+        // Local (196, 4) → relativo al centro (96, −56) → proyección.
+        let v = rotar_px(q, 96, -56);
+        let px = 100 + ((v.x + 0x8000) >> 16) as i32;
+        let py = 60 + ((v.y + 0x8000) >> 16) as i32;
+        assert!(o.contiene(px, py), "la esquina girada ({px},{py}) debe caer dentro");
+        let r = o.rect_pantalla();
+        assert!(
+            !o.contiene(r.x, r.y),
+            "la esquina de la caja ({},{}) no es de la ventana",
+            r.x,
+            r.y,
+        );
+        // Sin rotar: el rect de la ventana responde; afuera, no.
+        let o2 = ObjetoUniversal::ventana(2, Rect::new(0, 0, 200, 120), "t");
+        assert!(o2.contiene(150, 60) && o2.contiene(199, 100));
+        assert!(!o2.contiene(200, 100) && !o2.contiene(150, 120) && !o2.contiene(199, 119));
+    }
+
+    #[test]
+    fn boton_en_en_ventana_rotada_90() {
+
+        // 200×120 girada 90°: el botón cerrar (arriba a la derecha de la
+        // ventana) queda abajo a la derecha; los botones de la CAJA no existen.
+        let mut o = ObjetoUniversal::ventana(1, Rect::new(0, 0, 200, 120), "t");
+        o.rotar(cuarto(1));
+        let q = o.rotacion();
+        // Centros locales: cerrar (177, 23), minimizar (145, 23); centro (100, 60).
+        let proyecta = |lx: i32, ly: i32| {
+            let v = rotar_px(q, lx as i64, ly as i64);
+            (100 + ((v.x + 0x8000) >> 16) as i32, 60 + ((v.y + 0x8000) >> 16) as i32)
+        };
+        let (cx, cy) = proyecta(77, -37); // cerrar, relativo al centro
+        assert_eq!(o.boton_en(cx, cy), Some(BotonCabecera::Cerrar), "cerrar en ({cx},{cy})");
+        let (mx, my) = proyecta(45, -37); // minimizar, relativo al centro
+        assert_eq!(o.boton_en(mx, my), Some(BotonCabecera::Minimizar), "minimizar en ({mx},{my})");
+        // Un clic en el cuerpo no es ningún botón.
+        let (bx, by) = proyecta(0, 30);
+        assert_eq!(o.boton_en(bx, by), None);
+        // A 45° la esquina muerta de la caja envolvente no es ningún botón.
+        let mut o45 = ObjetoUniversal::ventana(2, Rect::new(0, 0, 200, 120), "t");
+        o45.rotar(cuarto(8));
+        let r45 = o45.rect_pantalla();
+        assert_eq!(o45.boton_en(r45.x + r45.w as i32 - 12, r45.y + 12), None);
+    }
+
+    #[test]
+    fn sobre_cabecera_rotada() {
+
+        // A 90° la cabecera gira con el cuerpo: el centro de la cabecera
+        // (100, 23 → rel (0, −37)) cae a la derecha del centro; el cuerpo no.
+        let mut o = ObjetoUniversal::ventana(1, Rect::new(0, 0, 200, 120), "t");
+        o.rotar(cuarto(1));
+        let q = o.rotacion();
+        let proyecta = |lx: i32, ly: i32| {
+            let v = rotar_px(q, lx as i64, ly as i64);
+            (100 + ((v.x + 0x8000) >> 16) as i32, 60 + ((v.y + 0x8000) >> 16) as i32)
+        };
+        let (cx, cy) = proyecta(0, -37);
+        assert!(o.sobre_cabecera(cx, cy), "({cx},{cy}) es cabecera");
+        let (bx, by) = proyecta(0, 30);
+        assert!(!o.sobre_cabecera(bx, by), "({bx},{by}) es cuerpo");
+        // A 45° la caja tiene esquinas muertas: arriba a la derecha no hay
+        // cabecera.
+        let mut o45 = ObjetoUniversal::ventana(2, Rect::new(0, 0, 200, 120), "t");
+        o45.rotar(cuarto(8));
+        let r45 = o45.rect_pantalla();
+        assert!(!o45.sobre_cabecera(r45.x + r45.w as i32 - 12, r45.y + 12));
+    }
+
+    #[test]
+    fn encender_y_activar_avisan_las_matrices_que_cambian() {
+        let mut o = ObjetoUniversal::ventana(1, Rect::new(0, 0, 80, 60), "t");
+        assert_eq!(o.activas(), tabla_ids::ACTIVAS_DISENO, "una ventana nace con las de diseño y el control");
+        o.encender(matriz::BRILLO, false);
+        assert_eq!(o.tomar_cambios(), 1 << matriz::BRILLO);
+        o.encender(matriz::BRILLO, false);
+        assert_eq!(o.cambios(), 0, "sin cambio, sin aviso");
+        o.poner_estado(ACTIVO, true);
+        let esperado = (1 << matriz::TRANSFORMACION) | (1 << matriz::SOMBRA) | (1 << matriz::CONTENIDO) | (1 << matriz::RESALTADO);
+        assert_eq!(o.tomar_cambios(), esperado);
+        o.minimizar();
+        assert_eq!(o.tomar_cambios(), 1 | (tabla_ids::ACTIVAS_DISENO & SENALES & !(1 << matriz::BRILLO)), "el brillo está apagado");
+        o.cerrar();
+        assert_eq!(o.activas() & CONTROL, 0, "cerrado no se compone");
+        assert_eq!(ObjetoUniversal::calculo(2).activas(), 0, "el de cómputo no dibuja nada");
+    }
+
+    #[test]
+    fn contenido_solo_marca_si_cambia() {
+        let mut o = ObjetoUniversal::ventana(1, Rect::new(0, 0, 50, 50), "t");
+        o.llenar_capa(1, 0);
+        assert_eq!(o.cambios(), 0);
+        o.llenar_capa(3, 0xFF);
+        // Las celdas son de la matriz CONTENIDO de la tabla de ids.
+        assert_eq!(o.cambios(), 1 << matriz::CONTENIDO);
+        o.poner_celda(9, 0, 0, 1); // capa inexistente: ignorada
+        o.poner_celda(1, 99, 0, 1); // fuera de la matriz: ignorada
+        assert_eq!(o.cambios(), 1 << matriz::CONTENIDO);
+    }
+
+    #[test]
+    fn danio_da_zona_vieja_y_nueva() {
+        let mut o = ObjetoUniversal::ventana(1, Rect::new(0, 0, 40, 40), "t");
+        let m = ObjetoUniversal::MARGEN_SOMBRA;
+        o.mover(100, 0);
+        let (antes, ahora) = o.tomar_danio();
+        assert_eq!(antes, Rect::new(0, 0, 40, 40).outset(m));
+        assert_eq!(ahora, Rect::new(100, 0, 40, 40).outset(m));
+        // Segunda vez sin cambios: vieja = nueva.
+        let (a2, b2) = o.tomar_danio();
+        assert_eq!(a2, b2);
+        o.cerrar();
+        let (_, cerrada) = o.tomar_danio();
+        assert!(cerrada.is_empty());
+    }
+
+    #[test]
+    fn registro_respeta_orden_de_dibujo_en_clics() {
+        let mut reg = RegistroObjetos::nuevo();
+        assert!(reg.agregar(ObjetoUniversal::ventana(1, Rect::new(0, 0, 100, 100), "a")));
+        assert!(reg.agregar(ObjetoUniversal::ventana(2, Rect::new(50, 50, 100, 100), "b")));
+        assert!(!reg.agregar(ObjetoUniversal::calculo(2)), "id repetido");
+        // Zona común: gana la última (dibujada encima).
+        assert_eq!(reg.en_punto(75, 75), Some(2));
+        // Si la 1 está activa, va encima.
+        reg.buscar_mut(1).unwrap().poner_estado(ACTIVO, true);
+        assert_eq!(reg.en_punto(75, 75), Some(1));
+        reg.buscar_mut(1).unwrap().cerrar();
+        assert_eq!(reg.en_punto(10, 10), None);
+    }
+
+    #[test]
+    fn registro_lleno() {
+        let mut reg = RegistroObjetos::nuevo();
+        for i in 0..MAX_OBJETOS as u8 {
+            assert!(reg.agregar(ObjetoUniversal::calculo(i)));
+        }
+        assert!(!reg.agregar(ObjetoUniversal::calculo(200)));
+        assert_eq!(reg.len(), MAX_OBJETOS);
+    }
+}

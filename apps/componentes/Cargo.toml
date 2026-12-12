@@ -1,0 +1,22 @@
+[package]
+name = "componentes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+motor = { path = "../../modulos/motor" }
+rustgraph-render = { path = "../../rustgraph/render" }
+rustgraph-texto = { path = "../../rustgraph/texto" }
+rustgraph-aspecto = { path = "../../rustgraph/aspecto" }
+rustgraph-teclado = { path = "../../rustgraph/teclado" }
+rustgraph-editor = { path = "../../rustgraph/editor" }
+rustgraph-interfaz = { path = "../../rustgraph/interfaz" }
+bus = { path = "../../bus/bus" }
+kernel = { path = "../../sistema/kernel" }
+codigo-g = { path = "../../modulos/codigo_g" }
+
+[dev-dependencies]
+dibujo = { path = "../../modulos/dibujo" }
+trayectorias = { path = "../../modulos/trayectorias" }
+rustgraph-png = { path = "../../rustgraph/png" }

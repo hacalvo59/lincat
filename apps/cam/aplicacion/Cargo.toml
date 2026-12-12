@@ -1,0 +1,36 @@
+[package]
+name = "cam"
+license = "GPL-3.0-or-later"
+version = "0.1.0"
+edition = "2021"
+description = "CAM: edición, simulación y generación de G-code, construida con RustGraph"
+
+[lib]
+name = "cam"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cam"
+path = "src/main.rs"
+test = false  # sin libc ni std: no puede llevar el arnés de tests
+bench = false  # tampoco el de los benchmarks (`--all-targets` los arma)
+
+[dependencies]
+rt = { path = "../../../sistema/rt" }
+kernel = { path = "../../../sistema/kernel" }
+display = { path = "../../../escritorio/display" }
+input = { path = "../../../escritorio/input" }
+bus = { path = "../../../bus/bus" }
+motor = { path = "../../../modulos/motor" }
+rustgraph-render = { path = "../../../rustgraph/render" }
+rustgraph-texto = { path = "../../../rustgraph/texto" }
+rustgraph-aspecto = { path = "../../../rustgraph/aspecto" }
+rustgraph-imagen = { path = "../../../rustgraph/imagen" }
+componentes = { path = "../../../apps/componentes" }
+cam-biblioteca = { path = "../../../apps/cam/biblioteca" }
+croquis = { path = "../../../modulos/croquis" }
+
+[dev-dependencies]
+rustgraph-png = { path = "../../../rustgraph/png" }
+
+# Los perfiles (panic = "abort", sin libc) los da la raíz del espacio de trabajo.

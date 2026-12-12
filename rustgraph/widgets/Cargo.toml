@@ -1,0 +1,13 @@
+[package]
+name = "rustgraph-widgets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+motor = { path = "../../modulos/motor" }
+rustgraph-render = { path = "../../rustgraph/render" }
+rustgraph-dialecto = { path = "../../rustgraph/dialecto" }
+bus = { path = "../../bus/bus" }
+rustgraph-texto = { path = "../../rustgraph/texto" }
+rustgraph-aspecto = { path = "../../rustgraph/aspecto" }

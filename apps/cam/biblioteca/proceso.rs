@@ -1,0 +1,2216 @@
+//! Proceso de mecanizado: material, setup y operaciones ordenadas, cada una
+//! con su tipo, capa del dibujo, herramienta y profundidad. Genera el programa
+//! completo (con cambio de herramienta solo cuando cambia) y se guarda en un
+//! archivo de texto (`pieza.proceso`, junto al dibujo).
+//!
+//! ```text
+//! material.nombre = MDF
+//! material.largo = 600          # X
+//! material.ancho = 400          # Y
+//! material.espesor = 18         # Z
+//! setup.origen = esquina        # esquina | centro
+//! setup.z_seguro = 5
+//! setup.sobrepasada = 0.5       # cuánto pasa por debajo en los cortes pasantes
+//!
+//! [operacion]
+//! nombre = Agujeros
+//! tipo = perforado              # perforado | grabado | interior | exterior
+//! capa = AGUJEROS               # vacío = todas las capas
+//! herramienta = 4
+//! profundidad = pasante         # pasante | 3.5
+//! sentido = concordante
+//! activa = si
+//! puentes = 4                  # solo contornos; 0 = ninguno
+//! ```
+
+use crate::biblioteca::{leer_decimal, Biblioteca};
+use crate::contorno::{Contorno, Elemento, Figura};
+use crate::generador::{cortar, escritor, validar, ErrorGenerar, Lado, ParametrosCorte, Sentido};
+use crate::herramienta::{CorteLateral, Herramienta, TipoHerramienta};
+use crate::lista::ListaFija;
+use crate::nombre::Nombre;
+use core::fmt;
+use motor::q64::{Punto2, Q64};
+
+pub const MAX_OPERACIONES: usize = 32;
+/// Agujeros que se ordenan juntos (de a tantos se perfora).
+pub const TANDA_AGUJEROS: usize = 1024;
+pub const MAX_CAPAS: usize = 32;
+
+/// Punto suelto del dibujo con su capa (agujeros a perforar).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct PuntoCapa {
+    pub p: Punto2,
+    pub capa: Nombre,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Material {
+    pub nombre: Nombre,
+    pub largo: Q64,
+    pub ancho: Q64,
+    pub espesor: Q64,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Origen {
+    /// El cero de pieza en la esquina inferior izquierda del material (sobre la cara de arriba).
+    Esquina,
+    /// En el centro del material (sobre la cara de arriba).
+    Centro,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Setup {
+    pub origen: Origen,
+    /// Cara de la pieza que se mecaniza (su croquis se recorre en su trama uv).
+    pub cara: CaraMecanizado,
+    /// Un canto (frente, atrás, izquierda, derecha) de costado desde arriba, con cabezal
+    /// lateral: el mismo recorrido, escrito en la trama de la cara de arriba. Sin esto, se da
+    /// vuelta la pieza.
+    pub lateral: bool,
+    pub z_seguro: Q64,
+    /// Cuánto pasa por debajo del material en los cortes pasantes.
+    pub sobrepasada: Q64,
+}
+
+/// Cara de la pieza que se mecaniza (la que queda arriba en la máquina).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum CaraMecanizado {
+    Arriba,
+    Abajo,
+    Frente,
+    Atras,
+    Izquierda,
+    Derecha,
+}
+
+pub const CARAS_MECANIZADO: [CaraMecanizado; 6] =
+    [CaraMecanizado::Arriba, CaraMecanizado::Abajo, CaraMecanizado::Frente, CaraMecanizado::Atras, CaraMecanizado::Izquierda, CaraMecanizado::Derecha];
+
+impl CaraMecanizado {
+    /// Ejes de la máquina (U, V, W) en el mundo para esta cara: W apunta a la herramienta;
+    /// (U, V, W) es derecho (la pieza se da vuelta, no se espeja).
+    pub const fn ejes(self) -> [[i8; 3]; 3] {
+        match self {
+            CaraMecanizado::Arriba => [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            CaraMecanizado::Abajo => [[1, 0, 0], [0, -1, 0], [0, 0, -1]],
+            CaraMecanizado::Frente => [[1, 0, 0], [0, 0, 1], [0, -1, 0]],
+            CaraMecanizado::Atras => [[-1, 0, 0], [0, 0, 1], [0, 1, 0]],
+            CaraMecanizado::Izquierda => [[0, -1, 0], [0, 0, 1], [-1, 0, 0]],
+            CaraMecanizado::Derecha => [[0, 1, 0], [0, 0, 1], [1, 0, 0]],
+        }
+    }
+
+    /// ¿Es un canto (mira de costado)?
+    pub const fn es_canto(self) -> bool {
+        !matches!(self, CaraMecanizado::Arriba | CaraMecanizado::Abajo)
+    }
+
+    /// La trama para escribir desde arriba lo recorrido en esta cara: el bloque mide `m`
+    /// (largo X, ancho Y, espesor Z del mundo); el cero de la cara es su esquina y el de arriba,
+    /// la esquina de abajo a la izquierda a la altura de la cara de arriba.
+    pub fn trama_desde_arriba(self, m: [Q64; 3]) -> crate::generador::Trama {
+        let e = self.ejes();
+        // El origen de la cara en el mundo (su esquina).
+        let o = |i: usize| if e[0][i] < 0 || e[1][i] < 0 || e[2][i] > 0 { m[i] } else { Q64::CERO };
+        let eje = |k: usize| {
+            let j = (0..3).find(|&j| e[k][j] != 0).unwrap_or(k);
+            (j as u8, e[k][j], o(j) - if j == 2 { m[2] } else { Q64::CERO })
+        };
+        crate::generador::Trama { ejes: [eje(0), eje(1), eje(2)] }
+    }
+
+    /// Las medidas del bloque en el mundo (largo X, ancho Y, espesor Z) desde las que se ven
+    /// desde esta cara (largo U, ancho V, alto W).
+    pub fn medidas_mundo(self, en_cara: [Q64; 3]) -> [Q64; 3] {
+        let e = self.ejes();
+        core::array::from_fn(|j| (0..3).find(|&k| e[k][j] != 0).map_or(Q64::CERO, |k| en_cara[k]))
+    }
+
+    pub fn nombre(self) -> &'static str {
+        match self {
+            CaraMecanizado::Arriba => "Arriba",
+            CaraMecanizado::Abajo => "Abajo",
+            CaraMecanizado::Frente => "Frente",
+            CaraMecanizado::Atras => "Atrás",
+            CaraMecanizado::Izquierda => "Izquierda",
+            CaraMecanizado::Derecha => "Derecha",
+        }
+    }
+    fn clave(self) -> &'static str {
+        match self {
+            CaraMecanizado::Arriba => "arriba",
+            CaraMecanizado::Abajo => "abajo",
+            CaraMecanizado::Frente => "frente",
+            CaraMecanizado::Atras => "atras",
+            CaraMecanizado::Izquierda => "izquierda",
+            CaraMecanizado::Derecha => "derecha",
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TipoOperacion {
+    /// Puntos y círculos de la capa: se perforan en su centro.
+    Perforado,
+    /// Sobre la línea.
+    Grabado,
+    /// Rebaja todo el interior de los contornos (respetando las islas).
+    Vaciado,
+    /// Se recortan los huecos (contornos por dentro).
+    ContornoInterior,
+    /// Se recorta la pieza (por fuera; sus agujeros por dentro).
+    ContornoExterior,
+    /// Deja plana la cara de arriba del material.
+    Planeado,
+    /// Fresado circular de los agujeros (Circle Mill).
+    FresadoCircular,
+    /// Mandrinado helicoidal de los agujeros (Helix Bore).
+    MandrinadoHelicoidal,
+    /// Fresado de rosca, interior o exterior (Thread Mill).
+    FresadoRosca,
+    /// Ranuras: óvalos de dos rectas y dos semicírculos (Slot Mill).
+    Ranura,
+}
+
+/// Refrigerante de una operación.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Refrigerante {
+    Ninguno,
+    /// M8.
+    Inundacion,
+    /// M7.
+    Niebla,
+}
+
+/// Alturas de enlace de una operación, absolutas (mm, Z del cero de pieza).
+/// `None` = la del setup (retiro = Z seguro) o ninguna (despeje, plano de avance).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct EnlaceOp {
+    /// Solo al principio y al final de la operación.
+    pub despeje: Option<Q64>,
+    /// Adonde sube entre contornos y pasadas.
+    pub retiro: Option<Q64>,
+    /// Hasta ahí baja en rápido; desde ahí, al avance de bajada.
+    pub plano_avance: Option<Q64>,
+    /// La superficie desde donde se mide la profundidad.
+    pub tope: Q64,
+}
+
+impl EnlaceOp {
+    /// Las alturas de siempre: retiro = Z seguro, sin despeje ni plano de avance, tope 0.
+    pub const DEL_SETUP: EnlaceOp = EnlaceOp { despeje: None, retiro: None, plano_avance: None, tope: Q64::CERO };
+}
+
+// El pedido del generador (cómo perforar, cómo planear) vive con el generador; el proceso lo usa
+// y lo re-exporta (2026-12-06).
+pub use trayectorias::pedido::{CicloPerforado, OrdenPuntos, ParamPlaneado, Perforado, CICLOS, ORDENES};
+
+/// Parámetros de una cajera.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ParamCajera {
+    pub sobremetal_pared: Q64,
+    pub sobremetal_piso: Q64,
+    /// Bajada por nivel (0 = el paso Z de la herramienta).
+    pub paso_z: Q64,
+    pub pasadas_z_acabado: u8,
+    pub paso_z_acabado: Q64,
+    /// Estrategia, paso entre filas, vueltas de acabado y hélice de entrada.
+    pub opciones: crate::generador::OpcionesVaciado,
+}
+
+impl ParamCajera {
+    pub const DE_FABRICA: ParamCajera = ParamCajera {
+        sobremetal_pared: Q64::CERO,
+        sobremetal_piso: Q64::CERO,
+        paso_z: Q64::CERO,
+        pasadas_z_acabado: 0,
+        paso_z_acabado: Q64::CERO,
+        opciones: crate::generador::OpcionesVaciado::DE_FABRICA,
+    };
+}
+
+/// Chaflán 2D, con una fresa de punta cónica.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Chaflan {
+    /// Ancho del chaflán sobre la cara de arriba (mm).
+    pub ancho: Q64,
+    /// Cuánto más baja la punta que el fondo del chaflán (mm): así no corta con la
+    /// punta, que es frágil.
+    pub punta: Q64,
+}
+
+/// Redondeo o chaflán de la boca de un contorno (de un maquinado del diseño). La forma la da
+/// la fresa (en V, de redondear, esférica): una sola vuelta por la figura, del lado que
+/// corresponde y a la profundidad de la medida. El chaflán con fresa en V es el chaflán 2D.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Perfil {
+    /// Radio del redondeo, o ancho (= alto) del chaflán (mm).
+    pub medida: Q64,
+    pub chaflan: bool,
+    /// A qué profundidad está la boca, desde la cara (mm; 0 = en la cara).
+    pub desde: Q64,
+}
+
+/// La fresa en un chaflán: distancia del centro a la arista y profundidad de la punta.
+/// Con un cono de semiángulo θ (punta aguda): o = t·tan θ, D = w/tan θ + t, y el cono
+/// tiene que alcanzar: w + t·tan θ ≤ radio.
+pub fn geometria_chaflan(c: &Chaflan, h: &Herramienta) -> Result<(Q64, Q64), &'static str> {
+    let tan = h.tan_medio_angulo_punta().ok_or("el chaflán necesita una fresa con punta cónica (en V o avellanador)")?;
+    if c.ancho <= Q64::CERO || c.punta < Q64::CERO {
+        return Err("el chaflán necesita un ancho mayor que cero y la punta no puede ser negativa");
+    }
+    if tan <= Q64::CERO {
+        return Err("el ángulo de la punta de la fresa no sirve para un chaflán");
+    }
+    let o = c.punta * tan;
+    if c.ancho + o > h.radio() {
+        return Err("el chaflán (ancho más punta) no entra en el cono de la fresa: achicalo o usá una fresa más grande");
+    }
+    Ok((o, c.ancho / tan + c.punta))
+}
+
+/// Parámetros de un contorno: sobremetales, pasadas
+/// laterales y pasadas en Z.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ParamContorno {
+    /// Lo que queda en la pared y en el piso (mm).
+    pub sobremetal_pared: Q64,
+    pub sobremetal_piso: Q64,
+    /// Pasadas laterales de desbaste (1 = una sola) y su separación.
+    pub pasadas_desbaste: u8,
+    pub separacion_desbaste: Q64,
+    /// Pasadas laterales de acabado (después del desbaste) y su separación.
+    pub pasadas_acabado: u8,
+    pub separacion_acabado: Q64,
+    /// Las de acabado, de una vez a toda la profundidad.
+    pub acabado_solo_al_fondo: bool,
+    /// Bajada por nivel (0 = el paso Z de la herramienta).
+    pub paso_z: Q64,
+    /// Pasadas de acabado en Z al final de la profundidad y su paso.
+    pub pasadas_z_acabado: u8,
+    pub paso_z_acabado: Q64,
+    /// Entrada, salida y solape.
+    pub entrada_salida: crate::generador::EntradaSalida,
+    /// Quién compensa el radio.
+    pub compensacion: crate::generador::TipoCompensacion,
+    /// Chaflán 2D (en vez de un contorno común).
+    pub chaflan: Option<Chaflan>,
+    /// Redondeo o chaflán en escalones (de un maquinado del diseño).
+    pub perfil: Option<Perfil>,
+}
+
+impl ParamContorno {
+    pub const DE_FABRICA: ParamContorno = ParamContorno {
+        sobremetal_pared: Q64::CERO,
+        sobremetal_piso: Q64::CERO,
+        pasadas_desbaste: 1,
+        separacion_desbaste: Q64::CERO,
+        pasadas_acabado: 0,
+        separacion_acabado: Q64::CERO,
+        acabado_solo_al_fondo: false,
+        paso_z: Q64::CERO,
+        pasadas_z_acabado: 0,
+        paso_z_acabado: Q64::CERO,
+        entrada_salida: crate::generador::EntradaSalida::NINGUNA,
+        compensacion: crate::generador::TipoCompensacion::Computadora,
+        chaflan: None,
+        perfil: None,
+    };
+}
+
+/// «largo perpendicular(si|no) radio barrido» de una guía en el archivo.
+fn leer_guia(v: &str) -> Option<crate::generador::Guia> {
+    let mut p = v.split_whitespace();
+    let largo = leer_decimal(p.next()?)?;
+    let perpendicular = match p.next()? {
+        "si" | "sí" => true,
+        "no" => false,
+        _ => return None,
+    };
+    let radio = leer_decimal(p.next()?)?;
+    let barrido = leer_decimal(p.next()?)?;
+    p.next().is_none().then_some(crate::generador::Guia { largo_recta: largo, perpendicular, radio_arco: radio, barrido_arco: barrido })
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Profundidad {
+    /// Espesor del material + sobrepasada.
+    Pasante,
+    Fija(Q64),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Operacion {
+    pub nombre: Nombre,
+    pub tipo: TipoOperacion,
+    /// Capa del dibujo (vacío = todas).
+    pub capa: Nombre,
+    /// Número T de la herramienta.
+    pub herramienta: u32,
+    pub profundidad: Profundidad,
+    pub sentido: Sentido,
+    /// Si se incluye en el programa.
+    pub activa: bool,
+    /// Operaciones 3D: distancia entre pasadas (mm; 0 = automática).
+    pub paso_lateral: Q64,
+    /// Desbaste 3D: material que deja para el acabado (mm; solo si hay acabado 3D).
+    pub sobremetal: Q64,
+    /// Contornos pasantes: puentes por pieza que la dejan sujeta (0 = ninguno).
+    pub puentes: u8,
+    /// Alturas de enlace (Linking Parameters).
+    pub enlace: EnlaceOp,
+    pub refrigerante: Refrigerante,
+    /// Perforado: ciclo, picoteo, espera, retorno, orden.
+    pub perforado: Perforado,
+    /// Contornos: sobremetales, pasadas laterales y en Z.
+    pub contorno: ParamContorno,
+    /// Cajeras (vaciado): estrategia, paso, acabado, hélice, sobremetales y Z.
+    pub cajera: ParamCajera,
+    /// Planeado: paso, sobrepaso, extensión y sentido.
+    pub planeado: ParamPlaneado,
+    /// Fresado circular, helicoidal, rosca y ranura.
+    pub agujeros: crate::agujeros::ParamAgujeros,
+    /// Grabado: ancho de línea con fresa en V (0 = la profundidad tal cual).
+    pub grabado_ancho: Q64,
+    /// Un maquinado en una pared: su figura va en la trama de la pared y se escribe en la de
+    /// la cara (de costado). `None`: en la de la cara.
+    pub trama: Option<crate::generador::Trama>,
+}
+
+impl Operacion {
+    pub fn nueva(tipo: TipoOperacion, capa: Nombre, herramienta: u32) -> Self {
+        Self {
+            nombre: Nombre::nuevo(nombre_tipo(tipo)),
+            tipo,
+            capa,
+            herramienta,
+            profundidad: Profundidad::Pasante,
+            sentido: Sentido::Concordante,
+            activa: true,
+            paso_lateral: Q64::CERO,
+            sobremetal: Q64::de_fraccion(3, 10),
+            puentes: puentes_de(tipo),
+            enlace: EnlaceOp::DEL_SETUP,
+            refrigerante: Refrigerante::Ninguno,
+            perforado: Perforado::DE_FABRICA,
+            contorno: ParamContorno::DE_FABRICA,
+            cajera: ParamCajera::DE_FABRICA,
+            planeado: ParamPlaneado::DE_FABRICA,
+            agujeros: crate::agujeros::ParamAgujeros::DE_FABRICA,
+            grabado_ancho: Q64::CERO,
+            trama: None,
+        }
+    }
+}
+
+/// Puentes de fábrica: los contornos exteriores sueltan la pieza.
+pub const fn puentes_de(t: TipoOperacion) -> u8 {
+    if matches!(t, TipoOperacion::ContornoExterior) { 4 } else { 0 }
+}
+
+/// Lo más que se aceptan por contorno.
+pub const MAX_PUENTES: u8 = 32;
+
+/// Nombres de los tipos (para la UI y el archivo).
+pub const fn nombre_tipo(t: TipoOperacion) -> &'static str {
+    match t {
+        TipoOperacion::Perforado => "Perforado",
+        TipoOperacion::Grabado => "Grabado",
+        TipoOperacion::Vaciado => "Vaciado",
+        TipoOperacion::ContornoInterior => "Contorno interior",
+        TipoOperacion::ContornoExterior => "Contorno exterior",
+        TipoOperacion::Planeado => "Planeado",
+        TipoOperacion::FresadoCircular => "Fresado circular",
+        TipoOperacion::MandrinadoHelicoidal => "Mandrinado helicoidal",
+        TipoOperacion::FresadoRosca => "Fresado de rosca",
+        TipoOperacion::Ranura => "Ranura",
+    }
+}
+
+/// Los tipos. El orden es el de la huella de las operaciones del gestor: lo nuevo
+/// va al final para que las huellas de siempre no cambien.
+pub const TIPOS_OPERACION: [TipoOperacion; 10] = [
+    TipoOperacion::Perforado,
+    TipoOperacion::Grabado,
+    TipoOperacion::Vaciado,
+    TipoOperacion::ContornoInterior,
+    TipoOperacion::ContornoExterior,
+    TipoOperacion::Planeado,
+    TipoOperacion::FresadoCircular,
+    TipoOperacion::MandrinadoHelicoidal,
+    TipoOperacion::FresadoRosca,
+    TipoOperacion::Ranura,
+];
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Proceso {
+    pub material: Material,
+    pub setup: Setup,
+    pub operaciones: ListaFija<Operacion, MAX_OPERACIONES>,
+    /// La máquina acepta ciclos fijos de perforado (G81…); si no, se expanden en G0/G1.
+    pub ciclos_fijos: bool,
+}
+
+impl Default for Proceso {
+    fn default() -> Self {
+        Self {
+            material: Material { nombre: Nombre::nuevo("MDF"), largo: Q64::de_entero(600), ancho: Q64::de_entero(400), espesor: Q64::de_entero(18) },
+            setup: Setup { origen: Origen::Esquina, cara: CaraMecanizado::Arriba, lateral: false, z_seguro: Q64::de_entero(5), sobrepasada: Q64::de_fraccion(1, 2) },
+            operaciones: ListaFija::nueva(),
+            ciclos_fijos: false,
+        }
+    }
+}
+
+/// Resumen de una capa del dibujo.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct InfoCapa {
+    pub nombre: Nombre,
+    pub figuras: u32,
+    pub circulos: u32,
+    pub puntos: u32,
+}
+
+fn misma_capa(a: &Nombre, b: &Nombre) -> bool {
+    let (a, b) = (a.como_str(), b.como_str());
+    a.len() == b.len() && a.chars().zip(b.chars()).all(|(x, y)| x.to_lowercase().eq(y.to_lowercase()))
+}
+
+fn contiene_palabra(nombre: &Nombre, palabras: &[&str]) -> bool {
+    let mut b = [0u8; 32];
+    let s = nombre.como_str().as_bytes();
+    let n = s.len().min(32);
+    for i in 0..n {
+        b[i] = s[i].to_ascii_uppercase();
+    }
+    let s = &b[..n];
+    palabras.iter().any(|p| s.windows(p.len()).any(|w| w == p.as_bytes()))
+}
+
+/// Capas del dibujo (en orden de aparición) con sus cantidades.
+pub fn capas_del_dibujo(elementos: &[Elemento], puntos: &[PuntoCapa]) -> ListaFija<InfoCapa, MAX_CAPAS> {
+    let mut capas: ListaFija<InfoCapa, MAX_CAPAS> = ListaFija::nueva();
+    let mut anotar = |nombre: &Nombre, circulo: bool, punto: bool| {
+        let posicion = capas.iter().position(|c| misma_capa(&c.nombre, nombre));
+        if let Some(i) = posicion {
+            let Some(c) = capas.iter_mut().nth(i) else { return };
+            c.figuras += (!punto) as u32;
+            c.circulos += circulo as u32;
+            c.puntos += punto as u32;
+        } else {
+            let _ = capas.agregar(InfoCapa { nombre: *nombre, figuras: (!punto) as u32, circulos: circulo as u32, puntos: punto as u32 });
+        }
+    };
+    for e in elementos {
+        anotar(&e.capa, e.figura.es_circulo(), false);
+    }
+    for p in puntos {
+        anotar(&p.capa, false, true);
+    }
+    capas
+}
+
+/// Caja del dibujo (min, max). `None` si está vacío.
+pub fn caja_dibujo(elementos: &[Elemento], puntos: &[PuntoCapa]) -> Option<(Punto2, Punto2)> {
+    let mut c: Option<(Punto2, Punto2)> = None;
+    let mut incluir = |p: Punto2| {
+        c = Some(match c {
+            None => (p, p),
+            Some((a, b)) => (Punto2::new(a.x.min(p.x), a.y.min(p.y)), Punto2::new(b.x.max(p.x), b.y.max(p.y))),
+        });
+    };
+    for e in elementos {
+        match e.figura {
+            Figura::Linea { a, b } => {
+                incluir(a);
+                incluir(b);
+            }
+            // Arcos: extremos y los cuadrantes que cruza el barrido (caja exacta).
+            Figura::Arco { c, r, ang, barrido } => {
+                incluir(e.figura.inicio());
+                incluir(e.figura.fin());
+                let (lo, hi) = if barrido >= Q64::CERO { (ang, ang + barrido) } else { (ang + barrido, ang) };
+                let mut k = (lo / Q64::PI_2).piso();
+                loop {
+                    let a = Q64::PI_2 * Q64::de_entero(k);
+                    if a > hi {
+                        break;
+                    }
+                    if a >= lo {
+                        incluir(c.polar(r, a));
+                    }
+                    k += 1;
+                }
+            }
+        }
+    }
+    for p in puntos {
+        incluir(p.p);
+    }
+    c
+}
+
+impl Proceso {
+    /// Propone un proceso para un dibujo: material que lo contiene (desde el
+    /// origen del dibujo, con 10 mm de margen) y una operación por capa, según
+    /// el nombre (AGUJEROS → perforado con broca, GRABADO → grabado, INTERIOR →
+    /// contorno interior, el resto → contorno exterior). Ordena perforados,
+    /// grabados, interiores y por último los exteriores.
+    pub fn proponer(elementos: &[Elemento], puntos: &[PuntoCapa], biblioteca: &Biblioteca) -> Proceso {
+        let mut p = Proceso::default();
+        if let Some((_, max)) = caja_dibujo(elementos, puntos) {
+            let margen = Q64::de_entero(10);
+            p.material.largo = (max.x + margen).max(Q64::de_entero(10));
+            p.material.ancho = (max.y + margen).max(Q64::de_entero(10));
+        }
+        let activa = biblioteca.activa.or(biblioteca.en(0).map(|f| f.numero_t)).unwrap_or(1);
+        let de_tipo = |t: TipoHerramienta| biblioteca.iter().find(|f| f.herramienta.tipo == t).map(|f| f.numero_t);
+        let capas = capas_del_dibujo(elementos, puntos);
+        // Caja de cada capa.
+        let caja_capa = |c: &InfoCapa| -> Option<(Punto2, Punto2)> {
+            let mut caja: Option<(Punto2, Punto2)> = None;
+            for e in elementos.iter().filter(|e| misma_capa(&e.capa, &c.nombre)) {
+                if let Some((a, b)) = caja_dibujo(core::slice::from_ref(e), &[]) {
+                    caja = Some(match caja {
+                        None => (a, b),
+                        Some((x, y)) => (Punto2::new(x.x.min(a.x), x.y.min(a.y)), Punto2::new(y.x.max(b.x), y.y.max(b.y))),
+                    });
+                }
+            }
+            caja
+        };
+        let area = |c: &InfoCapa| caja_capa(c).map_or(Q64::MAX, |(a, b)| (b.x - a.x) * (b.y - a.y));
+        // ¿La caja de `c` queda dentro de la de otra capa? Entonces es un hueco.
+        let dentro_de_otra = |c: &InfoCapa| -> bool {
+            let Some((a, b)) = caja_capa(c) else { return false };
+            capas.iter().any(|o| {
+                !misma_capa(&o.nombre, &c.nombre)
+                    && caja_capa(o).is_some_and(|(oa, ob)| oa.x < a.x && oa.y < a.y && ob.x > b.x && ob.y > b.y)
+            })
+        };
+        let tipo_de = |c: &InfoCapa| -> TipoOperacion {
+            let solo_agujeros = c.figuras == c.circulos && c.figuras + c.puntos > 0;
+            if contiene_palabra(&c.nombre, &["AGUJ", "PERF", "TALAD", "DRILL", "HOLE"]) || solo_agujeros {
+                TipoOperacion::Perforado
+            } else if contiene_palabra(&c.nombre, &["GRAB", "ENGRAV", "TEXT", "MARC"]) {
+                TipoOperacion::Grabado
+            } else if contiene_palabra(&c.nombre, &["VACI", "BOLS", "CAJA", "POCKET", "REBAJ"]) {
+                TipoOperacion::Vaciado
+            } else if contiene_palabra(&c.nombre, &["INT", "HUECO"]) || dentro_de_otra(c) {
+                TipoOperacion::ContornoInterior
+            } else {
+                TipoOperacion::ContornoExterior
+            }
+        };
+        // Orden: por tipo y, dentro del tipo, de la capa más chica a la más grande
+        // (lo de adentro antes que lo que lo contiene).
+        let mut orden: [usize; MAX_CAPAS] = [0; MAX_CAPAS];
+        let n = capas.len();
+        for (i, o) in orden.iter_mut().enumerate().take(n) {
+            *o = i;
+        }
+        let clave = |i: usize| {
+            let c = capas.iter().nth(i).copied();
+            c.map_or((4, Q64::MAX), |c| (TIPOS_OPERACION.iter().position(|t| *t == tipo_de(&c)).unwrap_or(4), area(&c)))
+        };
+        for i in 1..n {
+            let mut j = i;
+            while j > 0 && clave(orden[j]) < clave(orden[j - 1]) {
+                orden.swap(j, j - 1);
+                j -= 1;
+            }
+        }
+        for &i in &orden[..n] {
+            let Some(c) = capas.iter().nth(i) else { continue };
+            let tipo = tipo_de(c);
+            let herramienta = match tipo {
+                TipoOperacion::Perforado => de_tipo(TipoHerramienta::Broca).unwrap_or(activa),
+                TipoOperacion::Grabado => de_tipo(TipoHerramienta::Grabador).unwrap_or(activa),
+                _ => activa,
+            };
+            let mut op = Operacion::nueva(tipo, c.nombre, herramienta);
+            if tipo == TipoOperacion::Grabado {
+                op.profundidad = Profundidad::Fija(Q64::UNO);
+            }
+            if !c.nombre.esta_en_blanco() {
+                // "Perforado · AGUJEROS"
+                let mut b = [0u8; 64];
+                let mut k = 0;
+                for parte in [nombre_tipo(tipo), " · ", c.nombre.como_str()] {
+                    let m = parte.len().min(64 - k);
+                    b[k..k + m].copy_from_slice(&parte.as_bytes()[..m]);
+                    k += m;
+                }
+                while core::str::from_utf8(&b[..k]).is_err() {
+                    k -= 1;
+                }
+                op.nombre = Nombre::nuevo(core::str::from_utf8(&b[..k]).unwrap_or(""));
+            }
+            let _ = p.operaciones.agregar(op);
+        }
+        p
+    }
+
+    pub fn profundidad(&self, op: &Operacion) -> Q64 {
+        match op.profundidad {
+            Profundidad::Pasante => self.material.espesor + self.setup.sobrepasada,
+            Profundidad::Fija(d) => d,
+        }
+    }
+
+    /// Hasta dónde baja la punta: un perforado pasante suma el largo de la punta,
+    /// así el agujero sale con todo el diámetro.
+    pub fn profundidad_punta(&self, op: &Operacion, herramienta: &Herramienta) -> Q64 {
+        let punta = if op.tipo == TipoOperacion::Perforado && (op.profundidad == Profundidad::Pasante || op.perforado.comp_punta) { herramienta.longitud_punta() } else { Q64::CERO };
+        self.profundidad(op) + punta
+    }
+
+    /// Desplazamiento del dibujo al cero de pieza.
+    pub fn desplazamiento(&self) -> Punto2 {
+        match self.setup.origen {
+            Origen::Esquina => Punto2::ORIGEN,
+            Origen::Centro => Punto2::new(-self.material.largo.mul(Q64::MEDIO), -self.material.ancho.mul(Q64::MEDIO)),
+        }
+    }
+
+    /// Mueve la operación `i` una posición arriba (−1) o abajo (+1).
+    pub fn mover_operacion(&mut self, i: usize, d: isize) -> Option<usize> {
+        let j = (i as isize + d).clamp(0, self.operaciones.len() as isize - 1) as usize;
+        if i == j || i >= self.operaciones.len() {
+            return None;
+        }
+        let mut ops: [Option<Operacion>; MAX_OPERACIONES] = [None; MAX_OPERACIONES];
+        for (k, o) in self.operaciones.iter().enumerate() {
+            ops[k] = Some(*o);
+        }
+        ops.swap(i, j);
+        self.operaciones = ListaFija::nueva();
+        for o in ops.iter().flatten() {
+            let _ = self.operaciones.agregar(*o);
+        }
+        Some(j)
+    }
+
+    pub fn quitar_operacion(&mut self, i: usize) {
+        let mut nueva: ListaFija<Operacion, MAX_OPERACIONES> = ListaFija::nueva();
+        for (k, o) in self.operaciones.iter().enumerate() {
+            if k != i {
+                let _ = nueva.agregar(*o);
+            }
+        }
+        self.operaciones = nueva;
+    }
+
+    pub fn operacion_mut(&mut self, i: usize) -> Option<&mut Operacion> {
+        self.operaciones.iter_mut().nth(i)
+    }
+
+    pub fn operacion(&self, i: usize) -> Option<&Operacion> {
+        self.operaciones.iter().nth(i)
+    }
+}
+
+// ── Generación ───────────────────────────────────────────────────────
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ErrorProceso {
+    SinOperaciones,
+    Material,
+    HerramientaInexistente { operacion: usize, t: u32 },
+    /// Una broca (o lo que no corte de costado) en una operación que fresa.
+    NoCortaDeCostado { operacion: usize, t: u32 },
+    Operacion { operacion: usize, error: ErrorGenerar },
+}
+
+impl fmt::Display for ErrorProceso {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ErrorProceso::SinOperaciones => write!(f, "no hay operaciones activas"),
+            ErrorProceso::Material => write!(f, "las medidas del material deben ser mayores que cero"),
+            ErrorProceso::HerramientaInexistente { operacion, t } => write!(f, "operación {}: la herramienta T{t} no está en la biblioteca", operacion + 1),
+            ErrorProceso::NoCortaDeCostado { operacion, t } => write!(f, "operación {}: la T{t} no corta de costado (elegí una fresa)", operacion + 1),
+            ErrorProceso::Operacion { operacion, error } => write!(f, "operación {}: {error}", operacion + 1),
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResumenProceso {
+    pub operaciones: u32,
+    pub contornos: u32,
+    pub agujeros: u32,
+    pub cambios_herramienta: u32,
+    /// Figuras donde la fresa no entra entera (quedó material).
+    pub sin_alcanzar: u32,
+    /// Contornos que se sueltan porque no les entró ningún puente.
+    pub sin_puentes: u32,
+    /// Círculos perforados cuyo diámetro no es el de la broca (sale del tamaño de la broca).
+    pub diametro_distinto: u32,
+    pub lineas: u32,
+    /// Contornos donde la entrada o la salida chocaban con la pieza: van sin ellas.
+    pub sin_entrada: u32,
+}
+
+fn trasladar(elementos: &mut [Elemento], puntos: &mut [PuntoCapa], d: Punto2) {
+    if d == Punto2::ORIGEN {
+        return;
+    }
+    for e in elementos.iter_mut() {
+        e.figura = match e.figura {
+            Figura::Linea { a, b } => Figura::Linea { a: a + d, b: b + d },
+            Figura::Arco { c, r, ang, barrido } => Figura::Arco { c: c + d, r, ang, barrido },
+        };
+    }
+    for p in puntos.iter_mut() {
+        p.p = p.p + d;
+    }
+}
+
+/// Genera el programa del proceso. `elementos` y `puntos` se reordenan (y se
+/// devuelven a su posición original de coordenadas al terminar).
+pub fn generar_proceso(
+    elementos: &mut [Elemento],
+    contornos: &mut [Contorno],
+    puntos: &mut [PuntoCapa],
+    proceso: &Proceso,
+    biblioteca: &Biblioteca,
+    decimales: u32,
+    salida: impl FnMut(&[u8]),
+) -> Result<ResumenProceso, ErrorProceso> {
+    let m = &proceso.material;
+    if m.largo <= Q64::CERO || m.ancho <= Q64::CERO || m.espesor <= Q64::CERO {
+        return Err(ErrorProceso::Material);
+    }
+    if !proceso.operaciones.iter().any(|o| o.activa) {
+        return Err(ErrorProceso::SinOperaciones);
+    }
+    for (i, op) in proceso.operaciones.iter().enumerate() {
+        if !op.activa {
+            continue;
+        }
+        let Some(f) = biblioteca.buscar(op.herramienta) else { return Err(ErrorProceso::HerramientaInexistente { operacion: i, t: op.herramienta }) };
+        if op.tipo != TipoOperacion::Perforado && f.herramienta.corte_lateral == CorteLateral::No {
+            return Err(ErrorProceso::NoCortaDeCostado { operacion: i, t: op.herramienta });
+        }
+    }
+    let d = proceso.desplazamiento();
+    trasladar(elementos, puntos, d);
+    let r = generar_trasladado(elementos, contornos, puntos, proceso, biblioteca, decimales, salida);
+    trasladar(elementos, puntos, -d);
+    r
+}
+
+fn generar_trasladado(
+    elementos: &mut [Elemento],
+    contornos: &mut [Contorno],
+    puntos: &[PuntoCapa],
+    proceso: &Proceso,
+    biblioteca: &Biblioteca,
+    decimales: u32,
+    salida: impl FnMut(&[u8]),
+) -> Result<ResumenProceso, ErrorProceso> {
+    let mut w = escritor(salida, decimales);
+    // Un canto de costado desde arriba: el mismo recorrido, escrito en la trama de arriba.
+    if proceso.setup.lateral && proceso.setup.cara.es_canto() {
+        let m = &proceso.material;
+        w.con_trama(proceso.setup.cara.trama_desde_arriba(proceso.setup.cara.medidas_mundo([m.largo, m.ancho, m.espesor])));
+    }
+    let mut r = ResumenProceso::default();
+    w.encabezado(proceso.setup.z_seguro);
+    {
+        // "(MATERIAL MDF 600 x 400 x 18)"
+        let m = &proceso.material;
+        let mut t = [0u8; 120];
+        let mut k = 0;
+        let poner = |s: &str, t: &mut [u8; 120], k: &mut usize| {
+            let n = s.len().min(120 - *k);
+            t[*k..*k + n].copy_from_slice(&s.as_bytes()[..n]);
+            *k += n;
+        };
+        let (mut a, mut b, mut c) = ([0u8; 48], [0u8; 48], [0u8; 48]);
+        poner("MATERIAL ", &mut t, &mut k);
+        poner(m.nombre.como_str(), &mut t, &mut k);
+        poner(" ", &mut t, &mut k);
+        poner(m.largo.escribir_corto(2, &mut a), &mut t, &mut k);
+        poner(" x ", &mut t, &mut k);
+        poner(m.ancho.escribir_corto(2, &mut b), &mut t, &mut k);
+        poner(" x ", &mut t, &mut k);
+        poner(m.espesor.escribir_corto(2, &mut c), &mut t, &mut k);
+        while k > 0 && core::str::from_utf8(&t[..k]).is_err() {
+            k -= 1;
+        }
+        w.comentario(core::str::from_utf8(&t[..k]).unwrap_or(""));
+        if proceso.setup.cara != CaraMecanizado::Arriba {
+            let mut c = [0u8; 64];
+            let mut k = 0;
+            for parte in ["CARA ", proceso.setup.cara.clave(), " ARRIBA - PIEZA DADA VUELTA"] {
+                let n = parte.len().min(64 - k);
+                c[k..k + n].copy_from_slice(&parte.as_bytes()[..n]);
+                k += n;
+            }
+            w.comentario(core::str::from_utf8(&c[..k]).unwrap_or(""));
+        }
+    }
+    let mut t_actual: Option<u32> = None;
+    let mut refrigerante = Refrigerante::Ninguno;
+    let n = elementos.len();
+    for (i, op) in proceso.operaciones.iter().enumerate() {
+        if !op.activa {
+            continue;
+        }
+        let Some(f) = biblioteca.buscar(op.herramienta) else { continue };
+        let capa_ok = |c: &Nombre| op.capa.esta_en_blanco() || misma_capa(c, &op.capa);
+        let p = ParametrosCorte {
+            diametro: f.herramienta.diametro,
+            lado: match op.tipo {
+                TipoOperacion::ContornoExterior => Lado::Exterior,
+                TipoOperacion::ContornoInterior => Lado::Interior,
+                TipoOperacion::Grabado
+                | TipoOperacion::Perforado
+                | TipoOperacion::Planeado
+                | TipoOperacion::FresadoCircular
+                | TipoOperacion::MandrinadoHelicoidal
+                | TipoOperacion::FresadoRosca
+                | TipoOperacion::Ranura => Lado::Centro,
+                TipoOperacion::Vaciado => Lado::Interior,
+            },
+            sentido: op.sentido,
+            profundidad: proceso.profundidad_punta(op, &f.herramienta),
+            paso_z: f.corte.paso_z,
+            z_superficie: op.enlace.tope,
+            z_seguro: op.enlace.retiro.unwrap_or(proceso.setup.z_seguro),
+            z_avance: op.enlace.plano_avance,
+            avance: f.corte.avance,
+            avance_z: f.corte.avance_z,
+            rpm: f.corte.rpm,
+            decimales,
+            herramienta: Some((f.numero_t, f.herramienta.nombre)),
+            rampa: f.herramienta.entrada != crate::herramienta::Entrada::Directa,
+            puentes: if matches!(op.tipo, TipoOperacion::ContornoExterior | TipoOperacion::ContornoInterior) { op.puentes.min(MAX_PUENTES) } else { 0 },
+            espesor: proceso.material.espesor,
+            sobremetal_pared: Q64::CERO,
+            pasadas: crate::generador::PasadasXY::UNA,
+            pasadas_z_acabado: 0,
+            paso_z_acabado: Q64::CERO,
+            entrada_salida: crate::generador::EntradaSalida::NINGUNA,
+            compensacion: crate::generador::TipoCompensacion::Computadora,
+            vaciado: crate::generador::OpcionesVaciado::DE_FABRICA,
+        };
+        let mut p = p;
+        if matches!(op.tipo, TipoOperacion::ContornoExterior | TipoOperacion::ContornoInterior) {
+            let c = &op.contorno;
+            let mal = |m: &'static str| ErrorProceso::Operacion { operacion: i, error: ErrorGenerar::Parametro(m) };
+            p.profundidad = p.profundidad - c.sobremetal_piso;
+            if p.profundidad <= Q64::CERO {
+                return Err(mal("el sobremetal del piso es más que la profundidad"));
+            }
+            if c.paso_z > Q64::CERO {
+                p.paso_z = c.paso_z;
+            }
+            p.sobremetal_pared = c.sobremetal_pared;
+            p.pasadas = crate::generador::PasadasXY::nuevas(c.pasadas_desbaste, c.separacion_desbaste, c.pasadas_acabado, c.separacion_acabado, c.acabado_solo_al_fondo).ok_or(mal("demasiadas pasadas laterales"))?;
+            p.pasadas_z_acabado = c.pasadas_z_acabado;
+            p.paso_z_acabado = c.paso_z_acabado;
+            p.entrada_salida = c.entrada_salida;
+            p.compensacion = c.compensacion;
+            if let Some(ch) = c.chaflan {
+                // Una sola pasada, a la profundidad de la punta, corrida o del borde.
+                if c.compensacion == crate::generador::TipoCompensacion::Control {
+                    return Err(mal("el chaflán compensa en la computadora (o por desgaste): en el control el registro D tendría que tener otra cosa que el radio"));
+                }
+                let (o, prof) = geometria_chaflan(&ch, &f.herramienta).map_err(mal)?;
+                p.diametro = o + o;
+                p.profundidad = prof;
+                p.paso_z = Q64::CERO;
+                p.sobremetal_pared = Q64::CERO;
+                p.pasadas = crate::generador::PasadasXY::UNA;
+                p.pasadas_z_acabado = 0;
+                p.puentes = 0;
+            }
+        }
+        if op.tipo == TipoOperacion::Grabado && op.grabado_ancho > Q64::CERO {
+            // Ancho de línea con fresa en V: la profundidad es (ancho/2)/tan(θ/2).
+            let tan = f.herramienta.tan_medio_angulo_punta().filter(|t| *t > Q64::CERO).ok_or(ErrorProceso::Operacion { operacion: i, error: ErrorGenerar::Parametro("grabar por ancho necesita una fresa con punta cónica (en V)") })?;
+            p.profundidad = op.grabado_ancho.mul(Q64::MEDIO) / tan;
+            if op.grabado_ancho > f.herramienta.diametro {
+                return Err(ErrorProceso::Operacion { operacion: i, error: ErrorGenerar::Parametro("el ancho del grabado no puede pasar el diámetro de la fresa") });
+            }
+        }
+        if op.tipo == TipoOperacion::Vaciado {
+            let c = &op.cajera;
+            p.profundidad = p.profundidad - c.sobremetal_piso;
+            if p.profundidad <= Q64::CERO {
+                return Err(ErrorProceso::Operacion { operacion: i, error: ErrorGenerar::Parametro("el sobremetal del piso es más que la profundidad") });
+            }
+            if c.paso_z > Q64::CERO {
+                p.paso_z = c.paso_z;
+            }
+            p.sobremetal_pared = c.sobremetal_pared;
+            p.pasadas_z_acabado = c.pasadas_z_acabado;
+            p.paso_z_acabado = c.paso_z_acabado;
+            p.vaciado = c.opciones;
+        }
+        validar(&p).map_err(|error| ErrorProceso::Operacion { operacion: i, error })?;
+        if op.enlace.despeje.is_some_and(|d| d < p.z_seguro) {
+            return Err(ErrorProceso::Operacion { operacion: i, error: crate::generador::ErrorGenerar::Parametro("el despeje debe estar a la altura del retiro o más arriba") });
+        }
+        w.comentario(op.nombre.como_str());
+        if t_actual != Some(f.numero_t) {
+            if t_actual.is_some() {
+                if refrigerante != Refrigerante::Ninguno {
+                    w.texto("M9").fin();
+                    refrigerante = Refrigerante::Ninguno;
+                }
+                w.texto("M5").fin();
+            }
+            w.herramienta(&p);
+            t_actual = Some(f.numero_t);
+            r.cambios_herramienta += 1;
+        }
+        if op.refrigerante != refrigerante {
+            match op.refrigerante {
+                Refrigerante::Ninguno => w.texto("M9").fin(),
+                Refrigerante::Inundacion => w.texto("M8").fin(),
+                Refrigerante::Niebla => w.texto("M7").fin(),
+            }
+            refrigerante = op.refrigerante;
+        }
+        if let Some(d) = op.enlace.despeje {
+            w.texto("G0").palabra('Z', d).fin();
+        }
+        // Un maquinado en una pared: arriba en Z segura, y desde ahí en la trama de la pared.
+        let de_costado = op.trama.is_some();
+        if let Some(t) = op.trama {
+            if proceso.setup.lateral && proceso.setup.cara.es_canto() {
+                return Err(ErrorProceso::Operacion { operacion: i, error: ErrorGenerar::Parametro("un maquinado en una pared no va con la pieza de costado: mecanizá esa cara dando vuelta la pieza") });
+            }
+            w.texto("G0").palabra('Z', proceso.setup.z_seguro).fin();
+            w.con_trama(t);
+            w.texto(t.plano()).fin();
+        }
+        // Las figuras de la capa al principio del buffer.
+        let mut k = 0;
+        for j in 0..n {
+            let entra = capa_ok(&elementos[j].capa) && (op.tipo != TipoOperacion::Perforado || elementos[j].figura.es_circulo());
+            if entra {
+                elementos.swap(k, j);
+                k += 1;
+            }
+        }
+        let err = |error| ErrorProceso::Operacion { operacion: i, error };
+        if matches!(op.tipo, TipoOperacion::FresadoCircular | TipoOperacion::MandrinadoHelicoidal | TipoOperacion::FresadoRosca) {
+            // Los agujeros de la capa: centros de los círculos (con su radio) y puntos sueltos.
+            let o = &op.agujeros;
+            let antihorario = op.sentido == Sentido::Concordante;
+            let mut hechos = 0u32;
+            let puntos_capa = puntos.iter().filter(|q| capa_ok(&q.capa)).map(|q| (q.p, Q64::CERO));
+            let circulos = elementos[..k].iter().filter(|e| e.figura.es_circulo()).filter_map(|e| if let Figura::Arco { c, r, .. } = e.figura { Some((c, r)) } else { None });
+            for (c, r_dib) in circulos.chain(puntos_capa) {
+                let radio = if o.diametro > Q64::CERO { o.diametro.mul(Q64::MEDIO) } else { r_dib };
+                if radio <= Q64::CERO {
+                    return Err(err(ErrorGenerar::Parametro("para los puntos sueltos hace falta el diámetro del agujero")));
+                }
+                match op.tipo {
+                    TipoOperacion::FresadoCircular => crate::agujeros::circular(c, radio, &p, o, antihorario, &mut w),
+                    TipoOperacion::MandrinadoHelicoidal => crate::agujeros::helicoidal(c, radio, &p, o, antihorario, &mut w),
+                    _ => crate::agujeros::rosca(c, radio + radio, &p, o, &mut w),
+                }
+                .map_err(err)?;
+                hechos += 1;
+            }
+            r.agujeros += hechos;
+        } else if op.tipo == TipoOperacion::Ranura {
+            // Cada contorno cerrado de la capa tiene que ser un óvalo.
+            let nc = crate::contorno::encadenar(&mut elementos[..k], contornos, crate::contorno::TOLERANCIA_UNION);
+            if nc > contornos.len() {
+                return Err(err(ErrorGenerar::DemasiadosContornos { necesarios: nc }));
+            }
+            for c in contornos[..nc].iter().copied() {
+                let tramo = &elementos[c.ini as usize..(c.ini + c.n) as usize];
+                let (c1, c2, radio) = crate::agujeros::ovalo(tramo).filter(|_| c.cerrado).ok_or(err(ErrorGenerar::Parametro("una figura de la capa no es una ranura (dos rectas y dos semicírculos iguales)")))?;
+                crate::agujeros::ranura(c1, c2, radio, &p, &op.agujeros, &mut w).map_err(err)?;
+                r.contornos += 1;
+            }
+        } else if op.tipo == TipoOperacion::Planeado {
+            // El rectángulo del material, en coordenadas de máquina (con el corrimiento del cero).
+            let d = proceso.desplazamiento();
+            let m = &proceso.material;
+            let (a, b) = (d, Punto2::new(d.x + m.largo, d.y + m.ancho));
+            r.contornos += crate::generador::planear(a, b, &p, &op.planeado, &mut w).map_err(err)?;
+        } else if op.tipo == TipoOperacion::Perforado {
+            // Centros de los círculos y puntos de la capa, de a tandas (el orden
+            // pedido se aplica dentro de cada tanda).
+            let mut tanda = [Punto2::ORIGEN; TANDA_AGUJEROS];
+            let mut nt = 0;
+            // El agujero sale del diámetro de la broca: avisar si el círculo dibujado es otro.
+            let tolerancia = Q64::de_fraccion(1, 100);
+            r.diametro_distinto += elementos[..k]
+                .iter()
+                .filter(|e| matches!(e.figura, Figura::Arco { r, .. } if (r + r - p.diametro).abs() > tolerancia))
+                .count() as u32;
+            let centros = elementos[..k].iter().filter_map(|e| if let Figura::Arco { c, .. } = e.figura { Some(c) } else { None });
+            let sueltos = puntos.iter().filter(|q| capa_ok(&q.capa)).map(|q| q.p);
+            for q in centros.chain(sueltos) {
+                tanda[nt] = q;
+                nt += 1;
+                if nt == tanda.len() {
+                    crate::perforado::ordenar(&mut tanda[..nt], op.perforado.orden, p.diametro.max(Q64::de_fraccion(1, 10))).map_err(err)?;
+                    r.agujeros += crate::perforado::perforar(&tanda[..nt], &p, &op.perforado, proceso.ciclos_fijos, &mut w).map_err(err)?;
+                    nt = 0;
+                }
+            }
+            if nt > 0 {
+                crate::perforado::ordenar(&mut tanda[..nt], op.perforado.orden, p.diametro.max(Q64::de_fraccion(1, 10))).map_err(err)?;
+                r.agujeros += crate::perforado::perforar(&tanda[..nt], &p, &op.perforado, proceso.ciclos_fijos, &mut w).map_err(err)?;
+            }
+        } else if let (Some(pf), true) = (op.contorno.perfil, matches!(op.tipo, TipoOperacion::ContornoExterior | TipoOperacion::ContornoInterior)) {
+            // Redondeo o chaflán: una vuelta por la figura; la forma es la de la fresa. Con
+            // punta cónica, el chaflán 2D (el cono da el ancho con el centro sobre la línea).
+            let mut pk = p;
+            pk.paso_z = Q64::CERO;
+            pk.sobremetal_pared = Q64::CERO;
+            pk.pasadas = crate::generador::PasadasXY::UNA;
+            pk.pasadas_z_acabado = 0;
+            pk.puentes = 0;
+            pk.profundidad = pf.desde + pf.medida;
+            if pf.chaflan && f.herramienta.tan_medio_angulo_punta().is_some_and(|t| t > Q64::CERO) {
+                let (o, prof) = geometria_chaflan(&Chaflan { ancho: pf.medida, punta: Q64::CERO }, &f.herramienta).map_err(|m| err(ErrorGenerar::Parametro(m)))?;
+                pk.diametro = o + o;
+                pk.profundidad = pf.desde + prof;
+            }
+            let c = cortar(&mut elementos[..k], contornos, &[], &pk, &mut w).map_err(err)?;
+            r.contornos += c.contornos;
+            r.sin_alcanzar += c.sin_alcanzar;
+            r.sin_entrada += c.sin_entrada;
+        } else {
+            let c = if op.tipo == TipoOperacion::Vaciado {
+                crate::generador::vaciar(&mut elementos[..k], contornos, &p, &mut w).map_err(err)?
+            } else {
+                cortar(&mut elementos[..k], contornos, &[], &p, &mut w).map_err(err)?
+            };
+            r.contornos += c.contornos;
+            r.sin_alcanzar += c.sin_alcanzar;
+            r.sin_puentes += c.sin_puentes;
+            r.sin_entrada += c.sin_entrada;
+        }
+        if de_costado {
+            // De vuelta a la trama de la cara: el plano y arriba.
+            w.sin_trama();
+            w.texto("G17").fin();
+            w.texto("G0").palabra('Z', proceso.setup.z_seguro).fin();
+        }
+        if let Some(d) = op.enlace.despeje {
+            w.texto("G0").palabra('Z', d).fin();
+        }
+        r.operaciones += 1;
+    }
+    if refrigerante != Refrigerante::Ninguno {
+        w.texto("M9").fin();
+    }
+    w.pie();
+    r.lineas = w.lineas();
+    Ok(r)
+}
+
+// ── Archivo ──────────────────────────────────────────────────────────
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TipoErrorArchivoProceso {
+    Sintaxis,
+    ClaveDesconocida,
+    ValorInvalido,
+    FueraDeOperacion,
+    DemasiadasOperaciones,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ErrorArchivoProceso {
+    pub linea: u32,
+    pub tipo: TipoErrorArchivoProceso,
+}
+
+impl fmt::Display for ErrorArchivoProceso {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "proceso, línea {}: ", self.linea)?;
+        f.write_str(match self.tipo {
+            TipoErrorArchivoProceso::Sintaxis => "se esperaba \"clave = valor\" o \"[operacion]\"",
+            TipoErrorArchivoProceso::ClaveDesconocida => "clave desconocida",
+            TipoErrorArchivoProceso::ValorInvalido => "valor inválido",
+            TipoErrorArchivoProceso::FueraDeOperacion => "falta \"[operacion]\" antes de este dato",
+            TipoErrorArchivoProceso::DemasiadasOperaciones => "demasiadas operaciones",
+        })
+    }
+}
+
+fn texto_tipo(t: TipoOperacion) -> &'static str {
+    match t {
+        TipoOperacion::Perforado => "perforado",
+        TipoOperacion::Grabado => "grabado",
+        TipoOperacion::Vaciado => "vaciado",
+        TipoOperacion::ContornoInterior => "interior",
+        TipoOperacion::ContornoExterior => "exterior",
+        TipoOperacion::Planeado => "planeado",
+        TipoOperacion::FresadoCircular => "circular",
+        TipoOperacion::MandrinadoHelicoidal => "helicoidal",
+        TipoOperacion::FresadoRosca => "rosca",
+        TipoOperacion::Ranura => "ranura",
+    }
+}
+
+impl Proceso {
+    pub fn leer(texto: &[u8]) -> Result<Proceso, ErrorArchivoProceso> {
+        let mut p = Proceso::default();
+        let texto = core::str::from_utf8(texto).map_err(|_| ErrorArchivoProceso { linea: 1, tipo: TipoErrorArchivoProceso::Sintaxis })?;
+        let mut actual: Option<Operacion> = None;
+        let cerrar = |p: &mut Proceso, actual: &mut Option<Operacion>, linea: u32| -> Result<(), ErrorArchivoProceso> {
+            if let Some(o) = actual.take() {
+                p.operaciones.agregar(o).map_err(|_| ErrorArchivoProceso { linea, tipo: TipoErrorArchivoProceso::DemasiadasOperaciones })?;
+            }
+            Ok(())
+        };
+        for (i, l) in texto.lines().enumerate() {
+            let n = i as u32 + 1;
+            let error = |tipo| ErrorArchivoProceso { linea: n, tipo };
+            let l = l.split('#').next().unwrap_or("").trim();
+            if l.is_empty() {
+                continue;
+            }
+            if l == "[operacion]" || l == "[operación]" {
+                cerrar(&mut p, &mut actual, n)?;
+                actual = Some(Operacion::nueva(TipoOperacion::ContornoExterior, Nombre::VACIO, 1));
+                continue;
+            }
+            let (clave, v) = l.split_once('=').ok_or(error(TipoErrorArchivoProceso::Sintaxis))?;
+            let (clave, v) = (clave.trim(), v.trim());
+            let inval = error(TipoErrorArchivoProceso::ValorInvalido);
+            let dec = || leer_decimal(v).ok_or(inval);
+            match clave {
+                "material.nombre" => p.material.nombre = Nombre::nuevo(v),
+                "material.largo" => p.material.largo = dec()?,
+                "material.ancho" => p.material.ancho = dec()?,
+                "material.espesor" => p.material.espesor = dec()?,
+                "setup.origen" => {
+                    p.setup.origen = match v {
+                        "esquina" => Origen::Esquina,
+                        "centro" => Origen::Centro,
+                        _ => return Err(inval),
+                    }
+                }
+                "setup.cara" => p.setup.cara = CARAS_MECANIZADO.iter().copied().find(|c| c.clave() == v).ok_or(inval)?,
+                "setup.lateral" => p.setup.lateral = matches!(v, "si" | "sí"),
+                "setup.z_seguro" => p.setup.z_seguro = dec()?,
+                "setup.sobrepasada" => p.setup.sobrepasada = dec()?,
+                "ciclos_fijos" => {
+                    p.ciclos_fijos = match v {
+                        "si" | "sí" => true,
+                        "no" => false,
+                        _ => return Err(inval),
+                    }
+                }
+                _ => {
+                    let o = actual.as_mut().ok_or(if matches!(clave, "nombre" | "tipo" | "capa" | "herramienta" | "profundidad" | "sentido" | "activa") {
+                        error(TipoErrorArchivoProceso::FueraDeOperacion)
+                    } else {
+                        error(TipoErrorArchivoProceso::ClaveDesconocida)
+                    })?;
+                    match clave {
+                        "nombre" => o.nombre = Nombre::nuevo(v),
+                        "tipo" => {
+                            o.tipo = TIPOS_OPERACION.iter().copied().find(|t| texto_tipo(*t) == v).ok_or(inval)?;
+                            o.puentes = puentes_de(o.tipo);
+                        }
+                        "puentes" => o.puentes = v.parse().ok().filter(|n| *n <= MAX_PUENTES).ok_or(inval)?,
+                        "capa" => o.capa = Nombre::nuevo(if v == "*" { "" } else { v }),
+                        "herramienta" => o.herramienta = v.trim_start_matches('T').parse().map_err(|_| inval)?,
+                        "profundidad" => o.profundidad = if v == "pasante" { Profundidad::Pasante } else { Profundidad::Fija(dec()?) },
+                        "paso_lateral" => o.paso_lateral = dec()?,
+                        "sobremetal" => o.sobremetal = dec()?,
+                        "despeje" => o.enlace.despeje = Some(dec()?),
+                        "retiro" => o.enlace.retiro = Some(dec()?),
+                        "plano_avance" => o.enlace.plano_avance = Some(dec()?),
+                        "tope" => o.enlace.tope = dec()?,
+                        "ciclo" => o.perforado.ciclo = CICLOS.iter().copied().find(|c| c.clave() == v).ok_or(inval)?,
+                        "picoteo" => o.perforado.picoteo = dec().ok().filter(|d| *d >= Q64::CERO).ok_or(inval)?,
+                        "espera" => o.perforado.espera = dec().ok().filter(|d| *d >= Q64::CERO).ok_or(inval)?,
+                        "retorno" => {
+                            o.perforado.retorno_r = match v {
+                                "r" | "R" => true,
+                                "inicial" => false,
+                                _ => return Err(inval),
+                            }
+                        }
+                        "contorno.sobremetal_pared" => o.contorno.sobremetal_pared = dec()?,
+                        "contorno.sobremetal_piso" => o.contorno.sobremetal_piso = dec()?,
+                        "contorno.pasadas_desbaste" => o.contorno.pasadas_desbaste = v.parse().map_err(|_| inval)?,
+                        "contorno.separacion_desbaste" => o.contorno.separacion_desbaste = dec()?,
+                        "contorno.pasadas_acabado" => o.contorno.pasadas_acabado = v.parse().map_err(|_| inval)?,
+                        "contorno.separacion_acabado" => o.contorno.separacion_acabado = dec()?,
+                        "contorno.acabado_solo_al_fondo" => {
+                            o.contorno.acabado_solo_al_fondo = match v {
+                                "si" | "sí" => true,
+                                "no" => false,
+                                _ => return Err(inval),
+                            }
+                        }
+                        "contorno.paso_z" => o.contorno.paso_z = dec()?,
+                        "contorno.pasadas_z_acabado" => o.contorno.pasadas_z_acabado = v.parse().map_err(|_| inval)?,
+                        "contorno.paso_z_acabado" => o.contorno.paso_z_acabado = dec()?,
+                        "contorno.entrada" => o.contorno.entrada_salida.entrada = leer_guia(v).ok_or(inval)?,
+                        "contorno.salida" => o.contorno.entrada_salida.salida = leer_guia(v).ok_or(inval)?,
+                        "contorno.solape" => o.contorno.entrada_salida.solape = dec()?,
+                        "cajera.sobremetal_pared" => o.cajera.sobremetal_pared = dec()?,
+                        "cajera.sobremetal_piso" => o.cajera.sobremetal_piso = dec()?,
+                        "cajera.paso_z" => o.cajera.paso_z = dec()?,
+                        "cajera.pasadas_z_acabado" => o.cajera.pasadas_z_acabado = v.parse().map_err(|_| inval)?,
+                        "cajera.paso_z_acabado" => o.cajera.paso_z_acabado = dec()?,
+                        "agujeros.diametro" => o.agujeros.diametro = dec()?,
+                        "agujeros.paso_radial" => o.agujeros.paso_radial = dec()?,
+                        "agujeros.paso_helice" => o.agujeros.paso_helice = dec()?,
+                        "agujeros.pasadas_rosca" => o.agujeros.pasadas_rosca = v.parse().map_err(|_| inval)?,
+                        "agujeros.rosca_exterior" | "agujeros.rosca_izquierda" => {
+                            let b = match v {
+                                "si" | "sí" => true,
+                                "no" => false,
+                                _ => return Err(inval),
+                            };
+                            if clave == "agujeros.rosca_exterior" {
+                                o.agujeros.rosca_exterior = b;
+                            } else {
+                                o.agujeros.rosca_izquierda = b;
+                            }
+                        }
+                        "grabado.ancho" => o.grabado_ancho = dec()?,
+                        "trama" => {
+                            // «eje signo corrimiento» para x, y, z de la figura: «0 1 0 2 1 10 1 -1 60».
+                            let mut it = v.split_whitespace();
+                            let mut uno = || -> Option<(u8, i8, Q64)> {
+                                let j: u8 = it.next()?.parse().ok().filter(|j| *j < 3)?;
+                                let s: i8 = it.next()?.parse().ok().filter(|s: &i8| s.abs() == 1)?;
+                                Some((j, s, leer_decimal(it.next()?)?))
+                            };
+                            let ejes = [uno().ok_or(inval)?, uno().ok_or(inval)?, uno().ok_or(inval)?];
+                            o.trama = Some(crate::generador::Trama { ejes });
+                        }
+                        "planeado.paso" => o.planeado.paso = dec()?,
+                        "planeado.sobrepaso" => o.planeado.sobrepaso = dec()?,
+                        "planeado.extension" => o.planeado.extension = dec()?,
+                        "planeado.un_sentido" => {
+                            o.planeado.un_sentido = match v {
+                                "si" | "sí" => true,
+                                "no" => false,
+                                _ => return Err(inval),
+                            }
+                        }
+                        "cajera.estrategia" => o.cajera.opciones.estrategia = crate::generador::ESTRATEGIAS_CAJERA.iter().copied().find(|e| e.clave() == v).ok_or(inval)?,
+                        "cajera.de_adentro" => {
+                            o.cajera.opciones.de_adentro = match v {
+                                "si" | "sí" => true,
+                                "no" => false,
+                                _ => return Err(inval),
+                            }
+                        }
+                        "cajera.paso" => o.cajera.opciones.paso = dec()?,
+                        "cajera.acabados" => o.cajera.opciones.acabados = v.parse().map_err(|_| inval)?,
+                        "cajera.separacion_acabado" => o.cajera.opciones.separacion_acabado = dec()?,
+                        "cajera.acabado_solo_al_fondo" => {
+                            o.cajera.opciones.acabado_solo_al_fondo = match v {
+                                "si" | "sí" => true,
+                                "no" => false,
+                                _ => return Err(inval),
+                            }
+                        }
+                        "cajera.helice" => o.cajera.opciones.helice = dec()?,
+                        "cajera.remecanizar" => o.cajera.opciones.remecanizar = dec()?,
+                        "cajera.solape_abierta" => o.cajera.opciones.solape_abierta = dec()?,
+                        "contorno.perfil" => {
+                            // «redondeo 3 0» o «chaflan 2 6»: medida y profundidad de la boca.
+                            let mut it = v.split_whitespace();
+                            let chaflan = match it.next() {
+                                Some("redondeo") => false,
+                                Some("chaflan") => true,
+                                _ => return Err(inval),
+                            };
+                            let medida = it.next().and_then(leer_decimal).ok_or(inval)?;
+                            let desde = it.next().and_then(leer_decimal).ok_or(inval)?;
+                            o.contorno.perfil = Some(Perfil { medida, chaflan, desde });
+                        }
+                        "contorno.chaflan" => {
+                            let (a, b) = v.split_once(' ').ok_or(inval)?;
+                            o.contorno.chaflan = Some(Chaflan { ancho: leer_decimal(a.trim()).ok_or(inval)?, punta: leer_decimal(b.trim()).ok_or(inval)? });
+                        }
+                        "contorno.compensacion" => o.contorno.compensacion = crate::generador::TIPOS_COMPENSACION.iter().copied().find(|c| c.clave() == v).ok_or(inval)?,
+                        "orden" => o.perforado.orden = ORDENES.iter().copied().find(|c| c.clave() == v).ok_or(inval)?,
+                        "comp_punta" => {
+                            o.perforado.comp_punta = match v {
+                                "si" | "sí" => true,
+                                "no" => false,
+                                _ => return Err(inval),
+                            }
+                        }
+                        "refrigerante" => {
+                            o.refrigerante = match v {
+                                "no" | "ninguno" => Refrigerante::Ninguno,
+                                "inundacion" => Refrigerante::Inundacion,
+                                "niebla" => Refrigerante::Niebla,
+                                _ => return Err(inval),
+                            }
+                        }
+                        "sentido" => {
+                            o.sentido = match v {
+                                "concordante" => Sentido::Concordante,
+                                "convencional" => Sentido::Convencional,
+                                _ => return Err(inval),
+                            }
+                        }
+                        "activa" => {
+                            o.activa = match v {
+                                "si" | "sí" => true,
+                                "no" => false,
+                                _ => return Err(inval),
+                            }
+                        }
+                        _ => return Err(error(TipoErrorArchivoProceso::ClaveDesconocida)),
+                    }
+                }
+            }
+        }
+        let fin = texto.lines().count() as u32;
+        cerrar(&mut p, &mut actual, fin)?;
+        Ok(p)
+    }
+
+    pub fn escribir(&self, mut salida: impl FnMut(&[u8])) {
+        let mut b = [0u8; 160];
+        let mut linea = |partes: &[&str]| {
+            let mut k = 0;
+            for p in partes {
+                let n = p.len().min(159 - k);
+                b[k..k + n].copy_from_slice(&p.as_bytes()[..n]);
+                k += n;
+            }
+            b[k] = b'\n';
+            salida(&b[..k + 1]);
+        };
+        let q = |v: Q64, buf: &mut [u8; 48]| -> usize { v.escribir_corto(4, buf).len() };
+        let mut t = [0u8; 48];
+        linea(&["# Proceso de mecanizado de CAM (se guarda al generar el G-code)."]);
+        linea(&["material.nombre = ", self.material.nombre.como_str()]);
+        for (clave, v) in [("material.largo = ", self.material.largo), ("material.ancho = ", self.material.ancho), ("material.espesor = ", self.material.espesor)] {
+            let n = q(v, &mut t);
+            linea(&[clave, core::str::from_utf8(&t[..n]).unwrap_or("0")]);
+        }
+        linea(&["setup.origen = ", if self.setup.origen == Origen::Centro { "centro" } else { "esquina" }]);
+        if self.setup.cara != CaraMecanizado::Arriba {
+            linea(&["setup.cara = ", self.setup.cara.clave()]);
+            if self.setup.lateral {
+                linea(&["setup.lateral = si"]);
+            }
+        }
+        for (clave, v) in [("setup.z_seguro = ", self.setup.z_seguro), ("setup.sobrepasada = ", self.setup.sobrepasada)] {
+            let n = q(v, &mut t);
+            linea(&[clave, core::str::from_utf8(&t[..n]).unwrap_or("0")]);
+        }
+        if self.ciclos_fijos {
+            linea(&["ciclos_fijos = si"]);
+        }
+        for o in self.operaciones.iter() {
+            linea(&[""]);
+            linea(&["[operacion]"]);
+            linea(&["nombre = ", o.nombre.como_str()]);
+            linea(&["tipo = ", texto_tipo(o.tipo)]);
+            linea(&["capa = ", if o.capa.esta_en_blanco() { "*" } else { o.capa.como_str() }]);
+            let mut nb = [0u8; 12];
+            let n = crate::trayectoria::escribir_entero(o.herramienta, &mut nb);
+            linea(&["herramienta = ", core::str::from_utf8(&nb[..n]).unwrap_or("1")]);
+            match o.profundidad {
+                Profundidad::Pasante => linea(&["profundidad = pasante"]),
+                Profundidad::Fija(d) => {
+                    let n = q(d, &mut t);
+                    linea(&["profundidad = ", core::str::from_utf8(&t[..n]).unwrap_or("0")]);
+                }
+            }
+            linea(&["sentido = ", if o.sentido == Sentido::Concordante { "concordante" } else { "convencional" }]);
+            linea(&["activa = ", if o.activa { "si" } else { "no" }]);
+            if matches!(o.tipo, TipoOperacion::ContornoExterior | TipoOperacion::ContornoInterior) {
+                let n = crate::trayectoria::escribir_entero(o.puentes as u32, &mut nb);
+                linea(&["puentes = ", core::str::from_utf8(&nb[..n]).unwrap_or("0")]);
+            }
+            // Enlace y refrigerante, solo si no son los de siempre (los archivos viejos no cambian).
+            for (clave, v) in [("despeje = ", o.enlace.despeje), ("retiro = ", o.enlace.retiro), ("plano_avance = ", o.enlace.plano_avance), ("tope = ", (o.enlace.tope != Q64::CERO).then_some(o.enlace.tope))] {
+                if let Some(v) = v {
+                    let n = q(v, &mut t);
+                    linea(&[clave, core::str::from_utf8(&t[..n]).unwrap_or("0")]);
+                }
+            }
+            match o.refrigerante {
+                Refrigerante::Ninguno => {}
+                Refrigerante::Inundacion => linea(&["refrigerante = inundacion"]),
+                Refrigerante::Niebla => linea(&["refrigerante = niebla"]),
+            }
+            // Contorno: solo lo que no es de fábrica.
+            let c = &o.contorno;
+            let dc = ParamContorno::DE_FABRICA;
+            for (clave, v, dv) in [
+                ("contorno.sobremetal_pared = ", c.sobremetal_pared, dc.sobremetal_pared),
+                ("contorno.sobremetal_piso = ", c.sobremetal_piso, dc.sobremetal_piso),
+                ("contorno.separacion_desbaste = ", c.separacion_desbaste, dc.separacion_desbaste),
+                ("contorno.separacion_acabado = ", c.separacion_acabado, dc.separacion_acabado),
+                ("contorno.paso_z = ", c.paso_z, dc.paso_z),
+                ("contorno.paso_z_acabado = ", c.paso_z_acabado, dc.paso_z_acabado),
+            ] {
+                if v != dv {
+                    let n = q(v, &mut t);
+                    linea(&[clave, core::str::from_utf8(&t[..n]).unwrap_or("0")]);
+                }
+            }
+            for (clave, v, dv) in [("contorno.pasadas_desbaste = ", c.pasadas_desbaste, dc.pasadas_desbaste), ("contorno.pasadas_acabado = ", c.pasadas_acabado, dc.pasadas_acabado), ("contorno.pasadas_z_acabado = ", c.pasadas_z_acabado, dc.pasadas_z_acabado)] {
+                if v != dv {
+                    let n = crate::trayectoria::escribir_entero(v as u32, &mut nb);
+                    linea(&[clave, core::str::from_utf8(&nb[..n]).unwrap_or("0")]);
+                }
+            }
+            if c.acabado_solo_al_fondo {
+                linea(&["contorno.acabado_solo_al_fondo = si"]);
+            }
+            for (clave, g) in [("contorno.entrada = ", c.entrada_salida.entrada), ("contorno.salida = ", c.entrada_salida.salida)] {
+                if g != crate::generador::Guia::NINGUNA {
+                    let (mut a, mut b2, mut c2) = ([0u8; 48], [0u8; 48], [0u8; 48]);
+                    let (la, lb, lc) = (g.largo_recta.escribir_corto(4, &mut a).len(), g.radio_arco.escribir_corto(4, &mut b2).len(), g.barrido_arco.escribir_corto(4, &mut c2).len());
+                    fn txt(b: &[u8], n: usize) -> &str {
+                        core::str::from_utf8(&b[..n]).unwrap_or("0")
+                    }
+                    linea(&[clave, txt(&a, la), if g.perpendicular { " si " } else { " no " }, txt(&b2, lb), " ", txt(&c2, lc)]);
+                }
+            }
+            if let Some(ch) = c.chaflan {
+                let (mut a, mut b2) = ([0u8; 48], [0u8; 48]);
+                let (la, lb) = (ch.ancho.escribir_corto(4, &mut a).len(), ch.punta.escribir_corto(4, &mut b2).len());
+                linea(&["contorno.chaflan = ", core::str::from_utf8(&a[..la]).unwrap_or("0"), " ", core::str::from_utf8(&b2[..lb]).unwrap_or("0")]);
+            }
+            if let Some(pf) = c.perfil {
+                let (mut a, mut b2) = ([0u8; 48], [0u8; 48]);
+                let (la, lb) = (pf.medida.escribir_corto(4, &mut a).len(), pf.desde.escribir_corto(4, &mut b2).len());
+                let tipo = if pf.chaflan { "contorno.perfil = chaflan " } else { "contorno.perfil = redondeo " };
+                linea(&[tipo, core::str::from_utf8(&a[..la]).unwrap_or("0"), " ", core::str::from_utf8(&b2[..lb]).unwrap_or("0")]);
+            }
+            if c.compensacion != dc.compensacion {
+                linea(&["contorno.compensacion = ", c.compensacion.clave()]);
+            }
+            if c.entrada_salida.solape != Q64::CERO {
+                let n = q(c.entrada_salida.solape, &mut t);
+                linea(&["contorno.solape = ", core::str::from_utf8(&t[..n]).unwrap_or("0")]);
+            }
+            // Agujeros y grabado: solo lo que no es de fábrica.
+            let ag = &o.agujeros;
+            let da = crate::agujeros::ParamAgujeros::DE_FABRICA;
+            if let Some(t) = o.trama {
+                let mut txt: [[u8; 48]; 3] = [[0; 48]; 3];
+                let mut l = [0usize; 3];
+                for k in 0..3 {
+                    l[k] = t.ejes[k].2.escribir_corto(6, &mut txt[k]).len();
+                }
+                let d = |j: u8| ["0", "1", "2"][j as usize];
+                let sg = |s: i8| if s < 0 { "-1" } else { "1" };
+                let c = |k: usize| core::str::from_utf8(&txt[k][..l[k]]).unwrap_or("0");
+                linea(&["trama = ", d(t.ejes[0].0), " ", sg(t.ejes[0].1), " ", c(0), " ", d(t.ejes[1].0), " ", sg(t.ejes[1].1), " ", c(1), " ", d(t.ejes[2].0), " ", sg(t.ejes[2].1), " ", c(2)]);
+            }
+            for (clave, v, dv) in [("agujeros.diametro = ", ag.diametro, da.diametro), ("agujeros.paso_radial = ", ag.paso_radial, da.paso_radial), ("agujeros.paso_helice = ", ag.paso_helice, da.paso_helice), ("grabado.ancho = ", o.grabado_ancho, Q64::CERO)] {
+                if v != dv {
+                    let n = q(v, &mut t);
+                    linea(&[clave, core::str::from_utf8(&t[..n]).unwrap_or("0")]);
+                }
+            }
+            if ag.pasadas_rosca != da.pasadas_rosca {
+                let n = crate::trayectoria::escribir_entero(ag.pasadas_rosca as u32, &mut nb);
+                linea(&["agujeros.pasadas_rosca = ", core::str::from_utf8(&nb[..n]).unwrap_or("1")]);
+            }
+            if ag.rosca_exterior {
+                linea(&["agujeros.rosca_exterior = si"]);
+            }
+            if ag.rosca_izquierda {
+                linea(&["agujeros.rosca_izquierda = si"]);
+            }
+            // Planeado: solo lo que no es de fábrica.
+            let pl = &o.planeado;
+            for (clave, v) in [("planeado.paso = ", pl.paso), ("planeado.sobrepaso = ", pl.sobrepaso), ("planeado.extension = ", pl.extension)] {
+                if v != Q64::CERO {
+                    let n = q(v, &mut t);
+                    linea(&[clave, core::str::from_utf8(&t[..n]).unwrap_or("0")]);
+                }
+            }
+            if pl.un_sentido {
+                linea(&["planeado.un_sentido = si"]);
+            }
+            // Cajera: solo lo que no es de fábrica.
+            let cj = &o.cajera;
+            let dj = ParamCajera::DE_FABRICA;
+            for (clave, v, dv) in [
+                ("cajera.sobremetal_pared = ", cj.sobremetal_pared, dj.sobremetal_pared),
+                ("cajera.sobremetal_piso = ", cj.sobremetal_piso, dj.sobremetal_piso),
+                ("cajera.paso_z = ", cj.paso_z, dj.paso_z),
+                ("cajera.paso_z_acabado = ", cj.paso_z_acabado, dj.paso_z_acabado),
+                ("cajera.paso = ", cj.opciones.paso, dj.opciones.paso),
+                ("cajera.separacion_acabado = ", cj.opciones.separacion_acabado, dj.opciones.separacion_acabado),
+                ("cajera.helice = ", cj.opciones.helice, dj.opciones.helice),
+                ("cajera.remecanizar = ", cj.opciones.remecanizar, dj.opciones.remecanizar),
+                ("cajera.solape_abierta = ", cj.opciones.solape_abierta, dj.opciones.solape_abierta),
+            ] {
+                if v != dv {
+                    let n = q(v, &mut t);
+                    linea(&[clave, core::str::from_utf8(&t[..n]).unwrap_or("0")]);
+                }
+            }
+            for (clave, v, dv) in [("cajera.pasadas_z_acabado = ", cj.pasadas_z_acabado, dj.pasadas_z_acabado), ("cajera.acabados = ", cj.opciones.acabados, dj.opciones.acabados)] {
+                if v != dv {
+                    let n = crate::trayectoria::escribir_entero(v as u32, &mut nb);
+                    linea(&[clave, core::str::from_utf8(&nb[..n]).unwrap_or("0")]);
+                }
+            }
+            if cj.opciones.estrategia != dj.opciones.estrategia {
+                linea(&["cajera.estrategia = ", cj.opciones.estrategia.clave()]);
+            }
+            if cj.opciones.de_adentro != dj.opciones.de_adentro {
+                linea(&["cajera.de_adentro = ", if cj.opciones.de_adentro { "si" } else { "no" }]);
+            }
+            if cj.opciones.acabado_solo_al_fondo {
+                linea(&["cajera.acabado_solo_al_fondo = si"]);
+            }
+            // Perforado: solo lo que no es de fábrica.
+            let f = &o.perforado;
+            let d = Perforado::DE_FABRICA;
+            if o.tipo == TipoOperacion::Perforado {
+                if f.ciclo != d.ciclo {
+                    linea(&["ciclo = ", f.ciclo.clave()]);
+                }
+                for (clave, v, dv) in [("picoteo = ", f.picoteo, d.picoteo), ("espera = ", f.espera, d.espera)] {
+                    if v != dv {
+                        let n = q(v, &mut t);
+                        linea(&[clave, core::str::from_utf8(&t[..n]).unwrap_or("0")]);
+                    }
+                }
+                if f.retorno_r {
+                    linea(&["retorno = r"]);
+                }
+                if f.orden != d.orden {
+                    linea(&["orden = ", f.orden.clave()]);
+                }
+                if f.comp_punta {
+                    linea(&["comp_punta = si"]);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use crate::dxf::{leer, ItemDxf};
+    use crate::simulacion::{resumir, ConfiguracionSimulacion};
+    use motor::q64::Punto3;
+    use std::string::String;
+    use std::vec::Vec;
+
+    /// Pieza 100×60 (capa CORTE), agujeros (AGUJEROS: un círculo y un punto) y
+    /// un grabado (GRABADO).
+    const DXF: &str = "  0\nSECTION\n  2\nENTITIES\n\
+          0\nLWPOLYLINE\n  8\nCORTE\n 70\n1\n 10\n0\n 20\n0\n 10\n100\n 20\n0\n 10\n100\n 20\n60\n 10\n0\n 20\n60\n\
+          0\nCIRCLE\n  8\nAGUJEROS\n 10\n20\n 20\n30\n 40\n4\n\
+          0\nPOINT\n  8\nagujeros\n 10\n80\n 20\n30\n\
+          0\nLINE\n  8\nGRABADO\n 10\n40\n 20\n30\n 11\n60\n 21\n30\n\
+          0\nENDSEC\n  0\nEOF\n";
+
+    fn dibujo() -> (Vec<Elemento>, Vec<PuntoCapa>) {
+        let (mut e, mut p) = (Vec::new(), Vec::new());
+        leer(DXF.as_bytes(), |i| match i {
+            ItemDxf::Figura(f) => e.push(f),
+            ItemDxf::Punto { p: q, capa, .. } => p.push(PuntoCapa { p: q, capa }),
+        })
+        .unwrap();
+        (e, p)
+    }
+
+    /// Genera con un dibujo dado (puede ser vacío).
+    fn generar_con(proc_: &Proceso, b: &Biblioteca, e: &[Elemento], p: &mut [PuntoCapa]) -> Result<(String, ResumenProceso), ErrorProceso> {
+        let mut e = e.to_vec();
+        let mut c = [Contorno { ini: 0, n: 0, cerrado: false, profundidad: 0 }; 32];
+        let mut s = String::new();
+        let r = generar_proceso(&mut e, &mut c, p, proc_, b, 3, |l| s.push_str(core::str::from_utf8(l).unwrap()))?;
+        Ok((s, r))
+    }
+
+    fn generar(proc_: &Proceso, b: &Biblioteca) -> Result<(String, ResumenProceso), ErrorProceso> {
+        let (mut e, mut p) = dibujo();
+        let mut c = [Contorno { ini: 0, n: 0, cerrado: false, profundidad: 0 }; 32];
+        let mut s = String::new();
+        let r = generar_proceso(&mut e, &mut c, &mut p, proc_, b, 3, |l| s.push_str(core::str::from_utf8(l).unwrap()))?;
+        Ok((s, r))
+    }
+
+    #[test]
+    fn propone_operaciones_por_capa() {
+        let (e, p) = dibujo();
+        let capas = capas_del_dibujo(&e, &p);
+        assert_eq!(capas.len(), 3, "AGUJEROS y agujeros son la misma capa");
+        let b = Biblioteca::de_fabrica();
+        let pr = Proceso::proponer(&e, &p, &b);
+        let ops: Vec<(TipoOperacion, &str, u32)> = pr.operaciones.iter().map(|o| (o.tipo, o.capa.como_str(), o.herramienta)).collect();
+        assert_eq!(ops, [(TipoOperacion::Perforado, "AGUJEROS", 4), (TipoOperacion::Grabado, "GRABADO", 5), (TipoOperacion::ContornoExterior, "CORTE", 1)]);
+        assert_eq!(pr.operaciones.iter().next().unwrap().nombre.como_str(), "Perforado · AGUJEROS");
+        assert_eq!((pr.material.largo, pr.material.ancho), (Q64::de_entero(110), Q64::de_entero(70)));
+    }
+
+    #[test]
+    fn capa_adentro_de_otra_es_interior_y_va_antes() {
+        // Pieza 100×60 (CORTE) con una ventana 40×20 en otra capa (VENTANA) y un
+        // arco de radio grande en el borde de arriba (bulge 0,3).
+        let t = "  0\nSECTION\n  2\nENTITIES\n\
+              0\nLWPOLYLINE\n  8\nCORTE\n 70\n1\n 10\n0\n 20\n0\n 10\n100\n 20\n0\n 10\n100\n 20\n60\n 42\n0.3\n 10\n0\n 20\n60\n\
+              0\nLWPOLYLINE\n  8\nVENTANA\n 70\n1\n 10\n30\n 20\n20\n 10\n70\n 20\n20\n 10\n70\n 20\n40\n 10\n30\n 20\n40\n\
+              0\nENDSEC\n  0\nEOF\n";
+        let mut e = Vec::new();
+        leer(t.as_bytes(), |i| if let ItemDxf::Figura(f) = i { e.push(f) }).unwrap();
+        let b = Biblioteca::de_fabrica();
+        let pr = Proceso::proponer(&e, &[], &b);
+        let ops: Vec<(TipoOperacion, &str)> = pr.operaciones.iter().map(|o| (o.tipo, o.capa.como_str())).collect();
+        assert_eq!(ops, [(TipoOperacion::ContornoInterior, "VENTANA"), (TipoOperacion::ContornoExterior, "CORTE")]);
+        // Caja exacta del arco: flecha = 50·0,3 = 15 → material 110 × 85.
+        assert!((pr.material.largo - Q64::de_entero(110)).abs() < Q64::de_fraccion(1, 1000), "{:?}", pr.material.largo);
+        assert!((pr.material.ancho - Q64::de_entero(85)).abs() < Q64::de_fraccion(1, 1000), "{:?}", pr.material.ancho);
+        // La ventana queda del tamaño del dibujo (fresa de 6 por dentro: 33…67).
+        let mut c = [Contorno { ini: 0, n: 0, cerrado: false, profundidad: 0 }; 8];
+        let mut s = String::new();
+        generar_proceso(&mut e, &mut c, &mut [], &pr, &b, 3, |l| s.push_str(core::str::from_utf8(l).unwrap())).unwrap();
+        let ventana = s.find("(Contorno interior · VENTANA)").unwrap();
+        let corte = s.find("(Contorno exterior · CORTE)").unwrap();
+        assert!(ventana < corte);
+        assert!(s[ventana..corte].contains("X67 Y23") || s[ventana..corte].contains("X33 Y23"), "{}", &s[ventana..corte]);
+    }
+
+    #[test]
+    fn perforado_avisa_si_el_circulo_no_es_de_la_broca() {
+        // Ø5 justo, Ø5,004 (dentro de la tolerancia), Ø6 y un punto suelto (sin diámetro).
+        let t = "  0\nSECTION\n  2\nENTITIES\n\
+              0\nCIRCLE\n  8\nAGUJEROS\n 10\n10\n 20\n10\n 40\n2.5\n\
+              0\nCIRCLE\n  8\nAGUJEROS\n 10\n30\n 20\n10\n 40\n2.502\n\
+              0\nCIRCLE\n  8\nAGUJEROS\n 10\n50\n 20\n10\n 40\n3\n\
+              0\nPOINT\n  8\nAGUJEROS\n 10\n70\n 20\n10\n\
+              0\nENDSEC\n  0\nEOF\n";
+        let (mut e, mut p) = (Vec::new(), Vec::new());
+        leer(t.as_bytes(), |i| match i {
+            ItemDxf::Figura(f) => e.push(f),
+            ItemDxf::Punto { p: q, capa, .. } => p.push(PuntoCapa { p: q, capa }),
+        })
+        .unwrap();
+        let b = Biblioteca::de_fabrica();
+        let pr = Proceso::proponer(&e, &p, &b);
+        let mut c = [Contorno { ini: 0, n: 0, cerrado: false, profundidad: 0 }; 8];
+        let r = generar_proceso(&mut e, &mut c, &mut p, &pr, &b, 3, |_| {}).unwrap();
+        assert_eq!((r.agujeros, r.diametro_distinto), (4, 1));
+    }
+
+    #[test]
+    fn perforado_saca_la_viruta_entre_pasos() {
+        let (e, p) = dibujo();
+        let b = Biblioteca::de_fabrica();
+        let mut pr = Proceso::proponer(&e, &p, &b);
+        pr.material.espesor = Q64::de_entero(5);
+        pr.setup.sobrepasada = Q64::CERO;
+        let (g, _) = generar(&pr, &b).unwrap();
+        let ini = g.find("(Perforado").unwrap();
+        let fin = ini + g[ini..].find("(Grabado").unwrap();
+        let primero: Vec<&str> = g[ini..fin].lines().skip_while(|l| !l.starts_with("G0 X")).skip(1).take_while(|l| !l.starts_with("G0 X")).collect();
+        // Broca de paso 2 y punta 1,5: 5 + 1,5 = 6,5 en tres pasos y medio.
+        assert_eq!(primero, ["G1 Z-2 F120", "G0 Z1", "G0 Z-1.5", "G1 Z-4", "G0 Z1", "G0 Z-3.5", "G1 Z-6", "G0 Z1", "G0 Z-5.5", "G1 Z-6.5", "G0 Z5"], "{}", &g[ini..fin]);
+    }
+
+    #[test]
+    fn ciclos_de_perforado_y_su_archivo() {
+        let (e, p) = dibujo();
+        let b = Biblioteca::de_fabrica();
+        let mut pr = Proceso::proponer(&e, &p, &b);
+        pr.material.espesor = Q64::de_entero(5);
+        pr.setup.sobrepasada = Q64::CERO;
+        pr.ciclos_fijos = true;
+        let i = pr.operaciones.iter().position(|o| o.tipo == TipoOperacion::Perforado).unwrap();
+        let op = pr.operacion_mut(i).unwrap();
+        op.perforado = Perforado { ciclo: CicloPerforado::Espera, picoteo: Q64::UNO, espera: Q64::MEDIO, retorno_r: true, orden: OrdenPuntos::ZigzagX, comp_punta: true };
+        op.profundidad = Profundidad::Fija(Q64::de_entero(3));
+        // El archivo guarda todo y lo devuelve igual.
+        let mut t = String::new();
+        pr.escribir(|l| t.push_str(core::str::from_utf8(l).unwrap()));
+        assert!(t.contains("ciclos_fijos = si\n") && t.contains("ciclo = espera\n") && t.contains("retorno = r\n") && t.contains("orden = zigzag_x\n") && t.contains("comp_punta = si\n"), "{t}");
+        assert_eq!(Proceso::leer(t.as_bytes()).unwrap(), pr);
+        // G82 con espera, retorno a R, y la punta sumada a la profundidad fija: 3 + 1,5.
+        let (g, r) = generar(&pr, &b).unwrap();
+        assert!(g.contains("G99 G82 Z-4.5 R1 P0.5 F120\n"), "{g}");
+        assert_eq!(r.agujeros, 2);
+        // El simulador entiende el ciclo: baja hasta −4,5.
+        resumir(g.as_bytes(), ConfiguracionSimulacion::default(), Punto3::ORIGEN, Q64::CERO).unwrap();
+        let mut fondos = 0;
+        crate::trayectoria::recorrer(g.as_bytes(), Punto3::ORIGEN, Q64::CERO, |m| fondos += (m.tramo.fin().z == Q64::de_fraccion(-9, 2)) as u32).unwrap();
+        assert_eq!(fondos, 2, "un fondo por agujero");
+        // Valores inválidos en el archivo.
+        for mal in ["ciclo = taladrar", "picoteo = -1", "retorno = medio", "orden = azar"] {
+            let t = std::format!("[operacion]\ntipo = perforado\n{mal}\n");
+            assert!(Proceso::leer(t.as_bytes()).is_err(), "{mal}");
+        }
+    }
+
+    #[test]
+    fn contorno_con_sobremetal_y_pasadas_y_su_archivo() {
+        let (e, p) = dibujo();
+        let b = Biblioteca::de_fabrica();
+        let mut pr = Proceso::proponer(&e, &p, &b);
+        let i = pr.operaciones.iter().position(|o| o.tipo == TipoOperacion::ContornoExterior).unwrap();
+        let op = pr.operacion_mut(i).unwrap();
+        op.profundidad = Profundidad::Fija(Q64::de_entero(4));
+        op.contorno = ParamContorno { sobremetal_piso: Q64::UNO, sobremetal_pared: Q64::de_fraccion(1, 2), pasadas_desbaste: 2, separacion_desbaste: Q64::de_entero(2), pasadas_acabado: 1, separacion_acabado: Q64::de_fraccion(1, 4), acabado_solo_al_fondo: true, paso_z: Q64::de_fraccion(3, 2), pasadas_z_acabado: 1, paso_z_acabado: Q64::de_fraccion(1, 2), entrada_salida: crate::generador::EntradaSalida { entrada: crate::generador::Guia { largo_recta: Q64::de_entero(3), perpendicular: true, radio_arco: Q64::de_entero(4), barrido_arco: Q64::de_entero(90) }, salida: crate::generador::Guia { largo_recta: Q64::de_entero(3), perpendicular: false, radio_arco: Q64::CERO, barrido_arco: Q64::CERO }, solape: Q64::UNO }, compensacion: crate::generador::TipoCompensacion::Desgaste, chaflan: None, perfil: None };
+        let mut t = String::new();
+        pr.escribir(|l| t.push_str(core::str::from_utf8(l).unwrap()));
+        assert!(t.contains("contorno.sobremetal_piso = 1\n") && t.contains("contorno.pasadas_desbaste = 2\n") && t.contains("contorno.acabado_solo_al_fondo = si\n") && t.contains("contorno.compensacion = desgaste\n"), "{t}");
+        assert_eq!(Proceso::leer(t.as_bytes()).unwrap(), pr);
+        // El piso queda a 4 − 1 = 3: nada baja de −3 en el contorno.
+        let (g, _) = generar(&pr, &b).unwrap();
+        let ini = g.find("(Contorno exterior").unwrap();
+        let seccion = &g[ini..];
+        assert!(seccion.contains("Z-3") && !seccion.contains("Z-3.5") && !seccion.contains("Z-4"), "{seccion}");
+        // Pasos de 1,5 hasta −2,5 y uno de acabado de 0,5.
+        assert!(seccion.contains("Z-1.5") && seccion.contains("Z-2.5"), "{seccion}");
+        assert!(seccion.contains("G41 D") && seccion.contains("G40 G1"), "desgaste: G41/G42 en las rectas: {seccion}");
+        // Por dentro del rectángulo, una entrada enorme no entra: se avisa en el resumen.
+        let mut pr2 = pr;
+        let ii = pr2.operaciones.iter().position(|o| o.tipo == TipoOperacion::ContornoInterior || o.tipo == TipoOperacion::ContornoExterior).unwrap();
+        let grande = crate::generador::Guia { largo_recta: Q64::de_entero(200), perpendicular: true, radio_arco: Q64::de_entero(100), barrido_arco: Q64::de_entero(90) };
+        let o2 = pr2.operacion_mut(ii).unwrap();
+        o2.tipo = TipoOperacion::ContornoInterior;
+        o2.contorno.entrada_salida.entrada = grande;
+        o2.contorno.compensacion = crate::generador::TipoCompensacion::Computadora;
+        let (_, r2) = generar(&pr2, &b).unwrap();
+        assert!(r2.sin_entrada > 0, "{r2:?}");
+        // Con G41/G42 no se puede ir sin entrada: es un error que pide achicarla.
+        pr2.operacion_mut(ii).unwrap().contorno.compensacion = crate::generador::TipoCompensacion::Desgaste;
+        assert!(matches!(generar(&pr2, &b), Err(ErrorProceso::Operacion { error: ErrorGenerar::Parametro(m), .. }) if m.contains("achicalas")));
+        // Sobremetal del piso mayor que la profundidad: error.
+        pr.operacion_mut(i).unwrap().contorno.sobremetal_piso = Q64::de_entero(5);
+        assert!(generar(&pr, &b).is_err());
+    }
+
+    #[test]
+    fn trama_de_una_pared_en_el_archivo() {
+        let t = crate::generador::Trama { ejes: [(0, -1, Q64::de_entero(70)), (2, 1, Q64::de_entero(-20)), (1, -1, Q64::de_fraccion(121, 2))] };
+        let mut pr = Proceso::default();
+        let mut op = Operacion::nueva(TipoOperacion::Vaciado, Nombre::nuevo("CORTE 5 H4"), 1);
+        op.trama = Some(t);
+        let _ = pr.operaciones.agregar(op);
+        let mut s = Vec::new();
+        pr.escribir(|l| s.extend_from_slice(l));
+        assert!(String::from_utf8(s.clone()).unwrap().contains("trama = 0 -1 70 2 1 -20 1 -1 60.5\n"), "{}", String::from_utf8_lossy(&s));
+        assert_eq!(Proceso::leer(&s).unwrap().operaciones.iter().next().unwrap().trama, Some(t));
+        assert_eq!(t.plano(), "G18");
+        assert!(t.espejo());
+    }
+
+    #[test]
+    fn perfil_en_el_archivo() {
+        let r = Perfil { medida: Q64::de_entero(3), chaflan: false, desde: Q64::de_entero(6) };
+        let mut pr = Proceso::default();
+        let mut op = Operacion::nueva(TipoOperacion::ContornoInterior, Nombre::nuevo("REDONDEO 3 P6"), 1);
+        op.contorno.perfil = Some(r);
+        let _ = pr.operaciones.agregar(op);
+        let mut t = Vec::new();
+        pr.escribir(|l| t.extend_from_slice(l));
+        assert!(String::from_utf8(t.clone()).unwrap().contains("contorno.perfil = redondeo 3 6\n"));
+        assert_eq!(Proceso::leer(&t).unwrap().operaciones.iter().next().unwrap().contorno.perfil, Some(r));
+    }
+
+    #[test]
+    fn chaflan_2d_con_la_fresa_en_v() {
+        let (e, p) = dibujo();
+        let b = Biblioteca::de_fabrica();
+        let mut pr = Proceso::proponer(&e, &p, &b);
+        let i = pr.operaciones.iter().position(|o| o.tipo == TipoOperacion::ContornoExterior).unwrap();
+        let v = b.iter().find(|f| f.herramienta.tipo == TipoHerramienta::Grabador).unwrap().numero_t;
+        let op = pr.operacion_mut(i).unwrap();
+        op.herramienta = v;
+        op.contorno.chaflan = Some(Chaflan { ancho: Q64::UNO, punta: Q64::de_fraccion(1, 2) });
+        // V de 90° (tan 45° = 1): la punta a 0,5 de la arista y a 1 + 0,5 de hondo.
+        let h = &b.buscar(v).unwrap().herramienta;
+        // tan 45° sale de seno y coseno en Q64: 1 ± ~10⁻⁹, así que se compara al micrón.
+        let (o, d) = geometria_chaflan(&op.contorno.chaflan.unwrap(), h).unwrap();
+        let micron = Q64::de_fraccion(1, 1000);
+        assert!((o - Q64::de_fraccion(1, 2)).abs() < micron && (d - Q64::de_fraccion(3, 2)).abs() < micron, "{o:?} {d:?}");
+        let (g, _) = generar(&pr, &b).unwrap();
+        let seccion = &g[g.find("(Contorno exterior").unwrap()..];
+        assert!(seccion.contains("Z-1.5") && !seccion.contains("Z-1.6") && !seccion.contains("Z-2"), "una sola pasada a −1,5: {seccion}");
+        // El centro va a 0,5 de la pieza 0…100 × 0…60: pasa por X−0.5 y por X100.5.
+        assert!(seccion.contains("X-0.5") && seccion.contains("X100.5"), "{seccion}");
+        // El archivo lo guarda.
+        let mut t = String::new();
+        pr.escribir(|l| t.push_str(core::str::from_utf8(l).unwrap()));
+        assert!(t.contains("contorno.chaflan = 1 0.5\n"), "{t}");
+        assert_eq!(Proceso::leer(t.as_bytes()).unwrap(), pr);
+        // Errores: fresa plana, chaflán que no entra en el cono, compensación en el control.
+        let error = |pr: &Proceso| match generar(pr, &b) {
+            Err(ErrorProceso::Operacion { error: ErrorGenerar::Parametro(m), .. }) => m,
+            otro => panic!("{otro:?}"),
+        };
+        let mut plana = pr;
+        plana.operacion_mut(i).unwrap().herramienta = 1;
+        assert!(error(&plana).contains("punta cónica"));
+        let mut grande = pr;
+        grande.operacion_mut(i).unwrap().contorno.chaflan = Some(Chaflan { ancho: Q64::de_entero(3), punta: Q64::UNO });
+        assert!(error(&grande).contains("no entra en el cono"));
+        let mut control = pr;
+        let c = &mut control.operacion_mut(i).unwrap().contorno;
+        c.compensacion = crate::generador::TipoCompensacion::Control;
+        let g = crate::generador::Guia { largo_recta: Q64::de_entero(5), perpendicular: false, radio_arco: Q64::CERO, barrido_arco: Q64::CERO };
+        c.entrada_salida = crate::generador::EntradaSalida { entrada: g, salida: g, solape: Q64::CERO };
+        assert!(error(&control).contains("compensa en la computadora"));
+    }
+
+    #[test]
+    fn cajera_con_sus_opciones_y_su_archivo() {
+        let (e, p) = dibujo();
+        let b = Biblioteca::de_fabrica();
+        let mut pr = Proceso::proponer(&e, &p, &b);
+        // El rectángulo como cajera, 4 mm, con todas las opciones.
+        let i = pr.operaciones.iter().position(|o| o.tipo == TipoOperacion::ContornoExterior).unwrap();
+        let op = pr.operacion_mut(i).unwrap();
+        op.tipo = TipoOperacion::Vaciado;
+        // Al cambiar de tipo, los puentes de fábrica del tipo nuevo (en una cajera no hay).
+        op.puentes = puentes_de(TipoOperacion::Vaciado);
+        op.profundidad = Profundidad::Fija(Q64::de_entero(4));
+        op.cajera = ParamCajera {
+            sobremetal_pared: Q64::de_fraccion(3, 10),
+            sobremetal_piso: Q64::de_fraccion(1, 2),
+            paso_z: Q64::de_fraccion(7, 4),
+            pasadas_z_acabado: 1,
+            paso_z_acabado: Q64::de_fraccion(1, 4),
+            opciones: crate::generador::OpcionesVaciado { estrategia: crate::generador::EstrategiaCajera::UnSentido, de_adentro: false, paso: Q64::de_entero(2), acabados: 2, separacion_acabado: Q64::de_fraccion(1, 2), acabado_solo_al_fondo: true, helice: Q64::de_entero(2), remecanizar: Q64::de_entero(10), solape_abierta: Q64::de_fraccion(3, 2) },
+        };
+        let mut t = String::new();
+        pr.escribir(|l| t.push_str(core::str::from_utf8(l).unwrap()));
+        assert!(t.contains("cajera.estrategia = un_sentido\n") && t.contains("cajera.de_adentro = no\n") && t.contains("cajera.helice = 2\n") && t.contains("cajera.acabados = 2\n"), "{t}");
+        assert_eq!(Proceso::leer(t.as_bytes()).unwrap(), pr);
+        let (g, _) = generar(&pr, &b).unwrap();
+        let seccion = &g[g.find("(Contorno exterior").unwrap()..];
+        // Piso a 4 − 0,5 = 3,5: de a 1,75 hasta −3,25 y uno de acabado de 0,25.
+        assert!(seccion.contains("Z-3.25") && seccion.contains("Z-3.5") && !seccion.contains("Z-4"), "{seccion}");
+        let res = resumir(g.as_bytes(), ConfiguracionSimulacion::default(), Punto3::ORIGEN, Q64::CERO).unwrap();
+        assert!(res.movimientos > 0);
+        // Sobremetal del piso de más: error.
+        pr.operacion_mut(i).unwrap().cajera.sobremetal_piso = Q64::de_entero(5);
+        assert!(generar(&pr, &b).is_err());
+    }
+
+    #[test]
+    fn planeado_del_material() {
+        let b = Biblioteca::de_fabrica();
+        let num = |v: Q64| v.0 as f64 / 18_446_744_073_709_551_616.0;
+        for (origen, un_sentido) in [(Origen::Esquina, false), (Origen::Centro, true)] {
+            let mut pr = Proceso::default();
+            pr.material.largo = Q64::de_entero(100);
+            pr.material.ancho = Q64::de_entero(37);
+            pr.setup.origen = origen;
+            let mut op = Operacion::nueva(TipoOperacion::Planeado, Nombre::VACIO, 1);
+            op.profundidad = Profundidad::Fija(Q64::de_fraccion(1, 2));
+            op.planeado.un_sentido = un_sentido;
+            let _ = pr.operaciones.agregar(op);
+            let (g, r) = generar_con(&pr, &b, &[], &mut []).unwrap();
+            assert!(r.contornos >= 2, "filas: {}", r.contornos);
+            // El rectángulo del material, en coordenadas de máquina.
+            let (x0, y0) = if origen == Origen::Centro { (-50.0, -18.5) } else { (0.0, 0.0) };
+            let mut pts = Vec::new();
+            let mut bajadas = Vec::new();
+            crate::trayectoria::recorrer(g.as_bytes(), Punto3::ORIGEN, Q64::CERO, |m| {
+                let (i, f) = (m.tramo.inicio(), m.tramo.fin());
+                if m.tipo != crate::trayectoria::TipoMovimiento::Rapido && f.z < i.z {
+                    bajadas.push((num(f.x), num(f.y)));
+                }
+                if m.tipo != crate::trayectoria::TipoMovimiento::Rapido && f.z == Q64::de_fraccion(-1, 2) && i.z == f.z {
+                    let k = (num(m.longitud) / 0.5) as i64 + 1;
+                    for j in 0..=k {
+                        let q = m.tramo.evaluar(Q64::de_fraccion(j, k));
+                        pts.push((num(q.x), num(q.y)));
+                    }
+                }
+            })
+            .unwrap();
+            // Baja siempre afuera del material.
+            assert!(bajadas.iter().all(|&(x, _)| x < x0 - 3.0 || x > x0 + 103.0), "{bajadas:?}");
+            // Toda la cara de arriba barrida: cada punto a menos de un radio (3) de una fila.
+            let mut sin = 0;
+            let mut y = y0 + 0.25;
+            while y < y0 + 37.0 {
+                let mut x = x0 + 0.25;
+                while x < x0 + 100.0 {
+                    sin += !pts.iter().any(|&(px, py)| (px - x).powi(2) + (py - y).powi(2) <= 9.0) as u32;
+                    x += 1.0;
+                }
+                y += 0.5;
+            }
+            assert_eq!(sin, 0, "puntos sin planear [{origen:?}]");
+        }
+        // El archivo y el paso de más.
+        let mut pr = Proceso::default();
+        let mut op = Operacion::nueva(TipoOperacion::Planeado, Nombre::VACIO, 1);
+        op.planeado = ParamPlaneado { paso: Q64::de_entero(4), sobrepaso: Q64::de_entero(2), extension: Q64::de_entero(5), un_sentido: true };
+        let _ = pr.operaciones.agregar(op);
+        let mut t = String::new();
+        pr.escribir(|l| t.push_str(core::str::from_utf8(l).unwrap()));
+        assert!(t.contains("tipo = planeado\n") && t.contains("planeado.extension = 5\n") && t.contains("planeado.un_sentido = si\n"), "{t}");
+        assert_eq!(Proceso::leer(t.as_bytes()).unwrap(), pr);
+        pr.operacion_mut(0).unwrap().planeado.paso = Q64::de_entero(7);
+        assert!(matches!(generar_con(&pr, &b, &[], &mut []), Err(ErrorProceso::Operacion { error: ErrorGenerar::Parametro(m), .. }) if m.contains("diámetro")));
+    }
+
+    #[test]
+    fn agujeros_ranuras_y_grabado_por_ancho() {
+        use crate::agujeros::ParamAgujeros;
+        let b = Biblioteca::de_fabrica();
+        let chica = b.iter().find(|f| f.herramienta.diametro == Q64::de_entero(3)).unwrap().numero_t;
+        // Dos agujeros Ø16 (capa AG) y un óvalo de ranura (capa RAN): centros (10,40) y (40,40), radio 5.
+        let dxf = "  0\nSECTION\n  2\nENTITIES\n\
+              0\nCIRCLE\n  8\nAG\n 10\n20\n 20\n15\n 40\n8\n\
+              0\nCIRCLE\n  8\nAG\n 10\n60\n 20\n15\n 40\n8\n\
+              0\nLWPOLYLINE\n  8\nRAN\n 90\n4\n 70\n1\n 10\n10\n 20\n35\n 42\n0\n 10\n40\n 20\n35\n 42\n1\n 10\n40\n 20\n45\n 42\n0\n 10\n10\n 20\n45\n 42\n1\n\
+              0\nENDSEC\n  0\nEOF\n";
+        let (mut e, mut pts) = (Vec::new(), Vec::new());
+        leer(dxf.as_bytes(), |i| match i {
+            ItemDxf::Figura(f) => e.push(f),
+            ItemDxf::Punto { p: q, capa, .. } => pts.push(PuntoCapa { p: q, capa }),
+        })
+        .unwrap();
+        let con = |tipo: TipoOperacion, capa: &str, t: u32, ag: ParamAgujeros| {
+            let mut pr = Proceso::default();
+            let mut op = Operacion::nueva(tipo, Nombre::nuevo(capa), t);
+            op.profundidad = Profundidad::Fija(Q64::de_entero(5));
+            op.agujeros = ag;
+            let _ = pr.operaciones.agregar(op);
+            pr
+        };
+        let base = ParamAgujeros::DE_FABRICA;
+        for tipo in [TipoOperacion::FresadoCircular, TipoOperacion::MandrinadoHelicoidal] {
+            let (g, r) = generar_con(&con(tipo, "AG", chica, base), &b, &e, &mut pts).unwrap();
+            assert_eq!(r.agujeros, 2, "{tipo:?}");
+            assert!(g.contains("G3 "), "{tipo:?}: {g}");
+            resumir(g.as_bytes(), ConfiguracionSimulacion::default(), Punto3::ORIGEN, Q64::CERO).unwrap();
+        }
+        // Rosca M16 × 2 en los dos agujeros (el círculo dibujado es el diámetro mayor).
+        let (g, r) = generar_con(&con(TipoOperacion::FresadoRosca, "AG", chica, ParamAgujeros { paso_helice: Q64::de_entero(2), ..base }), &b, &e, &mut pts).unwrap();
+        assert_eq!(r.agujeros, 2);
+        assert!(g.contains(" Z-3 ") || g.contains("Z-3 I"), "sube de a 2 desde −5: {g}");
+        // Ranura: una.
+        let (g, r) = generar_con(&con(TipoOperacion::Ranura, "RAN", chica, base), &b, &e, &mut pts).unwrap();
+        assert_eq!(r.contornos, 1);
+        resumir(g.as_bytes(), ConfiguracionSimulacion::default(), Punto3::ORIGEN, Q64::CERO).unwrap();
+        // Un círculo no es una ranura.
+        let err = generar_con(&con(TipoOperacion::Ranura, "AG", chica, base), &b, &e, &mut pts).unwrap_err();
+        assert!(std::format!("{err}").contains("no es una ranura"), "{err}");
+        // Un punto suelto sin diámetro: error claro; con diámetro, anda.
+        let mut p2 = pts.clone();
+        p2.push(PuntoCapa { p: Punto2::de_enteros(90, 90), capa: Nombre::nuevo("AG") });
+        let err = generar_con(&con(TipoOperacion::FresadoCircular, "AG", chica, base), &b, &e, &mut p2).unwrap_err();
+        assert!(std::format!("{err}").contains("diámetro del agujero"), "{err}");
+        let (_, r) = generar_con(&con(TipoOperacion::FresadoCircular, "AG", chica, ParamAgujeros { diametro: Q64::de_entero(10), ..base }), &b, &e, &mut p2).unwrap();
+        assert_eq!(r.agujeros, 3);
+        // Grabado por ancho con la V de 90°: ancho 1 → 0,5 de hondo.
+        let v = b.iter().find(|f| f.herramienta.tipo == TipoHerramienta::Grabador).unwrap().numero_t;
+        let mut pr = con(TipoOperacion::Grabado, "RAN", v, base);
+        pr.operacion_mut(0).unwrap().grabado_ancho = Q64::UNO;
+        let (g, _) = generar_con(&pr, &b, &e, &mut pts).unwrap();
+        assert!(g.contains("Z-0.5") && !g.contains("Z-5"), "{g}");
+        pr.operacion_mut(0).unwrap().herramienta = 1;
+        assert!(std::format!("{}", generar_con(&pr, &b, &e, &mut pts).unwrap_err()).contains("punta cónica"));
+        // El archivo.
+        let mut pr = con(TipoOperacion::FresadoRosca, "AG", chica, ParamAgujeros { diametro: Q64::de_entero(12), paso_radial: Q64::UNO, paso_helice: Q64::de_fraccion(7, 4), pasadas_rosca: 3, rosca_exterior: true, rosca_izquierda: true });
+        pr.operacion_mut(0).unwrap().grabado_ancho = Q64::de_fraccion(1, 2);
+        let mut t = String::new();
+        pr.escribir(|l| t.push_str(core::str::from_utf8(l).unwrap()));
+        assert!(t.contains("tipo = rosca\n") && t.contains("agujeros.pasadas_rosca = 3\n") && t.contains("agujeros.rosca_izquierda = si\n"), "{t}");
+        assert_eq!(Proceso::leer(t.as_bytes()).unwrap(), pr);
+    }
+
+    #[test]
+    fn genera_el_programa_completo() {
+        let (e, p) = dibujo();
+        let b = Biblioteca::de_fabrica();
+        let pr = Proceso::proponer(&e, &p, &b);
+        let (g, r) = generar(&pr, &b).unwrap();
+        assert_eq!((r.operaciones, r.agujeros, r.contornos, r.cambios_herramienta), (3, 2, 2, 3), "{g}");
+        assert_eq!(r.diametro_distinto, 1, "el círculo Ø8 con la broca de 5");
+        // Orden y cambios de herramienta.
+        let t4 = g.find("T4 M6").unwrap();
+        let t5 = g.find("T5 M6").unwrap();
+        let t1 = g.find("T1 M6").unwrap();
+        assert!(t4 < t5 && t5 < t1, "{g}");
+        assert!(g.contains("(MATERIAL MDF 110 x 70 x 18)"));
+        assert!(g.contains("(Perforado · AGUJEROS)"));
+        // Perfora el centro del círculo y el punto, pasante: 18 + 0,5 + 1,5 de punta.
+        assert!(g.contains("G0 X20 Y30") && g.contains("G0 X80 Y30"), "{g}");
+        assert!(g.contains("Z-20\n") && g.contains("Z-18.5"), "la broca y el contorno:\n{g}");
+        // Grabado a 1 mm, sobre la línea; el contorno exterior con fresa de 6.
+        assert!(g.contains("G1 Z-1 F100"), "{g}");
+        let res = resumir(g.as_bytes(), ConfiguracionSimulacion::default(), Punto3::ORIGEN, Q64::CERO).unwrap();
+        assert_eq!(res.caja_corte.max.x, Q64::de_entero(103));
+        assert_eq!(res.caja_corte.min.z, Q64::de_entero(-20));
+    }
+
+    #[test]
+    fn origen_en_el_centro_y_herramienta_repetida() {
+        let (e, p) = dibujo();
+        let b = Biblioteca::de_fabrica();
+        let mut pr = Proceso::proponer(&e, &p, &b);
+        pr.setup.origen = Origen::Centro;
+        // Todo con la T1: un solo cambio de herramienta.
+        for o in pr.operaciones.iter_mut() {
+            o.herramienta = 1;
+        }
+        let (g, r) = generar(&pr, &b).unwrap();
+        assert_eq!(r.cambios_herramienta, 1);
+        // Material 110×70: el centro (55,35) es el cero → el punto (80,30) va a (25,−5).
+        assert!(g.contains("G0 X25 Y-5"), "{g}");
+        // El dibujo vuelve a sus coordenadas: generar otra vez da lo mismo.
+        assert_eq!(generar(&pr, &b).unwrap().0, g);
+    }
+
+    #[test]
+    fn errores_y_operaciones_inactivas() {
+        let (e, p) = dibujo();
+        let b = Biblioteca::de_fabrica();
+        let mut pr = Proceso::proponer(&e, &p, &b);
+        pr.operaciones.iter_mut().next().unwrap().herramienta = 99;
+        assert_eq!(generar(&pr, &b).unwrap_err(), ErrorProceso::HerramientaInexistente { operacion: 0, t: 99 });
+        pr.operaciones.iter_mut().next().unwrap().activa = false;
+        let (g, r) = generar(&pr, &b).unwrap();
+        assert_eq!(r.operaciones, 2);
+        assert!(!g.contains("T4 M6"));
+        for o in pr.operaciones.iter_mut() {
+            o.activa = false;
+        }
+        assert_eq!(generar(&pr, &b).unwrap_err(), ErrorProceso::SinOperaciones);
+        pr.material.espesor = Q64::CERO;
+        assert_eq!(generar(&pr, &b).unwrap_err(), ErrorProceso::Material);
+    }
+
+    #[test]
+    fn archivo_ida_y_vuelta_y_errores() {
+        let (e, p) = dibujo();
+        let mut pr = Proceso::proponer(&e, &p, &Biblioteca::de_fabrica());
+        pr.material.nombre = Nombre::nuevo("Aluminio 6061");
+        pr.setup.origen = Origen::Centro;
+        pr.operaciones.iter_mut().nth(1).unwrap().activa = false;
+        let mut s = String::new();
+        pr.escribir(|l| s.push_str(core::str::from_utf8(l).unwrap()));
+        assert!(s.contains("[operacion]\nnombre = Grabado · GRABADO\ntipo = grabado\ncapa = GRABADO\nherramienta = 5\nprofundidad = 1\n"), "{s}");
+        assert_eq!(Proceso::leer(s.as_bytes()).unwrap(), pr);
+        let e = Proceso::leer(b"material.largo = 10\nnombre = x\n").unwrap_err();
+        assert_eq!(e, ErrorArchivoProceso { linea: 2, tipo: TipoErrorArchivoProceso::FueraDeOperacion });
+        let e = Proceso::leer(b"[operacion]\ntipo = fresado\n").unwrap_err();
+        assert_eq!(e.tipo, TipoErrorArchivoProceso::ValorInvalido);
+    }
+
+    #[test]
+    fn la_broca_pasante_sale_con_todo_su_diametro() {
+        let (e, p) = dibujo();
+        let b = Biblioteca::de_fabrica();
+        let mut pr = Proceso::proponer(&e, &p, &b);
+        let solo = *pr.operacion(0).unwrap();
+        pr.operaciones = ListaFija::de(&[solo]);
+        let broca = b.buscar(solo.herramienta).unwrap().herramienta;
+        let (g, _) = generar(&pr, &b).unwrap();
+        let fondo = -resumir(g.as_bytes(), ConfiguracionSimulacion::default(), Punto3::ORIGEN, Q64::CERO).unwrap().caja_corte.min.z;
+        // Donde termina el material, la broca ya corta con el diámetro entero.
+        assert_eq!(broca.radio_corte_a(fondo - pr.material.espesor), Some(broca.radio()), "baja a {fondo:?}");
+        // A profundidad fija se respeta lo pedido.
+        pr.operacion_mut(0).unwrap().profundidad = Profundidad::Fija(Q64::de_entero(4));
+        assert!(generar(&pr, &b).unwrap().0.contains("G1 Z-4"));
+    }
+
+    #[test]
+    fn una_broca_no_fresa() {
+        let (e, p) = dibujo();
+        let b = Biblioteca::de_fabrica();
+        let mut pr = Proceso::proponer(&e, &p, &b);
+        pr.operaciones.iter_mut().nth(2).unwrap().herramienta = 4;
+        assert_eq!(generar(&pr, &b).unwrap_err(), ErrorProceso::NoCortaDeCostado { operacion: 2, t: 4 });
+    }
+
+    #[test]
+    fn mover_y_quitar_operaciones() {
+        let (e, p) = dibujo();
+        let mut pr = Proceso::proponer(&e, &p, &Biblioteca::de_fabrica());
+        assert_eq!(pr.mover_operacion(2, -1), Some(1));
+        assert_eq!(pr.operacion(1).unwrap().tipo, TipoOperacion::ContornoExterior);
+        assert_eq!(pr.mover_operacion(0, -1), None);
+        pr.quitar_operacion(0);
+        assert_eq!(pr.operaciones.len(), 2);
+    }
+
+    #[test]
+    fn enlace_y_refrigerante_por_operacion() {
+        let (e, p) = dibujo();
+        let b = Biblioteca::de_fabrica();
+        let base = Proceso::proponer(&e, &p, &b);
+        let (sin, _) = generar(&base, &b).unwrap();
+        let mut pr = base;
+        // El contorno (la última): retiro 10, plano de avance 2, despeje 50, tope −1, refrigerante.
+        let ultima = pr.operaciones.len() - 1;
+        let o = pr.operacion_mut(ultima).unwrap();
+        o.enlace = EnlaceOp { despeje: Some(Q64::de_entero(50)), retiro: Some(Q64::de_entero(10)), plano_avance: Some(Q64::de_entero(2)), tope: -Q64::UNO };
+        o.refrigerante = Refrigerante::Inundacion;
+        let (g, _) = generar(&pr, &b).unwrap();
+        let desde = g.find("T1 M6").unwrap();
+        let contorno = &g[desde..];
+        assert!(contorno.contains("M8\nG0 Z50\n"), "refrigerante y despeje al empezar:\n{contorno}");
+        assert!(contorno.contains("G0 Z10\n") && !contorno.contains("G0 Z5\n"), "retiro 10, no el Z seguro:\n{contorno}");
+        assert!(contorno.contains("G0 Z2\nG1 Z"), "en rápido hasta el plano de avance:\n{contorno}");
+        assert!(contorno.contains("Z-19.5"), "desde el tope −1: 18 + 0,5 más abajo:\n{contorno}");
+        assert!(contorno.trim_end().ends_with("G0 Z50\nM9\nM5\nM30\n%"), "despeje y M9 al terminar:\n{contorno}");
+        // Lo de antes de esa operación no cambió.
+        assert_eq!(&g[..desde], &sin[..sin.find("T1 M6").unwrap()]);
+        // Inválidos: plano de avance arriba del retiro; despeje abajo del retiro.
+        let o = pr.operacion_mut(ultima).unwrap();
+        o.enlace.plano_avance = Some(Q64::de_entero(20));
+        assert!(generar(&pr, &b).is_err());
+        let o = pr.operacion_mut(ultima).unwrap();
+        o.enlace.plano_avance = None;
+        o.enlace.despeje = Some(Q64::de_entero(3));
+        assert!(generar(&pr, &b).is_err());
+        // El archivo los guarda; sin enlace ni refrigerante no escribe nada nuevo.
+        let o = pr.operacion_mut(ultima).unwrap();
+        o.enlace.despeje = Some(Q64::de_entero(50));
+        let mut s = Vec::new();
+        pr.escribir(|l| s.extend_from_slice(l));
+        let texto = String::from_utf8(s.clone()).unwrap();
+        assert!(texto.contains("despeje = 50\nretiro = 10\ntope = -1\nrefrigerante = inundacion\n"), "{texto}");
+        assert_eq!(Proceso::leer(&s).unwrap(), pr);
+        let mut v = Vec::new();
+        base.escribir(|l| v.extend_from_slice(l));
+        let viejo = String::from_utf8(v).unwrap();
+        assert!(!viejo.contains("retiro") && !viejo.contains("refrigerante"), "{viejo}");
+    }
+
+    #[test]
+    fn cara_de_mecanizado_en_el_archivo_y_2d_dada_vuelta() {
+        let mut pr = Proceso::default();
+        pr.setup.cara = CaraMecanizado::Abajo;
+        let mut s = Vec::new();
+        pr.escribir(|l| s.extend_from_slice(l));
+        assert!(String::from_utf8(s.clone()).unwrap().contains("setup.cara = abajo\n"));
+        assert_eq!(Proceso::leer(&s).unwrap().setup.cara, CaraMecanizado::Abajo);
+        // Una operación 2,5D con la pieza dada vuelta se genera igual: el dibujo ya viene en
+        // los ejes de esa cara (cada cara es un recorrido de su croquis).
+        pr.material.largo = Q64::de_entero(10);
+        pr.material.ancho = Q64::de_entero(10);
+        pr.material.espesor = Q64::de_entero(5);
+        let b = Biblioteca::de_fabrica();
+        let _ = pr.operaciones.agregar(Operacion::nueva(TipoOperacion::ContornoExterior, Nombre::VACIO, b.en(0).unwrap().numero_t));
+        let r = generar_proceso(&mut [], &mut [], &mut [], &pr, &b, 3, |_| {});
+        assert!(r.is_ok(), "{r:?}");
+    }
+}

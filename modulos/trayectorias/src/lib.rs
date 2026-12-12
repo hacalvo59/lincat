@@ -1,0 +1,19 @@
+//! trayectorias: **el generador de trayectorias**, de quien lo necesite (LA-NORMA: el CAM
+//! cuando tiene una herramienta asignada, el CNC con la que eligió el operador, la optimización de
+//! cortes). Recibe su pedido (`pedido`) y la herramienta; no depende del proceso del CAM.
+//!
+//! - `generador`: contornos → código G (compensación, pasadas, agujeros, planeado).
+//! - `recorte`: por dónde puede andar el centro de la fresa sin morder (el offset).
+//! - `pasadas`: el camino compensado de un contorno o de una cajera.
+//! - `cadena`: sobre la línea con el tensor (el grabado y los contornos por la línea).
+//! - `agujeros`, `perforado`: las operaciones sobre agujeros y ranuras, los ciclos.
+//! - `pedido`: cómo perforar, cómo planear.
+#![no_std]
+
+pub mod agujeros;
+pub mod cadena;
+pub mod generador;
+pub mod pasadas;
+pub mod pedido;
+pub mod perforado;
+pub mod recorte;

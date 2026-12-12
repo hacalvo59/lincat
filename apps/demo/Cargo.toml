@@ -1,0 +1,29 @@
+[package]
+name = "demo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+# `cargo run -p demo` lanza el showroom.
+default-run = "demo"
+
+[dependencies]
+escritorio = { path = "../../escritorio/escritorio" }
+bus = { path = "../../bus/bus" }
+compositor = { path = "../../escritorio/compositor" }
+rt = { path = "../../sistema/rt" }
+kernel = { path = "../../sistema/kernel" }
+display = { path = "../../escritorio/display" }
+motor = { path = "../../modulos/motor" }
+rustgraph-render = { path = "../../rustgraph/render" }
+rustgraph-widgets = { path = "../../rustgraph/widgets" }
+rustgraph-texto = { path = "../../rustgraph/texto" }
+input = { path = "../../escritorio/input" }
+rustgraph-ui = { path = "../../rustgraph/ui" }
+rustgraph-png = { path = "../../rustgraph/png" }
+
+[[bin]]
+name = "demo"
+path = "src/main.rs"
+test = false  # sin libc ni std: no puede llevar el arnés de tests
+bench = false  # tampoco el de los benchmarks (`--all-targets` los arma)
+

@@ -1,0 +1,15 @@
+[package]
+name = "escritorio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bus = { path = "../../bus/bus" }
+motor = { path = "../../modulos/motor" }
+rustgraph-render = { path = "../../rustgraph/render" }
+rustgraph-aspecto = { path = "../../rustgraph/aspecto" }
+rustgraph-texto = { path = "../../rustgraph/texto" }
+
+[dev-dependencies]
+rustgraph-widgets = { path = "../../rustgraph/widgets" }

@@ -1,0 +1,10 @@
+[package]
+name = "rustgraph-texto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fuente = { path = "../../modulos/fuente" }
+motor = { path = "../../modulos/motor" }
+rustgraph-render = { path = "../../rustgraph/render" }

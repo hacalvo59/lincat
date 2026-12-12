@@ -1,0 +1,10 @@
+[package]
+name = "input"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kernel = { path = "../../sistema/kernel" }
+motor = { path = "../../modulos/motor" }
+bus = { path = "../../bus/bus" }

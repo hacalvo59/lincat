@@ -1,0 +1,13 @@
+[package]
+name = "rustgraph-ttf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+motor = { path = "../../modulos/motor" }
+rustgraph-render = { path = "../../rustgraph/render" }
+
+[dev-dependencies]
+rustgraph-aspecto = { path = "../../rustgraph/aspecto" }
+rustgraph-png = { path = "../../rustgraph/png" }

@@ -1,0 +1,8 @@
+[package]
+name = "rustgraph-dialecto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+motor = { path = "../../modulos/motor" }

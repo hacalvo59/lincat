@@ -1,0 +1,3756 @@
+//! CAM: edición, simulación y generación de G-code, construida solo con RustGraph.
+//!
+//! La lógica vive en `App` y no toca la pantalla ni los dispositivos de entrada
+//! (eso lo hace `main.rs`), así se prueba sin hardware. Los archivos y la red sí
+//! se usan directamente (con `kernel`).
+//!
+//! Etapa 1: inicio con los datos y el logo de la empresa; abrir, editar,
+//! guardar y guardar como; importar DXF → G-code; simulación con la línea en
+//! ejecución resaltada; exportar a USB o enviar por red a la CNC.
+#![cfg_attr(not(test), no_std)]
+
+mod capas;
+mod cubo;
+pub mod cinta;
+pub mod config;
+pub mod contextual;
+pub mod dialogo_operacion;
+pub mod diseno;
+pub mod ensamble;
+pub mod gestor;
+pub mod herramientas;
+pub mod iconos;
+pub mod masa;
+pub mod material;
+pub mod render3d;
+pub mod trayectorias;
+pub mod paneles;
+pub mod proceso_ui;
+pub mod propiedades_grupo;
+
+use cinta::{BarraChica, Cinta, Comando, ALTO_BOTONES, ALTO_CINTA};
+use paneles::IdPanel;
+use config::{Config, TextoFijo};
+use diseno::Diseno;
+use core::fmt::Write;
+use rustgraph_aspecto::{Icono, Paleta};
+use bus::Evento;
+use herramientas::{RespuestaHerramientas, VentanaHerramientas};
+use proceso_ui::{RespuestaProceso, VentanaProceso};
+use cam_biblioteca::proceso::{capas_del_dibujo, generar_proceso, Proceso, PuntoCapa};
+use cam_biblioteca::biblioteca::Biblioteca;
+use cam_biblioteca::contorno::{Contorno, Elemento};
+use cam_biblioteca::dxf::{self, ItemDxf};
+use componentes::dialogo::{DialogoArchivo, ModoDialogo, RespuestaDialogo};
+use componentes::editor::Editor;
+use componentes::herramientas::Divisor;
+use componentes::menu::{BarraMenu, ItemMenu, Menu, ALTO_BARRA};
+use componentes::reproduccion::{AccionReproduccion, Reproduccion, ALTO_REPRODUCCION};
+use componentes::teclado::{codigo, Teclado};
+use componentes::vista::{linea_de_error, Camara, VistaTrayectoria};
+use kernel::{self as k, Errno, Ruta};
+use cam_biblioteca::simulacion::Reproductor;
+use motor::q64::{Punto2 as P64, Punto3 as P3, Q64};
+use motor::{Point2D, Rect};
+use rustgraph_render::{Capa, Estilo, Lado, Pintura, Rgb, Surface, NORMAL};
+use rustgraph_texto::{ancho_texto_con, dibujar_texto_con, Fuente};
+
+pub const VERSION: &str = "0.1.0";
+
+// ── Menús y barra de herramientas ────────────────────────────────────
+
+pub mod id {
+    pub const NUEVO: u16 = 1;
+    pub const ABRIR: u16 = 2;
+    pub const GUARDAR: u16 = 3;
+    pub const GUARDAR_COMO: u16 = 4;
+    pub const IMPORTAR_DXF: u16 = 5;
+    pub const EXPORTAR_USB: u16 = 6;
+    pub const ENVIAR_RED: u16 = 7;
+    pub const SALIR: u16 = 8;
+    pub const DESHACER: u16 = 10;
+    pub const REHACER: u16 = 11;
+    pub const CORTAR: u16 = 12;
+    pub const COPIAR: u16 = 13;
+    pub const PEGAR: u16 = 14;
+    pub const SELECCIONAR_TODO: u16 = 15;
+    pub const ISOMETRICA: u16 = 20;
+    pub const SUPERIOR: u16 = 21;
+    pub const FRONTAL: u16 = 22;
+    pub const LATERAL: u16 = 23;
+    pub const ENCUADRAR: u16 = 24;
+    pub const TEMA: u16 = 25;
+    pub const REPRODUCIR: u16 = 30;
+    pub const DETENER: u16 = 31;
+    pub const PASO: u16 = 32;
+    pub const AL_INICIO: u16 = 33;
+    pub const VER_MATERIAL: u16 = 105;
+    pub const VERIFICAR: u16 = 106;
+    pub const ACERCA: u16 = 40;
+    pub const HERRAMIENTAS: u16 = 50;
+    pub const PROCESO: u16 = 60;
+    pub const GENERAR: u16 = 61;
+    pub const MECANIZAR: u16 = 62;
+    pub const MODO_DISENO: u16 = 70;
+    pub const MODO_PROGRAMA: u16 = 71;
+    pub const NUEVO_DISENO: u16 = 72;
+    pub const ABRIR_DISENO: u16 = 73;
+    pub const GUARDAR_DISENO: u16 = 74;
+    pub const GUARDAR_DISENO_COMO: u16 = 75;
+    pub const EXPORTAR_DXF: u16 = 76;
+    pub const VISTA_3D: u16 = 77;
+    /// Volver del 3D al croquis.
+    pub const VER_CROQUIS: u16 = 78;
+    /// Editar el croquis de un plano.
+    pub const PLANO_SUPERIOR: u16 = 79;
+    pub const PLANO_FRONTAL: u16 = 80;
+    pub const PLANO_LATERAL: u16 = 81;
+    /// Masa, volumen y centro de masa de la pieza.
+    pub const PROPIEDADES_FISICAS: u16 = 82;
+    /// Aceptar o cancelar el comando en curso del diseño (botón derecho).
+    pub const ACEPTAR_COMANDO: u16 = 83;
+    pub const CANCELAR_COMANDO: u16 = 84;
+    /// Editar la cota o el texto elegido.
+    pub const EDITAR_ELEGIDO: u16 = 85;
+    /// Estilo de la vista 3D de la pieza.
+    pub const ESTILO_SOLIDO: u16 = 86;
+    pub const ESTILO_TRANSPARENTE: u16 = 87;
+    pub const ESTILO_ALAMBRE: u16 = 88;
+    /// Editar el croquis o la extrusión de la cara/arista elegida en 3D.
+    pub const EDITAR_CROQUIS: u16 = 89;
+    pub const EDITAR_EXTRUSION: u16 = 90;
+    /// Croquis nuevo en la cara elegida en 3D.
+    pub const CROQUIS_EN_CARA: u16 = 91;
+    /// Operaciones entre cuerpos.
+    pub const COMBINAR: u16 = 92;
+    pub const DIVIDIR: u16 = 93;
+    /// Redondeo y chaflán de las aristas elegidas en 3D.
+    pub const REDONDEO: u16 = 94;
+    pub const CHAFLAN_3D: u16 = 95;
+    /// Apariencia de los cuerpos.
+    pub const COLOR_CUERPO: u16 = 96;
+    pub const OCULTAR_CUERPO: u16 = 97;
+    pub const MOSTRAR_CUERPOS: u16 = 98;
+    /// Ensamblajes.
+    pub const MODO_ENSAMBLE: u16 = 99;
+    pub const INSERTAR_COMPONENTE: u16 = 100;
+    pub const INSERTAR_PIEZA_ACTUAL: u16 = 101;
+    pub const ABRIR_ENSAMBLE: u16 = 102;
+    pub const GUARDAR_ENSAMBLE: u16 = 103;
+    pub const PROPIEDADES_ENSAMBLE: u16 = 104;
+    pub const EXTRUIR: u16 = 107;
+    pub const CORTAR_EXTRUSION: u16 = 108;
+    /// Vistas que completan las siete estándar (Alt+3, Alt+4, Alt+6) y la anterior (Alt+P).
+    pub const VISTA_ATRAS: u16 = 120;
+    pub const VISTA_ABAJO: u16 = 121;
+    pub const VISTA_IZQUIERDA: u16 = 122;
+    pub const VISTA_ANTERIOR: u16 = 123;
+    /// Alejar 50 % (F2) y 80 % (Alt+F2).
+    pub const ALEJAR_50: u16 = 124;
+    pub const ALEJAR_80: u16 = 125;
+    /// Borrar lo elegido (F5).
+    pub const BORRAR: u16 = 126;
+    /// Sombreado (Alt+S) y translucidez (Ctrl+T).
+    pub const ALTERNAR_SOMBREADO: u16 = 127;
+    pub const ALTERNAR_TRANSLUCIDEZ: u16 = 128;
+    /// Máquina → Fresadora / Router (crea el grupo de máquina).
+    pub const MAQUINA_FRESADORA: u16 = 129;
+    pub const MAQUINA_ROUTER: u16 = 130;
+    /// Muestra u oculta el gestor de trayectorias (Alt+O).
+    pub const GESTOR_TRAYECTORIAS: u16 = 131;
+    /// Mostrar u ocultar las trayectorias de las elegidas (Alt+T).
+    pub const ALTERNAR_TRAYECTORIAS: u16 = 132;
+    /// Post: generar el G-code de las operaciones y guardarlo.
+    pub const POST: u16 = 133;
+    /// Operación nueva: planeado de la cara de arriba del material.
+    pub const PLANEADO: u16 = 134;
+    pub const GENERAR_CUBOS: u16 = 135;
+    pub const CAPAS: u16 = 136;
+    pub const CUBO: u16 = 137;
+    /// Zoom con ventana (F1), ejes (F9), gnomones (Alt+F9), acercar y alejar (RePág / AvPág).
+    pub const ZOOM_VENTANA: u16 = 138;
+    pub const EJES: u16 = 139;
+    pub const GNOMONES: u16 = 140;
+    pub const ACERCAR: u16 = 141;
+    pub const ALEJAR: u16 = 142;
+    pub const NUEVO_SKETCH: u16 = 109;
+    pub const MATERIAL: u16 = 110;
+    pub const TERMINAR_SKETCH: u16 = 111;
+    pub const BORRAR_SKETCH: u16 = 112;
+}
+
+const M_ARCHIVO: &[ItemMenu] = &[
+    ItemMenu::nuevo("Nuevo", "Ctrl+N", id::NUEVO),
+    ItemMenu::nuevo("Abrir…", "Ctrl+O", id::ABRIR),
+    ItemMenu::nuevo("Guardar", "Ctrl+S", id::GUARDAR),
+    ItemMenu::nuevo("Guardar como…", "Ctrl+Mayús+S", id::GUARDAR_COMO),
+    ItemMenu::nuevo("Importar DXF…", "Ctrl+I", id::IMPORTAR_DXF).con_separador(),
+    ItemMenu::nuevo("Exportar a USB…", "", id::EXPORTAR_USB).con_separador(),
+    ItemMenu::nuevo("Enviar a la CNC por red", "", id::ENVIAR_RED),
+    ItemMenu::nuevo("Salir", "Ctrl+Q", id::SALIR).con_separador(),
+];
+const M_EDITAR: &[ItemMenu] = &[
+    ItemMenu::nuevo("Deshacer", "Ctrl+Z", id::DESHACER),
+    ItemMenu::nuevo("Rehacer", "Ctrl+Y", id::REHACER),
+    ItemMenu::nuevo("Cortar", "Ctrl+X", id::CORTAR).con_separador(),
+    ItemMenu::nuevo("Copiar", "Ctrl+C", id::COPIAR),
+    ItemMenu::nuevo("Pegar", "Ctrl+V", id::PEGAR),
+    ItemMenu::nuevo("Seleccionar todo", "Ctrl+A", id::SELECCIONAR_TODO).con_separador(),
+    ItemMenu::nuevo("Borrar lo elegido", "F5", id::BORRAR),
+];
+const M_VER: &[ItemMenu] = &[
+    ItemMenu::nuevo("Arriba", "Alt+1", id::SUPERIOR),
+    ItemMenu::nuevo("Frente", "Alt+2", id::FRONTAL),
+    ItemMenu::nuevo("Atrás", "Alt+3", id::VISTA_ATRAS),
+    ItemMenu::nuevo("Abajo", "Alt+4", id::VISTA_ABAJO),
+    ItemMenu::nuevo("Derecha", "Alt+5", id::LATERAL),
+    ItemMenu::nuevo("Izquierda", "Alt+6", id::VISTA_IZQUIERDA),
+    ItemMenu::nuevo("Isométrica", "Alt+7", id::ISOMETRICA),
+    ItemMenu::nuevo("Vista anterior", "Alt+P", id::VISTA_ANTERIOR),
+    ItemMenu::nuevo("Encuadrar", "Alt+F1", id::ENCUADRAR).con_separador(),
+    ItemMenu::nuevo("Zoom ventana", "F1", id::ZOOM_VENTANA),
+    ItemMenu::nuevo("Acercar", "RePág", id::ACERCAR),
+    ItemMenu::nuevo("Alejar", "AvPág", id::ALEJAR),
+    ItemMenu::nuevo("Alejar 50 %", "F2", id::ALEJAR_50),
+    ItemMenu::nuevo("Alejar 80 %", "Alt+F2", id::ALEJAR_80),
+    ItemMenu::nuevo("Ejes sí/no", "F9", id::EJES).con_separador(),
+    ItemMenu::nuevo("Gnomones sí/no", "Alt+F9", id::GNOMONES),
+    ItemMenu::nuevo("Bloque 3D / sketch", "", id::VISTA_3D),
+    ItemMenu::nuevo("Sólido", "", id::ESTILO_SOLIDO).con_separador(),
+    ItemMenu::nuevo("Sombreado sí/no", "Alt+S", id::ALTERNAR_SOMBREADO),
+    ItemMenu::nuevo("Translucidez sí/no", "Ctrl+T", id::ALTERNAR_TRANSLUCIDEZ),
+    ItemMenu::nuevo("Transparente", "", id::ESTILO_TRANSPARENTE),
+    ItemMenu::nuevo("Alambre", "", id::ESTILO_ALAMBRE),
+    ItemMenu::nuevo("Tema claro / oscuro", "", id::TEMA).con_separador(),
+];
+const M_SIMULACION: &[ItemMenu] = &[
+    ItemMenu::nuevo("Reproducir / pausa", "", id::REPRODUCIR),
+    ItemMenu::nuevo("Material / recorrido", "", id::VER_MATERIAL),
+    ItemMenu::nuevo("Verificar choques", "", id::VERIFICAR),
+    ItemMenu::nuevo("Detener", "", id::DETENER),
+    ItemMenu::nuevo("Paso", "", id::PASO),
+    ItemMenu::nuevo("Al inicio", "", id::AL_INICIO),
+];
+const M_DISENO: &[ItemMenu] = &[
+    ItemMenu::nuevo("Ir al trabajo", "", id::MODO_DISENO),
+    ItemMenu::nuevo("Ir al programa", "", id::MODO_PROGRAMA),
+    ItemMenu::nuevo("Trabajo nuevo", "", id::NUEVO_DISENO).con_separador(),
+    ItemMenu::nuevo("Abrir trabajo o DXF…", "", id::ABRIR_DISENO),
+    ItemMenu::nuevo("Guardar trabajo", "", id::GUARDAR_DISENO),
+    ItemMenu::nuevo("Guardar trabajo como…", "", id::GUARDAR_DISENO_COMO),
+    ItemMenu::nuevo("Exportar el sketch a DXF…", "", id::EXPORTAR_DXF).con_separador(),
+    ItemMenu::nuevo("Material…", "", id::MATERIAL).con_separador(),
+    ItemMenu::nuevo("Nuevo sketch", "", id::NUEVO_SKETCH),
+    ItemMenu::nuevo("Cortar adentro…", "N", id::CORTAR_EXTRUSION).con_separador(),
+    ItemMenu::nuevo("Cortar alrededor…", "B", id::EXTRUIR),
+    ItemMenu::nuevo("Bloque 3D / sketch", "", id::VISTA_3D),
+    ItemMenu::nuevo("Mecanizar el trabajo…", "Ctrl+M", id::MECANIZAR).con_separador(),
+];
+const M_PROCESO: &[ItemMenu] = &[
+    ItemMenu::nuevo("Mecanizar el diseño…", "Ctrl+M", id::MECANIZAR),
+    ItemMenu::nuevo("Importar DXF…", "Ctrl+I", id::IMPORTAR_DXF),
+    ItemMenu::nuevo("Proceso de mecanizado…", "Ctrl+P", id::PROCESO).con_separador(),
+    ItemMenu::nuevo("Generar G-code", "", id::GENERAR),
+    ItemMenu::nuevo("Capas del proceso (cubos)…", "", id::CAPAS),
+    ItemMenu::nuevo("Generar desde los cubos (por capas)", "", id::GENERAR_CUBOS),
+    ItemMenu::nuevo("El cubo: la maya y su código W…", "", id::CUBO),
+];
+const M_HERRAMIENTAS: &[ItemMenu] = &[ItemMenu::nuevo("Biblioteca de herramientas…", "", id::HERRAMIENTAS)];
+const M_AYUDA: &[ItemMenu] = &[ItemMenu::nuevo("Acerca de CAM", "", id::ACERCA)];
+const MENUS: &[Menu] = &[
+    Menu { titulo: "Archivo", items: M_ARCHIVO },
+    Menu { titulo: "Editar", items: M_EDITAR },
+    Menu { titulo: "Ver", items: M_VER },
+    Menu { titulo: "Trabajo", items: M_DISENO },
+    Menu { titulo: "Proceso", items: M_PROCESO },
+    Menu { titulo: "Herramientas", items: M_HERRAMIENTAS },
+    Menu { titulo: "Simulación", items: M_SIMULACION },
+    Menu { titulo: "Ayuda", items: M_AYUDA },
+];
+
+const EXT_GCODE: &[&str] = &["nc", "ngc", "tap", "gcode", "cnc", "txt"];
+const EXT_DXF: &[&str] = &["dxf"];
+const EXT_DISENO: &[&str] = &["croquis", "dxf"];
+const EXT_CROQUIS: &[&str] = &["croquis"];
+const EXT_ENSAMBLE: &[&str] = &["ensamble"];
+/// Alto de las pestañas Diseño / Programa.
+/// Pestañas de abajo (Modelo / Programa).
+const ALTO_PESTANAS: u32 = 26;
+
+// ── Memoria que da `main` ────────────────────────────────────────────
+
+/// Buffers grandes (en `main` salen de `mmap`; en los tests, de `Vec`).
+pub struct Memoria<'a> {
+    /// Texto del programa.
+    pub editor: &'a mut [u8],
+    /// Capa de la vista 3D (al menos ancho×alto de la pantalla).
+    pub capa: &'a mut [u32],
+    /// Archivo DXF leído.
+    pub dxf_texto: &'a mut [u8],
+    pub dxf_elementos: &'a mut [Elemento],
+    pub dxf_contornos: &'a mut [Contorno],
+    pub dxf_puntos: &'a mut [PuntoCapa],
+    /// Diseño de piezas: al menos `diseno::bytes_memoria()` bytes.
+    pub diseno: &'a mut [u8],
+    /// Vista sombreada de la pieza: imagen y cara de cada píxel (ancho×alto cada una).
+    pub diseno_color: &'a mut [u32],
+    pub diseno_caras: &'a mut [u32],
+    /// Ensamblaje: las piezas de los componentes (`ensamble::bytes_memoria()`),
+    /// su vista (ancho×alto cada una) y la memoria de una pieza para leer las
+    /// de los componentes (`diseno::bytes_memoria()`; vacía = no se insertan archivos).
+    pub ensamble: &'a mut [u8],
+    pub ensamble_color: &'a mut [u32],
+    pub ensamble_caras: &'a mut [u32],
+    pub pieza_aux: &'a mut [u8],
+    /// Simulación con material: tres números por celda y su imagen (ancho×alto).
+    pub material: &'a mut [Q64],
+    pub material_color: &'a mut [u32],
+    /// El croquis y los búferes del proceso por capas (`cam_biblioteca::capas::bytes_memoria()`;
+    /// vacía = sin «Generar desde los cubos»).
+    pub cubos: &'a mut [u8],
+    /// El texto del código W de la ventana del cubo.
+    pub texto_w: &'a mut [u8],
+}
+
+/// Logo ya decodificado (píxeles 0xAARRGGBB).
+#[derive(Copy, Clone)]
+pub struct Logo<'a> {
+    pub pixeles: &'a [u32],
+    pub ancho: u32,
+    pub alto: u32,
+}
+
+// ── Estado ───────────────────────────────────────────────────────────
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Proposito {
+    Abrir,
+    GuardarComo,
+    ImportarDxf,
+    ExportarUsb,
+    AbrirDiseno,
+    GuardarDisenoComo,
+    ExportarDxf,
+    InsertarComponente,
+    AbrirEnsamble,
+    GuardarEnsambleComo,
+}
+
+/// Qué se ve en el cuerpo de la ventana.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Modo {
+    Diseno,
+    Programa,
+    Ensamble,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Pendiente {
+    NuevoEnsamble,
+    AbrirEnsamble,
+    Nuevo,
+    Abrir,
+    /// Generar G-code (reemplaza el programa del editor).
+    Generar,
+    /// Generar desde los cubos (también reemplaza el programa del editor).
+    GenerarCubos,
+    NuevoDiseno,
+    AbrirDiseno,
+    Salir,
+    /// Reemplazar el archivo elegido en el diálogo.
+    Sobrescribir(Proposito),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Modal {
+    Ninguno,
+    Dialogo(Proposito),
+    /// Pregunta sí/no; `si` ejecuta la acción pendiente.
+    Pregunta(Pendiente),
+    /// Aviso con un solo botón.
+    Mensaje { error: bool },
+    /// Biblioteca de herramientas.
+    Herramientas,
+    /// Proceso de mecanizado del dibujo importado.
+    Proceso,
+    /// Propiedades del grupo de máquina.
+    PropiedadesGrupo,
+    /// Diálogo de una operación del gestor.
+    Operacion,
+    /// Las capas del proceso (generar desde los cubos).
+    Capas,
+    /// El cubo: la maya y su código W.
+    Cubo,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Pantalla {
+    /// Presentación con los datos de la empresa; `hasta_ns` 0 = hasta un clic.
+    Inicio { hasta_ns: u64 },
+    Principal,
+}
+
+const CORRIDO: &str = "El dibujo tenía coordenadas negativas: se corrió para adentro del material (el cero es la esquina del material).";
+
+pub struct App<'a> {
+    ancho: u32,
+    alto: u32,
+    pub config: Config,
+    usar_claro: bool,
+    pantalla: Pantalla,
+    modal: Modal,
+    modal_titulo: TextoFijo<64>,
+    modal_texto: TextoFijo<480>,
+    modal_si: &'static str,
+    menu: BarraMenu,
+    /// Cinta de comandos, acceso rápido y barras flotantes de las vistas.
+    pub cinta: Cinta,
+    rapida: BarraChica,
+    /// Menú del botón derecho.
+    pub contextual: contextual::MenuContextual,
+    /// Paneles acoplables y flotantes (debajo de la cinta).
+    pub paneles: paneles::Paneles,
+    divisor: Divisor,
+    pub editor: Editor<'a>,
+    pub vista: VistaTrayectoria<'a>,
+    /// La cámara de antes del último cambio de vista del programa (Alt+P).
+    camara_previa: Option<Camara>,
+    pub reproduccion: Reproduccion,
+    /// El material que va cortando el programa.
+    pub sim: material::SimMaterial<'a>,
+    /// Programa: ver el material (o el recorrido en líneas).
+    pub ver_material: bool,
+    /// El bloque de la vista lo puso el proceso (si no, se supone del recorrido).
+    bloque_del_proceso: bool,
+    dialogo: DialogoArchivo,
+    /// Herramientas del taller y la activa.
+    pub biblioteca: Biblioteca,
+    ventana_herramientas: VentanaHerramientas,
+    /// Propiedades del grupo de máquina (Archivos, Herramientas, Stock).
+    ventana_propiedades: propiedades_grupo::VentanaPropiedades,
+    ventana_operacion: dialogo_operacion::VentanaOperacion,
+    dxf_texto: &'a mut [u8],
+    dxf_elementos: &'a mut [Elemento],
+    dxf_contornos: &'a mut [Contorno],
+    dxf_puntos: &'a mut [PuntoCapa],
+    /// El espacio del proceso por capas (generar desde los cubos).
+    cubos: Option<cam_biblioteca::capas::Espacio<'a>>,
+    /// La lista de capas del proceso; `lista_editada`: se editó en su ventana o se leyó de
+    /// `pieza.capas` (si no, sale del proceso de siempre cada vez).
+    lista_capas: cam_biblioteca::capas::ListaCapas,
+    lista_editada: bool,
+    ventana_capas: capas::dialogo::VentanaCapas,
+    /// La ventana del cubo: el código W en su editor, su programa leído, el error y el botón
+    /// bajo el puntero.
+    editor_w: Editor<'a>,
+    cubo_prog: Option<cam_biblioteca::capas::Programa>,
+    cubo_error: TextoFijo<200>,
+    cubo_hover: Option<u8>,
+    /// La cara agrandada (su casilla), o toda la cruz.
+    cubo_cara: Option<u8>,
+    /// Dibujo importado: cantidades válidas en los buffers y su archivo.
+    dxf_n_elementos: usize,
+    dxf_n_puntos: usize,
+    /// Puntos agregados después de los del dibujo: los agujeros elegidos a mano
+    /// de cada perforado del gestor (una capa «#AGUJEROS k» por operación).
+    dxf_n_puntos_op: usize,
+    /// La tabla de radios del control (registro D = número T) para simular G41/G42.
+    radios: [Q64; cam_biblioteca::trayectoria::MAX_REGISTROS_D],
+    dxf_ignoradas: u32,
+    dxf_ruta: Ruta,
+    dxf_cargado: bool,
+    /// El dibujo salió del diseño (solo así hay modelo para las operaciones 3D).
+    dxf_del_diseno: bool,
+    /// Bloque de la pieza al pasar el diseño a proceso (esquinas): de ahí es el cero.
+    dxf_bloque: Option<(crate::masa::P3, crate::masa::P3)>,
+    /// Proceso de mecanizado del dibujo.
+    pub proceso: Proceso,
+    /// El grupo de máquina del trabajo (gestor de trayectorias), si ya se eligió máquina.
+    pub gestor: Option<gestor::GrupoMaquina>,
+    /// El panel Trayectorias (lo elegido y el desplazamiento).
+    pub panel_tray: trayectorias::PanelTrayectorias,
+    /// Armando el dibujo para el gestor: sin ventana Proceso ni `.proceso` suelto.
+    armando_gestor: bool,
+    /// Huella del trabajo con que se armó el dibujo del gestor por última vez.
+    huella_armada: Option<u64>,
+    ventana_proceso: VentanaProceso,
+    logo: Option<Logo<'a>>,
+    /// Diseño de piezas (croquis paramétrico).
+    pub diseno: Diseno<'a>,
+    /// Ensamblaje, la pieza auxiliar que lee los componentes y su archivo.
+    pub ensamble: ensamble::Ensamble<'a>,
+    pieza_aux: Option<Diseno<'a>>,
+    archivo_ensamble: Ruta,
+    tiene_archivo_ensamble: bool,
+    barra_ensamble: BarraChica,
+    modo: Modo,
+    archivo_diseno: Ruta,
+    tiene_archivo_diseno: bool,
+    titulo_diseno: TextoFijo<120>,
+    archivo: Ruta,
+    tiene_archivo: bool,
+    /// Nombre mostrado si no hay archivo (p. ej. "pieza.dxf (sin guardar)").
+    titulo_sin_archivo: TextoFijo<120>,
+    teclado: Teclado,
+    raton: Point2D,
+    version_cargada: u64,
+    /// Versión del editor justo después de generar G-code: si sigue igual, el
+    /// programa es el generado sin tocar y se puede regenerar sin preguntar.
+    version_generada: u64,
+    ultimo_ns: u64,
+    parpadeo: u64,
+    sucio: bool,
+    saliendo: bool,
+}
+
+/// Último componente de una ruta (con o sin 0 final).
+fn nombre_de(ruta: &[u8]) -> &str {
+    let r = ruta.strip_suffix(b"\0").unwrap_or(ruta);
+    let i = r.iter().rposition(|&c| c == b'/').map_or(0, |i| i + 1);
+    core::str::from_utf8(&r[i..]).unwrap_or("?")
+}
+
+/// Carpeta de una ruta (sin la barra final).
+fn carpeta_de(ruta: &[u8]) -> &[u8] {
+    let r = ruta.strip_suffix(b"\0").unwrap_or(ruta);
+    match r.iter().rposition(|&c| c == b'/') {
+        Some(0) => b"/",
+        Some(i) => &r[..i],
+        None => b".",
+    }
+}
+
+fn texto_errno(e: Errno) -> &'static str {
+    match e.0 {
+        2 => "no existe",
+        13 => "permiso denegado",
+        17 => "ya existe",
+        20 => "no es una carpeta",
+        21 => "es una carpeta",
+        27 => "es demasiado grande",
+        28 => "no queda espacio en el disco",
+        30 => "el disco es de solo lectura",
+        36 => "la ruta es demasiado larga",
+        110 => "se agotó el tiempo de espera",
+        111 => "conexión rechazada",
+        113 | 101 => "no hay ruta hasta el equipo",
+        _ => "error del sistema",
+    }
+}
+
+/// Comprueba que `ruta` se puede abrir para leer y que entra en `capacidad`
+/// bytes (si no, `EFBIG`), sin leerla.
+fn tamano_legible(ruta: &Ruta, capacidad: usize) -> Result<(), Errno> {
+    const SEEK_END: u32 = 2;
+    let fd = k::open(ruta.con_cero(), k::O_RDONLY | k::O_CLOEXEC)?;
+    let tamano = k::lseek(fd, 0, SEEK_END);
+    let _ = k::close(fd);
+    match tamano {
+        Ok(n) if n > capacidad as u64 => Err(Errno(27)),
+        // Una carpeta o un dispositivo no admiten lseek: que lo diga la lectura.
+        _ => Ok(()),
+    }
+}
+
+impl<'a> App<'a> {
+    pub fn nueva(ancho: u32, alto: u32, config: Config, m: Memoria<'a>, logo: Option<Logo<'a>>, ahora_ns: u64) -> Self {
+        let mut editor = Editor::nuevo(m.editor);
+        editor.teclado = Teclado::nuevo(config.teclado);
+        let mut vista = VistaTrayectoria::nueva(m.capa);
+        vista.config = config.simulacion;
+        vista.teclado = Teclado::nuevo(config.teclado);
+        let mut dialogo = DialogoArchivo::nuevo(ModoDialogo::Abrir, "Abrir");
+        dialogo.teclado = Teclado::nuevo(config.teclado);
+        if !config.inicio.esta_vacio() {
+            dialogo.agregar_lugar("Inicio", config.inicio.como_bytes());
+        }
+        dialogo.agregar_lugar("Programas", config.carpeta.como_bytes());
+        dialogo.agregar_lugar("USB", config.usb.como_bytes());
+        dialogo.agregar_lugar("Raíz", b"/");
+        let mut diseno = Diseno::nuevo(m.diseno, Teclado::nuevo(config.teclado)).expect("memoria del diseño");
+        diseno.fijar_lienzo3d(m.diseno_color, m.diseno_caras);
+        let ensamble = ensamble::Ensamble::nuevo(m.ensamble, m.ensamble_color, m.ensamble_caras, Teclado::nuevo(config.teclado)).expect("memoria del ensamblaje");
+        let pieza_aux = if m.pieza_aux.is_empty() { None } else { Diseno::nuevo(m.pieza_aux, Teclado::nuevo(config.teclado)) };
+        let hasta = if config.segundos_inicio == 0 { 1 } else { ahora_ns + config.segundos_inicio as u64 * 1_000_000_000 };
+        let mut app = Self {
+            ancho,
+            alto,
+            usar_claro: config.tema_claro,
+            config,
+            pantalla: Pantalla::Inicio { hasta_ns: hasta },
+            modal: Modal::Ninguno,
+            modal_titulo: TextoFijo::vacio(),
+            modal_texto: TextoFijo::vacio(),
+            modal_si: "Aceptar",
+            menu: BarraMenu::nueva(MENUS),
+            cinta: Cinta::nueva(),
+            rapida: BarraChica::nueva(cinta::RAPIDA, 30, false),
+            contextual: contextual::MenuContextual::nuevo(),
+            paneles: paneles::Paneles::nuevos(),
+            divisor: Divisor::nuevo((ancho as u32 * 2 / 5).max(320), true, 260),
+            editor,
+            vista,
+            camara_previa: None,
+            reproduccion: Reproduccion::nueva(),
+            sim: material::SimMaterial::nueva(m.material, m.material_color),
+            ver_material: true,
+            bloque_del_proceso: false,
+            dialogo,
+            biblioteca: Biblioteca::de_fabrica(),
+            ventana_herramientas: VentanaHerramientas::nueva(Teclado::nuevo(config.teclado)),
+            ventana_operacion: dialogo_operacion::VentanaOperacion::nueva(Teclado::nuevo(config.teclado), gestor::GrupoMaquina::nuevo(gestor::TipoMaquina::Fresadora, Proceso::default().setup)),
+            ventana_propiedades: propiedades_grupo::VentanaPropiedades::nueva(Teclado::nuevo(config.teclado), gestor::GrupoMaquina::nuevo(gestor::TipoMaquina::Fresadora, Proceso::default().setup), Proceso::default().material),
+            dxf_texto: m.dxf_texto,
+            dxf_elementos: m.dxf_elementos,
+            dxf_contornos: m.dxf_contornos,
+            dxf_puntos: m.dxf_puntos,
+            cubos: cam_biblioteca::capas::Espacio::en(m.cubos),
+            lista_capas: cam_biblioteca::capas::ListaCapas::nueva([Q64::de_entero(600), Q64::de_entero(400), Q64::de_entero(18)]),
+            lista_editada: false,
+            ventana_capas: capas::dialogo::VentanaCapas::nueva(Teclado::nuevo(config.teclado)),
+            editor_w: {
+                let mut e = Editor::nuevo(m.texto_w);
+                e.poner_lenguaje(&componentes::editor::lenguaje::CODIGO_W);
+                e.teclado = Teclado::nuevo(config.teclado);
+                e
+            },
+            cubo_prog: None,
+            cubo_error: TextoFijo::vacio(),
+            cubo_hover: None,
+            cubo_cara: None,
+            dxf_n_elementos: 0,
+            dxf_n_puntos: 0,
+            dxf_n_puntos_op: 0,
+            radios: [Q64::CERO; cam_biblioteca::trayectoria::MAX_REGISTROS_D],
+            dxf_ignoradas: 0,
+            dxf_ruta: Ruta::vacia(),
+            dxf_cargado: false,
+            dxf_del_diseno: false,
+            dxf_bloque: None,
+            proceso: Proceso::default(),
+            gestor: None,
+            panel_tray: trayectorias::PanelTrayectorias::nuevo(),
+            armando_gestor: false,
+            huella_armada: None,
+            ventana_proceso: VentanaProceso::nueva(Teclado::nuevo(config.teclado)),
+            logo,
+            diseno,
+            ensamble,
+            pieza_aux,
+            archivo_ensamble: Ruta::vacia(),
+            tiene_archivo_ensamble: false,
+            barra_ensamble: BarraChica::nueva(cinta::VISTA_PROGRAMA, 30, true),
+            modo: Modo::Diseno,
+            archivo_diseno: Ruta::vacia(),
+            tiene_archivo_diseno: false,
+            titulo_diseno: TextoFijo::de("trabajo sin título"),
+            archivo: Ruta::vacia(),
+            tiene_archivo: false,
+            titulo_sin_archivo: TextoFijo::de("sin título"),
+            teclado: Teclado::nuevo(config.teclado),
+            raton: Point2D::new(ancho as i32 / 2, alto as i32 / 2),
+            version_cargada: u64::MAX,
+            version_generada: u64::MAX,
+            ultimo_ns: ahora_ns,
+            parpadeo: 0,
+            sucio: true,
+            saliendo: false,
+        };
+        app.editor.poner_foco(true);
+        app.diseno.fijar_area(app.area_diseno());
+        app.diseno.fijar_herramientas(&app.biblioteca);
+        app.diseno.nuevo_trabajo(diseno::Bloque::default());
+        app.diseno.abrir_material();
+        if let Some(a) = app.config.aviso {
+            let mut t: TextoFijo<240> = TextoFijo::vacio();
+            let _ = write!(t, "Revisá la línea {} de cam.conf (\"{}\"): se usó el valor de fábrica.", a.linea, a.clave.como_str());
+            app.mensaje("Configuración", t.como_str(), false);
+        }
+        app
+    }
+
+    pub const fn pantalla(&self) -> Pantalla {
+        self.pantalla
+    }
+    pub const fn quiere_salir(&self) -> bool {
+        self.saliendo
+    }
+    pub const fn cursor(&self) -> Point2D {
+        self.raton
+    }
+    /// Texto del aviso o pregunta abierta (para los tests y la consola).
+    pub fn texto_modal(&self) -> Option<&str> {
+        (self.modal != Modal::Ninguno).then(|| self.modal_texto.como_str())
+    }
+    pub fn hay_dialogo(&self) -> bool {
+        matches!(self.modal, Modal::Dialogo(_))
+    }
+    pub fn archivo(&self) -> Option<&[u8]> {
+        self.tiene_archivo.then(|| self.archivo.como_bytes())
+    }
+    pub fn archivo_diseno(&self) -> Option<&[u8]> {
+        self.tiene_archivo_diseno.then(|| self.archivo_diseno.como_bytes())
+    }
+    pub const fn modo(&self) -> Modo {
+        self.modo
+    }
+    pub fn fijar_modo(&mut self, m: Modo) {
+        // La cinta acompaña: el programa se simula, el trabajo se maquina.
+        if m == Modo::Programa && self.modo != m && self.cinta.pestana < cinta::PESTANA_SIMULACION {
+            self.cinta.pestana = cinta::PESTANA_SIMULACION;
+        }
+        if m == Modo::Diseno && self.modo != m && self.cinta.pestana >= cinta::PESTANA_SIMULACION {
+            self.cinta.pestana = if self.diseno.en_sketch() { cinta::PESTANA_SKETCH } else { cinta::PESTANA_MATERIAL };
+        }
+        self.modo = m;
+        self.vista.invalidar();
+        self.sucio = true;
+        self.sincronizar_areas();
+    }
+
+    fn paleta(&self) -> Paleta {
+        if self.usar_claro { Paleta::clara() } else { Paleta::oscura() }
+    }
+
+    // ── Disposición ──────────────────────────────────────────────────
+
+    fn area_menu(&self) -> Rect {
+        Rect::new(0, 0, self.ancho, ALTO_BARRA)
+    }
+    /// Los botones de la cinta (sus pestañas van debajo de los paneles).
+    fn area_cinta(&self) -> Rect {
+        Rect::new(0, ALTO_BARRA as i32, self.ancho, ALTO_BOTONES)
+    }
+    /// Pestañas de la cinta (Material, Sketch…), debajo de la franja de paneles.
+    fn area_pestanas_cinta(&self) -> Rect {
+        Rect::new(0, self.area_franja().bottom() as i32, self.ancho, cinta::ALTO_PESTANAS)
+    }
+    fn alto_estado(&self) -> u32 {
+        28
+    }
+    /// Fila de pestañas de abajo (encima de la barra de estado).
+    fn area_pestanas(&self) -> Rect {
+        Rect::new(0, (self.alto - self.alto_estado() - ALTO_PESTANAS) as i32, self.ancho, ALTO_PESTANAS)
+    }
+    fn rect_pestana(&self, m: Modo) -> Rect {
+        let a = self.area_pestanas();
+        let x = match m {
+            Modo::Diseno => 8,
+            Modo::Programa => 8 + 112,
+            Modo::Ensamble => 8 + 224,
+        };
+        Rect::new(x, a.y, 108, ALTO_PESTANAS - 4)
+    }
+    /// ¿El panel tiene sentido en esta parte del trabajo? Los de uso
+    /// continuo, siempre; Restricciones, en el sketch.
+    fn panel_aplica(&self, id: IdPanel) -> bool {
+        let principal = self.pantalla == Pantalla::Principal && self.modo != Modo::Ensamble;
+        match id {
+            IdPanel::Edicion | IdPanel::Vista => principal,
+            IdPanel::Restricciones => principal && self.modo == Modo::Diseno && self.diseno.dibujando_croquis(),
+        }
+    }
+    /// Franja de los paneles, debajo de la cinta: siempre está (así nada
+    /// salta al cambiar de parte del trabajo o soltar un panel).
+    fn area_franja(&self) -> Rect {
+        let h = if self.pantalla == Pantalla::Principal { paneles::ALTO_FRANJA } else { 0 };
+        Rect::new(0, (ALTO_BARRA + ALTO_BOTONES) as i32, self.ancho, h)
+    }
+    fn area_cuerpo(&self) -> Rect {
+        let f = self.area_franja();
+        let y = self.area_pestanas_cinta().bottom() as i32;
+        let h = self.alto.saturating_sub(ALTO_BARRA + ALTO_CINTA + f.h + ALTO_REPRODUCCION + ALTO_PESTANAS + self.alto_estado());
+        Rect::new(0, y, self.ancho, h)
+    }
+    /// En el modo diseño, el cuerpo llega hasta las pestañas de abajo.
+    fn area_diseno(&self) -> Rect {
+        let f = self.area_franja();
+        let y = self.area_pestanas_cinta().bottom() as i32;
+        let h = self.alto.saturating_sub(ALTO_BARRA + ALTO_CINTA + f.h + ALTO_PESTANAS + self.alto_estado());
+        Rect::new(0, y, self.ancho, h)
+    }
+    /// Carga lo que muestra cada panel (según la parte del trabajo y lo
+    /// elegido) y los ubica.
+    fn actualizar_paneles(&mut self) {
+        use paneles::Clase;
+        let diseno = self.modo == Modo::Diseno;
+        let croquis = diseno && self.diseno.dibujando_croquis();
+        let pn = &mut self.paneles;
+        // Edición: lo de uso continuo.
+        let id = IdPanel::Edicion;
+        pn.empezar(id, self.pantalla == Pantalla::Principal && self.modo != Modo::Ensamble, "");
+        pn.agregar(id, iconos::DESHACER, Comando::App(id::DESHACER), "Deshacer (Ctrl+Z)", Clase::Normal);
+        pn.agregar(id, iconos::REHACER, Comando::App(id::REHACER), "Rehacer (Ctrl+Y)", Clase::Normal);
+        if croquis {
+            let elegir = Comando::Diseno(diseno::Accion::Herr(diseno::Herramienta::Seleccionar));
+            pn.raya(id);
+            pn.agregar(id, iconos::ELEGIR, elegir, "Elegir (S)", if self.diseno.activo(diseno::Accion::Herr(diseno::Herramienta::Seleccionar)) { Clase::Encendido } else { Clase::Normal });
+            pn.agregar(id, iconos::BORRAR, Comando::Diseno(diseno::Accion::Borrar), "Borrar lo elegido (Supr)", Clase::Normal);
+        } else if self.modo == Modo::Programa {
+            pn.raya(id);
+            pn.agregar(id, iconos::RECORTAR, Comando::App(id::CORTAR), "Cortar (Ctrl+X)", Clase::Normal);
+            pn.agregar(id, iconos::COPIAR, Comando::App(id::COPIAR), "Copiar (Ctrl+C)", Clase::Normal);
+            pn.agregar(id, iconos::IMPORTAR, Comando::App(id::PEGAR), "Pegar (Ctrl+V)", Clase::Normal);
+            pn.agregar(id, iconos::ELEGIR, Comando::App(id::SELECCIONAR_TODO), "Seleccionar todo (Ctrl+A)", Clase::Normal);
+        }
+        // Vista: encuadrar, vistas y estilo (la barra que antes flotaba sobre el dibujo).
+        let id = IdPanel::Vista;
+        pn.empezar(id, self.pantalla == Pantalla::Principal && self.modo != Modo::Ensamble, "");
+        let en_3d = self.diseno.vista_3d();
+        let estilo = self.diseno.estilo;
+        let botones = if diseno { cinta::VISTA_MODELO } else { cinta::VISTA_PROGRAMA };
+        for b in botones {
+            if b.id == 0 {
+                pn.raya(id);
+                continue;
+            }
+            let encendido = diseno
+                && match b.id {
+                    id::VER_CROQUIS => !en_3d,
+                    id::ESTILO_SOLIDO => en_3d && estilo == render3d::EstiloVista::Solido,
+                    id::ESTILO_TRANSPARENTE => en_3d && estilo == render3d::EstiloVista::Transparente,
+                    id::ESTILO_ALAMBRE => en_3d && estilo == render3d::EstiloVista::Alambre,
+                    _ => false,
+                };
+            pn.agregar(id, b.icono, Comando::App(b.id), b.ayuda, if encendido { Clase::Encendido } else { Clase::Normal });
+        }
+        // Restricciones: en el sketch, según lo elegido.
+        let id = IdPanel::Restricciones;
+        let aplica = self.panel_aplica(id);
+        let pn = &mut self.paneles;
+        pn.empezar(id, aplica, "Elegí figuras o puntos: acá salen sus relaciones");
+        if aplica {
+            self.diseno.relaciones_posibles(|a, t, i| pn.agregar(id, i, Comando::Diseno(a), t, Clase::Normal));
+            self.diseno.restricciones_puestas(|r, t, i| {
+                let mut ayuda: TextoFijo<48> = TextoFijo::de("Quitar: ");
+                ayuda.agregar(t);
+                pn.agregar(id, i, Comando::QuitarRestriccion(r), ayuda.como_str(), Clase::Puesta);
+            });
+        }
+        let franja = self.area_franja();
+        self.paneles.ubicar(franja, Rect::new(0, 0, self.ancho, self.alto));
+    }
+    /// Lee el lugar de los paneles (archivo `paneles.conf`).
+    pub fn cargar_paneles(&mut self, texto: &[u8]) {
+        self.paneles.leer(texto);
+        self.sucio = true;
+    }
+    /// Guarda el lugar de los paneles (si hay archivo indicado).
+    fn guardar_paneles(&mut self) {
+        let Ok(ruta) = Ruta::de(self.config.ruta_paneles.como_bytes()) else { return };
+        if ruta.como_bytes().is_empty() {
+            return;
+        }
+        let mut buf = [0u8; 1024];
+        let mut n = 0;
+        self.paneles.escribir(|l| {
+            let k = l.len().min(buf.len() - n);
+            buf[n..n + k].copy_from_slice(&l[..k]);
+            n += k;
+        });
+        if let Err(e) = k::guardar_seguro(ruta.con_cero(), &buf[..n], 0o644) {
+            self.error_archivo("guardar", ruta.como_bytes(), e);
+        }
+    }
+    /// Lo que se ve del modelo (sin el panel de la izquierda).
+    fn area_lienzo(&self) -> Rect {
+        let a = self.area_diseno();
+        let w = self.diseno.ancho_panel();
+        Rect::new(a.x + w as i32, a.y, a.w.saturating_sub(w), a.h)
+    }
+    fn areas(&mut self) -> (Rect, Rect) {
+        let cuerpo = self.area_cuerpo();
+        let (izq, _, der) = self.divisor.partir(cuerpo);
+        (Rect::new(izq.x + 8, izq.y + 8, izq.w.saturating_sub(8), izq.h.saturating_sub(16)), Rect::new(der.x, der.y, der.w, der.h))
+    }
+    fn area_reproduccion(&self) -> Rect {
+        Rect::new(0, (self.alto - ALTO_REPRODUCCION - ALTO_PESTANAS - self.alto_estado()) as i32, self.ancho, ALTO_REPRODUCCION)
+    }
+    /// Ubica las barras chicas: el acceso rápido a la derecha de los menús y
+    /// la de la vista arriba, al centro de lo que se ve.
+    fn ubicar_barras(&mut self) {
+        let fin_menus = MENUS.iter().map(|m| ancho_texto_con(m.titulo, &Fuente::NORMAL) as i32 + 24).sum::<i32>() + 4;
+        self.rapida.ubicar(Point2D::new(fin_menus + 14, (ALTO_BARRA as i32 - 30) / 2));
+        let e = self.area_diseno();
+        let le = Rect::new(e.x + ensamble::ANCHO_PANEL as i32, e.y, e.w.saturating_sub(ensamble::ANCHO_PANEL), e.h);
+        self.barra_ensamble.ubicar(Point2D::new(le.x + (le.w as i32 - self.barra_ensamble.ancho() as i32) / 2, le.y + 8));
+    }
+    fn area_estado(&self) -> Rect {
+        Rect::new(0, (self.alto - self.alto_estado()) as i32, self.ancho, self.alto_estado())
+    }
+    fn area_dialogo(&self) -> Rect {
+        let (w, h) = (self.ancho.min(860).saturating_sub(40), self.alto.min(600).saturating_sub(60));
+        Rect::new((self.ancho - w) as i32 / 2, (self.alto - h) as i32 / 2, w, h)
+    }
+    fn area_herramientas_ventana(&self) -> Rect {
+        let (w, h) = (self.ancho.min(1120).saturating_sub(40), self.alto.min(700).saturating_sub(40));
+        Rect::new((self.ancho - w) as i32 / 2, (self.alto - h) as i32 / 2, w, h)
+    }
+
+    fn area_modal(&self) -> Rect {
+        let w = self.ancho.min(640).saturating_sub(40);
+        Rect::new((self.ancho - w) as i32 / 2, self.alto as i32 / 2 - 100, w, 190)
+    }
+    fn botones_modal(&self) -> (Rect, Rect) {
+        let m = self.area_modal();
+        let si = Rect::new(m.right() as i32 - 140, m.bottom() as i32 - 52, 124, 36);
+        let no = Rect::new(si.x - 136, si.y, 124, 36);
+        (si, no)
+    }
+
+    // ── Avisos ───────────────────────────────────────────────────────
+
+    fn mensaje(&mut self, titulo: &str, texto: &str, error: bool) {
+        self.modal = Modal::Mensaje { error };
+        self.modal_titulo = TextoFijo::de(titulo);
+        self.modal_texto = TextoFijo::de(texto);
+        self.modal_si = "Aceptar";
+        self.sucio = true;
+    }
+
+    fn preguntar(&mut self, accion: Pendiente, titulo: &str, texto: &str, si: &'static str) {
+        self.modal = Modal::Pregunta(accion);
+        self.modal_titulo = TextoFijo::de(titulo);
+        self.modal_texto = TextoFijo::de(texto);
+        self.modal_si = si;
+        self.sucio = true;
+    }
+
+    fn error_archivo(&mut self, que: &str, ruta: &[u8], e: Errno) {
+        let mut t: TextoFijo<240> = TextoFijo::vacio();
+        let _ = write!(t, "No se pudo {} \"{}\": {}.", que, nombre_de(ruta), texto_errno(e));
+        self.mensaje("Error", t.como_str(), true);
+    }
+
+    // ── Archivos ─────────────────────────────────────────────────────
+
+    /// Abre un programa G-code.
+    pub fn abrir_archivo(&mut self, ruta: &[u8]) -> bool {
+        let Ok(r) = Ruta::de(ruta) else {
+            self.error_archivo("abrir", ruta, Errno(k::ENAMETOOLONG));
+            return false;
+        };
+        // Antes de tocar el editor: si el archivo no se puede leer o no entra,
+        // el programa actual (y su archivo) quedan como estaban.
+        if let Err(e) = tamano_legible(&r, self.editor.capacidad()) {
+            self.error_abrir(ruta, e);
+            return false;
+        }
+        match self.editor.cargar_desde(|buf| k::leer_archivo(r.con_cero(), buf)) {
+            Ok(()) => {
+                self.archivo = r;
+                self.tiene_archivo = true;
+                self.olvidar_bloque();
+                self.programa_cambiado(true);
+                true
+            }
+            Err(e) => {
+                // Falló a mitad de la lectura (el archivo cambió o se fue el
+                // disco): el editor quedó vacío, así que ya no es aquel archivo.
+                // Si no, Guardar lo pisaría con un programa vacío.
+                self.editor.cargar(b"").ok();
+                self.tiene_archivo = false;
+                self.titulo_sin_archivo = TextoFijo::de("sin título");
+        self.olvidar_bloque();
+                self.programa_cambiado(true);
+                self.error_abrir(ruta, e);
+                false
+            }
+        }
+    }
+
+    fn error_abrir(&mut self, ruta: &[u8], e: Errno) {
+        if e.0 == 27 {
+            let mut t: TextoFijo<240> = TextoFijo::vacio();
+            let _ = write!(t, "\"{}\" es más grande que el espacio del editor ({} MB).", nombre_de(ruta), self.editor.capacidad() >> 20);
+            self.mensaje("Archivo demasiado grande", t.como_str(), true);
+        } else {
+            self.error_archivo("abrir", ruta, e);
+        }
+    }
+
+    /// Guarda el programa en `ruta`. Con `es_documento` pasa a ser el archivo actual.
+    fn guardar_en(&mut self, ruta: &[u8], es_documento: bool) -> bool {
+        let Ok(r) = Ruta::de(ruta) else { return false };
+        match k::guardar_seguro(r.con_cero(), self.editor.texto(), 0o644) {
+            Ok(()) => {
+                if es_documento {
+                    self.archivo = r;
+                    self.tiene_archivo = true;
+                    self.editor.marcar_guardado();
+                } else {
+                    let mut t: TextoFijo<240> = TextoFijo::vacio();
+                    let _ = write!(t, "Programa copiado en {}.", core::str::from_utf8(r.como_bytes()).unwrap_or("?"));
+                    self.mensaje("Exportado", t.como_str(), false);
+                }
+                self.sucio = true;
+                true
+            }
+            Err(e) => {
+                self.error_archivo("guardar", ruta, e);
+                false
+            }
+        }
+    }
+
+    /// Guarda en el archivo actual (o pide nombre si no hay).
+    pub fn guardar(&mut self) -> bool {
+        if self.tiene_archivo {
+            let r = self.archivo.clone();
+            self.guardar_en(r.como_bytes(), true)
+        } else {
+            self.abrir_dialogo(Proposito::GuardarComo);
+            false
+        }
+    }
+
+    pub fn nuevo(&mut self) {
+        self.editor.cargar(b"").ok();
+        self.tiene_archivo = false;
+        self.titulo_sin_archivo = TextoFijo::de("sin título");
+        self.olvidar_bloque();
+        self.programa_cambiado(true);
+    }
+
+    /// Importa un DXF: lo carga, toma su proceso guardado (`pieza.proceso`) o
+    /// propone uno, y abre la ventana de proceso para revisarlo y generar.
+    pub fn importar_dxf(&mut self, ruta: &[u8]) -> bool {
+        let Ok(r) = Ruta::de(ruta) else { return false };
+        let n = match k::leer_archivo(r.con_cero(), self.dxf_texto) {
+            Ok(n) => n,
+            Err(e) => {
+                self.error_archivo("leer", ruta, e);
+                return false;
+            }
+        };
+        let (mut ne, mut np, mut lleno) = (0usize, 0usize, false);
+        let (elementos, puntos) = (&mut *self.dxf_elementos, &mut *self.dxf_puntos);
+        let leido = dxf::leer(&self.dxf_texto[..n], |item| match item {
+            ItemDxf::Figura(e) => {
+                if ne < elementos.len() {
+                    elementos[ne] = e;
+                    ne += 1;
+                } else {
+                    lleno = true;
+                }
+            }
+            ItemDxf::Punto { p, capa, .. } => {
+                if np < puntos.len() {
+                    puntos[np] = PuntoCapa { p, capa };
+                    np += 1;
+                } else {
+                    lleno = true;
+                }
+            }
+        });
+        let info = match leido {
+            Ok(i) => i,
+            Err(e) => {
+                let mut t: TextoFijo<240> = TextoFijo::vacio();
+                let _ = write!(t, "{e}");
+                self.mensaje("DXF inválido", t.como_str(), true);
+                return false;
+            }
+        };
+        if lleno {
+            self.mensaje("DXF demasiado grande", "El dibujo tiene más figuras de las que entran en memoria.", true);
+            return false;
+        }
+        if ne == 0 && np == 0 {
+            self.mensaje("DXF vacío", "No se encontraron figuras para mecanizar (LINE, ARC, CIRCLE, POLYLINE, POINT).", true);
+            return false;
+        }
+        let corrido = self.meter_en_el_material(ne, np);
+        self.cargar_dibujo(ne, np, info.ignoradas, r);
+        self.dxf_del_diseno = false;
+        self.dxf_bloque = None;
+        if corrido {
+            self.diseno.avisar_publico(CORRIDO);
+        }
+        true
+    }
+
+    /// Un solo cero: la esquina del material. Un dibujo con coordenadas negativas
+    /// quedaría afuera, así que se corre para adentro (10 mm de margen).
+    fn meter_en_el_material(&mut self, ne: usize, np: usize) -> bool {
+        let Some((min, _)) = cam_biblioteca::proceso::caja_dibujo(&self.dxf_elementos[..ne], &self.dxf_puntos[..np]) else { return false };
+        let falta = |v: Q64| if v < Q64::CERO { Q64::de_entero(10) - v } else { Q64::CERO };
+        self.correr_dibujo(ne, np, falta(min.x), falta(min.y))
+    }
+
+    fn correr_dibujo(&mut self, ne: usize, np: usize, dx: Q64, dy: Q64) -> bool {
+        use cam_biblioteca::contorno::Figura;
+        if dx == Q64::CERO && dy == Q64::CERO {
+            return false;
+        }
+        let d = P64::new(dx, dy);
+        for e in self.dxf_elementos[..ne].iter_mut() {
+            e.figura = match e.figura {
+                Figura::Linea { a, b } => Figura::Linea { a: a + d, b: b + d },
+                Figura::Arco { c, r, ang, barrido } => Figura::Arco { c: c + d, r, ang, barrido },
+            };
+        }
+        for p in self.dxf_puntos[..np].iter_mut() {
+            p.p = p.p + d;
+        }
+        true
+    }
+
+    /// Deja listo el dibujo que está en los buffers (`ne` figuras, `np`
+    /// puntos): toma el proceso guardado junto a `ruta` o propone uno, y abre
+    /// la ventana de proceso.
+    fn cargar_dibujo(&mut self, ne: usize, np: usize, ignoradas: u32, ruta: Ruta) {
+        self.dxf_n_elementos = ne;
+        self.dxf_n_puntos = np;
+        self.dxf_n_puntos_op = 0;
+        self.dxf_ignoradas = ignoradas;
+        self.dxf_ruta = ruta;
+        self.dxf_cargado = true;
+        self.cargar_lista_capas();
+        // Para el gestor: el proceso propuesto (sus capas sueltas), sin ventana.
+        if self.armando_gestor {
+            let mut p = Proceso::proponer(&self.dxf_elementos[..ne], &self.dxf_puntos[..np], &self.biblioteca);
+            p.setup = self.gestor.as_ref().map_or(p.setup, |g| g.stock);
+            self.proceso = p;
+            return;
+        }
+        // Proceso guardado junto al dibujo, o uno propuesto.
+        let ruta_proceso = self.ruta_proceso();
+        let mut buf = [0u8; 32 * 1024];
+        let guardado = if ruta_proceso.como_bytes().is_empty() {
+            None
+        } else {
+            k::leer_archivo(ruta_proceso.con_cero(), &mut buf).ok().map(|n| Proceso::leer(&buf[..n]))
+        };
+        self.proceso = match guardado {
+            Some(Ok(p)) => p,
+            otro => {
+                if let Some(Err(e)) = otro {
+                    let mut t: TextoFijo<240> = TextoFijo::vacio();
+                    let _ = write!(t, "{e}. Se propone un proceso nuevo.");
+                    self.mensaje("Proceso guardado ilegible", t.como_str(), true);
+                }
+                let mut p = Proceso::proponer(&self.dxf_elementos[..ne], &self.dxf_puntos[..np], &self.biblioteca);
+                p.setup.z_seguro = self.config.corte.z_seguro;
+                p
+            }
+        };
+        self.abrir_proceso();
+    }
+
+    // ── Diseño ───────────────────────────────────────────────────────
+
+    /// Pasa el diseño al proceso de mecanizado (sin DXF de por medio).
+    pub fn mecanizar_diseno(&mut self) -> bool {
+        if self.pieza_a_medias() {
+            return false;
+        }
+        // Lo que no sale desde ninguna cara (formato viejo sin material con otros planos, una
+        // pared que no está alineada…) no se mecaniza: se dice y se sigue con el resto.
+        if self.diseno.necesita_3d() && !self.armando_gestor {
+            self.diseno.avisar_publico("OJO: hay trabajo que no se hace desde ninguna cara del material (otros planos del formato viejo, una pared inclinada…): no entra en el programa. Rehacelo sobre el material.");
+        }
+        // La cara que se mecaniza: la del proceso si tiene trabajo; si no, arriba; si no, la
+        // primera que tenga. Cada cara es un recorrido de su croquis, como la de arriba.
+        let caras = self.diseno.caras_con_trabajo();
+        if self.diseno.bloque().is_some() {
+            use cam_biblioteca::proceso::{CaraMecanizado, CARAS_MECANIZADO};
+            let tiene = |c: CaraMecanizado| CARAS_MECANIZADO.iter().position(|&x| x == c).is_some_and(|i| caras & (1 << i) != 0);
+            let elegida = self.proceso.setup.cara;
+            let cara = if tiene(elegida) {
+                elegida
+            } else if tiene(CaraMecanizado::Arriba) || caras == 0 {
+                CaraMecanizado::Arriba
+            } else {
+                CARAS_MECANIZADO[caras.trailing_zeros() as usize]
+            };
+            self.proceso.setup.cara = cara;
+            self.diseno.fijar_cara_mecanizado(cara);
+        }
+        // Se mecaniza desde arriba (en un archivo anterior, el plano superior).
+        if self.diseno.bloque().is_none() {
+            self.diseno.fijar_plano(diseno::Plano::Superior);
+        }
+        if !self.diseno.tiene_figuras() {
+            let falta = if self.diseno.bloque().is_some() {
+                "El trabajo está vacío: hacé un sketch en la cara de arriba y maquinalo (Cortar adentro o alrededor). Solo dibujar no corta."
+            } else {
+                "El diseño está vacío: dibujá la pieza en la pestaña Diseño."
+            };
+            self.mensaje("Mecanizar el trabajo", falta, false);
+            return false;
+        }
+        let (mut ne, mut np, mut lleno) = (0usize, 0usize, false);
+        let (elementos, puntos) = (&mut *self.dxf_elementos, &mut *self.dxf_puntos);
+        // El borde de afuera de un relieve deja pasar la fresa más grande.
+        let mayor = self.biblioteca.iter().map(|f| f.herramienta.diametro).fold(Q64::de_entero(6), |a, b| a.max(b));
+        // Los trazos salen del croquis (Q64) y entran exactos al dibujo (Q64).
+        self.diseno.trazos_mecanizado(mayor + Q64::UNO, |t, capa| {
+            let capa = cam_biblioteca::nombre::Nombre::nuevo(capa);
+            match t {
+                croquis::Trazo::Punto(p) => {
+                    if np < puntos.len() {
+                        puntos[np] = PuntoCapa { p: p, capa };
+                        np += 1;
+                    } else {
+                        lleno = true;
+                    }
+                }
+                otro => {
+                    let figura = match otro {
+                        croquis::Trazo::Linea { a, b } => cam_biblioteca::contorno::Figura::Linea { a: a, b: b },
+                        croquis::Trazo::Arco { c, r, ang, barrido } => cam_biblioteca::contorno::Figura::Arco { c: c, r: r, ang: ang, barrido: barrido },
+                        croquis::Trazo::Punto(_) => return,
+                    };
+                    if ne < elementos.len() {
+                        elementos[ne] = Elemento { figura, capa, entidad: ne as u32 };
+                        ne += 1;
+                    } else {
+                        lleno = true;
+                    }
+                }
+            }
+        });
+        if lleno {
+            self.mensaje("Diseño demasiado grande", "El diseño tiene más figuras de las que entran en memoria.", true);
+            return false;
+        }
+        let plan = self.diseno.plan_pieza();
+        // Con sólido, el cero en la esquina del bloque vista desde la cara que se mecaniza, arriba.
+        let (cara, lateral) = (self.proceso.setup.cara, self.proceso.setup.lateral);
+        let bloque = plan.as_ref().and(self.diseno.esquinas_bloque());
+        let caja_cara = plan.as_ref().and(self.diseno.caja_maquina(cara));
+        let corrido = match caja_cara {
+            Some((a, _)) => {
+                self.correr_dibujo(ne, np, -a[0], -a[1]);
+                false
+            }
+            None => self.meter_en_el_material(ne, np),
+        };
+        let ruta = if self.tiene_archivo_diseno { self.archivo_diseno.clone() } else { Ruta::vacia() };
+        self.cargar_dibujo(ne, np, 0, ruta);
+        // El proceso guardado junto al dibujo trae su cara: manda la que se eligió acá.
+        self.proceso.setup.cara = cara;
+        self.proceso.setup.lateral = lateral && cara.es_canto();
+        self.dxf_del_diseno = true;
+        self.dxf_bloque = bloque;
+        if corrido {
+            self.diseno.avisar_publico(CORRIDO);
+        }
+        if let Some(b) = self.diseno.bloque() {
+            self.proceso.material.nombre = cam_biblioteca::nombre::Nombre::nuevo(b.material());
+        }
+        // Pieza extruida: el espesor y la profundidad de cada corte salen del diseño.
+        if let Some(plan) = plan {
+            if !self.aplicar_plan(&plan) {
+                self.dxf_cargado = false;
+                self.mensaje(
+                    "Demasiados maquinados distintos",
+                    "El proceso admite 32 maquinados distintos (por tipo y profundidad) y esta pieza tiene más. No se arma a medias: igualá profundidades.",
+                    true,
+                );
+                return false;
+            }
+            if let Some((a, b)) = caja_cara {
+                self.proceso.material.largo = b[0] - a[0];
+                self.proceso.material.ancho = b[1] - a[1];
+                self.proceso.material.espesor = b[2] - a[2];
+            }
+            // Otras caras con trabajo: cada una es su programa (la pieza se da vuelta).
+            let otras = caras.count_ones().saturating_sub(1);
+            if otras > 0 && !self.armando_gestor {
+                let mut t: TextoFijo<160> = TextoFijo::vacio();
+                let _ = write!(t, "Programa de la cara {}. Hay trabajo en {} cara(s) más: elegí la cara en el proceso y generá su programa.", cara.nombre(), otras);
+                self.diseno.avisar_publico(t.como_str());
+            }
+            self.sincronizar_gestor();
+            if !self.armando_gestor {
+                self.abrir_proceso();
+            }
+        }
+        true
+    }
+
+    /// Máquina → Fresadora / Router: crea el grupo de máquina (o le cambia el
+    /// tipo), lo pone al día con el trabajo y muestra el gestor.
+    pub fn elegir_maquina(&mut self, tipo: gestor::TipoMaquina) {
+        self.fijar_modo(Modo::Diseno);
+        if let Some(g) = self.gestor.as_mut() {
+            g.maquina = tipo;
+        } else {
+            self.gestor = Some(gestor::GrupoMaquina::nuevo(tipo, self.proceso.setup));
+            // Las operaciones salen de los maquinados (si el trabajo todavía no
+            // tiene, aparecen al regenerar).
+            if self.diseno.tiene_figuras() {
+                self.preparar_gestor(true);
+            }
+            self.fijar_modo(Modo::Diseno);
+        }
+        self.diseno.hay_gestor = true;
+        self.diseno.ver_gestor(true);
+        self.sucio = true;
+    }
+
+    /// Las sucias del gestor (bit por operación).
+    pub fn sucias(&self) -> [bool; gestor::MAX_OPS] {
+        core::array::from_fn(|i| self.operacion_sucia(i).unwrap_or(false))
+    }
+
+    /// El error que muestra la ventana de propiedades del grupo (pruebas).
+    #[cfg(test)]
+    pub fn ventana_propiedades_error(&self) -> &str {
+        self.ventana_propiedades.error()
+    }
+
+    /// El nombre que Post propone para el programa: el de Propiedades →
+    /// Archivos (o el del trabajo) con su extensión.
+    pub fn nombre_programa_post(&self) -> TextoFijo<255> {
+        let (nombre, ext) = match self.gestor.as_ref() {
+            Some(g) => (g.archivos.nombre_nc.como_str(), g.archivos.extension.como_str()),
+            None => ("", "nc"),
+        };
+        let base = if !nombre.is_empty() {
+            nombre
+        } else if self.archivo_diseno.como_bytes().is_empty() {
+            "pieza"
+        } else {
+            let n = nombre_de(self.archivo_diseno.como_bytes());
+            n.strip_suffix(".croquis").unwrap_or(n)
+        };
+        let mut t: TextoFijo<255> = TextoFijo::de(base);
+        t.agregar(".");
+        t.agregar(ext);
+        t
+    }
+
+    /// El material del trabajo (nombre y medidas del bloque), para el stock.
+    fn material_del_trabajo(&self) -> cam_biblioteca::proceso::Material {
+        let mut m = self.proceso.material;
+        if let Some(b) = self.diseno.bloque() {
+            m.nombre = cam_biblioteca::nombre::Nombre::nuevo(b.material());
+            (m.largo, m.ancho, m.espesor) = (b.largo, b.ancho, b.espesor);
+        }
+        m
+    }
+
+    /// Propiedades del grupo de máquina en la pestaña `pestana` (0 archivos,
+    /// 1 herramientas, 2 stock).
+    pub fn abrir_propiedades_grupo(&mut self, pestana: u8) {
+        let Some(g) = self.gestor else {
+            self.mensaje("Propiedades", "Primero elegí la máquina: pestaña Máquina → Fresadora (o Router).", false);
+            return;
+        };
+        let m = self.material_del_trabajo();
+        self.ventana_propiedades.abrir(&g, m, pestana);
+        self.modal = Modal::PropiedadesGrupo;
+        self.sucio = true;
+    }
+
+    /// Diálogo de la operación `i` del gestor, en la página `pagina`.
+    pub fn abrir_operacion(&mut self, i: usize, pagina: dialogo_operacion::Pagina) {
+        let Some(g) = self.gestor else { return };
+        if i >= g.ops().len() {
+            return;
+        }
+        // El dibujo al día (la página Geometría muestra sus agujeros).
+        if self.diseno.bloque().is_some() {
+            self.preparar_gestor(true);
+        }
+        let Some(g) = self.gestor else { return };
+        if g.ops()[i].bloqueada {
+            self.mensaje("Operación bloqueada", "La operación está bloqueada: desbloqueala primero (botón del candado en la barra de Trayectorias).", false);
+            return;
+        }
+        self.ventana_operacion.abrir(&g, i, pagina);
+        self.modal = Modal::Operacion;
+        self.sucio = true;
+    }
+
+    pub fn ventana_operacion_error(&self) -> &str {
+        self.ventana_operacion.error()
+    }
+
+    /// Lo elegido en el panel, o todas si no hay nada elegido.
+    fn elegidas_o_todas(&self) -> u32 {
+        let n = self.gestor.as_ref().map_or(0, |g| g.ops().len());
+        let todas = if n >= 32 { u32::MAX } else { (1u32 << n) - 1 };
+        if self.panel_tray.elegidas & todas != 0 { self.panel_tray.elegidas & todas } else { todas }
+    }
+
+    /// Lo que pide el panel Trayectorias.
+    pub fn accion_trayectorias(&mut self, a: trayectorias::AccionTray) {
+        use trayectorias::AccionTray as A;
+        let elegidas = self.elegidas_o_todas();
+        let primera = self.gestor.as_ref().and_then(|g| self.panel_tray.primera(g));
+        match a {
+            A::Regenerar { solo_sucias } => {
+                self.regenerar_gestor(solo_sucias);
+            }
+            A::Post => {
+                // Nunca un G-code viejo: se regenera lo elegido y se guarda.
+                if self.regenerar_gestor(false) {
+                    self.modal = Modal::Ninguno;
+                    self.abrir_dialogo(Proposito::GuardarComo);
+                    // El nombre y la extensión de Propiedades → Archivos (o los del trabajo).
+                    let nombre = self.nombre_programa_post();
+                    self.dialogo.fijar_nombre(nombre.como_str());
+                }
+            }
+            A::Backplot | A::Verificar => {
+                if self.regenerar_gestor(false) {
+                    self.modal = Modal::Ninguno;
+                    self.ejecutar(if a == A::Backplot { id::REPRODUCIR } else { id::VERIFICAR });
+                }
+            }
+            A::Propiedades(pestana) => self.abrir_propiedades_grupo(pestana),
+            A::Editar(i, pagina) => self.abrir_operacion(i as usize, pagina),
+            A::Renombrar(k, nombre) => {
+                let Some(g) = self.gestor.as_mut() else { return };
+                if g.grupos().get(k as usize).is_some_and(|n| *n == nombre) {
+                    return;
+                }
+                if g.renombrar_grupo(k as usize, nombre.como_str()) {
+                    self.diseno.modificado = true;
+                } else {
+                    self.mensaje("Renombrar grupo", "El nombre no puede quedar vacío ni pasar de 32 letras: quedó el anterior.", true);
+                }
+            }
+            _ => {
+                let Some(g) = self.gestor.as_mut() else { return };
+                match a {
+                    A::AlternarVisibles => g.alternar_visibles(elegidas),
+                    A::FlechaArriba => g.mover_flecha(g.insercion.saturating_sub(1)),
+                    A::FlechaAbajo => g.mover_flecha(g.insercion + 1),
+                    A::FlechaAqui => {
+                        if let Some(u) = (0..g.ops().len()).rev().find(|&i| self.panel_tray.elegidas >> i & 1 == 1) {
+                            g.mover_flecha(u + 1);
+                        }
+                    }
+                    A::Subir | A::Bajar => {
+                        if let Some(i) = primera {
+                            if let Some(j) = g.mover(i, if a == A::Subir { -1 } else { 1 }) {
+                                self.panel_tray.elegidas = 1 << j;
+                            }
+                        }
+                    }
+                    A::CopiarDespues => {
+                        if let Some(i) = primera {
+                            match g.copiar_despues(i) {
+                                Ok(j) => self.panel_tray.elegidas = 1 << j,
+                                Err(e) => {
+                                    let mut t: TextoFijo<240> = TextoFijo::vacio();
+                                    let _ = write!(t, "No se copió: {e}.");
+                                    self.mensaje("Gestor de trayectorias", t.como_str(), true);
+                                }
+                            }
+                        }
+                    }
+                    A::AlternarActivas => g.alternar_activas(elegidas),
+                    A::AlternarBloqueadas => g.alternar_bloqueadas(elegidas),
+                    A::GrupoNuevo => {
+                        if let Err(e) = g.grupo_nuevo_al_final() {
+                            let mut t: TextoFijo<240> = TextoFijo::vacio();
+                            let _ = write!(t, "No se creó: {e}.");
+                            self.mensaje("Gestor de trayectorias", t.como_str(), true);
+                        }
+                    }
+                    A::Borrar => {
+                        if self.panel_tray.elegidas != 0 {
+                            g.borrar(self.panel_tray.elegidas);
+                            self.panel_tray.elegidas = 0;
+                        }
+                    }
+                    _ => {}
+                }
+                self.diseno.modificado = true;
+            }
+        }
+        self.sucio = true;
+    }
+
+    /// Regenera las operaciones elegidas (o todas): arma el dibujo desde el
+    /// trabajo, el proceso con ellas y el G-code. `solo_sucias`: de esas, las
+    /// sucias. Devuelve si se generó.
+    fn regenerar_gestor(&mut self, solo_sucias: bool) -> bool {
+        if self.gestor.is_none() {
+            self.mensaje("Gestor de trayectorias", "Primero elegí la máquina: pestaña Máquina → Fresadora (o Router).", false);
+            return false;
+        }
+        if !self.preparar_gestor(false) {
+            return false;
+        }
+        let mut mascara = self.elegidas_o_todas();
+        if solo_sucias {
+            let sucias = self.sucias();
+            for (i, &s) in sucias.iter().enumerate() {
+                if !s {
+                    mascara &= !(1 << i);
+                }
+            }
+        }
+        let material = self.proceso.material;
+        let Some(g) = self.gestor.as_ref() else { return false };
+        let mut proceso = g.a_proceso_de(material, mascara);
+        // La tabla de radios del control: la simulación tiene que correr G41/G42 como la máquina.
+        match g.radios(&self.biblioteca, mascara) {
+            Ok(r) => self.fijar_radios(r),
+            Err(t) => {
+                let mut m: TextoFijo<240> = TextoFijo::vacio();
+                let _ = write!(m, "La herramienta T{t} se usa con compensación en el control y por desgaste en el mismo programa: su registro D no puede tener el radio y el desgaste a la vez. Usá una sola de las dos.");
+                self.mensaje("Compensación de radio", m.como_str(), true);
+                return false;
+            }
+        }
+        if let Err(t) = self.agujeros_elegidos(&mut proceso, mascara) {
+            self.mensaje("Agujeros elegidos", t.como_str(), true);
+            return false;
+        }
+        if proceso.operaciones.esta_vacia() {
+            let t = if solo_sucias { "No hay operaciones sucias entre las elegidas." } else { "No hay operaciones activas entre las elegidas." };
+            self.mensaje("Regenerar", t, false);
+            return false;
+        }
+        self.proceso = proceso;
+        self.con_cambios(Pendiente::Generar);
+        self.version_generada == self.editor.version() && matches!(self.modal, Modal::Ninguno | Modal::Mensaje { error: false })
+    }
+
+    /// El tipo de la operación abierta en el diálogo (pruebas).
+    #[cfg(test)]
+    pub(crate) fn gestor_en_dialogo_tipo(&self) -> cam_biblioteca::proceso::TipoOperacion {
+        self.ventana_operacion.grupo.ops()[self.ventana_operacion.indice].op.tipo
+    }
+
+    /// Clic en el selector de tipo del diálogo (pruebas).
+    #[cfg(test)]
+    pub(crate) fn clic_tipo_en_dialogo(&mut self) {
+        let p = self.ventana_operacion.centro_tipo(self.area_herramientas_ventana());
+        self.evento(&bus::Evento::MouseClick(p));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fijar_radios_para_pruebas(&mut self, r: [Q64; cam_biblioteca::trayectoria::MAX_REGISTROS_D]) {
+        self.fijar_radios(r);
+    }
+
+    /// La tabla de radios del control, en todas las simulaciones (vista, material, reproductor).
+    fn fijar_radios(&mut self, r: [Q64; cam_biblioteca::trayectoria::MAX_REGISTROS_D]) {
+        self.radios = r;
+        self.vista.fijar_radios(&r);
+        self.sim.fijar_radios(&r);
+    }
+
+    /// Los perforados con agujeros elegidos a mano: sus agujeros, en el orden
+    /// elegido, van a una capa propia después de los puntos del dibujo.
+    fn agujeros_elegidos(&mut self, proceso: &mut Proceso, mascara: u32) -> Result<(), TextoFijo<160>> {
+        self.dxf_n_puntos_op = 0;
+        let Some(g) = self.gestor else { return Ok(()) };
+        let (ne, np) = (self.dxf_n_elementos, self.dxf_n_puntos);
+        for (k, i) in g.indices_en_proceso(mascara).enumerate() {
+            let o = &g.ops()[i];
+            let (capa, elegidos) = g.agujeros_de(o);
+            if o.op.tipo != cam_biblioteca::proceso::TipoOperacion::Perforado || elegidos.is_empty() {
+                continue;
+            }
+            let mut nombre: TextoFijo<32> = TextoFijo::vacio();
+            let _ = write!(nombre, "#AGUJEROS {k}");
+            let nombre = cam_biblioteca::nombre::Nombre::nuevo(nombre.como_str());
+            let mut faltan = 0;
+            for &h in elegidos {
+                let mut hallado = None;
+                gestor::agujeros_de_capa(&self.dxf_elementos[..ne], &self.dxf_puntos[..np], &capa, |p| {
+                    if hallado.is_none() && gestor::huella_punto(p) == h {
+                        hallado = Some(p);
+                    }
+                });
+                let Some(p) = hallado else {
+                    faltan += 1;
+                    continue;
+                };
+                let j = np + self.dxf_n_puntos_op;
+                if j >= self.dxf_puntos.len() {
+                    return Err(TextoFijo::de("No entran todos los agujeros elegidos en la memoria de puntos."));
+                }
+                self.dxf_puntos[j] = PuntoCapa { p, capa: nombre };
+                self.dxf_n_puntos_op += 1;
+            }
+            if faltan > 0 {
+                let mut t: TextoFijo<160> = TextoFijo::vacio();
+                let _ = write!(t, "{}: {faltan} de los agujeros elegidos ya no están en el dibujo. Elegilos de nuevo en Geometría.", g.titulo(i).como_str());
+                return Err(t);
+            }
+            // «Como en el dibujo» = en el orden en que se eligieron.
+            if let Some(op) = proceso.operacion_mut(k) {
+                op.capa = nombre;
+            }
+        }
+        Ok(())
+    }
+
+    /// ¿La operación `i` del gestor está sucia respecto del último dibujo
+    /// armado desde el trabajo? (`None` si no hay gestor o no existe).
+    pub fn operacion_sucia(&self, i: usize) -> Option<bool> {
+        let g = self.gestor.as_ref()?;
+        let o = g.ops().get(i)?;
+        Some(g.sucia(i, self.geometria_de(o), &self.proceso.material))
+    }
+
+    /// La huella de la geometría que usa una operación: la de su capa en el dibujo armado.
+    fn geometria_de(&self, o: &gestor::OperacionCam) -> u64 {
+        let capa = self.gestor.as_ref().map_or(o.op.capa, |g| g.agujeros_de(o).0);
+        gestor::huella_capa(&self.dxf_elementos[..self.dxf_n_elementos], &self.dxf_puntos[..self.dxf_n_puntos], &capa)
+    }
+
+    /// La huella del trabajo entero (su archivo sin el gestor).
+    fn huella_del_trabajo(&self) -> u64 {
+        let mut h = diseno::Fnv::nuevo();
+        self.diseno.escribir(|b| {
+            for &x in b {
+                h.0 = (h.0 ^ x as u64).wrapping_mul(0x0100_0000_01b3);
+            }
+        });
+        h.0
+    }
+
+    /// Arma el dibujo desde el trabajo y pone al día el gestor, sin ventanas.
+    /// `silencioso`: si algo no deja (pieza a medias, vacía…), no avisa.
+    pub fn preparar_gestor(&mut self, silencioso: bool) -> bool {
+        let modal = self.modal;
+        self.armando_gestor = true;
+        let ok = self.diseno.bloque().is_some() && (!silencioso || self.diseno.pieza_incompleta().is_none()) && self.mecanizar_diseno();
+        self.armando_gestor = false;
+        if silencioso {
+            self.modal = modal;
+        }
+        if ok {
+            self.huella_armada = Some(self.huella_del_trabajo());
+        }
+        ok
+    }
+
+    /// Pone al día el gestor de trayectorias con el trabajo (Máquina →
+    /// Fresadora la primera vez): una operación por clase de maquinados y una por
+    /// capa suelta (grabados, puntos) del proceso propuesto.
+    fn sincronizar_gestor(&mut self) {
+        let mut maq = [diseno::FuenteMaquinado { trama: None, hoja: 0, k: 0, capa: TextoFijo::vacio(), mecanizado: diseno::Mecanizado::Exterior, herr: 0, nombre: TextoFijo::vacio() }; diseno::MAX_FUENTES];
+        let biblioteca = self.biblioteca;
+        let n = match self.diseno.maquinados_2d(&mut maq) {
+            Some(Ok(n)) => n,
+            Some(Err(())) => return,
+            None => return,
+        };
+        let vacia = gestor::Fuente { origen: gestor::OrigenOp::Manual, propuesta: cam_biblioteca::proceso::Operacion::nueva(cam_biblioteca::proceso::TipoOperacion::Grabado, cam_biblioteca::nombre::Nombre::VACIO, 1), herramienta_elegida: false, nombre: TextoFijo::vacio() };
+        let mut fuentes = [vacia; gestor::MAX_OPS];
+        let mut nf = 0;
+        for f in &maq[..n] {
+            fuentes[nf] = gestor::propuesta_de(f, &biblioteca);
+            nf += 1;
+        }
+        for o in self.proceso.operaciones.iter() {
+            let de_maquinado = maq[..n].iter().any(|f| f.capa.como_str().eq_ignore_ascii_case(o.capa.como_str()));
+            if !de_maquinado && nf < fuentes.len() {
+                let mut nombre: TextoFijo<48> = TextoFijo::vacio();
+                nombre.agregar(o.capa.como_str());
+                fuentes[nf] = gestor::Fuente { origen: gestor::OrigenOp::Capa(o.capa), propuesta: *o, herramienta_elegida: false, nombre };
+                nf += 1;
+            }
+        }
+        let setup = self.proceso.setup;
+        let g = self.gestor.get_or_insert_with(|| gestor::GrupoMaquina::nuevo(gestor::TipoMaquina::Fresadora, setup));
+        if let Err(e) = g.sincronizar(&fuentes[..nf], &biblioteca) {
+            let mut t: TextoFijo<240> = TextoFijo::vacio();
+            let _ = write!(t, "No entran todas las operaciones: {e}.");
+            self.diseno.avisar_publico(t.como_str());
+        }
+    }
+
+    /// Pieza con caras, cuerpos, redondeos u otros planos: desbaste y acabado
+    /// 3D desde arriba sobre el mapa de alturas (se arma al generar).
+    /// Una pieza que no entró entera no se mecaniza ni se verifica: lo dice.
+    fn pieza_a_medias(&mut self) -> bool {
+        let Some(motivo) = self.diseno.pieza_incompleta() else { return false };
+        self.mensaje("La pieza está incompleta", motivo, true);
+        true
+    }
+
+    /// `false`: no entran todos los maquinados en el proceso.
+    fn aplicar_plan(&mut self, plan: &diseno::PlanPieza) -> bool {
+        use cam_biblioteca::nombre::Nombre;
+        use cam_biblioteca::proceso::{Operacion, Profundidad, TipoOperacion};
+        if plan.sin_lugar > 0 {
+            return false;
+        }
+        self.proceso.material.espesor = plan.espesor;
+        // El plan es todo fresado: la herramienta tiene que cortar de costado.
+        let biblioteca = self.biblioteca;
+        let fresa = |t: u32| biblioteca.buscar(t).is_some_and(|f| f.herramienta.corte_lateral == cam_biblioteca::herramienta::CorteLateral::Si);
+        let herramienta = biblioteca.activa.filter(|&t| fresa(t)).or_else(|| biblioteca.iter().map(|f| f.numero_t).find(|&t| fresa(t))).unwrap_or(1);
+        let broca = |t: u32| biblioteca.buscar(t).is_some_and(|f| f.herramienta.tipo == cam_biblioteca::herramienta::TipoHerramienta::Broca);
+        for (g, (nombre, m)) in plan.grupos[..plan.n].iter().enumerate() {
+            let (mut tipo, prof) = match *m {
+                diseno::Mecanizado::Exterior => (TipoOperacion::ContornoExterior, Profundidad::Pasante),
+                diseno::Mecanizado::InteriorPasante => (TipoOperacion::ContornoInterior, Profundidad::Pasante),
+                diseno::Mecanizado::Vaciado(d) => (TipoOperacion::Vaciado, Profundidad::Fija(d)),
+                diseno::Mecanizado::Borde { medida, desde, exterior, .. } => (if exterior { TipoOperacion::ContornoExterior } else { TipoOperacion::ContornoInterior }, Profundidad::Fija(desde + medida)),
+            };
+            let perfil = if let diseno::Mecanizado::Borde { medida, chaflan, desde, .. } = *m { Some(cam_biblioteca::proceso::Perfil { medida, chaflan, desde }) } else { None };
+            // La herramienta que eligió el maquinado (el trabajo ya vio que
+            // sirve): una broca perfora sus agujeros.
+            let elegida = plan.herr[g];
+            // Un chaflán lo hace la fresa en V (si hay): la forma es la de la fresa.
+            let en_v = biblioteca.iter().find(|f| f.herramienta.corte_lateral == cam_biblioteca::herramienta::CorteLateral::Si && f.herramienta.tan_medio_angulo_punta().is_some_and(|t| t > Q64::CERO)).map(|f| f.numero_t);
+            let propia = if matches!(m, diseno::Mecanizado::Borde { chaflan: true, .. }) { en_v.unwrap_or(herramienta) } else { herramienta };
+            let con = if elegida != 0 && (fresa(elegida) || broca(elegida)) { elegida } else { propia };
+            if broca(con) {
+                tipo = TipoOperacion::Perforado;
+            }
+            let sirve = |t: u32| if tipo == TipoOperacion::Perforado { broca(t) } else { fresa(t) };
+            let capa = Nombre::nuevo(nombre.como_str());
+            let existe = self.proceso.operaciones.iter().any(|o| o.capa.como_str().eq_ignore_ascii_case(nombre.como_str()));
+            if !existe && self.proceso.operaciones.agregar(Operacion::nueva(tipo, capa, con)).is_err() {
+                return false;
+            }
+            for o in self.proceso.operaciones.iter_mut() {
+                if o.capa.como_str().eq_ignore_ascii_case(nombre.como_str()) {
+                    if o.tipo != tipo || !sirve(o.herramienta) || (elegida != 0 && o.herramienta != con) {
+                        // Se propuso como otra cosa, o el maquinado dice otra herramienta.
+                        o.herramienta = con;
+                        o.puentes = cam_biblioteca::proceso::puentes_de(tipo);
+                        let mut t: TextoFijo<96> = TextoFijo::vacio();
+                        let _ = write!(t, "{} · {}", cam_biblioteca::proceso::nombre_tipo(tipo), nombre.como_str());
+                        o.nombre = Nombre::nuevo(t.como_str());
+                    }
+                    o.tipo = tipo;
+                    o.profundidad = prof;
+                    o.contorno.perfil = perfil;
+                    o.trama = plan.tramas[g];
+                    if perfil.is_some() {
+                        o.puentes = 0;
+                    }
+                }
+            }
+        }
+        // Orden: lo que no suelta la pieza primero (vaciados e interiores), el
+        // contorno exterior al final (estable dentro de cada tipo).
+        use cam_biblioteca::proceso::TIPOS_OPERACION;
+        let mut ops = [Operacion::nueva(TipoOperacion::Grabado, Nombre::VACIO, 1); cam_biblioteca::proceso::MAX_OPERACIONES];
+        let mut n = 0;
+        for o in self.proceso.operaciones.iter() {
+            ops[n] = *o;
+            n += 1;
+        }
+        let clave = |o: &Operacion| TIPOS_OPERACION.iter().position(|t| *t == o.tipo).unwrap_or(0);
+        for i in 1..n {
+            let mut j = i;
+            while j > 0 && clave(&ops[j]) < clave(&ops[j - 1]) {
+                ops.swap(j, j - 1);
+                j -= 1;
+            }
+        }
+        self.proceso.operaciones = cam_biblioteca::lista::ListaFija::de(&ops[..n]);
+        if self.diseno.bloque().is_none() && self.diseno.hay_extrusiones_laterales() {
+            self.diseno.avisar_publico("Lo extruido en los planos frontal y lateral o en croquis sobre caras no se mecaniza todavía (solo lo del plano superior, desde arriba).");
+        }
+        if plan.omitidos > 0 {
+            let mut t: TextoFijo<160> = TextoFijo::vacio();
+            let _ = write!(t, "{} extrusión(es) no se pueden mecanizar desde arriba (no tienen material debajo o no abren arriba) y se omitieron.", plan.omitidos);
+            self.diseno.avisar_publico(t.como_str());
+        }
+        true
+    }
+
+    // ── Ensamblaje ───────────────────────────────────────────────────
+
+    /// Lee la pieza de `ruta` en la pieza auxiliar. Devuelve un mensaje si no se pudo.
+    fn cargar_pieza_aux(&mut self, ruta: &[u8]) -> Result<(), TextoFijo<240>> {
+        let error = |t: &str| {
+            let mut m: TextoFijo<240> = TextoFijo::vacio();
+            let _ = write!(m, "{} ({})", t, nombre_de(ruta));
+            m
+        };
+        let Some(aux) = self.pieza_aux.as_mut() else { return Err(error("No hay memoria para leer piezas")) };
+        let Ok(r) = Ruta::de(ruta) else { return Err(error("Ruta inválida")) };
+        let n = k::leer_archivo(r.con_cero(), self.dxf_texto).map_err(|_| error("No se pudo leer la pieza"))?;
+        aux.leer(&self.dxf_texto[..n]).map_err(|_| error("La pieza tiene un error"))?;
+        if let Some(motivo) = aux.pieza_incompleta() {
+            return Err(error(motivo));
+        }
+        if aux.con_solido(|s| s.caja().is_none()) {
+            return Err(error("La pieza no tiene sólido (nada extruido)"));
+        }
+        Ok(())
+    }
+
+    /// Inserta la pieza del archivo `ruta` como componente nuevo.
+    pub fn insertar_componente(&mut self, ruta: &[u8]) -> bool {
+        if let Err(m) = self.cargar_pieza_aux(ruta) {
+            self.mensaje("Insertar componente", m.como_str(), true);
+            return false;
+        }
+        let nombre = nombre_de(ruta);
+        let nombre = nombre.strip_suffix(".croquis").unwrap_or(nombre);
+        let c = ensamble::Componente::nuevo(nombre, core::str::from_utf8(ruta).unwrap_or(""));
+        let (ens, aux) = (&mut self.ensamble, &self.pieza_aux);
+        let hecho = aux.as_ref().is_some_and(|a| a.con_solido(|s| ens.agregar(c, s, true).is_some()));
+        if hecho && self.ensamble.componentes().len() == 1 {
+            self.ensamble.encuadrar();
+        }
+        self.fijar_modo(Modo::Ensamble);
+        self.sucio = true;
+        hecho
+    }
+
+    /// Inserta la pieza que se está diseñando (tiene que estar guardada: el
+    /// ensamblaje la nombra por su archivo).
+    pub fn insertar_pieza_actual(&mut self) -> bool {
+        if self.pieza_a_medias() {
+            return false;
+        }
+        if !self.tiene_archivo_diseno || self.diseno.modificado {
+            self.mensaje("Insertar la pieza actual", "Guardá la pieza primero: el ensamblaje la nombra por su archivo.", false);
+            return false;
+        }
+        if self.diseno.caja_solido().is_none() {
+            self.mensaje("Insertar la pieza actual", "La pieza no tiene sólido (nada extruido).", false);
+            return false;
+        }
+        let ruta = self.archivo_diseno.clone();
+        let nombre = nombre_de(ruta.como_bytes());
+        let nombre = nombre.strip_suffix(".croquis").unwrap_or(nombre);
+        let c = ensamble::Componente::nuevo(nombre, core::str::from_utf8(ruta.como_bytes()).unwrap_or(""));
+        let ens = &mut self.ensamble;
+        let hecho = self.diseno.con_solido(|s| ens.agregar(c, s, true).is_some());
+        if hecho && self.ensamble.componentes().len() == 1 {
+            self.ensamble.encuadrar();
+        }
+        self.fijar_modo(Modo::Ensamble);
+        hecho
+    }
+
+    /// Abre un `.ensamble`: vuelve a leer las piezas de sus componentes.
+    pub fn abrir_ensamble(&mut self, ruta: &[u8]) -> bool {
+        let Ok(r) = Ruta::de(ruta) else { return false };
+        let n = match k::leer_archivo(r.con_cero(), self.dxf_texto) {
+            Ok(n) => n,
+            Err(e) => {
+                self.error_archivo("abrir", ruta, e);
+                return false;
+            }
+        };
+        let mut lista = [ensamble::Componente::nuevo("", ""); ensamble::MAX_COMPONENTES];
+        let mut nl = 0;
+        if let Err(linea) = ensamble::Ensamble::leer(&self.dxf_texto[..n], |c| {
+            if nl < lista.len() {
+                lista[nl] = c;
+                nl += 1;
+            }
+        }) {
+            let mut t: TextoFijo<240> = TextoFijo::vacio();
+            let _ = write!(t, "{}: error en la línea {}.", nombre_de(ruta), linea);
+            self.mensaje("Abrir ensamblaje", t.como_str(), true);
+            return false;
+        }
+        self.ensamble.vaciar();
+        let mut faltan = 0;
+        for c in &lista[..nl] {
+            if self.cargar_pieza_aux(c.ruta.como_bytes()).is_err() {
+                faltan += 1;
+                continue;
+            }
+            let (ens, aux) = (&mut self.ensamble, &self.pieza_aux);
+            if let Some(a) = aux.as_ref() {
+                a.con_solido(|s| ens.agregar(*c, s, false));
+            }
+        }
+        // Las relaciones nombran componentes por número: solo si se leyeron todos.
+        if faltan == 0 {
+            if let Ok(n) = k::leer_archivo(r.con_cero(), self.dxf_texto) {
+                self.ensamble.leer_relaciones(&self.dxf_texto[..n]);
+            }
+        }
+        self.ensamble.modificado = false;
+        self.archivo_ensamble = r;
+        self.tiene_archivo_ensamble = true;
+        self.fijar_modo(Modo::Ensamble);
+        self.ensamble.encuadrar();
+        if faltan > 0 {
+            let mut t: TextoFijo<240> = TextoFijo::vacio();
+            let _ = write!(t, "No se pudieron leer {} pieza(s) del ensamblaje (¿se movieron los archivos?).", faltan);
+            self.mensaje("Abrir ensamblaje", t.como_str(), true);
+        }
+        true
+    }
+
+    fn guardar_ensamble_en(&mut self, ruta: &[u8]) -> bool {
+        let Ok(r) = Ruta::de(ruta) else { return false };
+        let mut buf = [0u8; 8 * 1024];
+        let mut n = 0;
+        self.ensamble.escribir(|l| {
+            let k = l.len().min(buf.len() - n);
+            buf[n..n + k].copy_from_slice(&l[..k]);
+            n += k;
+        });
+        match k::guardar_seguro(r.con_cero(), &buf[..n], 0o644) {
+            Ok(()) => {
+                self.ensamble.modificado = false;
+                self.archivo_ensamble = r;
+                self.tiene_archivo_ensamble = true;
+                true
+            }
+            Err(e) => {
+                self.error_archivo("guardar", ruta, e);
+                false
+            }
+        }
+    }
+
+    fn mostrar_propiedades_ensamble(&mut self) {
+        let densidad = self.diseno.densidad;
+        match self.ensamble.propiedades(densidad) {
+            Some(p) => {
+                let mut t: TextoFijo<240> = TextoFijo::vacio();
+                let v = |q: Q64, d: u32| {
+                    let mut b = [0u8; 48];
+                    TextoFijo::<48>::de(q.escribir_corto(d, &mut b))
+                };
+                let _ = write!(
+                    t,
+                    "{} componente(s). Masa {} g (densidad {} g/mm³), volumen {} mm³. Centro de masa: X {}  Y {}  Z {} mm.",
+                    p.componentes,
+                    v(p.masa, 2).como_str(),
+                    v(densidad, 4).como_str(),
+                    v(p.volumen, 2).como_str(),
+                    v(p.centro[0], 2).como_str(),
+                    v(p.centro[1], 2).como_str(),
+                    v(p.centro[2], 2).como_str()
+                );
+                self.mensaje("Propiedades físicas del ensamblaje", t.como_str(), false);
+            }
+            None => self.mensaje("Propiedades físicas del ensamblaje", "El ensamblaje está vacío.", false),
+        }
+    }
+
+    /// Lee un diseño (`.croquis`) o importa un DXF para editarlo.
+    pub fn abrir_diseno(&mut self, ruta: &[u8]) -> bool {
+        let Ok(r) = Ruta::de(ruta) else { return false };
+        let n = match k::leer_archivo(r.con_cero(), self.dxf_texto) {
+            Ok(n) => n,
+            Err(e) => {
+                self.error_archivo("abrir", ruta, e);
+                return false;
+            }
+        };
+        let es_dxf = ruta.len() > 4 && ruta[ruta.len() - 4..].eq_ignore_ascii_case(b".dxf");
+        self.modo = Modo::Diseno;
+        self.sucio = true;
+        self.diseno.fijar_area(self.area_diseno());
+        if es_dxf {
+            match self.diseno.importar_dxf_trabajo(&self.dxf_texto[..n]) {
+                Ok(ignoradas) => {
+                    self.tiene_archivo_diseno = false;
+                    let mut t = TextoFijo::de(nombre_de(ruta));
+                    t.agregar(" (sin guardar)");
+                    self.titulo_diseno = t;
+                    // Se guarda como .croquis junto al DXF.
+                    let mut sugerido = Ruta::de(&ruta[..ruta.len() - 4]).unwrap_or(Ruta::vacia());
+                    let _ = sugerido.agregar(b".croquis");
+                    self.archivo_diseno = sugerido;
+                    self.diseno.modificado = true;
+                    if ignoradas > 0 {
+                        let mut t: TextoFijo<240> = TextoFijo::vacio();
+                        let _ = write!(t, "Se ignoraron {} entidades no soportadas del DXF.", ignoradas);
+                        self.mensaje("DXF importado", t.como_str(), false);
+                    }
+                    true
+                }
+                Err(e) => {
+                    let mut t: TextoFijo<240> = TextoFijo::vacio();
+                    let _ = write!(t, "{e}");
+                    self.mensaje("DXF inválido", t.como_str(), true);
+                    false
+                }
+            }
+        } else {
+            // La sección del gestor de trayectorias va al final («maquina …»).
+            let texto = &self.dxf_texto[..n];
+            let corte = (0..n).find(|&i| (i == 0 || texto[i - 1] == b'\n') && texto[i..].starts_with(b"maquina ")).unwrap_or(n);
+            let gestor = match core::str::from_utf8(&texto[corte..]) {
+                Ok(t) if corte < n => Some(gestor::GrupoMaquina::leer(t).map_err(|e| (texto[..corte].iter().filter(|&&b| b == b'\n').count() as u32 + e.linea, e.motivo))),
+                Ok(_) => None,
+                Err(_) => Some(Err((0, "no es texto UTF-8"))),
+            };
+            if let Some(Err((linea, motivo))) = gestor {
+                let mut t: TextoFijo<240> = TextoFijo::vacio();
+                let _ = write!(t, "Línea {linea}: {motivo} (gestor de trayectorias).");
+                self.mensaje("Diseño ilegible", t.como_str(), true);
+                return false;
+            }
+            match self.diseno.leer(&self.dxf_texto[..corte]) {
+                Ok(()) => {
+                    self.gestor = gestor.and_then(|g| g.ok());
+                    self.archivo_diseno = r;
+                    self.tiene_archivo_diseno = true;
+                    if self.diseno.bloque().is_none() {
+                        self.diseno.avisar_publico("Archivo anterior, sin material: se abre como estaba. Nuevo arranca un trabajo con material.");
+                    }
+                    true
+                }
+                Err(e) => {
+                    self.tiene_archivo_diseno = false;
+                    self.titulo_diseno = TextoFijo::de("trabajo sin título");
+                    let mut t: TextoFijo<240> = TextoFijo::vacio();
+                    let _ = write!(t, "{e}");
+                    self.mensaje("Diseño ilegible", t.como_str(), true);
+                    false
+                }
+            }
+        }
+    }
+
+    /// Escribe el diseño (`.croquis`) o su DXF en `ruta`.
+    fn guardar_diseno_en(&mut self, ruta: &[u8], dxf: bool) -> bool {
+        let Ok(r) = Ruta::de(ruta) else { return false };
+        // El texto se arma en el buffer de lectura de DXF (grande y libre ahora).
+        let (buf, diseno) = (&mut *self.dxf_texto, &self.diseno);
+        let mut n = 0usize;
+        let mut lleno = false;
+        let mut poner = |l: &[u8]| {
+            if n + l.len() <= buf.len() {
+                buf[n..n + l.len()].copy_from_slice(l);
+                n += l.len();
+            } else {
+                lleno = true;
+            }
+        };
+        if dxf {
+            diseno.escribir_dxf(&mut poner);
+        } else {
+            diseno.escribir(&mut poner);
+            if let Some(g) = &self.gestor {
+                g.escribir(&mut poner);
+            }
+        }
+        if lleno {
+            self.mensaje("Diseño demasiado grande", "No entra en el espacio para guardar.", true);
+            return false;
+        }
+        match k::guardar_seguro(r.con_cero(), &self.dxf_texto[..n], 0o644) {
+            Ok(()) => {
+                if dxf {
+                    let mut t: TextoFijo<240> = TextoFijo::vacio();
+                    let _ = write!(t, "Diseño exportado en {}.", nombre_de(ruta));
+                    self.mensaje("Exportado", t.como_str(), false);
+                } else {
+                    self.archivo_diseno = r;
+                    self.tiene_archivo_diseno = true;
+                    self.diseno.modificado = false;
+                }
+                self.sucio = true;
+                true
+            }
+            Err(e) => {
+                self.error_archivo("guardar", ruta, e);
+                false
+            }
+        }
+    }
+
+    /// Guarda el trabajo (con su gestor de trayectorias) en `ruta`.
+    pub fn guardar_diseno_como(&mut self, ruta: &[u8]) -> bool {
+        self.guardar_diseno_en(ruta, false)
+    }
+
+    /// Guarda el diseño en su archivo (o pide nombre).
+    pub fn guardar_diseno(&mut self) -> bool {
+        if self.tiene_archivo_diseno {
+            let r = self.archivo_diseno.clone();
+            self.guardar_diseno_en(r.como_bytes(), false)
+        } else {
+            self.abrir_dialogo(Proposito::GuardarDisenoComo);
+            false
+        }
+    }
+
+    pub fn nuevo_diseno(&mut self) {
+        self.diseno.fijar_area(self.area_diseno());
+        self.diseno.nuevo_trabajo(diseno::Bloque::default());
+        self.diseno.abrir_material();
+        self.gestor = None;
+        self.cinta.pestana = cinta::PESTANA_MATERIAL;
+        self.tiene_archivo_diseno = false;
+        self.archivo_diseno = Ruta::vacia();
+        self.titulo_diseno = TextoFijo::de("trabajo sin título");
+        self.modo = Modo::Diseno;
+        self.sucio = true;
+    }
+
+    /// `pieza.dxf` → `pieza.proceso` (junto al dibujo).
+    fn ruta_proceso(&self) -> Ruta {
+        let b = self.dxf_ruta.como_bytes();
+        if b.is_empty() {
+            return Ruta::vacia();
+        }
+        let base = if b.len() > 4 && b[b.len() - 4..].eq_ignore_ascii_case(b".dxf") {
+            &b[..b.len() - 4]
+        } else if b.len() > 8 && b[b.len() - 8..].eq_ignore_ascii_case(b".croquis") {
+            &b[..b.len() - 8]
+        } else {
+            b
+        };
+        let mut r = Ruta::de(base).unwrap_or(Ruta::vacia());
+        let _ = r.agregar(b".proceso");
+        r
+    }
+
+    fn abrir_proceso(&mut self) {
+        if !self.dxf_cargado {
+            self.mensaje("Proceso de mecanizado", "Primero importá un dibujo DXF (Proceso → Importar DXF).", false);
+            return;
+        }
+        let capas = capas_del_dibujo(&self.dxf_elementos[..self.dxf_n_elementos], &self.dxf_puntos[..self.dxf_n_puntos]);
+        let nombre: TextoFijo<80> = if self.dxf_ruta.como_bytes().is_empty() { TextoFijo::de("diseño sin guardar") } else { TextoFijo::de(nombre_de(self.dxf_ruta.como_bytes())) };
+        let proceso = self.proceso;
+        let biblioteca = self.biblioteca;
+        self.ventana_proceso.abrir(&proceso, &capas, &biblioteca, nombre.como_str());
+        self.modal = Modal::Proceso;
+        self.sucio = true;
+    }
+
+    /// Genera el programa del proceso en el editor y guarda el proceso junto al dibujo.
+    pub fn generar_programa(&mut self) -> bool {
+        if !self.dxf_cargado {
+            self.mensaje("Generar G-code", "Primero importá un dibujo DXF (Proceso → Importar DXF).", false);
+            return false;
+        }
+        if self.dxf_del_diseno && self.pieza_a_medias() {
+            return false;
+        }
+        // Se cambió la cara en el proceso: los trazos y el plan son de otro croquis. Se arma el
+        // de la cara nueva (el proceso se abre para revisarlo).
+        if self.dxf_del_diseno && self.diseno.bloque().is_some() && !self.diseno.necesita_3d() && self.diseno.cara_mecanizado() != self.proceso.setup.cara {
+            let cara = self.proceso.setup.cara;
+            if self.mecanizar_diseno() {
+                let mut t: TextoFijo<160> = TextoFijo::vacio();
+                let _ = write!(t, "Se armó el proceso de la cara {}: revisalo y generá.", cara.nombre());
+                self.diseno.avisar_publico(t.como_str());
+            }
+            return false;
+        }
+        // Los agujeros elegidos, solo si el proceso usa sus capas (las arma el gestor).
+        let usa_elegidos = self.proceso.operaciones.iter().any(|o| o.capa.como_str().starts_with("#AGUJEROS "));
+        let (ne, np) = (self.dxf_n_elementos, self.dxf_n_puntos + if usa_elegidos { self.dxf_n_puntos_op } else { 0 });
+        let proceso = self.proceso;
+        // Las huellas del gestor, ANTES de generar: el generador reorienta los
+        // contornos del dibujo (concordante) y después ya no es el del trabajo.
+        let huellas: [u64; gestor::MAX_OPS] = match (&self.gestor, self.dxf_del_diseno) {
+            (Some(g), true) => core::array::from_fn(|i| g.ops().get(i).map_or(0, |o| self.geometria_de(o))),
+            _ => [0; gestor::MAX_OPS],
+        };
+        let biblioteca = self.biblioteca;
+        let decimales = self.config.corte.decimales;
+        let (elementos, contornos, puntos) = (&mut self.dxf_elementos[..ne], &mut *self.dxf_contornos, &mut self.dxf_puntos[..np]);
+        // Ensayo sin escribir: si el proceso tiene un error o el programa no
+        // entra, se avisa y el editor queda como estaba.
+        let mut total = 0usize;
+        let ensayo = generar_proceso(elementos, contornos, puntos, &proceso, &biblioteca, decimales, |l| total += l.len());
+        match ensayo {
+            Err(e) => {
+                let mut t: TextoFijo<240> = TextoFijo::vacio();
+                let _ = write!(t, "{e}.");
+                self.mensaje("No se pudo generar el G-code", t.como_str(), true);
+                return false;
+            }
+            Ok(_) if total > self.editor.capacidad() => {
+                let mut t: TextoFijo<240> = TextoFijo::vacio();
+                let _ = write!(t, "El programa generado ({} MB) no entra en el editor ({} MB).", total >> 20, self.editor.capacidad() >> 20);
+                self.mensaje("G-code demasiado grande", t.como_str(), true);
+                return false;
+            }
+            Ok(_) => {}
+        }
+        let (elementos, contornos, puntos) = (&mut self.dxf_elementos[..ne], &mut *self.dxf_contornos, &mut self.dxf_puntos[..np]);
+        let mut resumen = None;
+        let mut error = None;
+        let carga = self.editor.cargar_desde(|buf| {
+            let mut pos = 0usize;
+            let mut desborde = false;
+            match generar_proceso(elementos, contornos, puntos, &proceso, &biblioteca, decimales, |linea| {
+                if pos + linea.len() <= buf.len() {
+                    buf[pos..pos + linea.len()].copy_from_slice(linea);
+                    pos += linea.len();
+                } else {
+                    desborde = true;
+                }
+            }) {
+                Ok(r) if !desborde => {
+                    resumen = Some(r);
+                    Ok(pos)
+                }
+                Ok(_) => Err(()),
+                Err(e) => {
+                    error = Some(e);
+                    Err(())
+                }
+            }
+        });
+        self.tiene_archivo = false;
+        let mut titulo = if self.dxf_ruta.como_bytes().is_empty() { TextoFijo::de("diseño") } else { TextoFijo::de(nombre_de(self.dxf_ruta.como_bytes())) };
+        titulo.agregar(" → G-code (sin guardar)");
+        self.titulo_sin_archivo = titulo;
+        // El bloque de material en la vista (con el cero de pieza elegido).
+        let d = proceso.desplazamiento();
+        let m = proceso.material;
+        self.vista.material = Some(motor::q64::Caja3::new(
+            P3::new(d.x, d.y, -m.espesor),
+            P3::new(d.x + m.largo, d.y + m.ancho, Q64::CERO),
+        ));
+        self.bloque_del_proceso = true;
+        self.sim.fijar_bloque(self.vista.material, false);
+        self.fijar_pieza_simulada(&proceso);
+        self.programa_cambiado(true);
+        match (carga, resumen, error) {
+            (Ok(()), Some(rs), _) => {
+                self.modo = Modo::Programa;
+                // Lo que sigue es simular y verificar: que esté a la vista.
+                self.cinta.pestana = cinta::PESTANA_SIMULACION;
+                self.editor.marcar_modificado();
+                self.version_generada = self.editor.version();
+                // Las operaciones del gestor que entraron quedan al día (su huella).
+                if self.dxf_del_diseno {
+                    if let Some(g) = self.gestor.as_mut() {
+                        let ops = g.ops();
+                        let entro: [bool; gestor::MAX_OPS] = core::array::from_fn(|i| ops.get(i).is_some_and(|o| o.op.activa && proceso.operaciones.iter().any(|c| c.capa.como_str().eq_ignore_ascii_case(o.op.capa.como_str()))));
+                        g.marcar_generadas(&proceso.material, |i| huellas[i], |i| entro[i]);
+                    }
+                }
+                // Guardar el proceso junto al dibujo.
+                let mut buf = [0u8; 32 * 1024];
+                let mut n = 0;
+                proceso.escribir(|l| {
+                    let k = l.len().min(buf.len() - n);
+                    buf[n..n + k].copy_from_slice(&l[..k]);
+                    n += k;
+                });
+                let ruta_proceso = self.ruta_proceso();
+                let guardado = if ruta_proceso.como_bytes().is_empty() { Ok(()) } else { k::guardar_seguro(ruta_proceso.con_cero(), &buf[..n], 0o644) };
+                let plural = |n: u32, uno: &'static str, varios: &'static str| if n == 1 { uno } else { varios };
+                let mut t: TextoFijo<480> = TextoFijo::vacio();
+                let _ = write!(
+                    t,
+                    "{} {}: {} {}, {} {} y {} {} de herramienta; {} líneas.",
+                    rs.operaciones,
+                    plural(rs.operaciones, "operación", "operaciones"),
+                    rs.contornos,
+                    plural(rs.contornos, "contorno", "contornos"),
+                    rs.agujeros,
+                    plural(rs.agujeros, "agujero", "agujeros"),
+                    rs.cambios_herramienta,
+                    plural(rs.cambios_herramienta, "cambio", "cambios"),
+                    rs.lineas
+                );
+                if rs.sin_puentes > 0 {
+                    let _ = write!(t, " OJO: {} {} sin puentes (no entran): se suelta al cortar.", rs.sin_puentes, plural(rs.sin_puentes, "contorno", "contornos"));
+                }
+                if rs.sin_alcanzar > 0 {
+                    let _ = write!(t, " La fresa no entra en {} {} del dibujo: ahí queda material.", rs.sin_alcanzar, plural(rs.sin_alcanzar, "tramo", "tramos"));
+                }
+                if rs.sin_entrada > 0 {
+                    let _ = write!(t, " OJO: en {} {} la entrada o la salida chocaban con la pieza: va sin ellas.", rs.sin_entrada, plural(rs.sin_entrada, "contorno", "contornos"));
+                }
+                if rs.diametro_distinto > 0 {
+                    let _ = write!(t, " OJO: {} {} no {} del diámetro de la broca: el agujero sale del tamaño de la broca.", rs.diametro_distinto, plural(rs.diametro_distinto, "círculo", "círculos"), plural(rs.diametro_distinto, "es", "son"));
+                }
+                if self.dxf_ignoradas > 0 {
+                    let _ = write!(t, " Se ignoraron {} entidades no soportadas del DXF.", self.dxf_ignoradas);
+                }
+                if guardado.is_err() {
+                    t.agregar(" (No se pudo guardar el .proceso junto al dibujo.)");
+                }
+                let avisos = rs.sin_puentes + rs.sin_alcanzar + rs.diametro_distinto + rs.sin_entrada > 0;
+                self.mensaje(if avisos { "G-code generado, con avisos" } else { "G-code generado" }, t.como_str(), avisos);
+                true
+            }
+            (_, _, Some(e)) => {
+                let mut t: TextoFijo<240> = TextoFijo::vacio();
+                let _ = write!(t, "{e}.");
+                self.mensaje("No se pudo generar el G-code", t.como_str(), true);
+                false
+            }
+            _ => {
+                self.mensaje("G-code demasiado grande", "El programa generado no entra en el editor.", true);
+                false
+            }
+        }
+    }
+
+    /// Carga la biblioteca desde el texto de `herramientas.conf` (`None` si el
+    /// archivo no existe: queda la de fábrica). Con error, avisa y usa la de fábrica.
+    pub fn cargar_herramientas(&mut self, texto: Option<&[u8]>) {
+        self.biblioteca = match texto.map(Biblioteca::leer) {
+            None => Biblioteca::de_fabrica(),
+            Some(Ok(b)) => b,
+            Some(Err(e)) => {
+                let mut t: TextoFijo<240> = TextoFijo::vacio();
+                let _ = write!(t, "{e}. Se cargaron las herramientas de fábrica (el archivo no se toca hasta guardar).");
+                self.mensaje("Biblioteca de herramientas", t.como_str(), true);
+                Biblioteca::de_fabrica()
+            }
+        };
+        self.diseno.fijar_herramientas(&self.biblioteca);
+        self.sucio = true;
+    }
+
+    /// Escribe la biblioteca en su archivo.
+    pub fn guardar_herramientas(&mut self) -> bool {
+        let ruta = match Ruta::de(self.config.ruta_herramientas.como_bytes()) {
+            Ok(r) if !r.como_bytes().is_empty() => r,
+            _ => {
+                self.mensaje("Biblioteca de herramientas", "No hay archivo de herramientas: indicá \"herramientas = ruta\" en cam.conf.", true);
+                return false;
+            }
+        };
+        let mut buf = [0u8; 64 * 1024];
+        let mut n = 0;
+        self.biblioteca.escribir(|l| {
+            let k = l.len().min(buf.len() - n);
+            buf[n..n + k].copy_from_slice(&l[..k]);
+            n += k;
+        });
+        match k::guardar_seguro(ruta.con_cero(), &buf[..n], 0o644) {
+            Ok(()) => true,
+            Err(e) => {
+                self.error_archivo("guardar", ruta.como_bytes(), e);
+                false
+            }
+        }
+    }
+
+    /// Envía el programa a la CNC por TCP (configuración `red.ip` / `red.puerto`).
+    pub fn enviar_por_red(&mut self) -> bool {
+        let Some(ip) = self.config.red_ip else {
+            self.mensaje("Red sin configurar", "Indicá la dirección de la CNC en cam.conf (red.ip y red.puerto).", true);
+            return false;
+        };
+        let puerto = self.config.red_puerto;
+        let resultado = k::tcp_conectar(ip, puerto, 3000).and_then(|fd| {
+            let r = k::escribir_todo(fd, self.editor.texto()).and_then(|_| k::cerrar_envio(fd));
+            let _ = k::close(fd);
+            r
+        });
+        let mut t: TextoFijo<240> = TextoFijo::vacio();
+        match resultado {
+            Ok(()) => {
+                let _ = write!(t, "Se enviaron {} bytes a {}.{}.{}.{}:{}.", self.editor.texto().len(), ip[0], ip[1], ip[2], ip[3], puerto);
+                self.mensaje("Enviado", t.como_str(), false);
+                true
+            }
+            Err(e) => {
+                let _ = write!(t, "No se pudo enviar a {}.{}.{}.{}:{}: {}.", ip[0], ip[1], ip[2], ip[3], puerto, texto_errno(e));
+                self.mensaje("Error de red", t.como_str(), true);
+                false
+            }
+        }
+    }
+
+    /// El texto cambió (carga o edición): reinterpretar y reiniciar la simulación.
+    /// El programa ya no es el del proceso: ni su bloque ni su pieza.
+    fn olvidar_bloque(&mut self) {
+        self.bloque_del_proceso = false;
+        self.vista.material = None;
+    }
+
+    /// La pieza exacta del diseño, para marcar los cortes que le entran.
+    fn fijar_pieza_simulada(&mut self, proceso: &Proceso) {
+        use cam_biblioteca::proceso::TipoOperacion;
+        // Lo grabado y lo perforado entra en la pieza a propósito: ahí no se compara.
+        let a_proposito = proceso.operaciones.iter().any(|o| o.activa && matches!(o.tipo, TipoOperacion::Grabado | TipoOperacion::Perforado));
+        if a_proposito || !self.dxf_del_diseno || self.dxf_bloque.is_none() || self.dxf_bloque != self.diseno.esquinas_bloque() {
+            return;
+        }
+        let cara = proceso.setup.cara;
+        let Some((lo, hi)) = self.diseno.caja_maquina(cara) else { return };
+        let e = Diseno::ejes_cara(cara);
+        let d = proceso.desplazamiento();
+        let (dx, dy) = (d.x, d.y);
+        let sim = &mut self.sim;
+        self.diseno.con_solido(|sol| {
+            sim.fijar_pieza(|x, y| {
+                let (u, v) = (x - dx + lo[0], y - dy + lo[1]);
+                let o = [u * e[0][0] + v * e[1][0], u * e[0][1] + v * e[1][1], u * e[0][2] + v * e[1][2]];
+                sol.altura_recta(o, e[2]).map(|t| t - hi[2])
+            });
+        });
+    }
+
+    /// Corre el programa entero sobre el material.
+    fn verificar(&mut self) {
+        self.ver_material = true;
+        self.reproduccion.pausar();
+        let total = self.vista.duracion_ms();
+        self.reproduccion.fijar_tiempo(total);
+        self.sim.llevar_a(self.editor.texto(), self.config.simulacion, &self.biblioteca, total, total);
+    }
+
+    fn programa_cambiado(&mut self, encuadrar: bool) {
+        let (_, area_vista) = self.areas();
+        self.vista.cargar(self.editor.texto(), self.editor.version(), area_vista, encuadrar);
+        self.version_cargada = self.editor.version();
+        // El material: el del proceso o, si no hay, el que se supone del recorrido.
+        if self.bloque_del_proceso {
+            self.sim.reiniciar();
+        } else {
+            let supuesto = self.vista.resumen().map(|r| r.caja_corte).filter(|c| !c.es_vacia() && c.min.z < Q64::CERO).map(|c| {
+                let margen = Q64::de_entero(5);
+                motor::q64::Caja3::new(P3::new(c.min.x - margen, c.min.y - margen, c.min.z), P3::new(c.max.x + margen, c.max.y + margen, Q64::CERO))
+            });
+            self.sim.fijar_bloque(supuesto, true);
+        }
+        self.reproduccion.pausar();
+        self.reproduccion.fijar_total(self.vista.duracion_ms());
+        self.reproduccion.fijar_tiempo(0);
+        self.editor.resaltar_linea(None);
+        self.sucio = true;
+    }
+
+    // ── Diálogos ─────────────────────────────────────────────────────
+
+    fn abrir_dialogo(&mut self, p: Proposito) {
+        let (modo, titulo, ext) = match p {
+            Proposito::Abrir => (ModoDialogo::Abrir, "Abrir programa", EXT_GCODE),
+            Proposito::GuardarComo => (ModoDialogo::Guardar, "Guardar programa como", EXT_GCODE),
+            Proposito::ImportarDxf => (ModoDialogo::Abrir, "Importar dibujo DXF", EXT_DXF),
+            Proposito::ExportarUsb => (ModoDialogo::Guardar, "Exportar a USB", EXT_GCODE),
+            Proposito::AbrirDiseno => (ModoDialogo::Abrir, "Abrir diseño o DXF", EXT_DISENO),
+            Proposito::GuardarDisenoComo => (ModoDialogo::Guardar, "Guardar diseño como", EXT_CROQUIS),
+            Proposito::ExportarDxf => (ModoDialogo::Guardar, "Exportar diseño a DXF", EXT_DXF),
+            Proposito::InsertarComponente => (ModoDialogo::Abrir, "Insertar componente (pieza)", EXT_CROQUIS),
+            Proposito::AbrirEnsamble => (ModoDialogo::Abrir, "Abrir ensamblaje", EXT_ENSAMBLE),
+            Proposito::GuardarEnsambleComo => (ModoDialogo::Guardar, "Guardar ensamblaje como", EXT_ENSAMBLE),
+        };
+        self.dialogo.modo = modo;
+        self.dialogo.titulo = titulo;
+        self.dialogo.extensiones = ext;
+        let es_diseno = matches!(p, Proposito::AbrirDiseno | Proposito::GuardarDisenoComo | Proposito::ExportarDxf | Proposito::InsertarComponente | Proposito::AbrirEnsamble | Proposito::GuardarEnsambleComo);
+        let inicio: Ruta = match p {
+            Proposito::ExportarUsb => Ruta::de(self.config.usb.como_bytes()).unwrap_or(Ruta::vacia()),
+            _ if es_diseno && !self.archivo_diseno.como_bytes().is_empty() => Ruta::de(carpeta_de(self.archivo_diseno.como_bytes())).unwrap_or(Ruta::vacia()),
+            _ if self.tiene_archivo => Ruta::de(carpeta_de(self.archivo.como_bytes())).unwrap_or(Ruta::vacia()),
+            _ => Ruta::de(self.config.carpeta.como_bytes()).unwrap_or(Ruta::vacia()),
+        };
+        // Si la carpeta no existe: la personal y, si no, la raíz.
+        if self.dialogo.abrir_en(inicio.como_bytes()).is_err() {
+            let home = Ruta::de(self.config.inicio.como_bytes()).unwrap_or(Ruta::vacia());
+            if home.como_bytes().is_empty() || self.dialogo.abrir_en(home.como_bytes()).is_err() {
+                let _ = self.dialogo.abrir_en(b"/");
+            }
+        }
+        let mut copia: TextoFijo<255> = match p {
+            Proposito::Abrir | Proposito::ImportarDxf | Proposito::AbrirDiseno | Proposito::InsertarComponente | Proposito::AbrirEnsamble => TextoFijo::vacio(),
+            Proposito::GuardarEnsambleComo => TextoFijo::de(if self.tiene_archivo_ensamble { nombre_de(self.archivo_ensamble.como_bytes()) } else { "conjunto.ensamble" }),
+            Proposito::GuardarDisenoComo | Proposito::ExportarDxf => {
+                let base = if self.archivo_diseno.como_bytes().is_empty() { "pieza.croquis" } else { nombre_de(self.archivo_diseno.como_bytes()) };
+                let base = base.strip_suffix(".croquis").unwrap_or(base);
+                let mut t = TextoFijo::de(base);
+                t.agregar(if p == Proposito::ExportarDxf { ".dxf" } else { ".croquis" });
+                t
+            }
+            _ if self.tiene_archivo => TextoFijo::de(nombre_de(self.archivo.como_bytes())),
+            _ => TextoFijo::de("pieza.nc"),
+        };
+        if copia.como_str() == ".croquis" || copia.como_str() == ".dxf" {
+            copia = TextoFijo::de("pieza.croquis");
+        }
+        self.dialogo.fijar_nombre(copia.como_str());
+        self.modal = Modal::Dialogo(p);
+        self.sucio = true;
+    }
+
+    fn respuesta_dialogo(&mut self, p: Proposito, r: RespuestaDialogo) {
+        self.modal = Modal::Ninguno;
+        if r == RespuestaDialogo::Cancelar {
+            return;
+        }
+        let ruta = match Ruta::de(self.dialogo.ruta_elegida()) {
+            Ok(r) => r,
+            Err(_) => return,
+        };
+        match p {
+            Proposito::Abrir => {
+                self.abrir_archivo(ruta.como_bytes());
+            }
+            Proposito::ImportarDxf => {
+                self.importar_dxf(ruta.como_bytes());
+            }
+            Proposito::AbrirDiseno => {
+                self.abrir_diseno(ruta.como_bytes());
+            }
+            Proposito::InsertarComponente => {
+                self.insertar_componente(ruta.como_bytes());
+            }
+            Proposito::AbrirEnsamble => {
+                self.abrir_ensamble(ruta.como_bytes());
+            }
+            Proposito::GuardarComo | Proposito::ExportarUsb | Proposito::GuardarDisenoComo | Proposito::ExportarDxf | Proposito::GuardarEnsambleComo => {
+                if self.dialogo.elegida_existe() {
+                    let mut t: TextoFijo<240> = TextoFijo::vacio();
+                    let _ = write!(t, "\"{}\" ya existe. ¿Querés reemplazarlo?", nombre_de(ruta.como_bytes()));
+                    self.preguntar(Pendiente::Sobrescribir(p), "Reemplazar archivo", t.como_str(), "Reemplazar");
+                } else {
+                    self.guardar_segun(p, ruta.como_bytes());
+                }
+            }
+        }
+    }
+
+    fn guardar_segun(&mut self, p: Proposito, ruta: &[u8]) {
+        match p {
+            Proposito::GuardarDisenoComo => {
+                self.guardar_diseno_en(ruta, false);
+            }
+            Proposito::ExportarDxf => {
+                self.guardar_diseno_en(ruta, true);
+            }
+            Proposito::GuardarEnsambleComo => {
+                self.guardar_ensamble_en(ruta);
+            }
+            _ => {
+                self.guardar_en(ruta, p == Proposito::GuardarComo);
+            }
+        }
+    }
+
+    /// Con cambios sin guardar, primero pregunta.
+    fn con_cambios(&mut self, accion: Pendiente) {
+        // Regenerar sobre el G-code recién generado (sin tocar) no pierde nada.
+        let generado_intacto = matches!(accion, Pendiente::Generar | Pendiente::GenerarCubos) && self.editor.version() == self.version_generada;
+        let programa = self.editor.modificado() && !generado_intacto;
+        let diseno = self.diseno.modificado;
+        let ensamble = self.ensamble.modificado;
+        let (hay, texto) = match accion {
+            Pendiente::NuevoEnsamble | Pendiente::AbrirEnsamble => (ensamble, "El ensamblaje tiene cambios sin guardar. ¿Descartarlos?"),
+            Pendiente::Salir if ensamble && (programa || diseno) => (true, "El ensamblaje y otros documentos tienen cambios sin guardar. ¿Descartarlos?"),
+            Pendiente::Salir if ensamble => (true, "El ensamblaje tiene cambios sin guardar. ¿Descartarlos?"),
+            Pendiente::NuevoDiseno | Pendiente::AbrirDiseno => (diseno, "El diseño tiene cambios sin guardar. ¿Descartarlos?"),
+            Pendiente::Salir if programa && diseno => (true, "El programa y el diseño tienen cambios sin guardar. ¿Descartarlos?"),
+            Pendiente::Salir if diseno => (true, "El diseño tiene cambios sin guardar. ¿Descartarlos?"),
+            Pendiente::Generar | Pendiente::GenerarCubos => (programa, "Generar reemplaza el programa del editor, que tiene cambios sin guardar. ¿Descartarlos?"),
+            _ => (programa, "El programa tiene cambios sin guardar. ¿Descartarlos?"),
+        };
+        if hay {
+            self.preguntar(accion, "Cambios sin guardar", texto, "Descartar");
+        } else {
+            self.hacer(accion);
+        }
+    }
+
+    fn hacer(&mut self, accion: Pendiente) {
+        match accion {
+            Pendiente::Nuevo => self.nuevo(),
+            Pendiente::Abrir => self.abrir_dialogo(Proposito::Abrir),
+            Pendiente::Generar => {
+                self.generar_programa();
+            }
+            Pendiente::GenerarCubos => {
+                self.generar_por_capas();
+            }
+            Pendiente::NuevoDiseno => self.nuevo_diseno(),
+            Pendiente::NuevoEnsamble => {
+                self.ensamble.vaciar();
+                self.tiene_archivo_ensamble = false;
+                self.archivo_ensamble = Ruta::vacia();
+            }
+            Pendiente::AbrirEnsamble => self.abrir_dialogo(Proposito::AbrirEnsamble),
+            Pendiente::AbrirDiseno => self.abrir_dialogo(Proposito::AbrirDiseno),
+            Pendiente::Salir => self.saliendo = true,
+            Pendiente::Sobrescribir(p) => {
+                let r = Ruta::de(self.dialogo.ruta_elegida()).unwrap_or(Ruta::vacia());
+                self.guardar_segun(p, r.como_bytes());
+            }
+        }
+    }
+
+    // ── Acciones ─────────────────────────────────────────────────────
+
+    pub fn ejecutar(&mut self, accion: u16) {
+        self.ejecutar_sin_sincronizar(accion);
+        self.sincronizar_areas();
+    }
+
+    /// El diseño se entera enseguida de su área: la franja de los paneles
+    /// aparece al entrar a un sketch y desaparece al salir.
+    fn sincronizar_areas(&mut self) {
+        self.diseno.fijar_area(self.area_diseno());
+    }
+
+    fn ejecutar_sin_sincronizar(&mut self, accion: u16) {
+        self.sucio = true;
+        let (_, area_vista) = self.areas();
+        let diseno = self.modo == Modo::Diseno;
+        match accion {
+            // En el ensamblaje los comandos de archivo son del ensamblaje.
+            id::NUEVO if self.modo == Modo::Ensamble => self.con_cambios(Pendiente::NuevoEnsamble),
+            id::ABRIR if self.modo == Modo::Ensamble => self.con_cambios(Pendiente::AbrirEnsamble),
+            id::GUARDAR if self.modo == Modo::Ensamble => self.ejecutar(id::GUARDAR_ENSAMBLE),
+            id::GUARDAR_COMO if self.modo == Modo::Ensamble => self.abrir_dialogo(Proposito::GuardarEnsambleComo),
+            id::DESHACER | id::REHACER if self.modo == Modo::Ensamble => self.ensamble.avisar("El ensamblaje todavía no tiene deshacer."),
+            // Editan el programa: nunca a escondidas desde otra pestaña.
+            id::CORTAR | id::COPIAR | id::PEGAR if self.modo != Modo::Programa => {}
+            id::NUEVO | id::NUEVO_DISENO if diseno || accion == id::NUEVO_DISENO => self.con_cambios(Pendiente::NuevoDiseno),
+            id::ABRIR | id::ABRIR_DISENO if diseno || accion == id::ABRIR_DISENO => self.con_cambios(Pendiente::AbrirDiseno),
+            id::GUARDAR | id::GUARDAR_DISENO if diseno || accion == id::GUARDAR_DISENO => {
+                self.guardar_diseno();
+            }
+            id::GUARDAR_COMO | id::GUARDAR_DISENO_COMO if diseno || accion == id::GUARDAR_DISENO_COMO => self.abrir_dialogo(Proposito::GuardarDisenoComo),
+            id::EXPORTAR_DXF => self.abrir_dialogo(Proposito::ExportarDxf),
+            id::MECANIZAR => {
+                // Prepara el gestor (elige Fresadora si no hay máquina) y lo
+                // muestra; el proceso queda con todas sus operaciones.
+                if self.diseno.bloque().is_some() {
+                    self.fijar_modo(Modo::Diseno);
+                    if self.preparar_gestor(false) {
+                        if let Some(g) = self.gestor.as_ref() {
+                            self.proceso = g.a_proceso(self.proceso.material);
+                        }
+                        self.diseno.hay_gestor = true;
+                        self.diseno.ver_gestor(true);
+                    }
+                } else {
+                    self.mecanizar_diseno();
+                }
+            }
+            id::MODO_DISENO => self.fijar_modo(Modo::Diseno),
+            id::VISTA_3D => {
+                if diseno {
+                    self.diseno.alternar_3d();
+                } else {
+                    self.fijar_modo(Modo::Diseno);
+                    self.diseno.fijar_3d(true);
+                }
+            }
+            id::ESTILO_SOLIDO | id::ESTILO_TRANSPARENTE | id::ESTILO_ALAMBRE => {
+                self.fijar_modo(Modo::Diseno);
+                self.diseno.fijar_estilo(match accion {
+                    id::ESTILO_SOLIDO => render3d::EstiloVista::Solido,
+                    id::ESTILO_TRANSPARENTE => render3d::EstiloVista::Transparente,
+                    _ => render3d::EstiloVista::Alambre,
+                });
+            }
+            id::COLOR_CUERPO => {
+                self.diseno.cambiar_color_elegidos();
+            }
+            id::OCULTAR_CUERPO | id::MOSTRAR_CUERPOS => {
+                self.diseno.ocultar_elegidos(accion == id::OCULTAR_CUERPO);
+            }
+            id::REDONDEO | id::CHAFLAN_3D => {
+                self.fijar_modo(Modo::Diseno);
+                self.diseno.abrir_bisel(accion == id::CHAFLAN_3D);
+            }
+            id::COMBINAR => {
+                self.fijar_modo(Modo::Diseno);
+                self.diseno.abrir_combinar();
+            }
+            id::DIVIDIR => {
+                self.fijar_modo(Modo::Diseno);
+                self.diseno.abrir_dividir();
+            }
+            id::CROQUIS_EN_CARA => {
+                self.fijar_modo(Modo::Diseno);
+                // Con una cara elegida entra; si no, espera el clic.
+                self.diseno.nuevo_sketch();
+            }
+            id::EDITAR_CROQUIS => {
+                self.diseno.editar_croquis_elegido();
+            }
+            id::EXTRUIR => self.comando(Comando::Diseno(diseno::Accion::Extruir)),
+            id::CORTAR_EXTRUSION => self.comando(Comando::Diseno(diseno::Accion::CortarExtrusion)),
+            id::EDITAR_EXTRUSION => {
+                self.diseno.editar_extrusion_elegida();
+            }
+            id::ACEPTAR_COMANDO => self.diseno.aceptar_comando(),
+            id::CANCELAR_COMANDO => self.diseno.terminar(),
+            id::EDITAR_ELEGIDO => {
+                self.diseno.editar_elegido();
+            }
+            id::SELECCIONAR_TODO if diseno => self.diseno.seleccionar_todo(),
+            id::PROPIEDADES_FISICAS => {
+                self.fijar_modo(Modo::Diseno);
+                self.diseno.abrir_propiedades_fisicas();
+            }
+            id::VER_CROQUIS => {
+                self.fijar_modo(Modo::Diseno);
+                self.diseno.fijar_3d(false);
+            }
+            id::NUEVO_SKETCH => {
+                self.fijar_modo(Modo::Diseno);
+                self.diseno.nuevo_sketch();
+            }
+            id::MATERIAL => {
+                self.fijar_modo(Modo::Diseno);
+                self.diseno.abrir_material();
+            }
+            id::TERMINAR_SKETCH => {
+                if self.diseno.en_sketch() {
+                    self.diseno.terminar_sketch();
+                }
+            }
+            id::BORRAR_SKETCH => self.diseno.borrar_sketch_actual(),
+            id::PLANO_SUPERIOR | id::PLANO_FRONTAL | id::PLANO_LATERAL => {
+                self.fijar_modo(Modo::Diseno);
+                let pl = match accion {
+                    id::PLANO_SUPERIOR => diseno::Plano::Superior,
+                    id::PLANO_FRONTAL => diseno::Plano::Frontal,
+                    _ => diseno::Plano::Lateral,
+                };
+                self.diseno.fijar_plano(pl);
+                self.diseno.fijar_3d(false);
+            }
+            id::ISOMETRICA if self.modo == Modo::Ensamble => self.ensamble.orientar(|c| c.isometrica()),
+            id::SUPERIOR if self.modo == Modo::Ensamble => self.ensamble.orientar(|c| c.superior()),
+            id::FRONTAL if self.modo == Modo::Ensamble => self.ensamble.orientar(|c| c.frontal()),
+            id::LATERAL if self.modo == Modo::Ensamble => self.ensamble.orientar(|c| c.lateral()),
+            id::ENCUADRAR if self.modo == Modo::Ensamble => self.ensamble.encuadrar(),
+            id::MODO_ENSAMBLE => self.fijar_modo(Modo::Ensamble),
+            id::INSERTAR_COMPONENTE => {
+                self.fijar_modo(Modo::Ensamble);
+                if self.pieza_aux.is_some() {
+                    self.abrir_dialogo(Proposito::InsertarComponente);
+                } else {
+                    self.mensaje("Insertar componente", "No hay memoria para leer piezas.", true);
+                }
+            }
+            id::INSERTAR_PIEZA_ACTUAL => {
+                self.insertar_pieza_actual();
+            }
+            id::ABRIR_ENSAMBLE => self.con_cambios(Pendiente::AbrirEnsamble),
+            id::GUARDAR_ENSAMBLE => {
+                if self.tiene_archivo_ensamble {
+                    let r = self.archivo_ensamble.clone();
+                    self.guardar_ensamble_en(r.como_bytes());
+                } else {
+                    self.abrir_dialogo(Proposito::GuardarEnsambleComo);
+                }
+            }
+            id::PROPIEDADES_ENSAMBLE => self.mostrar_propiedades_ensamble(),
+            id::ISOMETRICA | id::SUPERIOR | id::FRONTAL | id::LATERAL | id::VISTA_ATRAS | id::VISTA_ABAJO | id::VISTA_IZQUIERDA if diseno => {
+                let (nombre, orientar) = vista_estandar(accion);
+                self.diseno.ver_3d(nombre, orientar);
+            }
+            id::VISTA_ANTERIOR if diseno => {
+                self.diseno.vista_anterior();
+            }
+            id::ZOOM_VENTANA if diseno => self.diseno.empezar_zoom_ventana(),
+            id::ACERCAR | id::ALEJAR if diseno => self.diseno.zoom_centro(if accion == id::ACERCAR { 1 } else { -1 }),
+            id::EJES => {
+                self.fijar_modo(Modo::Diseno);
+                self.diseno.alternar_ejes();
+            }
+            id::GNOMONES => {
+                self.fijar_modo(Modo::Diseno);
+                self.diseno.alternar_gnomones();
+            }
+            id::ALEJAR_50 | id::ALEJAR_80 if diseno => self.diseno.alejar(if accion == id::ALEJAR_50 { Q64::de_fraccion(1, 2) } else { Q64::de_fraccion(4, 5) }),
+            id::BORRAR if diseno => {
+                self.diseno.borrar_elegido();
+            }
+            id::MAQUINA_FRESADORA | id::MAQUINA_ROUTER => {
+                let tipo = if accion == id::MAQUINA_ROUTER { gestor::TipoMaquina::Router } else { gestor::TipoMaquina::Fresadora };
+                self.elegir_maquina(tipo);
+            }
+            id::GESTOR_TRAYECTORIAS => {
+                self.fijar_modo(Modo::Diseno);
+                if self.gestor.is_none() {
+                    self.mensaje("Gestor de trayectorias", "Primero elegí la máquina: pestaña Máquina → Fresadora (o Router).", false);
+                } else {
+                    let ver = !self.diseno.mostrando_trayectorias();
+                    self.diseno.ver_gestor(ver);
+                }
+            }
+            id::ALTERNAR_TRAYECTORIAS => self.accion_trayectorias(trayectorias::AccionTray::AlternarVisibles),
+            id::POST => self.accion_trayectorias(trayectorias::AccionTray::Post),
+            id::PLANEADO => {
+                let biblioteca = self.biblioteca;
+                match self.gestor.as_mut() {
+                    None => self.mensaje("Planeado", "Primero elegí la máquina: pestaña Máquina → Fresadora (o Router).", false),
+                    Some(g) => match g.agregar_planeado(&biblioteca) {
+                        Ok(i) => {
+                            self.panel_tray.elegidas = 1 << i;
+                            self.diseno.modificado = true;
+                            self.fijar_modo(Modo::Diseno);
+                            self.diseno.ver_gestor(true);
+                        }
+                        Err(e) => {
+                            let mut t: TextoFijo<160> = TextoFijo::vacio();
+                            let _ = write!(t, "No entra otra operación: {e}.");
+                            self.mensaje("Planeado", t.como_str(), true);
+                        }
+                    },
+                }
+            }
+            id::ALTERNAR_SOMBREADO | id::ALTERNAR_TRANSLUCIDEZ => {
+                self.fijar_modo(Modo::Diseno);
+                if accion == id::ALTERNAR_SOMBREADO {
+                    self.diseno.alternar_sombreado();
+                } else {
+                    self.diseno.alternar_translucidez();
+                }
+            }
+            id::MODO_PROGRAMA => self.fijar_modo(Modo::Programa),
+            id::DESHACER if diseno => {
+                self.diseno.deshacer();
+            }
+            id::REHACER if diseno => {
+                self.diseno.rehacer();
+            }
+            id::ENCUADRAR if diseno => self.diseno.encuadrar_vista(),
+            id::NUEVO => self.con_cambios(Pendiente::Nuevo),
+            id::ABRIR => self.con_cambios(Pendiente::Abrir),
+            id::GUARDAR => {
+                self.guardar();
+            }
+            id::GUARDAR_COMO => self.abrir_dialogo(Proposito::GuardarComo),
+            // Importar no toca el editor; lo que lo reemplaza es Generar, que pregunta.
+            id::IMPORTAR_DXF => self.abrir_dialogo(Proposito::ImportarDxf),
+            id::EXPORTAR_USB => self.abrir_dialogo(Proposito::ExportarUsb),
+            id::ENVIAR_RED => {
+                self.enviar_por_red();
+            }
+            id::SALIR => self.con_cambios(Pendiente::Salir),
+            id::DESHACER => {
+                self.editor.deshacer();
+            }
+            id::REHACER => {
+                self.editor.rehacer();
+            }
+            id::CORTAR => {
+                self.editor.cortar();
+            }
+            id::COPIAR => {
+                self.editor.copiar();
+            }
+            id::PEGAR => {
+                self.editor.pegar();
+            }
+            id::SELECCIONAR_TODO => self.editor.seleccionar_todo(),
+            id::ISOMETRICA | id::SUPERIOR | id::FRONTAL | id::LATERAL | id::VISTA_ATRAS | id::VISTA_ABAJO | id::VISTA_IZQUIERDA => {
+                self.camara_previa = Some(self.vista.camara);
+                (vista_estandar(accion).1)(&mut self.vista.camara);
+                self.vista.encuadrar(area_vista);
+            }
+            id::VISTA_ANTERIOR => {
+                if let Some(c) = self.camara_previa.replace(self.vista.camara) {
+                    self.vista.camara = c;
+                    self.vista.invalidar();
+                }
+            }
+            id::ALEJAR_50 | id::ALEJAR_80 => {
+                let f = if accion == id::ALEJAR_50 { Q64::de_fraccion(1, 2) } else { Q64::de_fraccion(4, 5) };
+                self.vista.camara.escala = (self.vista.camara.escala * f).clamp(Q64::de_fraccion(1, 10_000), Q64::de_entero(100_000));
+                self.vista.invalidar();
+            }
+            id::ENCUADRAR => self.vista.encuadrar(area_vista),
+            id::ZOOM_VENTANA if self.modo == Modo::Programa => self.vista.empezar_zoom_ventana(),
+            id::ACERCAR | id::ALEJAR => {
+                self.vista.camara.zoom(if accion == id::ACERCAR { 1 } else { -1 }, area_vista.centro(), area_vista);
+                self.vista.invalidar();
+            }
+            id::TEMA => {
+                self.usar_claro = !self.usar_claro;
+                self.vista.invalidar();
+            }
+            id::REPRODUCIR | id::PASO | id::DETENER | id::AL_INICIO | id::VER_MATERIAL | id::VERIFICAR if diseno => {
+                self.fijar_modo(Modo::Programa);
+                self.ejecutar(accion);
+            }
+            id::REPRODUCIR => {
+                if self.reproduccion.reproduciendo() {
+                    self.reproduccion.pausar();
+                } else {
+                    self.reproduccion.reproducir();
+                }
+            }
+            id::DETENER => {
+                self.reproduccion.pausar();
+                self.reproduccion.fijar_tiempo(0);
+                self.editor.resaltar_linea(None);
+            }
+            id::PASO => self.paso(),
+            id::VER_MATERIAL => self.ver_material = !self.ver_material,
+            id::VERIFICAR => self.verificar(),
+            id::AL_INICIO => self.reproduccion.fijar_tiempo(0),
+            id::ACERCA => self.pantalla = Pantalla::Inicio { hasta_ns: 0 },
+            // Con un trabajo y su gestor, el proceso son las propiedades del grupo
+            // (la ventana Proceso queda para un DXF importado).
+            id::PROCESO if self.gestor.is_some() && (self.dxf_del_diseno || !self.dxf_cargado) => self.abrir_propiedades_grupo(2),
+            id::PROCESO => self.abrir_proceso(),
+            id::GENERAR => self.con_cambios(Pendiente::Generar),
+            id::GENERAR_CUBOS => self.pedir_generar_por_capas(),
+            id::CAPAS => self.abrir_capas(),
+            id::CUBO => self.abrir_cubo(),
+            id::HERRAMIENTAS => {
+                self.ventana_herramientas.abrir(&self.biblioteca);
+                self.modal = Modal::Herramientas;
+            }
+            _ => {}
+        }
+    }
+
+    /// Botón de la cinta.
+    fn comando(&mut self, cmd: Comando) {
+        self.sucio = true;
+        match cmd {
+            Comando::App(a) => self.ejecutar(a),
+            Comando::Diseno(a) => {
+                // Los comandos de croquis se usan sobre el dibujo 2D (con material, él pide la cara).
+                self.fijar_modo(Modo::Diseno);
+                if self.diseno.bloque().is_none() {
+                    self.diseno.fijar_3d(false);
+                }
+                self.diseno.accion(a);
+            }
+            Comando::QuitarRestriccion(r) => {
+                self.diseno.quitar_restriccion(r);
+            }
+        }
+    }
+
+    /// Abre el menú del botón derecho en `p` (si ahí hay algo que ofrecer).
+    fn abrir_contextual(&mut self, p: Point2D) -> bool {
+        let pantalla = Rect::new(0, 0, self.ancho, self.alto);
+        let lienzo = self.area_lienzo();
+        let (editor, vista) = self.areas();
+        if self.modo == Modo::Diseno {
+            if !lienzo.contains(p) {
+                return false;
+            }
+            self.diseno.elegir_con_derecho(p);
+            let m = &mut self.contextual;
+            m.empezar("");
+            let titulo = self.diseno.contexto(|c, t, i, sep| m.agregar(c, t, i, sep));
+            m.fijar_titulo(titulo.como_str());
+        } else {
+            let m = &mut self.contextual;
+            use iconos as ic;
+            if vista.contains(p) {
+                m.empezar("Vista del programa");
+                m.agregar(Comando::App(id::ISOMETRICA), "Isométrica", ic::ISOMETRICA, false);
+                m.agregar(Comando::App(id::SUPERIOR), "Superior", ic::SUPERIOR, false);
+                m.agregar(Comando::App(id::FRONTAL), "Frontal", ic::FRONTAL, false);
+                m.agregar(Comando::App(id::LATERAL), "Lateral", ic::LATERAL, false);
+                m.agregar(Comando::App(id::ENCUADRAR), "Encuadrar", ic::ENCUADRAR, true);
+                m.agregar(Comando::App(id::REPRODUCIR), "Simular / pausa", ic::REPRODUCIR, true);
+            } else if editor.contains(p) {
+                m.empezar("G-code");
+                m.agregar(Comando::App(id::CORTAR), "Cortar", ic::RECORTAR, false);
+                m.agregar(Comando::App(id::COPIAR), "Copiar", ic::COPIAR, false);
+                m.agregar(Comando::App(id::PEGAR), "Pegar", ic::IMPORTAR, false);
+                m.agregar(Comando::App(id::SELECCIONAR_TODO), "Seleccionar todo", ic::ELEGIR, true);
+                m.agregar(Comando::App(id::DESHACER), "Deshacer", ic::DESHACER, true);
+                m.agregar(Comando::App(id::REHACER), "Rehacer", ic::REHACER, false);
+            } else {
+                return false;
+            }
+        }
+        self.contextual.mostrar(p, pantalla);
+        self.sucio = true;
+        self.contextual.esta_abierto()
+    }
+
+    /// ¿El botón de la cinta se ve encendido?
+    fn comando_activo(&self, cmd: Comando) -> bool {
+        let diseno = self.modo == Modo::Diseno;
+        match cmd {
+            Comando::Diseno(a) => diseno && !self.diseno.vista_3d() && self.diseno.activo(a),
+            Comando::App(id::VISTA_3D) => diseno && self.diseno.vista_3d(),
+            Comando::App(id::REPRODUCIR) => self.reproduccion.reproduciendo(),
+            Comando::App(id::VER_MATERIAL) => self.ver_material,
+            Comando::App(id::PLANO_SUPERIOR) => diseno && !self.diseno.vista_3d() && self.diseno.hoja() == 0,
+            Comando::App(id::PLANO_FRONTAL) => diseno && !self.diseno.vista_3d() && self.diseno.hoja() == 1,
+            Comando::App(id::PLANO_LATERAL) => diseno && !self.diseno.vista_3d() && self.diseno.hoja() == 2,
+            Comando::App(_) | Comando::QuitarRestriccion(_) => false,
+        }
+    }
+
+    /// Avanza la simulación hasta el final del movimiento siguiente.
+    fn paso(&mut self) {
+        self.reproduccion.pausar();
+        let ahora = self.reproduccion.tiempo_ms();
+        let a_q = |ms: u64| Q64::de_fraccion(ms.min(i64::MAX as u64) as i64, 1000);
+        let a_ms = |q: Q64| (q * Q64::de_entero(1000)).redondear().max(0) as u64;
+        let Ok(mut r) = Reproductor::nuevo(self.editor.texto(), self.config.simulacion, P3::ORIGEN, Q64::CERO) else { return };
+        r.fijar_radios(&self.radios);
+        // El movimiento en curso; si ya terminó justo ahora, el siguiente.
+        let mut fin = r.estado_en(a_q(ahora)).ok().flatten().and(r.movimiento_actual()).map(|m| a_ms(m.tiempo_fin));
+        if fin.is_some_and(|f| f <= ahora) {
+            fin = r.estado_en(a_q(ahora + 1)).ok().flatten().and(r.movimiento_actual()).map(|m| a_ms(m.tiempo_fin));
+        }
+        if let Some(f) = fin {
+            self.reproduccion.fijar_tiempo(f.max(1));
+        }
+    }
+
+    /// Atajos de teclado globales. `true` si se usó la tecla.
+    /// Atajos globales del teclado.
+    fn atajo(&mut self, k: u32) -> bool {
+        // Códigos evdev: 1…7 de la fila de números = 2…8; F1 = 59 … F10 = 68.
+        const F1: u32 = 59;
+        let t = self.teclado;
+        let accion = match (t.ctrl, t.alt, t.mayus, self.teclado.letra(k), k) {
+            (true, false, false, Some('n'), _) => id::NUEVO,
+            (true, false, false, Some('o'), _) => id::ABRIR,
+            (true, false, false, Some('s'), _) => id::GUARDAR,
+            (true, false, true, Some('s'), _) => id::GUARDAR_COMO,
+            (true, false, _, Some('i'), _) => id::IMPORTAR_DXF,
+            (true, false, _, Some('q'), _) => id::SALIR,
+            (true, false, _, Some('p'), _) => id::PROCESO,
+            (true, false, _, Some('m'), _) => id::MECANIZAR,
+            (true, false, false, Some('z'), _) => id::DESHACER,
+            (true, false, false, Some('y'), _) => id::REHACER,
+            (true, false, false, Some('t'), _) => id::ALTERNAR_TRANSLUCIDEZ,
+            // Vistas: Alt+1 arriba, 2 frente, 3 atrás, 4 abajo, 5 derecha, 6 izquierda, 7 iso.
+            (false, true, _, _, 2) => id::SUPERIOR,
+            (false, true, _, _, 3) => id::FRONTAL,
+            (false, true, _, _, 4) => id::VISTA_ATRAS,
+            (false, true, _, _, 5) => id::VISTA_ABAJO,
+            (false, true, _, _, 6) => id::LATERAL,
+            (false, true, _, _, 7) => id::VISTA_IZQUIERDA,
+            (false, true, _, _, 8) => id::ISOMETRICA,
+            (false, true, _, Some('p'), _) => id::VISTA_ANTERIOR,
+            (false, true, _, Some('s'), _) => id::ALTERNAR_SOMBREADO,
+            (false, true, _, Some('o'), _) => id::GESTOR_TRAYECTORIAS,
+            (false, true, _, Some('t'), _) => id::ALTERNAR_TRAYECTORIAS,
+            (false, true, _, _, k) if k == F1 => id::ENCUADRAR,
+            (false, false, _, _, k) if k == F1 => id::ZOOM_VENTANA,
+            (false, true, _, _, k) if k == F1 + 8 => id::GNOMONES,
+            (false, false, _, _, k) if k == F1 + 8 => id::EJES,
+            // RePág / AvPág acercan y alejan el dibujo (en el programa los usa el editor).
+            (false, false, _, _, codigo::RE_PAG) if self.modo == Modo::Diseno => id::ACERCAR,
+            (false, false, _, _, codigo::AV_PAG) if self.modo == Modo::Diseno => id::ALEJAR,
+            (false, true, _, _, k) if k == F1 + 1 => id::ALEJAR_80,
+            (false, false, _, _, k) if k == F1 + 1 => id::ALEJAR_50,
+            (false, false, _, _, k) if k == F1 + 4 => id::BORRAR,
+            _ => return false,
+        };
+        self.ejecutar(accion);
+        true
+    }
+
+    // ── Eventos ──────────────────────────────────────────────────────
+
+    pub fn evento(&mut self, ev: &Evento) {
+        let antes = self.diseno.en_sketch();
+        self.atender(ev);
+        if self.paneles.movido {
+            self.paneles.movido = false;
+            self.guardar_paneles();
+        }
+        self.sincronizar_areas();
+        // La cinta acompaña al sketch: adentro, dibujar; al salir, maquinar.
+        let ahora = self.diseno.en_sketch();
+        if self.modo == Modo::Diseno && antes != ahora {
+            if ahora {
+                self.cinta.pestana = cinta::PESTANA_SKETCH;
+            } else if self.cinta.pestana == cinta::PESTANA_SKETCH {
+                self.cinta.pestana = cinta::PESTANA_MAQUINADO;
+            }
+            self.sucio = true;
+        }
+    }
+
+    fn atender(&mut self, ev: &Evento) {
+        if let Evento::MouseMove(p) = *ev {
+            self.raton = Point2D::new(p.x.clamp(0, self.ancho as i32 - 1), p.y.clamp(0, self.alto as i32 - 1));
+            self.sucio = true; // el cursor se dibuja encima de todo
+        }
+        match *ev {
+            Evento::TeclaPresionada(k) => {
+                self.teclado.registrar(k, true);
+            }
+            Evento::TeclaLiberada(k) => {
+                self.teclado.registrar(k, false);
+            }
+            _ => {}
+        }
+        if let Pantalla::Inicio { .. } = self.pantalla {
+            if matches!(ev, Evento::MouseClick(_) | Evento::TeclaPresionada(_)) {
+                self.pantalla = Pantalla::Principal;
+                self.sucio = true;
+            }
+            return;
+        }
+        // Modal: se queda con todo (pero los modificadores llegan igual al editor).
+        match self.modal {
+            Modal::Dialogo(p) => {
+                let (c, r) = self.dialogo.procesar(ev, self.area_dialogo());
+                self.sucio |= c;
+                if let Some(r) = r {
+                    self.respuesta_dialogo(p, r);
+                }
+                self.editor_modificadores(ev);
+                return;
+            }
+            Modal::Pregunta(_) | Modal::Mensaje { .. } => {
+                self.evento_modal(ev);
+                self.editor_modificadores(ev);
+                return;
+            }
+            Modal::Cubo => {
+                self.evento_cubo(ev);
+                self.editor_modificadores(ev);
+                return;
+            }
+            Modal::Capas => {
+                let (c, r) = self.ventana_capas.procesar(ev, self.area_herramientas_ventana());
+                self.sucio |= c;
+                match r {
+                    Some(capas::dialogo::RespuestaCapas::Generar) => self.capas_aceptadas(),
+                    Some(capas::dialogo::RespuestaCapas::Cancelar) => self.modal = Modal::Ninguno,
+                    None => {}
+                }
+                self.editor_modificadores(ev);
+                return;
+            }
+            Modal::Proceso => {
+                let (c, r) = self.ventana_proceso.procesar(ev, self.area_herramientas_ventana());
+                self.sucio |= c;
+                match r {
+                    Some(RespuestaProceso::Generar) => {
+                        self.modal = Modal::Ninguno;
+                        self.proceso = self.ventana_proceso.proceso;
+                        self.con_cambios(Pendiente::Generar);
+                    }
+                    Some(RespuestaProceso::Cancelar) => self.modal = Modal::Ninguno,
+                    None => {}
+                }
+                self.editor_modificadores(ev);
+                return;
+            }
+            Modal::Operacion => {
+                let (c, r) = self.ventana_operacion.procesar(ev, self.area_herramientas_ventana(), &self.biblioteca, &dialogo_operacion::Dibujo { elementos: &self.dxf_elementos[..self.dxf_n_elementos], puntos: &self.dxf_puntos[..self.dxf_n_puntos], material: (self.proceso.material.largo, self.proceso.material.ancho) });
+                self.sucio |= c;
+                match r {
+                    Some(dialogo_operacion::RespuestaOperacion::Aceptar) => {
+                        self.modal = Modal::Ninguno;
+                        self.gestor = Some(self.ventana_operacion.grupo);
+                        self.diseno.modificado = true;
+                    }
+                    Some(dialogo_operacion::RespuestaOperacion::Cancelar) => self.modal = Modal::Ninguno,
+                    None => {}
+                }
+                self.editor_modificadores(ev);
+                return;
+            }
+            Modal::PropiedadesGrupo => {
+                let (c, r) = self.ventana_propiedades.procesar(ev, self.area_herramientas_ventana());
+                self.sucio |= c;
+                match r {
+                    Some(propiedades_grupo::RespuestaPropiedades::Aceptar) => {
+                        self.modal = Modal::Ninguno;
+                        self.gestor = Some(self.ventana_propiedades.grupo);
+                        self.proceso.setup = self.ventana_propiedades.grupo.stock;
+                        self.diseno.modificado = true;
+                    }
+                    Some(propiedades_grupo::RespuestaPropiedades::Cancelar) => self.modal = Modal::Ninguno,
+                    None => {}
+                }
+                self.editor_modificadores(ev);
+                return;
+            }
+            Modal::Herramientas => {
+                let (c, r) = self.ventana_herramientas.procesar(ev, self.area_herramientas_ventana());
+                self.sucio |= c;
+                match r {
+                    Some(RespuestaHerramientas::Guardar) => {
+                        self.modal = Modal::Ninguno;
+                        self.biblioteca = self.ventana_herramientas.biblioteca;
+                        self.diseno.fijar_herramientas(&self.biblioteca);
+                        self.sim.reiniciar();
+                        self.guardar_herramientas();
+                    }
+                    Some(RespuestaHerramientas::Cancelar) => self.modal = Modal::Ninguno,
+                    None => {}
+                }
+                self.editor_modificadores(ev);
+                return;
+            }
+            Modal::Ninguno => {}
+        }
+        // Paneles: encima de todo lo demás (pueden flotar sobre la cinta o el menú).
+        if !self.menu.esta_abierto() && !self.contextual.esta_abierto() {
+            self.actualizar_paneles();
+            let (c, cmd, usado) = self.paneles.procesar(ev);
+            self.sucio |= c;
+            if let Some(cmd) = cmd {
+                self.comando(cmd);
+            }
+            if usado {
+                self.editor_modificadores(ev);
+                return;
+            }
+        }
+        // Escribiendo el nombre de un grupo de trayectorias: el teclado es del panel.
+        if self.panel_tray.renombrando() && (self.modo != Modo::Diseno || !self.diseno.mostrando_trayectorias()) {
+            self.panel_tray.cancelar_nombre();
+        }
+        if self.modal == Modal::Ninguno && self.panel_tray.renombrando() {
+            if let Evento::TeclaPresionada(k) = *ev {
+                if !matches!(k, codigo::MAYUS_IZQ | codigo::MAYUS_DER | codigo::CTRL_IZQ | codigo::CTRL_DER | codigo::ALT_IZQ | codigo::ALTGR) {
+                    let t = self.teclado;
+                    let (c, a) = self.panel_tray.tecla(k, &t);
+                    self.sucio |= c;
+                    if let Some(a) = a {
+                        self.accion_trayectorias(a);
+                    }
+                }
+                return;
+            }
+            if let Evento::TeclaLiberada(_) = *ev {
+                return;
+            }
+        }
+        // Menú abierto: se queda con el ratón y el teclado.
+        let menu_abierto = self.menu.esta_abierto();
+        let (c, elegido) = self.menu.procesar(ev, self.area_menu());
+        self.sucio |= c;
+        if let Some(a) = elegido {
+            self.ejecutar(a);
+            return;
+        }
+        if menu_abierto || self.menu.esta_abierto() {
+            self.editor_modificadores(ev);
+            return;
+        }
+        if self.contextual.esta_abierto() {
+            let (c, cmd) = self.contextual.procesar(ev);
+            self.sucio |= c;
+            if let Some(cmd) = cmd {
+                self.comando(cmd);
+            }
+            self.editor_modificadores(ev);
+            return;
+        }
+        if let Evento::MouseAuxClick(p) = *ev {
+            if self.abrir_contextual(p) {
+                return;
+            }
+        }
+        if let Evento::TeclaPresionada(k) = *ev {
+            if self.atajo(k) {
+                return;
+            }
+        }
+        self.ubicar_barras();
+        let (c, a, usado) = self.rapida.procesar(ev);
+        self.sucio |= c;
+        if let Some(a) = a {
+            self.ejecutar(a);
+            return;
+        }
+        if usado {
+            return;
+        }
+        let (c, cmd) = self.cinta.procesar(ev, self.area_cinta(), self.area_pestanas_cinta());
+        self.sucio |= c;
+        if let Some(cmd) = cmd {
+            self.comando(cmd);
+            return;
+        }
+        if matches!(*ev, Evento::MouseClick(p) if self.area_cinta().contains(p) || self.area_franja().contains(p) || self.area_pestanas_cinta().contains(p)) {
+            return;
+        }
+        if self.modo == Modo::Ensamble {
+            let (c, a, usado) = self.barra_ensamble.procesar(ev);
+            self.sucio |= c;
+            if let Some(a) = a {
+                self.ejecutar(a);
+                return;
+            }
+            if usado {
+                return;
+            }
+        }
+        if let Evento::MouseClick(p) = *ev {
+            for m in [Modo::Diseno, Modo::Programa] {
+                if self.rect_pestana(m).contains(p) {
+                    self.fijar_modo(m);
+                    return;
+                }
+            }
+        }
+        if self.modo == Modo::Diseno {
+            self.diseno.hay_gestor = self.gestor.is_some();
+            if self.diseno.mostrando_trayectorias() {
+                let r = self.diseno.rect_cuerpo_panel();
+                let dentro = match *ev {
+                    Evento::MouseMove(p) | Evento::MouseClick(p) | Evento::MouseSuelto(p) | Evento::MouseAuxClick(p) | Evento::MouseMedio(p) => r.contains(p),
+                    Evento::Rueda(_) => r.contains(self.raton),
+                    _ => false,
+                };
+                if dentro || matches!(ev, Evento::MouseMove(_)) || (self.panel_tray.renombrando() && matches!(ev, Evento::MouseClick(_))) {
+                    let sucias = self.sucias();
+                    let ctrl = self.teclado.ctrl;
+                    if let Some(g) = self.gestor.as_ref() {
+                        let (c, a) = self.panel_tray.procesar(ev, r, g, &sucias, ctrl);
+                        self.sucio |= c;
+                        if let Some(a) = a {
+                            self.accion_trayectorias(a);
+                        }
+                    }
+                    if dentro {
+                        return;
+                    }
+                }
+            }
+            let area = self.area_diseno();
+            self.sucio |= self.diseno.procesar(ev, area);
+            // Con el gestor a la vista, lo que cambió en el trabajo se ve enseguida
+            // (al soltar el ratón o la tecla: no en medio de un arrastre).
+            if self.gestor.is_some() && self.diseno.mostrando_trayectorias() && matches!(ev, Evento::MouseSuelto(_) | Evento::TeclaLiberada(_)) && self.huella_armada != Some(self.huella_del_trabajo()) {
+                self.preparar_gestor(true);
+                self.sucio = true;
+            }
+            return;
+        }
+        if self.modo == Modo::Ensamble {
+            let area = self.area_diseno();
+            self.sucio |= self.ensamble.procesar(ev, area);
+            return;
+        }
+        let cuerpo = self.area_cuerpo();
+        if self.divisor.procesar(ev, cuerpo) {
+            self.vista.invalidar();
+            self.sucio = true;
+        }
+        if self.divisor.arrastrando() {
+            return;
+        }
+        let (c, a) = self.reproduccion.procesar(ev, self.area_reproduccion());
+        self.sucio |= c;
+        if let Some(a) = a {
+            if a == AccionReproduccion::Paso {
+                self.paso();
+            }
+            if matches!(a, AccionReproduccion::Detener) {
+                self.editor.resaltar_linea(None);
+            }
+            self.sucio = true;
+        }
+        let (area_editor, area_vista) = self.areas();
+        self.sucio |= self.editor.procesar(ev, area_editor);
+        self.sucio |= self.vista.procesar(ev, area_vista);
+    }
+
+    /// Pasa solo las teclas de modificador al editor y la vista (para que no
+    /// queden "apretadas" si se soltaron con un diálogo abierto).
+    fn editor_modificadores(&mut self, ev: &Evento) {
+        if let Evento::TeclaLiberada(k) = *ev {
+            self.editor.teclado.registrar(k, false);
+            self.vista.teclado.registrar(k, false);
+        }
+    }
+
+    fn evento_modal(&mut self, ev: &Evento) {
+        let (si, no) = self.botones_modal();
+        let respuesta = match *ev {
+            Evento::MouseClick(p) if si.contains(p) => Some(true),
+            Evento::MouseClick(p) if no.contains(p) && matches!(self.modal, Modal::Pregunta(_)) => Some(false),
+            Evento::TeclaPresionada(codigo::ENTER | codigo::KP_ENTER) => Some(true),
+            Evento::TeclaPresionada(codigo::ESC) => Some(false),
+            _ => None,
+        };
+        if let Some(r) = respuesta {
+            let modal = self.modal;
+            self.modal = Modal::Ninguno;
+            if let (Modal::Pregunta(accion), true) = (modal, r) {
+                self.hacer(accion);
+            }
+            self.sucio = true;
+        }
+    }
+
+    // ── Frame ────────────────────────────────────────────────────────
+
+    /// Avanza el reloj y, si algo cambió, dibuja en `s`. `true` = hay que mostrarlo.
+    pub fn frame(&mut self, s: &Surface, ahora_ns: u64) -> bool {
+        let dt = ahora_ns.saturating_sub(self.ultimo_ns);
+        self.ultimo_ns = ahora_ns;
+        if let Pantalla::Inicio { hasta_ns } = self.pantalla {
+            if hasta_ns != 0 && ahora_ns >= hasta_ns {
+                self.pantalla = Pantalla::Principal;
+                self.sucio = true;
+            }
+        }
+        // Texto editado: reinterpretar (sin reencuadrar la vista).
+        if self.editor.version() != self.version_cargada {
+            self.programa_cambiado(false);
+        }
+        if self.reproduccion.avanzar(dt) {
+            self.sucio = true;
+        }
+        self.editor.solo_lectura = self.reproduccion.reproduciendo();
+        // Parpadeo del cursor del editor.
+        let fase = ahora_ns / 530_000_000;
+        if self.editor.tiene_foco() && fase != self.parpadeo && self.pantalla == Pantalla::Principal && self.modal == Modal::Ninguno {
+            self.parpadeo = fase;
+            self.sucio = true;
+        }
+        // Estado de los botones.
+        self.menu.fijar_habilitado(id::DESHACER, true);
+        self.menu.fijar_habilitado(id::ENVIAR_RED, self.config.red_ip.is_some());
+        if !self.sucio {
+            return false;
+        }
+        self.sucio = false;
+        self.dibujar(s, ahora_ns);
+        true
+    }
+
+    pub fn dibujar(&mut self, s: &Surface, ahora_ns: u64) {
+        let p = self.paleta();
+        if let Pantalla::Inicio { .. } = self.pantalla {
+            self.dibujar_inicio(s, &p);
+            self.dibujar_cursor(s);
+            return;
+        }
+        s.clear(p.fondo);
+        self.menu.dibujar(s, &p, self.area_menu());
+        self.dibujar_marca(s, &p);
+        self.ubicar_barras();
+        self.dibujar_documento(s, &p);
+        self.rapida.dibujar(s, &p, |_| false);
+        let area_cinta = self.area_cinta();
+        let pestanas_cinta = self.area_pestanas_cinta();
+        let mut cinta = core::mem::replace(&mut self.cinta, Cinta::nueva());
+        cinta.dibujar(s, &p, area_cinta, pestanas_cinta, |c| self.comando_activo(c));
+        self.cinta = cinta;
+        self.actualizar_paneles();
+        self.paneles.dibujar_franja(s, &p);
+        if self.modo == Modo::Ensamble {
+            let a = self.area_diseno();
+            self.ensamble.dibujar(s, &p, a);
+            self.barra_ensamble.dibujar(s, &p, |_| false);
+        } else if self.modo == Modo::Diseno {
+            let a = self.area_diseno();
+            self.diseno.nombre = self.nombre_pieza();
+            self.diseno.hay_gestor = self.gestor.is_some();
+            self.diseno.dibujar(s, &p, a);
+            if self.diseno.mostrando_trayectorias() {
+                if let Some(g) = self.gestor.as_ref() {
+                    let r = self.diseno.rect_cuerpo_panel();
+                    let sucias = self.sucias();
+                    self.panel_tray.acotar(g.ops().len());
+                    self.panel_tray.dibujar(&s.con_recorte(r), &p, r, g, &sucias);
+                }
+            }
+        } else {
+            let cuerpo = self.area_cuerpo();
+            self.divisor.dibujar(s, &p, cuerpo);
+            let (area_editor, area_vista) = self.areas();
+            // La vista primero: sabe qué línea se está ejecutando.
+            let simulando = self.reproduccion.reproduciendo() || self.reproduccion.tiempo_ms() > 0;
+            let tiempo = simulando.then_some(self.reproduccion.tiempo_ms());
+            self.vista.dibujar(s, &p, area_vista, self.editor.texto(), tiempo);
+            if self.ver_material && self.vista.error().is_none() && self.sim.tiene_bloque() {
+                let total = self.vista.duracion_ms();
+                self.sim.llevar_a(self.editor.texto(), self.config.simulacion, &self.biblioteca, tiempo.unwrap_or(0), total);
+                let punta = tiempo.and(self.vista.estado()).map(|e| e.posicion);
+                self.sim.dibujar(s, &p, area_vista, &self.vista.camara, punta, self.reproduccion.reproduciendo());
+            }
+            if simulando {
+                self.editor.resaltar_linea(self.vista.estado().map(|e| e.linea));
+            }
+            self.editor.dibujar(s, &p, area_editor, ahora_ns);
+            self.reproduccion.dibujar(s, &p, self.area_reproduccion());
+        }
+        self.dibujar_pestanas(s, &p);
+        self.dibujar_estado(s, &p);
+        self.paneles.dibujar_flotantes(s, &p);
+        // Encima de todo.
+        self.cinta.dibujar_ayuda(s, &p);
+        self.rapida.dibujar_ayuda(s, &p);
+        if self.modo == Modo::Ensamble {
+            self.barra_ensamble.dibujar_ayuda(s, &p);
+        }
+        self.paneles.dibujar_ayuda(s, &p);
+        self.menu.dibujar_desplegable(s, &p);
+        self.contextual.dibujar(s, &p);
+        match self.modal {
+            Modal::Dialogo(_) => {
+                let a = self.area_dialogo();
+                self.dialogo.dibujar(s, &p, a);
+            }
+            Modal::Pregunta(_) | Modal::Mensaje { .. } => self.dibujar_modal(s, &p),
+            Modal::Herramientas => {
+                let a = self.area_herramientas_ventana();
+                self.ventana_herramientas.dibujar(s, &p, a);
+            }
+            Modal::PropiedadesGrupo => {
+                let a = self.area_herramientas_ventana();
+                self.ventana_propiedades.dibujar(s, &p, a);
+            }
+            Modal::Operacion => {
+                let a = self.area_herramientas_ventana();
+                self.ventana_operacion.dibujar(s, &p, a, &self.biblioteca, &dialogo_operacion::Dibujo { elementos: &self.dxf_elementos[..self.dxf_n_elementos], puntos: &self.dxf_puntos[..self.dxf_n_puntos], material: (self.proceso.material.largo, self.proceso.material.ancho) });
+            }
+            Modal::Proceso => {
+                let a = self.area_herramientas_ventana();
+                self.ventana_proceso.dibujar(s, &p, a);
+            }
+            Modal::Capas => {
+                let a = self.area_herramientas_ventana();
+                self.ventana_capas.dibujar(s, &p, a);
+            }
+            Modal::Cubo => self.dibujar_cubo(s, &p, ahora_ns),
+            Modal::Ninguno => {}
+        }
+        self.dibujar_cursor(s);
+    }
+
+    /// Logo y nombre de la empresa a la derecha de la barra de menú.
+    fn dibujar_marca(&self, s: &Surface, p: &Paleta) {
+        let nombre = self.config.empresa_nombre.como_str();
+        let w = ancho_texto_con(nombre, &Fuente::PEQUENA) as i32;
+        let x = self.ancho as i32 - 12 - w;
+        if let Some(l) = self.logo {
+            // El logo a la izquierda del nombre, alineado a su derecha.
+            let caja = Rect::new(x - 84, 6, 76, ALTO_BARRA - 12);
+            let _ = rustgraph_imagen::dibujar_ajustada(s, l.pixeles, l.ancho, l.alto, caja);
+        }
+        dibujar_texto_con(s, x, (ALTO_BARRA as i32 - Fuente::PEQUENA.alto as i32) / 2, nombre, &Fuente::PEQUENA, p.texto_tenue);
+    }
+
+    fn dibujar_inicio(&self, s: &Surface, p: &Paleta) {
+        s.clear(p.escritorio);
+        let (w, h) = (self.ancho.min(720).saturating_sub(40), self.alto.min(460).saturating_sub(40));
+        let tarjeta = Rect::new((self.ancho - w) as i32 / 2, (self.alto - h) as i32 / 2, w, h);
+        let caja = Estilo::vacio()
+            .con(Capa::Sombra { dx: 0, dy: 8, blur: 32, spread: 0, color: Rgb::new(0, 0, 0), alpha: if p.oscura { 170 } else { 80 } }, NORMAL)
+            .con(Capa::Relleno(Pintura::Solido(p.fondo)), NORMAL)
+            .con(Capa::Borde { grosor: 1, pintura: Pintura::Solido(p.borde()), lado: Lado::Dentro }, NORMAL);
+        s.pintar_estilo(tarjeta, 16, &caja, NORMAL);
+        let centro = tarjeta.centro().x;
+        let centrado = |s: &Surface, y: i32, t: &str, f: &Fuente, c: Rgb| {
+            let w = ancho_texto_con(t, f) as i32;
+            dibujar_texto_con(s, centro - w / 2, y, t, f, c);
+        };
+        let mut y = tarjeta.y + 28;
+        // Logo (o un recuadro con las iniciales si no hay).
+        let caja_logo = Rect::new(centro - 150, y, 300, 140);
+        match self.logo {
+            Some(l) => {
+                rustgraph_imagen::dibujar_ajustada(s, l.pixeles, l.ancho, l.alto, caja_logo);
+            }
+            None => {
+                s.fill_rounded_rect(Rect::new(centro - 60, y + 10, 120, 120), 24, p.acento);
+                let inicial = self.config.empresa_nombre.como_str().chars().next().unwrap_or('C');
+                let mut b = [0u8; 4];
+                let t = inicial.encode_utf8(&mut b);
+                let f = Fuente::TITULO.con_alto(64).negrita();
+                let w = ancho_texto_con(t, &f) as i32;
+                dibujar_texto_con(s, centro - w / 2, y + 36, t, &f, p.sobre_acento);
+            }
+        }
+        y += 160;
+        centrado(s, y, self.config.empresa_nombre.como_str(), &Fuente::TITULO, p.texto);
+        y += 40;
+        for linea in [self.config.empresa_direccion.como_str(), self.config.empresa_telefono.como_str(), self.config.empresa_email.como_str()] {
+            if !linea.is_empty() {
+                centrado(s, y, linea, &Fuente::NORMAL, p.texto_tenue);
+                y += 26;
+            }
+        }
+        let pie = tarjeta.bottom() as i32 - 56;
+        s.fill_rect(Rect::new(tarjeta.x + 24, pie - 12, tarjeta.w - 48, 1), p.borde());
+        let mut t: TextoFijo<64> = TextoFijo::vacio();
+        let _ = write!(t, "CAM {VERSION} · hecho con RustGraph");
+        centrado(s, pie, t.como_str(), &Fuente::PEQUENA, p.texto_tenue);
+        centrado(s, pie + 20, "Pulsá una tecla o hacé clic para continuar", &Fuente::PEQUENA, p.texto_tenue);
+    }
+
+    /// Pestañas de abajo: Modelo y Programa (la activa se une con lo de arriba).
+    fn dibujar_pestanas(&self, s: &Surface, p: &Paleta) {
+        let a = self.area_pestanas();
+        s.fill_rect(a, p.cabecera);
+        s.fill_rect(Rect::new(a.x, a.y, a.w, 1), p.borde());
+        for (m, t) in [(Modo::Diseno, "Trabajo  F2"), (Modo::Programa, "Programa  F3")] {
+            let r = self.rect_pestana(m);
+            let activa = self.modo == m;
+            if activa {
+                s.fill_rect(r, if m == Modo::Diseno { p.vista } else { p.fondo });
+                s.fill_rect(Rect::new(r.x, r.bottom() as i32 - 2, r.w, 2), p.acento);
+            } else if r.contains(self.raton) {
+                s.fill_rect(r, p.control_hover());
+            }
+            let w = ancho_texto_con(t, &Fuente::PEQUENA) as i32;
+            dibujar_texto_con(s, r.x + (r.w as i32 - w) / 2, r.y + 3, t, &Fuente::PEQUENA, if activa { p.texto } else { p.texto_tenue });
+        }
+    }
+
+    /// Nombre de la pieza para el árbol (el archivo sin la extensión).
+    fn nombre_pieza(&self) -> TextoFijo<64> {
+        if !self.tiene_archivo_diseno {
+            return TextoFijo::de(if self.diseno.bloque().is_some() { "Trabajo" } else { "Pieza1" });
+        }
+        let n = nombre_de(self.archivo_diseno.como_bytes());
+        TextoFijo::de(n.rsplit_once('.').map(|(a, _)| a).filter(|a| !a.is_empty()).unwrap_or(n))
+    }
+
+    /// Nombre del documento al centro de la barra de menú.
+    fn dibujar_documento(&self, s: &Surface, p: &Paleta) {
+        let mut t: TextoFijo<200> = TextoFijo::vacio();
+        let modificado = if self.modo == Modo::Ensamble {
+            t.agregar(if self.tiene_archivo_ensamble { nombre_de(self.archivo_ensamble.como_bytes()) } else { "ensamblaje sin título" });
+            self.ensamble.modificado
+        } else if self.modo == Modo::Diseno {
+            t.agregar(if self.tiene_archivo_diseno { nombre_de(self.archivo_diseno.como_bytes()) } else { self.titulo_diseno.como_str() });
+            self.diseno.modificado
+        } else {
+            t.agregar(if self.tiene_archivo { nombre_de(self.archivo.como_bytes()) } else { self.titulo_sin_archivo.como_str() });
+            self.editor.modificado()
+        };
+        if modificado {
+            t.agregar(" *");
+        }
+        let w = ancho_texto_con(t.como_str(), &Fuente::PEQUENA) as i32;
+        let x = (self.ancho as i32 - w) / 2;
+        // Que no pise el acceso rápido.
+        let x = x.max(self.rapida.rect().right() as i32 + 16);
+        dibujar_texto_con(s, x, (ALTO_BARRA as i32 - Fuente::PEQUENA.alto as i32) / 2, t.como_str(), &Fuente::PEQUENA, p.texto_tenue);
+    }
+
+    fn dibujar_estado(&self, s: &Surface, p: &Paleta) {
+        let a = self.area_estado();
+        s.fill_rect(a, p.cabecera);
+        s.fill_rect(Rect::new(a.x, a.y, a.w, 1), p.borde());
+        let y = a.y + (a.h as i32 - Fuente::PEQUENA.alto as i32) / 2;
+        if self.modo == Modo::Ensamble {
+            let mut d: TextoFijo<64> = TextoFijo::vacio();
+            let _ = write!(d, "{} componente(s)      mm", self.ensamble.componentes().len());
+            let w = ancho_texto_con(d.como_str(), &Fuente::PEQUENA) as i32;
+            dibujar_texto_con(s, a.right() as i32 - 12 - w, y, d.como_str(), &Fuente::PEQUENA, p.texto_tenue);
+            dibujar_texto_con(s, 12, y, self.ensamble.indicacion(), &Fuente::PEQUENA, p.texto_tenue);
+            return;
+        }
+        if self.modo == Modo::Diseno {
+            // Izquierda: qué hacer (o el último aviso). Derecha: cursor, estado, unidades.
+            let (ind, error) = self.diseno.indicacion();
+            let mut d: TextoFijo<200> = TextoFijo::vacio();
+            self.diseno.estado_vista(&mut d);
+            d.agregar("      ");
+            let mut e: TextoFijo<120> = TextoFijo::vacio();
+            let problema = self.diseno.estado(&mut e);
+            d.agregar(e.como_str());
+            d.agregar("      mm");
+            let w = ancho_texto_con(d.como_str(), &Fuente::PEQUENA) as i32;
+            dibujar_texto_con(s, a.right() as i32 - 12 - w, y, d.como_str(), &Fuente::PEQUENA, if problema { p.destructivo } else { p.texto_tenue });
+            let sl = s.con_recorte(Rect::new(0, a.y, (a.right() as i32 - w - 32).max(0) as u32, a.h));
+            dibujar_texto_con(&sl, 12, y, ind, &Fuente::PEQUENA, if error { p.destructivo } else { p.texto_tenue });
+            return;
+        }
+        let mut t: TextoFijo<200> = TextoFijo::vacio();
+        let _ = write!(t, "Línea {}, Col {}   {} líneas", self.editor.linea_cursor(), self.editor.columna_cursor(), self.editor.total_lineas());
+        match self.biblioteca.ficha_activa() {
+            Some(f) => {
+                let mut b = [0u8; 48];
+                let _ = write!(t, "   T{} {} Ø{}", f.numero_t, f.herramienta.nombre.como_str(), f.herramienta.diametro.escribir_corto(3, &mut b));
+            }
+            None => t.agregar("   sin herramienta activa"),
+        }
+        dibujar_texto_con(s, 12, y, t.como_str(), &Fuente::PEQUENA, p.texto_tenue);
+        // Derecha: resumen del programa o el error.
+        let mut d: TextoFijo<200> = TextoFijo::vacio();
+        let color = if let Some(e) = self.vista.error() {
+            let _ = write!(d, "{e}");
+            let _ = linea_de_error(e);
+            p.destructivo
+        } else if let Some(r) = self.vista.resumen() {
+            let mut b1 = [0u8; 48];
+            let total_s = r.tiempo_total.redondear().max(0) as u64;
+            let _ = write!(
+                d,
+                "{} movimientos   {} mm   {}:{:02} min",
+                r.movimientos,
+                r.distancia_total.escribir(0, &mut b1),
+                total_s / 60,
+                total_s % 60
+            );
+            p.texto_tenue
+        } else {
+            p.texto_tenue
+        };
+        let w = ancho_texto_con(d.como_str(), &Fuente::PEQUENA) as i32;
+        dibujar_texto_con(s, a.right() as i32 - 12 - w, y, d.como_str(), &Fuente::PEQUENA, color);
+    }
+
+    fn dibujar_modal(&self, s: &Surface, p: &Paleta) {
+        let m = self.area_modal();
+        let caja = Estilo::vacio()
+            .con(Capa::Sombra { dx: 0, dy: 6, blur: 24, spread: 0, color: Rgb::new(0, 0, 0), alpha: if p.oscura { 170 } else { 90 } }, NORMAL)
+            .con(Capa::Relleno(Pintura::Solido(p.fondo)), NORMAL)
+            .con(Capa::Borde { grosor: 1, pintura: Pintura::Solido(p.borde()), lado: Lado::Dentro }, NORMAL);
+        s.pintar_estilo(m, 12, &caja, NORMAL);
+        let error = matches!(self.modal, Modal::Mensaje { error: true });
+        let icono = if error { Icono::Advertencia } else { Icono::Info };
+        icono.dibujar(s, m.x + 20, m.y + 20, 28, if error { p.destructivo } else { p.acento });
+        dibujar_texto_con(s, m.x + 60, m.y + 22, self.modal_titulo.como_str(), &Fuente::NEGRITA, p.texto);
+        // Texto en hasta 3 líneas (corte por palabras).
+        let sm = s.con_recorte(Rect::new(m.x + 60, m.y + 50, m.w - 80, 80));
+        let ancho = m.w as i32 - 80;
+        let mut y = m.y + 54;
+        let mut linea: TextoFijo<240> = TextoFijo::vacio();
+        for palabra in self.modal_texto.como_str().split(' ') {
+            let mut prueba = linea;
+            if !prueba.esta_vacio() {
+                prueba.agregar(" ");
+            }
+            prueba.agregar(palabra);
+            if ancho_texto_con(prueba.como_str(), &Fuente::NORMAL) as i32 > ancho && !linea.esta_vacio() {
+                dibujar_texto_con(&sm, m.x + 60, y, linea.como_str(), &Fuente::NORMAL, p.texto);
+                y += 24;
+                linea = TextoFijo::de(palabra);
+            } else {
+                linea = prueba;
+            }
+        }
+        dibujar_texto_con(&sm, m.x + 60, y, linea.como_str(), &Fuente::NORMAL, p.texto);
+        let (si, no) = self.botones_modal();
+        let boton = |r: Rect, t: &str, sugerido: bool| {
+            s.fill_rounded_rect(r, 8, if sugerido { if error { p.destructivo } else { p.acento } } else { p.control() });
+            let w = ancho_texto_con(t, &Fuente::NORMAL) as i32;
+            dibujar_texto_con(s, r.x + (r.w as i32 - w) / 2, r.y + 8, t, &Fuente::NORMAL, if sugerido { p.sobre_acento } else { p.texto });
+        };
+        if matches!(self.modal, Modal::Pregunta(_)) {
+            boton(no, "Cancelar", false);
+        }
+        boton(si, self.modal_si, true);
+    }
+
+    /// Puntero (no hay compositor: lo dibuja la app).
+    fn dibujar_cursor(&self, s: &Surface) {
+        let (x, y) = (self.raton.x, self.raton.y);
+        let (borde, cuerpo) = (Rgb::new(0, 0, 0), Rgb::new(255, 255, 255));
+        for f in 0..17 {
+            let ancho = (f / 2 + 1).min(9) as u32;
+            s.fill_rect(Rect::new(x - 1, y + f - 1, ancho + 2, 1), borde);
+        }
+        for f in 0..15 {
+            let ancho = (f / 2 + 1).min(8) as u32;
+            s.fill_rect(Rect::new(x, y + f, ancho, 1), cuerpo);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+/// Nombre y orientación de una vista estándar (las siete estándar).
+fn vista_estandar(v: u16) -> (&'static str, fn(&mut Camara)) {
+    match v {
+        id::SUPERIOR => ("Arriba", Camara::superior),
+        id::FRONTAL => ("Frente", Camara::frontal),
+        id::VISTA_ATRAS => ("Atrás", Camara::atras),
+        id::VISTA_ABAJO => ("Abajo", Camara::abajo),
+        id::LATERAL => ("Derecha", Camara::lateral),
+        id::VISTA_IZQUIERDA => ("Izquierda", Camara::izquierda),
+        _ => ("Isométrica", Camara::isometrica),
+    }
+}

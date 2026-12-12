@@ -1,0 +1,10 @@
+[package]
+name = "bus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+motor = { path = "../../modulos/motor" }
+ring = { path = "../../sistema/ring" }
+kernel = { path = "../../sistema/kernel" }

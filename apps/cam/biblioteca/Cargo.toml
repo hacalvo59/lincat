@@ -1,0 +1,25 @@
+[package]
+name = "cam-biblioteca"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+motor = { path = "../../../modulos/motor" }
+fijos = { path = "../../../modulos/fijos" }
+codigo-g = { path = "../../../modulos/codigo_g" }
+dibujo = { path = "../../../modulos/dibujo" }
+taller = { path = "../../../modulos/taller" }
+trayectorias = { path = "../../../modulos/trayectorias" }
+funcion-mat = { path = "../../../modulos/funcion-mat" }
+tabla = { path = "../../../modulos/tabla" }
+tensor = { path = "../../../modulos/tensor" }
+croquis = { path = "../../../modulos/croquis" }
+
+[dev-dependencies]
+rustgraph-texto = { path = "../../../rustgraph/texto" }
+rustgraph-render = { path = "../../../rustgraph/render" }
+rustgraph-png = { path = "../../../rustgraph/png" }

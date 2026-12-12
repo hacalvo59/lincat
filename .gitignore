@@ -1,0 +1,7 @@
+/target
+
+# Proyectos viejos, en estudio (no se suben: pesan GB por sus target/)
+/RUST/
+
+# Notas de trabajo (.md): quedan en el disco, no se suben. Los manuales se escriben aparte.
+*.md

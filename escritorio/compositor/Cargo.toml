@@ -1,0 +1,15 @@
+[package]
+name = "compositor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+escritorio = { path = "../escritorio" }
+motor = { path = "../../modulos/motor" }
+rustgraph-render = { path = "../../rustgraph/render" }
+bus = { path = "../../bus/bus" }
+rustgraph-aspecto = { path = "../../rustgraph/aspecto" }
