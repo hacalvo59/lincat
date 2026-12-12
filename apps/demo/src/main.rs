@@ -20,6 +20,15 @@ fn reservar(n: usize) -> Option<&'static mut [u32]> {
     Some(unsafe { core::slice::from_raw_parts_mut(p as *mut u32, n) })
 }
 
+/// El motivo de una falla de la placa, corto, para la barra del demo.
+fn motivo(e: display::DisplayError) -> &'static str {
+    match e {
+        display::DisplayError::SinPlano => "la placa no dio un plano libre",
+        display::DisplayError::Sys(_, op) => op,
+        _ => "error de la placa",
+    }
+}
+
 fn run() -> i32 {
     let mut d = match Display::open(b"/dev/dri/card1\0") {
         Ok(d) => d,
@@ -83,7 +92,7 @@ fn run() -> i32 {
                         Ok(n) => plano = Some((n, zona.w, zona.h)),
                         Err(e) => {
                             eprintln!("rustgraph: plano: {e} (la ventana sigue en la pantalla)");
-                            app.bajar_plano();
+                            app.fallo_plano(motivo(e));
                         }
                     }
                 }
@@ -98,7 +107,7 @@ fn run() -> i32 {
                             eprintln!("rustgraph: plano: {e} (la ventana sigue en la pantalla)");
                             d.soltar_plano(n);
                             plano = None;
-                            app.bajar_plano();
+                            app.fallo_plano(motivo(e));
                         } else {
                             plano_en = Some(zona);
                         }

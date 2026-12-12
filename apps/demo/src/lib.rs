@@ -261,6 +261,8 @@ pub struct App {
     sin_lugar: bool,
     /// La ventana que va en un plano de la placa (P la sube y la baja).
     plano: Option<u8>,
+    /// Por qué la placa no dio el plano (se muestra en la barra).
+    falla_plano: Option<&'static str>,
     /// Píxeles de la ventana redibujados desde el arranque (prueba de que mover
     /// widgets no la toca).
     px_ventana_redibujados: u64,
@@ -394,6 +396,7 @@ impl App {
             capas_mostrado: 0,
             sin_lugar: false,
             plano: None,
+            falla_plano: None,
             px_ventana_redibujados: 0,
         };
         app.danio_ventana.marcar(Rect::new(0, 0, w, h));
@@ -562,9 +565,13 @@ impl App {
                     if puede {
                         self.comp.poner_en_plano(id, true);
                         self.plano = Some(id);
+                        self.falla_plano = None;
                         self.marcar_zona(id);
+                    } else {
+                        self.falla_plano = Some("girada no va a un plano");
                     }
                 }
+                self.marcar_ventana(self.barra);
             }
             // Contenido de la ventana activa (capa 1).
             tecla::KEY_T | tecla::KEY_Q => {
@@ -731,7 +738,16 @@ impl App {
         if let Some(id) = self.plano.take() {
             self.comp.poner_en_plano(id, false);
             self.marcar_zona(id);
+            self.marcar_ventana(self.barra);
         }
+    }
+
+    /// La placa no dio (o no pudo mostrar) el plano: la ventana vuelve a la pantalla y el
+    /// motivo queda en la barra.
+    pub fn fallo_plano(&mut self, motivo: &'static str) {
+        self.bajar_plano();
+        self.falla_plano = Some(motivo);
+        self.marcar_ventana(self.barra);
     }
 
     /// La ventana que va en un plano y dónde se ve, si hay una.
@@ -1039,7 +1055,15 @@ impl App {
         x = txt_num(s, x, ytxt, self.ventanas_visibles() as i32, tema.focus) + 14;
         // Frames dormidos desde el último dibujo (descanso por flag).
         campo(&mut x, "Skip:");
-        txt_num(s, x, ytxt, self.skips_mostrado as i32, tema.focus);
+        x = txt_num(s, x, ytxt, self.skips_mostrado as i32, tema.focus) + 14;
+        // P: la ventana activa en un plano de la placa (se ve igual; la mueve la placa).
+        campo(&mut x, "Plano:");
+        let (texto, color) = match (self.plano, self.falla_plano) {
+            (Some(_), _) => ("sí (la mueve la placa)", tema.focus),
+            (None, Some(m)) => (m, Rgb::new(240, 110, 90)),
+            (None, None) => ("no (P)", tema.texto),
+        };
+        dibujar_texto(s, x, ytxt, texto, color);
 
         let ayuda = "ESC: salir";
         let xa = barra.right() as i32 - ancho_texto(ayuda) as i32 - 4;
