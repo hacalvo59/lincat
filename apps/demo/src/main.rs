@@ -63,6 +63,8 @@ fn run() -> i32 {
     // El plano de la placa en uso (número, ancho, alto) y dónde se mostró por última vez.
     let mut plano: Option<(u8, u32, u32)> = None;
     let mut plano_en: Option<motor::Rect> = None;
+    // El plano que hay que soltar después de mostrar el cuadro (no antes: parpadearía).
+    let mut soltar: Option<u8> = None;
     loop {
         // ── 1. Eventos de todos los dispositivos ──
         for inp in ins.iter_mut().flatten() {
@@ -78,21 +80,23 @@ fn run() -> i32 {
 
         // ── 2. Frame: solo dibuja (y presenta) si algo cambió ──
         let s = d.back();
-        let dibujo = app.frame(&s);
+        let mut dibujo = app.frame(&s);
+        let mut fallo = false;
         // ── La ventana del plano (P): la placa la pone encima; moverla no rearma nada ──
         match app.plano() {
             Some((_, zona)) => {
                 // Un buffer del tamaño con que se ve; si cambió (escala), uno nuevo.
                 let rehacer = plano.is_none_or(|(_, w, h)| (w, h) != (zona.w, zona.h));
                 if rehacer {
-                    if let Some((n, _, _)) = plano.take() {
-                        d.soltar_plano(n);
-                    }
+                    // El viejo se suelta recién cuando el nuevo ya se ve (si no, parpadea).
+                    soltar = plano.take().map(|(n, _, _)| n);
+                    plano_en = None;
                     match d.crear_plano(zona.w, zona.h) {
                         Ok(n) => plano = Some((n, zona.w, zona.h)),
                         Err(e) => {
                             eprintln!("rustgraph: plano: {e} (la ventana sigue en la pantalla)");
                             app.fallo_plano(motivo(e));
+                            fallo = true;
                         }
                     }
                 }
@@ -108,6 +112,7 @@ fn run() -> i32 {
                             d.soltar_plano(n);
                             plano = None;
                             app.fallo_plano(motivo(e));
+                            fallo = true;
                         } else {
                             plano_en = Some(zona);
                         }
@@ -115,11 +120,15 @@ fn run() -> i32 {
                 }
             }
             None => {
-                if let Some((n, _, _)) = plano.take() {
-                    d.soltar_plano(n);
-                }
+                // Vuelve a la pantalla: el plano se saca recién después de mostrar la pantalla
+                // con la ventana adentro (si no, un cuadro sin la ventana: parpadeo).
+                soltar = plano.take().map(|(n, _, _)| n);
                 plano_en = None;
             }
+        }
+        // Si la placa falló, la ventana vuelve a la pantalla en este mismo cuadro.
+        if fallo {
+            dibujo |= app.frame(&s);
         }
         if dibujo {
             if let Err(e) = d.present() {
@@ -127,9 +136,14 @@ fn run() -> i32 {
                 return 2;
             }
             app.tras_present();
-        } else if app.quiere_salir() {
-            break;
-        } else {
+        }
+        if let Some(n) = soltar.take() {
+            d.soltar_plano(n);
+        }
+        if !dibujo {
+            if app.quiere_salir() {
+                break;
+            }
             // Nada cambió: dormir 1 ms en vez de girar al 100 % de CPU
             // (latencia de entrada imperceptible).
             kernel::sleep_ns(REPOSO_NS);
