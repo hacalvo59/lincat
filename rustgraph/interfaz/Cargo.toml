@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 motor = { path = "../../modulos/motor" }
+kernel = { path = "../../sistema/kernel" }
 bus = { path = "../../bus/bus" }
 rustgraph-render = { path = "../../rustgraph/render" }
 rustgraph-texto = { path = "../../rustgraph/texto" }

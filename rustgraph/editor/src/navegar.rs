@@ -287,6 +287,7 @@ impl Editor<'_> {
             }
         }
         self.n_porta = n;
+        self.publicar_porta();
         true
     }
 

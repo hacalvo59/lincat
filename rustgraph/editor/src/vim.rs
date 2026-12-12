@@ -199,11 +199,16 @@ impl Editor<'_> {
     // ── Operar ───────────────────────────────────────────────────────
 
     /// Copia [a, b) al portapapeles (`lineas`: son líneas enteras).
+    /// Si no entra en el portapapeles, no copia y lo dice (`error_portapapeles`).
     fn vim_copiar(&mut self, a: usize, b: usize, lineas: bool) {
-        let m = (b - a).min(BYTES_PORTAPAPELES);
-        self.porta[..m].copy_from_slice(&self.buf[a..a + m]);
-        self.n_porta = m;
+        if b - a > BYTES_PORTAPAPELES {
+            self.error_portapapeles = Some(rustgraph_portapapeles::NO_ENTRA);
+            return;
+        }
+        self.porta[..b - a].copy_from_slice(&self.buf[a..b]);
+        self.n_porta = b - a;
         self.estado_vim.lineas = lineas;
+        self.publicar_porta();
     }
 
     /// Borra [a, b) (un paso de deshacer).
@@ -278,8 +283,12 @@ impl Editor<'_> {
 
     /// Pega el portapapeles después del cursor (`p`) o antes (`P`).
     fn vim_pegar(&mut self, despues: bool) {
-        if self.n_porta == 0 {
+        if !self.traer_porta() || self.n_porta == 0 {
             return;
+        }
+        if self.compartido.is_some() {
+            // Lo pudo copiar otra app: son líneas si termina en un salto.
+            self.estado_vim.lineas = self.porta[self.n_porta - 1] == b'\n';
         }
         if self.estado_vim.lineas {
             // Líneas: debajo o encima de la del cursor.

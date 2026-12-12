@@ -8,10 +8,11 @@ use motor::Rect;
 use rustgraph_teclado::codigo;
 
 impl Terminal<'_> {
-    /// Los bytes de una tecla (con los modificadores del teclado). 0 si no manda nada.
-    pub fn bytes_de_tecla(&self, k: u32, salida: &mut [u8; 8]) -> usize {
+    /// Los bytes de una tecla (con los modificadores del teclado). 0 si no manda nada. Las
+    /// teclas muertas se componen acá (`´` + `a` manda `á`), por eso pide `&mut`.
+    pub fn bytes_de_tecla(&mut self, k: u32, salida: &mut [u8; 8]) -> usize {
         use codigo::*;
-        let t = &self.teclado;
+        let t = self.teclado;
         let flecha = |l: u8, s: &mut [u8; 8]| -> usize {
             s[0] = 0x1B;
             s[1] = if self.teclas_app { b'O' } else { b'[' };
@@ -71,22 +72,22 @@ impl Terminal<'_> {
                     };
                 }
                 let alt = t.alt;
-                let sin_alt = rustgraph_teclado::Teclado { alt: false, ..*t };
-                match sin_alt.caracter(k) {
-                    Some(c) => {
-                        // Alt+tecla: ESC y la tecla (como esperan los programas).
-                        let mut n = 0;
-                        if alt {
-                            salida[0] = 0x1B;
-                            n = 1;
-                        }
-                        let mut b = [0u8; 4];
-                        let s = c.encode_utf8(&mut b);
-                        salida[n..n + s.len()].copy_from_slice(s.as_bytes());
-                        n + s.len()
-                    }
-                    None => 0,
+                let mut sin_alt = rustgraph_teclado::Teclado { alt: false, ..t };
+                let e = sin_alt.escribir(k);
+                self.teclado.muerta = sin_alt.muerta;
+                if e.es_nada() {
+                    return 0;
                 }
+                // Alt+tecla: ESC y la tecla (como esperan los programas).
+                let mut n = 0;
+                if alt {
+                    salida[0] = 0x1B;
+                    n = 1;
+                }
+                for c in e {
+                    n += c.encode_utf8(&mut salida[n..]).len();
+                }
+                n
             }
         }
     }
@@ -117,6 +118,11 @@ impl Terminal<'_> {
                     let paso = self.alto as i32 - 1;
                     self.desplazar(if k == codigo::RE_PAG { paso } else { -paso });
                     return true;
+                }
+                // Ctrl+Mayús+V pega (Ctrl+V solo es del programa).
+                if self.teclado.ctrl && self.teclado.mayus && self.teclado.letra(k) == Some('v') {
+                    self.pegar();
+                    return false;
                 }
                 let mut b = [0u8; 8];
                 let n = self.bytes_de_tecla(k, &mut b);
@@ -174,6 +180,24 @@ mod tests {
         // El programa pide las flechas «de aplicación».
         t.recibir(b"\x1b[?1h");
         assert_eq!(teclas(&mut t, &[codigo::IZQUIERDA]), b"\x1bOD");
+        // Teclas muertas: ´ + a manda «á» en UTF-8.
+        t.teclado.distribucion = rustgraph_teclado::Distribucion::Latinoamerica;
+        assert_eq!(teclas(&mut t, &[26, 30]), "á".as_bytes());
+        t.teclado.distribucion = rustgraph_teclado::Distribucion::Us;
+        // Ctrl+Mayús+V pega el portapapeles compartido.
+        let c = std::format!("{}/rg-term-porta-{}", std::env::temp_dir().display(), std::process::id());
+        let _ = std::fs::remove_dir_all(&c);
+        std::fs::create_dir_all(&c).unwrap();
+        let p = rustgraph_portapapeles::Portapapeles::en(c.as_bytes()).unwrap();
+        p.copiar(b"cargo build --release").unwrap();
+        t.compartido = Some(&p);
+        t.teclado.ctrl = true;
+        t.teclado.mayus = true;
+        assert_eq!(teclas(&mut t, &[47]), b"cargo build --release");
+        t.teclado.ctrl = false;
+        t.teclado.mayus = false;
+        t.compartido = None;
+        let _ = std::fs::remove_dir_all(&c);
         // Sin foco, nada.
         t.foco = false;
         assert_eq!(teclas(&mut t, &[38]), b"");

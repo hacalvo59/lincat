@@ -11,6 +11,7 @@ rustgraph-render = { path = "../../rustgraph/render" }
 rustgraph-texto = { path = "../../rustgraph/texto" }
 rustgraph-aspecto = { path = "../../rustgraph/aspecto" }
 rustgraph-teclado = { path = "../../rustgraph/teclado" }
+rustgraph-portapapeles = { path = "../../rustgraph/portapapeles" }
 
 [dev-dependencies]
 kernel = { path = "../../sistema/kernel" }

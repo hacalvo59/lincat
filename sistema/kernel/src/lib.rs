@@ -127,6 +127,8 @@ pub mod nucleos;
 /// Hilos sin libc (los trabajadores del planificador del bus).
 pub mod hilo;
 pub mod proceso;
+/// Avisos de archivos y carpetas que cambian (inotify).
+pub mod vigilar;
 
 // ── Errores ─────────────────────────────────────────────────────────────
 

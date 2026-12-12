@@ -53,7 +53,8 @@ pub struct Celda {
 pub const CELDA_VACIA: Celda = Celda { c: ' ', frente: Color::Defecto, fondo: Color::Defecto, estilo: 0 };
 
 /// El tope de lo que la terminal guarda para mandar al programa (teclas y respuestas).
-pub const MAX_ENVIO: usize = 256;
+/// Lo que se junta para mandar al programa (teclas, respuestas y lo pegado).
+pub const MAX_ENVIO: usize = 16 * 1024;
 /// El largo máximo del título que pone el programa.
 pub const MAX_TITULO: usize = 64;
 
@@ -128,6 +129,10 @@ pub struct Terminal<'a> {
     /// Cuántas líneas hacia atrás se está mirando el historial (0: la pantalla).
     pub(crate) vista: u32,
     pub teclado: Teclado,
+    /// El portapapeles compartido (lo da la app): Ctrl+Mayús+V lo pega.
+    pub compartido: Option<&'a rustgraph_portapapeles::Portapapeles>,
+    /// El último problema al pegar (`NO_ENTRA`: más de lo que entra para mandar de una vez).
+    pub error_portapapeles: Option<rustgraph_portapapeles::Errno>,
     pub foco: bool,
     /// Cambia con cada cambio de lo que se ve (para saber si redibujar).
     pub(crate) version: u64,
@@ -170,6 +175,8 @@ impl<'a> Terminal<'a> {
             n_titulo: 0,
             vista: 0,
             teclado: Teclado::nuevo(rustgraph_teclado::Distribucion::Us),
+            compartido: None,
+            error_portapapeles: None,
             foco: false,
             version: 0,
         };
@@ -398,6 +405,23 @@ impl<'a> Terminal<'a> {
         self.envio[self.n_envio..self.n_envio + b.len()].copy_from_slice(b);
         self.n_envio += b.len();
         true
+    }
+
+    /// Pega el portapapeles compartido (va al programa como si se escribiera). `false` si no hay
+    /// portapapeles, está vacío o no entra (se dice en `error_portapapeles`).
+    pub fn pegar(&mut self) -> bool {
+        let Some(p) = self.compartido else { return false };
+        match p.pegar(&mut self.envio[self.n_envio..]) {
+            Ok(n) => {
+                self.n_envio += n;
+                self.error_portapapeles = None;
+                n > 0
+            }
+            Err(e) => {
+                self.error_portapapeles = Some(e);
+                false
+            }
+        }
     }
 
     /// Lo que hay que escribir al programa (teclas y respuestas). Después, [`enviado`].

@@ -1,4 +1,4 @@
-//! Diálogo de archivos: abrir y guardar como.
+//! Diálogo de archivos: abrir, guardar como y elegir una carpeta (la de un proyecto).
 //!
 //! Lista carpetas con `kernel` (sin libc), carpetas primero, filtra
 //! por extensión, oculta los archivos que empiezan con '.', tiene lugares
@@ -6,7 +6,7 @@
 //! si el archivo ya existe. Los nombres van a un banco fijo de bytes.
 
 use crate::campo::{CampoLinea, ALTO_CAMPO};
-use crate::teclado::{codigo, Teclado};
+use rustgraph_teclado::{codigo, Teclado};
 use rustgraph_aspecto::{mezclar, Icono, Paleta};
 use bus::Evento;
 use kernel::{self as k, Errno, Ruta, TipoEntrada};
@@ -25,6 +25,9 @@ const ANCHO_LUGARES: i32 = 170;
 pub enum ModoDialogo {
     Abrir,
     Guardar,
+    /// Elegir una carpeta: se muestran solo carpetas; «Abrir esta carpeta» elige la que se
+    /// está mirando (para entrar a otra, doble clic o Enter).
+    Carpeta,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -202,6 +205,7 @@ impl DialogoArchivo {
         let mut n_banco = 0;
         let mut truncado = false;
         let banco = &mut self.banco;
+        let solo_carpetas = self.modo == ModoDialogo::Carpeta;
         let extensiones_ok = |nombre: &[u8]| -> bool {
             if self.extensiones.is_empty() {
                 return true;
@@ -216,7 +220,7 @@ impl DialogoArchivo {
             }
             // Los enlaces y "otros" se muestran como archivo; las carpetas siempre.
             let carpeta = tipo == TipoEntrada::Carpeta;
-            if !carpeta && !extensiones_ok(nombre) {
+            if !carpeta && (solo_carpetas || !extensiones_ok(nombre)) {
                 return;
             }
             if n == MAX_ENTRADAS || n_banco + nombre.len() > BANCO_NOMBRES || nombre.len() > u16::MAX as usize {
@@ -282,6 +286,15 @@ impl DialogoArchivo {
 
     /// Arma la ruta final. `None` si no hay nombre.
     fn aceptar(&mut self) -> Option<RespuestaDialogo> {
+        if self.modo == ModoDialogo::Carpeta {
+            // La carpeta que se está mirando.
+            self.existe = k::estado(self.carpeta.con_cero()).is_ok();
+            if !self.existe {
+                return None;
+            }
+            self.resultado = self.carpeta.clone();
+            return Some(RespuestaDialogo::Aceptar);
+        }
         if self.modo == ModoDialogo::Abrir {
             if let Some(i) = self.elegida.filter(|&i| !self.entradas[i].carpeta) {
                 let mut nombre = [0u8; 256];
@@ -319,9 +332,21 @@ impl DialogoArchivo {
     fn rect_boton(&self, b: Boton) -> Rect {
         let a = self.area;
         match b {
-            Boton::Aceptar => Rect::new(a.right() as i32 - 112, a.y + 8, 100, 32),
+            Boton::Aceptar => {
+                let w = ancho_texto_con(self.texto_aceptar(), &Fuente::NORMAL) as i32 + 28;
+                let w = w.max(100);
+                Rect::new(a.right() as i32 - 12 - w, a.y + 8, w as u32, 32)
+            }
             Boton::Cancelar => Rect::new(a.x + 12, a.y + 8, 100, 32),
             Boton::Subir => Rect::new(a.x + ANCHO_LUGARES, a.y + ALTO_TITULO + 4, 32, 32),
+        }
+    }
+
+    fn texto_aceptar(&self) -> &'static str {
+        match self.modo {
+            ModoDialogo::Abrir => "Abrir",
+            ModoDialogo::Guardar => "Guardar",
+            ModoDialogo::Carpeta => "Abrir esta carpeta",
         }
     }
 
@@ -481,7 +506,7 @@ impl DialogoArchivo {
             dibujar_texto_con(s, r.x + (r.w as i32 - tw) / 2, r.y + 7, texto, &Fuente::NORMAL, if sugerido { p.sobre_acento } else { p.texto });
         };
         boton(Boton::Cancelar, "Cancelar", false);
-        boton(Boton::Aceptar, if self.modo == ModoDialogo::Abrir { "Abrir" } else { "Guardar" }, true);
+        boton(Boton::Aceptar, self.texto_aceptar(), true);
         s.fill_rect(Rect::new(area.x, area.y + ALTO_TITULO - 1, area.w, 1), p.borde());
 
         // Ruta actual con botón "subir".
@@ -658,5 +683,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn elegir_una_carpeta_de_proyecto() {
+        let t = carpeta("proyecto");
+        std::fs::create_dir_all(std::format!("{}/lincat/src", t.0)).unwrap();
+        std::fs::create_dir_all(std::format!("{}/otro", t.0)).unwrap();
+        std::fs::write(std::format!("{}/notas.txt", t.0), b"x").unwrap();
+        let mut d = DialogoArchivo::nuevo(ModoDialogo::Carpeta, "Abrir carpeta de proyecto");
+        d.abrir_en(t.0.as_bytes()).unwrap();
+        assert_eq!(nombres(&d), ["archivo_viejo", "lincat", "otro", "Programas"], "solo carpetas, sin los archivos");
+        // Bajar hasta «lincat», entrar con Enter y elegirla con el botón.
+        let a = area();
+        d.procesar(&Evento::TeclaPresionada(codigo::ABAJO), a);
+        d.procesar(&Evento::TeclaPresionada(codigo::ABAJO), a);
+        d.procesar(&Evento::TeclaPresionada(codigo::ENTER), a);
+        assert_eq!(nombres(&d), ["src"]);
+        let b = d.rect_boton(Boton::Aceptar);
+        let (_, r) = d.procesar(&Evento::MouseClick(b.centro()), a);
+        assert_eq!(r, Some(RespuestaDialogo::Aceptar));
+        let elegida = d.ruta_elegida();
+        assert_eq!(&elegida[..elegida.len() - 1], std::format!("{}/lincat", t.0).as_bytes());
+        assert!(b.w > 100, "el botón entra con su texto");
     }
 }

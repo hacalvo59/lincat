@@ -189,6 +189,11 @@ pub struct Editor<'a> {
     grupo: u32,
     porta: [u8; BYTES_PORTAPAPELES],
     n_porta: usize,
+    /// El portapapeles compartido con los otros widgets y las otras apps (lo da la app). Sin él,
+    /// el editor usa solo el suyo.
+    pub compartido: Option<&'a rustgraph_portapapeles::Portapapeles>,
+    /// El último problema con el compartido (`NO_ENTRA`: lo copiado no entra en el del editor).
+    pub error_portapapeles: Option<rustgraph_portapapeles::Errno>,
     /// La búsqueda actual (para resaltar sus coincidencias); vacía, ninguna.
     busqueda: [u8; MAX_PATRON],
     n_busqueda: usize,
@@ -286,6 +291,8 @@ impl<'a> Editor<'a> {
             grupo: 0,
             porta: [0; BYTES_PORTAPAPELES],
             n_porta: 0,
+            compartido: None,
+            error_portapapeles: None,
             busqueda: [0; MAX_PATRON],
             n_busqueda: 0,
             op_busqueda: OpcionesBusqueda { mayusculas: true, palabra: false, atras: false },
@@ -909,7 +916,37 @@ impl<'a> Editor<'a> {
         }
         self.porta[..b - a].copy_from_slice(&self.buf[a..b]);
         self.n_porta = b - a;
+        self.publicar_porta();
         true
+    }
+
+    /// Lo copiado (`porta`) pasa al compartido, si hay.
+    pub(crate) fn publicar_porta(&mut self) {
+        if let Some(p) = self.compartido {
+            self.error_portapapeles = p.copiar(&self.porta[..self.n_porta]).err();
+        }
+    }
+
+    /// Antes de pegar: trae lo del compartido (lo pudo copiar otra app). `false` si no entra (se
+    /// dice en `error_portapapeles` y no se pega nada); con otro problema, sigue con el propio.
+    pub(crate) fn traer_porta(&mut self) -> bool {
+        let Some(p) = self.compartido else { return true };
+        match p.pegar(&mut self.porta) {
+            Ok(n) => {
+                self.n_porta = n;
+                self.error_portapapeles = None;
+                true
+            }
+            Err(e) if e == rustgraph_portapapeles::NO_ENTRA => {
+                self.n_porta = 0;
+                self.error_portapapeles = Some(e);
+                false
+            }
+            Err(e) => {
+                self.error_portapapeles = Some(e);
+                true
+            }
+        }
     }
 
     pub fn cortar(&mut self) -> bool {
@@ -917,7 +954,7 @@ impl<'a> Editor<'a> {
     }
 
     pub fn pegar(&mut self) -> bool {
-        if self.n_porta == 0 {
+        if !self.traer_porta() || self.n_porta == 0 {
             return false;
         }
         let mut tmp = [0u8; BYTES_PORTAPAPELES];
@@ -1336,7 +1373,8 @@ impl<'a> Editor<'a> {
                     return r;
                 }
             }
-            if let Some(c) = self.teclado.caracter(k) {
+            // Con una tecla muerta esperando, la tecla va a escribir (abajo), no a los pares.
+            if let Some(c) = self.teclado.caracter(k).filter(|_| self.teclado.muerta.is_none()) {
                 if let Some(r) = self.escribir_par(c) {
                     self.despues_de_tecla(false);
                     return r;
@@ -1384,12 +1422,12 @@ impl<'a> Editor<'a> {
             }
             RETROCESO => Some(self.escribir_en_bloque(b"", true)),
             SUPRIMIR => Some(self.escribir_en_bloque(b"", false)),
-            _ => match t.caracter(k) {
-                Some(c) => {
-                    let mut b = [0u8; 4];
-                    Some(self.escribir_en_bloque(c.encode_utf8(&mut b).as_bytes(), false))
+            _ => match self.teclado.escribir(k) {
+                e if !e.es_nada() => {
+                    let mut b = [0u8; 8];
+                    Some(self.escribir_en_bloque(e.utf8(&mut b), false))
                 }
-                None => {
+                _ => {
                     self.bloque.activo = false;
                     None
                 }
@@ -1479,13 +1517,11 @@ impl<'a> Editor<'a> {
             ENTER | KP_ENTER => self.nueva_linea(),
             TAB if ext => self.quitar_sangria(),
             TAB => self.tabular(),
-            _ => match self.teclado.caracter(k) {
-                Some(c) => {
-                    let mut b = [0u8; 4];
-                    self.insertar(c.encode_utf8(&mut b).as_bytes())
-                }
-                None => false,
-            },
+            _ => {
+                let e = self.teclado.escribir(k);
+                let mut b = [0u8; 8];
+                !e.es_nada() && self.insertar(e.utf8(&mut b))
+            }
         }
     }
 
@@ -1843,6 +1879,47 @@ mod tests {
     }
     pub(crate) fn txt<'b>(e: &'b Editor) -> &'b str {
         core::str::from_utf8(e.texto()).unwrap()
+    }
+
+    #[test]
+    fn dos_editores_comparten_el_portapapeles() {
+        let c = std::format!("{}/rg-editor-porta-{}", std::env::temp_dir().display(), std::process::id());
+        let _ = std::fs::remove_dir_all(&c);
+        std::fs::create_dir_all(&c).unwrap();
+        let p = rustgraph_portapapeles::Portapapeles::en(c.as_bytes()).unwrap();
+        let (mut b1, mut b2) = (vec![0u8; 1024], vec![0u8; 1024]);
+        let mut ide = editor(&mut b1, "G0 X0\nG1 X10 F800\n");
+        let mut cam = editor(&mut b2, "");
+        ide.compartido = Some(&p);
+        cam.compartido = Some(&p);
+        // Copiar en uno (Ctrl+A, Ctrl+C) y pegar en el otro (Ctrl+V).
+        ide.seleccionar_todo();
+        assert!(ide.copiar());
+        assert!(cam.pegar());
+        assert_eq!(txt(&cam), "G0 X0\nG1 X10 F800\n");
+        // Lo copiado afuera (otra app) también se pega.
+        p.copiar(b"; desde otra app").unwrap();
+        assert!(ide.pegar());
+        assert!(txt(&ide).ends_with("; desde otra app"));
+        // Lo que no entra en el portapapeles del editor se dice y no se pega a medias.
+        p.copiar(&vec![b'x'; BYTES_PORTAPAPELES + 1]).unwrap();
+        let antes = std::string::String::from(txt(&cam));
+        assert!(!cam.pegar());
+        assert_eq!(cam.error_portapapeles, Some(rustgraph_portapapeles::NO_ENTRA));
+        assert_eq!(txt(&cam), antes);
+        let _ = std::fs::remove_dir_all(&c);
+    }
+
+    #[test]
+    fn las_teclas_muertas_escriben_acentos() {
+        let mut b = vec![0u8; 1024];
+        let mut e = editor(&mut b, "");
+        e.teclado.distribucion = rustgraph_teclado::Distribucion::Latinoamerica;
+        // c a n c i ´ o n, espacio, ´ b → «canción ´b»: lo que no combina no se pierde.
+        for k in [46, 30, 49, 46, 23, 26, 24, 49, 57, 26, 48] {
+            tecla(&mut e, k);
+        }
+        assert_eq!(txt(&e), "canción ´b");
     }
 
     #[test]

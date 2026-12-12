@@ -1,7 +1,8 @@
 //! rustgraph-interfaz: las piezas generales de una interfaz (hechas con el modelo
 //! de RustGraph): el árbol, las listas, las pestañas, la pantalla dividida con divisores, los
-//! diálogos, la tabla de atajos, la barra de menús, la barra de herramientas, el menú del botón
-//! derecho, el aviso flotante y la barra de progreso.
+//! diálogos (mensaje, pregunta, pedir un texto; abrir, guardar como y elegir carpeta), el campo
+//! de una línea, la tabla de atajos, la barra de menús, la barra de herramientas, el menú del
+//! botón derecho, el aviso flotante y la barra de progreso.
 //!
 //! Todas siguen la misma forma que el editor y la terminal: `procesar(evento, área)` devuelve si
 //! hay que redibujar y lo que pidió el usuario; `dibujar(superficie, paleta, área, …)` dibuja.
@@ -9,8 +10,12 @@
 #![no_std]
 
 pub mod arbol;
+/// Diálogo de archivos: abrir, guardar como y elegir una carpeta.
+pub mod archivos;
 pub mod atajos;
 pub mod aviso;
+/// Campo de texto de una línea (UTF-8, con teclas muertas).
+pub mod campo;
 pub mod dialogo;
 pub mod distribucion;
 pub mod herramientas;
@@ -20,6 +25,8 @@ pub mod menu_contextual;
 pub mod pestanas;
 
 pub use arbol::{AccionArbol, Arbol, ErrorArbol, NodoArbol, NODO_VACIO};
+pub use archivos::{DialogoArchivo, Lugar, ModoDialogo, RespuestaDialogo};
+pub use campo::CampoLinea;
 pub use atajos::{Atajos, Combinacion, ErrorAtajo, MAX_ATAJOS};
 pub use aviso::{dibujar_aviso, dibujar_progreso, Reposo, REPOSO_AVISO_NS};
 pub use dialogo::{Dialogo, Respuesta, TipoDialogo};

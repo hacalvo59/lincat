@@ -9,14 +9,14 @@
 //! - `menu` y `herramientas` (barra de menús; barra de herramientas y divisor): son de RustGraph
 //!   (`rustgraph-interfaz`); se reexportan acá.
 //! - `reproduccion`: controles de simulación (reloj, velocidad, barra).
-//! - `campo`: campo de una línea con UTF-8.
 //! - `selector`: elegir una opción entre varias (◀ ▶).
-//! - `dialogo`: diálogo de abrir / guardar como.
+//! - `campo` y `dialogo` (campo de una línea; abrir, guardar como y elegir carpeta): son de
+//!   RustGraph (`rustgraph-interfaz`); se reexportan acá.
 //! - `vista`: cámara 3D y vista de trayectorias de G-code con simulación.
 #![no_std]
 
-pub mod campo;
-pub mod dialogo;
+pub use rustgraph_interfaz::archivos as dialogo;
+pub use rustgraph_interfaz::campo;
 pub use rustgraph_editor as editor;
 pub use rustgraph_interfaz::herramientas;
 pub use rustgraph_interfaz::menu;

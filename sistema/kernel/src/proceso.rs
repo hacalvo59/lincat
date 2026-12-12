@@ -18,6 +18,7 @@ mod nr {
     pub const SETSID: usize = 112;
     pub const DUP3: usize = 292;
     pub const EXIT_GROUP: usize = 231;
+    pub const GETPID: usize = 39;
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -29,6 +30,7 @@ mod nr {
     pub const SETSID: usize = 157;
     pub const DUP3: usize = 24;
     pub const EXIT_GROUP: usize = 94;
+    pub const GETPID: usize = 172;
 }
 
 /// La señal que avisa al padre cuando el hijo termina.
@@ -63,6 +65,12 @@ pub unsafe fn ejecutar(programa: *const u8, argv: *const *const u8, envp: *const
         Err(e) => e,
         Ok(_) => Errno(0),
     }
+}
+
+/// El número de este proceso.
+pub fn pid() -> i32 {
+    // SAFETY: getpid no toca memoria y no falla.
+    unsafe { syscall6(nr::GETPID, 0, 0, 0, 0, 0, 0) as i32 }
 }
 
 /// Termina el proceso (en el hijo, si `ejecutar` falló).

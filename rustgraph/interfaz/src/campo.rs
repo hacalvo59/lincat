@@ -1,6 +1,6 @@
 //! Campo de texto de una línea con UTF-8 (nombres de archivo, búsqueda).
 
-use crate::teclado::{codigo, Teclado};
+use rustgraph_teclado::{codigo, Teclado};
 use rustgraph_aspecto::{mezclar, Paleta};
 use motor::Rect;
 use rustgraph_render::Surface;
@@ -16,6 +16,8 @@ pub struct CampoLinea {
     n: usize,
     cur: usize,
     pub foco: bool,
+    /// Tecla muerta esperando su letra (el teclado llega prestado, la espera es del campo).
+    muerta: Option<char>,
 }
 
 impl Default for CampoLinea {
@@ -26,7 +28,7 @@ impl Default for CampoLinea {
 
 impl CampoLinea {
     pub const fn nuevo() -> Self {
-        Self { b: [0; CAP_CAMPO], n: 0, cur: 0, foco: false }
+        Self { b: [0; CAP_CAMPO], n: 0, cur: 0, foco: false, muerta: None }
     }
 
     pub fn texto(&self) -> &str {
@@ -109,11 +111,17 @@ impl CampoLinea {
                 self.cur = self.n;
                 true
             }
-            _ => match t.caracter(k) {
-                // '/' no va en un nombre de archivo; el resto sí (UTF-8 incluido).
-                Some(c) if c != '/' => self.insertar(c),
-                _ => false,
-            },
+            _ => {
+                // '/' no va en un nombre de archivo; el resto sí (UTF-8 incluido, con las teclas
+                // muertas: ´ + a = á).
+                let mut cambio = false;
+                for c in rustgraph_teclado::componer(&mut self.muerta, t, k) {
+                    if c != '/' {
+                        cambio |= self.insertar(c);
+                    }
+                }
+                cambio
+            }
         }
     }
 
@@ -144,7 +152,7 @@ impl CampoLinea {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::teclado::Distribucion;
+    use rustgraph_teclado::Distribucion;
 
     #[test]
     fn utf8_y_teclas() {
@@ -163,5 +171,16 @@ mod tests {
         assert!(!c.tecla(53, &Teclado::nuevo(Distribucion::Us)), "'/' no se acepta");
         c.fijar("añoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñoñ");
         assert!(c.texto().len() <= CAP_CAMPO);
+    }
+
+    #[test]
+    fn el_campo_escribe_con_teclas_muertas() {
+        let t = Teclado::nuevo(Distribucion::Latinoamerica);
+        let mut c = CampoLinea::nuevo();
+        // c a m i ´ o n  →  camión (el teclado es prestado: la espera la lleva el campo)
+        for k in [46, 30, 50, 23, 26, 24, 49] {
+            c.tecla(k, &t);
+        }
+        assert_eq!(c.texto(), "camión");
     }
 }

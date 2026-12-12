@@ -216,6 +216,7 @@ dependencies = [
  "bus",
  "motor",
  "rustgraph-aspecto",
+ "rustgraph-portapapeles",
  "rustgraph-render",
  "rustgraph-teclado",
  "rustgraph-texto",
@@ -245,6 +246,7 @@ name = "rustgraph-interfaz"
 version = "0.1.0"
 dependencies = [
  "bus",
+ "kernel",
  "motor",
  "rustgraph-aspecto",
  "rustgraph-editor",
@@ -261,6 +263,13 @@ name = "rustgraph-png"
 version = "0.1.0"
 dependencies = [
  "rustgraph-render",
+]
+
+[[package]]
+name = "rustgraph-portapapeles"
+version = "0.1.0"
+dependencies = [
+ "kernel",
 ]
 
 [[package]]
@@ -283,6 +292,7 @@ dependencies = [
  "motor",
  "rustgraph-aspecto",
  "rustgraph-png",
+ "rustgraph-portapapeles",
  "rustgraph-render",
  "rustgraph-teclado",
  "rustgraph-texto",
