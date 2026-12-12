@@ -1,6 +1,6 @@
 //! **El código G desde el cubo** (2026-12-06): el tensor de texto lee los carriles cargados y
 //! escribe el maquinado **cara por cara y, en cada cara, en el orden del proceso** (el de las
-//! capas). Escribir decimales es la acción de este tensor (LA-NORMA).
+//! capas). Escribir decimales es la acción de este tensor.
 //!
 //! - **Sin herramienta asignada:** la geometría a su profundidad y un comentario por capa que dice
 //!   qué pone el operador (la herramienta, el offset, el lado, el avance).

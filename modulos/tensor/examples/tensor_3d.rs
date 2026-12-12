@@ -14,7 +14,6 @@
 //!
 //!   cargo run --release -p tensor --example tensor_3d
 
-use motor::q32::Q32;
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -165,7 +164,8 @@ fn main() {
         s ^= s << 17;
         lo + (s % (hi - lo) as u64) as i64
     };
-    let q = |mm: i64| Q32::de_entero(mm).0;
+    // Experimento del 2026-12-05, con sus propios enteros de 64 bits (2³² por mm).
+    let q = |mm: i64| mm << 32;
     // Un maquinado típico: 3 capas encendidas que aportan a X, Y y Z; las demás en cero.
     let mut uno = || {
         let mut a = PorCapas { m: [[0; CASILLAS]; CAPAS] };
@@ -238,7 +238,7 @@ fn main() {
 
     // El recíproco contra la división, con datos extremos (signos, t = 0, t = ticks, ticks = 1).
     let mut casos = 0u64;
-    for &m in &[1i64, -1, 7, -7, i64::MAX / 4, -(i64::MAX / 4), Q32::de_entero(500).0, -Q32::de_entero(500).0, 123_456_789_012] {
+    for &m in &[1i64, -1, 7, -7, i64::MAX / 4, -(i64::MAX / 4), 500 << 32, -(500 << 32), 123_456_789_012] {
         for &n in &[1i64, 2, 3, 7, 1000, 999_983, 1 << 40] {
             let (alta, baja) = reciproco(m, n);
             for &t in &[0i64, 1, n / 3, n / 2, n - 1, n] {

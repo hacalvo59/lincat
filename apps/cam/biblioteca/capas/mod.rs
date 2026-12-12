@@ -1,4 +1,4 @@
-//! **El proceso del CAM por capas** (paso 4, 2026-12-06; LA-NORMA: el CAM dibuja y entrega el
+//! **El proceso del CAM por capas** (paso 4, 2026-12-06: el CAM dibuja y entrega el
 //! maquinado por capas). Cada capa del dibujo tiene su **ajuste** (`codigo_w::Ajuste`): la
 //! operación (contorno, vaciado, perforado, grabado), la profundidad y, si el taller la asigna, la
 //! herramienta del setup con su compensación, su giro y su avance (el operador la deja o la cambia

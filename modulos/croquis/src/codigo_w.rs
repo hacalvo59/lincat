@@ -45,7 +45,7 @@ use motor::q64::{Punto2, Q64};
 use tensor::maya::{cara, ByteCara, Maya};
 
 /// La operación de una capa: qué se hace con su geometría. **No dice con qué herramienta, ni con
-/// qué offset, ni de qué lado de la línea**: eso lo elige el operador en el CNC (LA-NORMA).
+/// qué offset, ni de qué lado de la línea**: eso lo elige el operador en el CNC.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum Operacion {
     #[default]

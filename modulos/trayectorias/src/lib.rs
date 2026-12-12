@@ -1,4 +1,4 @@
-//! trayectorias: **el generador de trayectorias**, de quien lo necesite (LA-NORMA: el CAM
+//! trayectorias: **el generador de trayectorias**, de quien lo necesite (el CAM
 //! cuando tiene una herramienta asignada, el CNC con la que eligió el operador, la optimización de
 //! cortes). Recibe su pedido (`pedido`) y la herramienta; no depende del proceso del CAM.
 //!

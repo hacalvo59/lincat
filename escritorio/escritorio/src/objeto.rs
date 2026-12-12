@@ -20,7 +20,7 @@ use rustgraph_aspecto::{mezclar, Icono, Paleta};
 /// 1,0 en Q16.16: solo para el dibujo local de la ventana girada (la excepción
 /// de las normas de RustGraph).
 const ONE: i32 = 1 << 16;
-use motor::q32::{Cuaternion, Vector3, Q32};
+use motor::q64::{Cuaternion, Vector3, Q64};
 use motor::{Point2D, Rect};
 use rustgraph_render::{
     cobertura16, isqrt64, lut_sombra, Capa, Estilo, Lado, Pintura, Rgb, Surface, NORMAL,
@@ -59,27 +59,27 @@ pub enum BotonCabecera {
     Cerrar,
 }
 
-/// Transformación del objeto (capa 0), toda en Q32.32. La posición es el
+/// Transformación del objeto (capa 0), toda en Q64.64. La posición es el
 /// CENTRO en pantalla (píxeles); rotación y escala giran/escalan alrededor de él.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Transformacion {
-    pub centro_x: Q32,
-    pub centro_y: Q32,
+    pub centro_x: Q64,
+    pub centro_y: Q64,
     /// Profundidad de la escena (reservado: hoy el orden lo da el registro).
-    pub z: Q32,
+    pub z: Q64,
     pub rotacion: Cuaternion,
     /// Escala uniforme (1 = tamaño base).
-    pub escala: Q32,
+    pub escala: Q64,
 }
 
 impl Transformacion {
     pub const fn en(centro_x: i32, centro_y: i32) -> Self {
         Self {
-            centro_x: Q32::de_entero(centro_x as i64),
-            centro_y: Q32::de_entero(centro_y as i64),
-            z: Q32::CERO,
+            centro_x: Q64::de_entero(centro_x as i64),
+            centro_y: Q64::de_entero(centro_y as i64),
+            z: Q64::CERO,
             rotacion: Cuaternion::IDENTIDAD,
-            escala: Q32::UNO,
+            escala: Q64::UNO,
         }
     }
 
@@ -95,9 +95,9 @@ impl Transformacion {
 
     /// La parte 2×2 local → pantalla (rotación × escala): `[a, b, c, d]` con
     /// pantalla = centro + (a·x + b·y, c·x + d·y).
-    pub fn lineal(&self) -> [Q32; 4] {
+    pub fn lineal(&self) -> [Q64; 4] {
         if !self.rota() {
-            return [self.escala, Q32::CERO, Q32::CERO, self.escala];
+            return [self.escala, Q64::CERO, Q64::CERO, self.escala];
         }
         let m = self.rotacion.matriz();
         [m[0][0] * self.escala, m[0][1] * self.escala, m[1][0] * self.escala, m[1][1] * self.escala]
@@ -105,19 +105,19 @@ impl Transformacion {
 
     /// ÚNICO paso a Q16.16, para los bucles por píxel (`dibujar_rigido`,
     /// `inversa_local`): la parte 2×2 de la rotación sola. Nada de esto se
-    /// guarda ni sale del objeto (ver los principios: todo número es Q32).
+    /// guarda ni sale del objeto (ver los principios: todo número es Q64).
     fn rotacion_q16(&self) -> [i64; 4] {
         if !self.rota() {
             return [ONE as i64, 0, 0, ONE as i64];
         }
         let m = self.rotacion.matriz();
-        let a = |v: Q32| (v.0 + (1 << 15)) >> 16;
+        let a = |v: Q64| ((v.0 + (1 << 47)) >> 48) as i64;
         [a(m[0][0]), a(m[0][1]), a(m[1][0]), a(m[1][1])]
     }
 
     /// La escala en Q16.16, para los mismos bucles por píxel.
     const fn escala_q16(&self) -> i64 {
-        (self.escala.0 + (1 << 15)) >> 16
+        ((self.escala.0 + (1 << 47)) >> 48) as i64
     }
 }
 
@@ -263,20 +263,20 @@ impl ObjetoUniversal {
         if dx == 0 && dy == 0 {
             return;
         }
-        self.transformacion.centro_x = self.transformacion.centro_x + Q32::de_entero(dx as i64);
-        self.transformacion.centro_y = self.transformacion.centro_y + Q32::de_entero(dy as i64);
+        self.transformacion.centro_x = self.transformacion.centro_x + Q64::de_entero(dx as i64);
+        self.transformacion.centro_y = self.transformacion.centro_y + Q64::de_entero(dy as i64);
         self.marcar(CAPA_TRANSFORMACION);
     }
 
     /// Rota `angulo` (radianes) alrededor del eje Z de la pantalla.
     /// Solo cambia el cuaternión: el contenido no se toca.
-    pub fn rotar(&mut self, angulo: Q32) {
-        self.rotar_eje(Vector3::new(Q32::CERO, Q32::CERO, Q32::UNO), angulo);
+    pub fn rotar(&mut self, angulo: Q64) {
+        self.rotar_eje(Vector3::new(Q64::CERO, Q64::CERO, Q64::UNO), angulo);
     }
 
     /// Rota alrededor de un eje cualquiera (no hace falta que sea unitario).
-    pub fn rotar_eje(&mut self, eje: Vector3, angulo: Q32) {
-        if angulo == Q32::CERO {
+    pub fn rotar_eje(&mut self, eje: Vector3, angulo: Q64) {
+        if angulo == Q64::CERO {
             return;
         }
         let dq = Cuaternion::desde_eje_angulo(eje, angulo);
@@ -285,8 +285,8 @@ impl ObjetoUniversal {
     }
 
     /// Multiplica la escala. Se acota a [1/8, 8].
-    pub fn escalar(&mut self, factor: Q32) {
-        let e = (self.transformacion.escala * factor).clamp(Q32::de_fraccion(1, 8), Q32::de_entero(8));
+    pub fn escalar(&mut self, factor: Q64) {
+        let e = (self.transformacion.escala * factor).clamp(Q64::de_fraccion(1, 8), Q64::de_entero(8));
         if e != self.transformacion.escala {
             self.transformacion.escala = e;
             self.marcar(CAPA_TRANSFORMACION);
@@ -360,17 +360,17 @@ impl ObjetoUniversal {
         let (x0, y0) = (-(w / 2), -(h / 2));
         let (x1, y1) = (w - w / 2, h - h / 2);
         let [a, b, c, d] = t.lineal();
-        let mut min = (Q32::MAX, Q32::MAX);
-        let mut max = (Q32::MIN, Q32::MIN);
+        let mut min = (Q64::MAX, Q64::MAX);
+        let mut max = (Q64::MIN, Q64::MIN);
         for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
-            let (x, y) = (Q32::de_entero(x as i64), Q32::de_entero(y as i64));
+            let (x, y) = (Q64::de_entero(x as i64), Q64::de_entero(y as i64));
             let (px, py) = (t.centro_x + a * x + b * y, t.centro_y + c * x + d * y);
             min = (min.0.min(px), min.1.min(py));
             max = (max.0.max(px), max.1.max(py));
         }
         // Piso para el mínimo, techo para el máximo (→ píxeles).
-        let piso = |v: Q32| (v.0 >> 32) as i32;
-        let techo = |v: Q32| ((v.0 + 0xFFFF_FFFF) >> 32) as i32;
+        let piso = |v: Q64| (v.0 >> 64) as i32;
+        let techo = |v: Q64| ((v.0 + ((1i128 << 64) - 1)) >> 64) as i32;
         let (ax, ay) = (piso(min.0), piso(min.1));
         let (bx, by) = (techo(max.0), techo(max.1));
         Rect::new(ax, ay, (bx - ax).max(0) as u32, (by - ay).max(0) as u32)
@@ -517,8 +517,8 @@ impl ObjetoUniversal {
     }
 
     /// La parte 2×2 de la transformación (rotación × escala, local →
-    /// pantalla) y el centro, en Q32: lo que necesita el compositor.
-    pub fn afin_2d(&self) -> (Q32, Q32, [Q32; 4]) {
+    /// pantalla) y el centro, en Q64: lo que necesita el compositor.
+    pub fn afin_2d(&self) -> (Q64, Q64, [Q64; 4]) {
         let t = &self.transformacion;
         (t.centro_x, t.centro_y, t.lineal())
     }
@@ -960,7 +960,7 @@ impl GeomLocal {
 fn inversa_local(t: &Transformacion) -> Option<(i64, i64, i64, i64)> {
     let (i00, i01, i10, i11) = if t.rota() {
         let [aq, bq, cq, dq] = t.rotacion_q16();
-        // Determinante en Q32.32; casi cero = plano de canto.
+        // Determinante (producto de dos Q16.16: Q32.32); casi cero = plano de canto.
         let det = aq * dq - bq * cq;
         if det.abs() < (ONE as i64 * ONE as i64) / 16 {
             return None;
@@ -1000,7 +1000,7 @@ fn sdf16_local(uq: i64, vq: i64, x0: i64, y0: i64, w: i64, h: i64, r: i64, escal
         dx.max(dy)
     } - rad;
     // Q16.16 de píxel base → 1/16 de píxel de pantalla: (d·escala) está en
-    // Q32.32 de píxel de pantalla; pasar a 1/16 px es >>32 ·16 = >>28.
+    // Q32.32 de píxel de pantalla (producto de dos Q16.16); pasar a 1/16 px es >>32 ·16 = >>28.
     (((d * escala) >> 28) as i64).clamp(-(1 << 20), 1 << 20) as i32
 }
 
@@ -1103,9 +1103,9 @@ impl Default for RegistroObjetos {
 mod tests {
     use super::*;
 
-    /// π/2 dividido `n` (ángulos de las pruebas, en Q32).
-    fn cuarto(n: i64) -> Q32 {
-        Q32(Q32::PI_2.0 / n)
+    /// π/2 dividido `n` (ángulos de las pruebas, en Q64).
+    fn cuarto(n: i64) -> Q64 {
+        Q64(Q64::PI_2.0 / n as i128)
     }
 
     /// Punto local (píxeles, relativo al centro) girado por `q`, en Q16.16
@@ -1115,8 +1115,8 @@ mod tests {
         y: i64,
     }
     fn rotar_px(q: Cuaternion, lx: i64, ly: i64) -> P16 {
-        let v = q.rotar(Vector3::new(Q32::de_entero(lx), Q32::de_entero(ly), Q32::CERO));
-        P16 { x: v.x.0 >> 16, y: v.y.0 >> 16 }
+        let v = q.rotar(Vector3::new(Q64::de_entero(lx), Q64::de_entero(ly), Q64::CERO));
+        P16 { x: (v.x.0 >> 48) as i64, y: (v.y.0 >> 48) as i64 }
     }
 
     #[test]
@@ -1200,11 +1200,11 @@ mod tests {
     #[test]
     fn escalar_agranda_alrededor_del_centro() {
         let mut o = ObjetoUniversal::ventana(1, Rect::new(100, 100, 100, 60), "t");
-        o.escalar(Q32::de_entero(2));
+        o.escalar(Q64::de_entero(2));
         assert_eq!(o.rect_pantalla(), Rect::new(50, 70, 200, 120));
-        o.escalar(Q32::UNO); // sin cambio real: no marca nada nuevo
+        o.escalar(Q64::UNO); // sin cambio real: no marca nada nuevo
         o.tomar_cambios();
-        o.escalar(Q32::UNO);
+        o.escalar(Q64::UNO);
         assert_eq!(o.cambios(), 0);
     }
 
@@ -1218,7 +1218,7 @@ mod tests {
         let mut buf = vec![0u32; (W * H) as usize];
         let s = unsafe { Surface::new(buf.as_mut_ptr(), W, H, W, 16, 8, 0) };
         let mut o = ObjetoUniversal::ventana(1, Rect::new(100, 100, 240, 160), "t");
-        o.escalar(Q32::de_entero(2));
+        o.escalar(Q64::de_entero(2));
         o.llenar_capa(1, 0xFF00FF);
         o.dibujar(&s, &Paleta::oscura());
 
@@ -1245,7 +1245,7 @@ mod tests {
         // dejaba rendijas visibles. La fila de un bloque sólido convexo debe
         // ser un tramo contiguo: si hay agujeros, este test los ve.
         let mut o = ObjetoUniversal::ventana(1, Rect::new(150, 120, 240, 160), "t");
-        o.escalar(Q32::de_entero(2));
+        o.escalar(Q64::de_entero(2));
         o.llenar_capa(1, 0xFF00FF);
         o.rotar(cuarto(2)); // 45°
         o.dibujar(&s, &Paleta::oscura());
@@ -1304,7 +1304,7 @@ mod tests {
         let mut buf = vec![0u32; (W * H) as usize];
         let s = unsafe { Surface::new(buf.as_mut_ptr(), W, H, W, 16, 8, 0) };
         let mut o = ObjetoUniversal::ventana(1, Rect::new(250, 150, 240, 160), "t");
-        o.escalar(Q32::de_fraccion(3, 2));
+        o.escalar(Q64::de_fraccion(3, 2));
         o.llenar_capa(1, 0xFF00FF);
         o.rotar(cuarto(2)); // 45°
         o.dibujar(&s, &Paleta::oscura());
@@ -1465,7 +1465,7 @@ mod tests {
         const W: u32 = 640;
         const H: u32 = 520;
         let fondo = 0x0011AA22u32; // nadie del tema pinta este verde
-        let cuenta = |angulo: Q32| {
+        let cuenta = |angulo: Q64| {
             let mut buf = vec![fondo; (W * H) as usize];
             let s = unsafe { Surface::new(buf.as_mut_ptr(), W, H, W, 16, 8, 0) };
             let mut o = ObjetoUniversal::ventana(1, Rect::new(200, 180, 240, 160), "t");
@@ -1473,7 +1473,7 @@ mod tests {
             o.dibujar(&s, &Paleta::oscura());
             buf.iter().filter(|&&px| px != fondo).count()
         };
-        let base = cuenta(Q32::CERO);
+        let base = cuenta(Q64::CERO);
         assert!(base > 30_000, "la ventana debe pintar de veras: {base}");
         for ang in [cuarto(12), cuarto(8), cuarto(6), cuarto(4)] {
             let c = cuenta(ang);
@@ -1481,7 +1481,7 @@ mod tests {
             assert!(
                 dif * 100 <= base * 5,
                 "rotar {} cambió el tamaño pintado: {c} vs {base} a 0°",
-                (ang.0 as i128 * 90 / Q32::PI_2.0 as i128) as i64,
+                (ang.0 as i128 * 90 / Q64::PI_2.0 as i128) as i64,
             );
         }
     }

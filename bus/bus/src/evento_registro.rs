@@ -5,8 +5,7 @@ use motor::q64::Q64;
 ///
 /// En el bus viaja dentro de `Evento::Registro { cab, control, dato }`, en la misma
 /// casilla de 32 bytes que cualquier otro evento: un Q64.64 entero cabe en UN
-/// paquete y en UN ciclo, sin memoria extra (desde el 2026-12-12; antes, 64 bits y
-/// casillas de 16 bytes, para el Q32).
+/// paquete y en UN ciclo, sin memoria extra (desde el 2026-12-12).
 ///
 /// Cabecera (`cab`):
 ///
@@ -16,7 +15,7 @@ use motor::q64::Q64;
 ///   bits 28-22  ENTIDAD    7 bits (0..127): el objeto o el tensor
 ///   bits 21-19  MATRIZ     3 bits (0..7): la matriz (la posición en el tensor)
 ///   bits 18-14  CASILLA    5 bits (0..31): la casilla de la matriz de 8 × 4
-///   bits 13-11  FORMATO    qué es el dato: entero, Q32, bits de capas…
+///   bits 13-11  FORMATO    qué es el dato: entero, Q64, bits de capas…
 ///   bits 10-8   JERARQUIA  0 = la más urgente (para el planificador del bus)
 ///   bits  7-0   FLAGS      8 bits = 7 + 1 (p. ej. los de cómputo de `logica`)
 /// ```

@@ -8,7 +8,7 @@
 //! norma**: δ = −Jᵀ(JJᵀ + λI)⁻¹ f. Así, cuando sobran grados de libertad, la
 //! geometría se mueve lo menos posible (lo que se espera al dibujar).
 //!
-//! **Todo en Q64** (LA-NORMA; 2026-12-07, antes Q32): los residuos (los de
+//! **Todo en Q64** (2026-12-07, antes Q32): los residuos (los de
 //! [`crate::restriccion`]), el jacobiano **analítico** (las derivadas exactas de
 //! [`crate::derivadas`]: sin paso), JJᵀ, Cholesky, las sustituciones y el rango. Los valores van
 //! en Q64; las sumas de productos se acumulan exactas en 256 bits (`Ancho`) y se redondean una

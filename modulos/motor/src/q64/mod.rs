@@ -1,16 +1,14 @@
-//! **Punto fijo Q64.64** (LA-NORMA §1, decidido el 2026-12-06): 64 bits de parte entera y 64 de
+//! **Punto fijo Q64.64** (decidido el 2026-12-06; el único número del ecosistema): 64 bits de parte entera y 64 de
 //! fracción en un `i128`. Rango ±9,2·10¹⁸ (en mm, más que de sobra) con resolución
 //! 2⁻⁶⁴ ≈ 0,000000000000000000054. Sin floats: los productos van en 256 bits ([`ancho`]), así
 //! el resultado es idéntico en cualquier máquina.
 //!
-//! La misma forma que [`crate::q32`] (los mismos nombres de tipos y funciones), para que migrar un
-//! módulo sea cambiar el tipo:
+//! Qué trae:
 //! - aritmética saturada (nunca da la vuelta), redondeo al más cercano (las mitades se alejan del
 //!   cero, también en el producto);
 //! - lectura y escritura decimal exactas, hasta 20 cifras ([`decimal`]);
 //! - `sin`, `cos`, `atan2` ([`trig`]) y `raiz` con error de pocas unidades de 2⁻⁶⁴;
-//! - los puntos, vectores, caja y cuaternión ([`geometria`]);
-//! - el paso desde y hacia Q32 (`de_q32`, `a_q32`), para migrar por etapas.
+//! - los puntos, vectores, caja y cuaternión ([`geometria`]).
 //!
 //! Un módulo por responsabilidad: `ancho` (los enteros de 256 bits), `trig`, `decimal`,
 //! `geometria`.
@@ -27,7 +25,6 @@ mod vectores;
 pub use ancho::Ancho;
 pub use geometria::{Caja3, Cuaternion, Punto2, Punto3, Vector3};
 
-use crate::q32::Q32;
 use ancho::U256;
 use core::ops::{Add, AddAssign, Div, Mul, Neg, Sub, SubAssign};
 
@@ -85,19 +82,6 @@ impl Q64 {
             Some(m) => Q64(con_signo(m, neg)),
             None => if neg { Q64::MIN } else { Q64::MAX },
         }
-    }
-
-    /// Desde Q32 (exacto).
-    pub const fn de_q32(v: Q32) -> Q64 {
-        Q64((v.0 as i128) << 32)
-    }
-
-    /// A Q32, redondeando (las mitades se alejan del cero) y saturando.
-    pub const fn a_q32(self) -> Q32 {
-        let m = self.0.unsigned_abs();
-        let r = (m >> 32) + ((m >> 31) & 1);
-        let v = con_signo(r, self.0 < 0);
-        Q32(if v > i64::MAX as i128 { i64::MAX } else if v < i64::MIN as i128 { i64::MIN } else { v as i64 })
     }
 
     /// Parte entera hacia −∞.

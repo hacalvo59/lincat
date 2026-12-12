@@ -1,5 +1,4 @@
-//! **Puntos, vectores, caja y cuaternión en Q64.64**: los mismos nombres y la misma forma que los
-//! de [`crate::q32`]. Los productos punto y cruz se acumulan exactos en 256 bits ([`Ancho`]) y se
+//! **Puntos, vectores, caja y cuaternión en Q64.64.** Los productos punto y cruz se acumulan exactos en 256 bits ([`Ancho`]) y se
 //! redondean una vez; la longitud es la raíz de esa suma exacta.
 
 use super::ancho::Ancho;
@@ -106,16 +105,6 @@ impl Vector3 {
 impl Punto3 {
     pub const ORIGEN: Punto3 = Punto3::new(Q64::CERO, Q64::CERO, Q64::CERO);
 
-    /// Desde un punto Q32 (exacto): para el borde con lo que todavía es Q32 (la migración).
-    pub const fn de_q32(p: crate::q32::Punto3) -> Punto3 {
-        Punto3 { x: Q64::de_q32(p.x), y: Q64::de_q32(p.y), z: Q64::de_q32(p.z) }
-    }
-
-    /// A un punto Q32 (un redondeo por coordenada).
-    pub const fn a_q32(self) -> crate::q32::Punto3 {
-        crate::q32::Punto3 { x: self.x.a_q32(), y: self.y.a_q32(), z: self.z.a_q32() }
-    }
-
     pub const fn new(x: Q64, y: Q64, z: Q64) -> Self {
         Self { x, y, z }
     }
@@ -189,16 +178,6 @@ impl Sub for Punto3 {
 
 impl Punto2 {
     pub const ORIGEN: Punto2 = Punto2 { x: Q64::CERO, y: Q64::CERO };
-
-    /// Desde un punto Q32 (exacto): para el borde con lo que todavía es Q32 (la migración).
-    pub const fn de_q32(p: crate::q32::Punto2) -> Punto2 {
-        Punto2 { x: Q64::de_q32(p.x), y: Q64::de_q32(p.y) }
-    }
-
-    /// A un punto Q32 (un redondeo por coordenada).
-    pub const fn a_q32(self) -> crate::q32::Punto2 {
-        crate::q32::Punto2 { x: self.x.a_q32(), y: self.y.a_q32() }
-    }
 
     pub const fn new(x: Q64, y: Q64) -> Self {
         Self { x, y }

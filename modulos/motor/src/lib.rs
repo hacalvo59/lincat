@@ -4,9 +4,7 @@
 
 // La geometría vieja en Q16.16 (`fixed`, `geometria3d`) pasó a `temporal/motor`
 // (2026-11-30): la forma la arman las capas de `funcion-mat`.
-// ── Punto fijo Q32.32 para CAM/CAD (rango ±2·10⁹, resolución 2⁻³²) ──
-pub mod q32;
-// ── Punto fijo Q64.64 (LA-NORMA §1, 2026-12-06: el número de todo el ecosistema) ──
+// ── Punto fijo Q64.64: el único número de todo el ecosistema ──
 pub mod q64;
 
 #[inline]

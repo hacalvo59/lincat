@@ -1,4 +1,4 @@
-//! Experimento (2026-12-05): **el cubo contenedor** (LA-NORMA, 2 quater). El croquis vive en el
+//! Experimento (2026-12-05): **el cubo contenedor**. El croquis vive en el
 //! lienzo de la maya; el cubo tiene toda la información; el código G y el código W son dos lecturas
 //! del mismo cubo.
 //!

@@ -1,12 +1,11 @@
 //! Pruebas del Q64: contra la referencia independiente (Python, enteros exactos y 80 cifras:
 //! `herramientas/vectores_q64.py`), contra una división bit a bit (lenta pero imposible de
-//! equivocar) y contra el Q32 (el resultado Q64 redondeado a Q32 tiene que coincidir).
+//! equivocar) y contra los cálculos exactos de cada función.
 
 extern crate std;
 use super::ancho::{Ancho, U256};
 use super::vectores::*;
 use super::*;
-use crate::q32;
 
 /// Generador congruencial (semilla fija).
 struct Azar(u64);
@@ -124,34 +123,6 @@ fn seno_coseno_y_atan2_a_pocos_bits() {
         std::eprintln!("peor error (en 2⁻⁶⁴): seno {peor_s}, coseno {peor_c}, atan2 {peor_a}");
     }
     assert!(peor_s <= 16 && peor_c <= 16 && peor_a <= 16, "seno {peor_s}, coseno {peor_c}, atan2 {peor_a}");
-}
-
-#[test]
-fn el_q64_redondeado_coincide_con_el_q32() {
-    let mut z = Azar(11);
-    let (mut peor_trig, mut casos) = (0i64, 0);
-    for _ in 0..100_000 {
-        let a = q32::Q32((z.u() as i64) >> (z.u() % 40 + 8));
-        let b = q32::Q32((z.u() as i64) >> (z.u() % 40 + 8));
-        let (qa, qb) = (Q64::de_q32(a), Q64::de_q32(b));
-        assert_eq!(qa.a_q32(), a, "ida y vuelta exacta");
-        // Producto, cociente y raíz: el Q32 redondea bien (salvo los empates): a lo sumo 1.
-        assert!((qa.mul(qb).a_q32().0 - a.mul(b).0).abs() <= 1, "{a:?} · {b:?}");
-        if b.0 != 0 {
-            assert!((qa.dividir(qb).unwrap().a_q32().0 - a.dividir(b).unwrap().0).abs() <= 1, "{a:?} / {b:?}");
-        }
-        assert!((qa.raiz().a_q32().0 - a.raiz().0).abs() <= 1, "√{a:?}");
-        // Seno, coseno y atan2: el Q32 tiene su propio error (pocas unidades de 2⁻³²).
-        let ang = q32::Q32(a.0 % (64 << 32));
-        let ((s, c), (s64, c64)) = (ang.sin_cos(), Q64::de_q32(ang).sin_cos());
-        let t = Q64::atan2(qa, qb).a_q32();
-        peor_trig = peor_trig.max((s64.a_q32().0 - s.0).abs()).max((c64.a_q32().0 - c.0).abs()).max((t.0 - q32::Q32::atan2(a, b).0).abs());
-        casos += 1;
-    }
-    if std::env::var("MOSTRAR").is_ok() {
-        std::eprintln!("{casos} casos; la trigonometría del Q32, a lo sumo {peor_trig} unidades de 2⁻³² de la del Q64");
-    }
-    assert!(peor_trig <= 8, "{peor_trig}");
 }
 
 #[test]

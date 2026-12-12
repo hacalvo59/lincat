@@ -24,7 +24,7 @@ use escritorio::objeto::{BotonCabecera, ObjetoUniversal, ACTIVO, CON_MARCO, VISI
 use compositor::{Compositor, Error as ErrorCapas};
 use bus::{Bus, Evento};
 use input as tecla;
-use motor::q32::Q32;
+use motor::q64::Q64;
 use motor::{Point2D, Rect};
 use rustgraph_render::{rasterizaciones_totales, reiniciar_rasterizaciones, Danio, DanioDoble, Rgb, Surface};
 use rustgraph_texto::{alto_texto, ancho_texto, dibujar_texto, u32_a_dec};
@@ -49,10 +49,10 @@ const ID_BOTON_BASE: u8 = 100;
 const ID_VENTANA_CALCULO: u8 = 12;
 
 /// Escala de un paso de +/- (×1.25 y su inversa).
-const ESCALA_PASO: Q32 = Q32::de_fraccion(5, 4);
-const ESCALA_PASO_INV: Q32 = Q32::de_fraccion(4, 5);
+const ESCALA_PASO: Q64 = Q64::de_fraccion(5, 4);
+const ESCALA_PASO_INV: Q64 = Q64::de_fraccion(4, 5);
 /// Rotación de un toque de R (radianes, ~14°).
-const ROTACION_PASO: Q32 = Q32::de_fraccion(1, 4);
+const ROTACION_PASO: Q64 = Q64::de_fraccion(1, 4);
 
 /// Lo que la sombra de la ventana showroom sobresale de su rect.
 const MARGEN_PANEL: u32 = 32;
@@ -756,13 +756,13 @@ impl App {
 
     /// Transforma una ventana del escritorio (demos y capturas): escala y rota
     /// alrededor de su centro. `false` si el id no existe.
-    pub fn transformar_ventana(&mut self, id: u8, escala: Q32, angulo: Q32) -> bool {
+    pub fn transformar_ventana(&mut self, id: u8, escala: Q64, angulo: Q64) -> bool {
         match self.escritorio.buscar_mut(id) {
             Some(v) => {
-                if escala != Q32::CERO {
+                if escala != Q64::CERO {
                     v.escalar(escala);
                 }
-                if angulo != Q32::CERO {
+                if angulo != Q64::CERO {
                     v.rotar(angulo);
                 }
                 true

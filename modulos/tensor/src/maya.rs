@@ -1,6 +1,6 @@
 //! **La maya** (id `MAYA`, 0x42): el cubo desplegado como un lienzo
 //! plano con toda la información, y una palabra de 64 bits que dice qué parte del lienzo va a
-//! cada cara y cómo (LA-NORMA, 2 quater).
+//! cada cara y cómo.
 //!
 //! - **El byte de cara** (como el ASCII, 7 + 1): 3 bits la cara, 2 el giro, 1 el espejo, 1 el
 //!   sentido (adentro: corte; afuera: saliente), 1 el control.

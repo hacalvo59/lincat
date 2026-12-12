@@ -344,9 +344,9 @@ mod tests {
             |_| {},                                                     // frame inicial
             |e| e.buscar_mut(10).unwrap().mover(60, 30),                // mover (capa 0)
             |e| { e.activar(Some(11)); },                               // activar otra
-            |e| e.buscar_mut(11).unwrap().rotar(motor::q32::Q32::de_fraccion(1, 4)),               // rotar con cuaternión
+            |e| e.buscar_mut(11).unwrap().rotar(motor::q64::Q64::de_fraccion(1, 4)),               // rotar con cuaternión
             |e| e.buscar_mut(10).unwrap().llenar_capa(1, 0x880000),     // contenido (capa 1)
-            |e| e.buscar_mut(11).unwrap().escalar(motor::q32::Q32::de_fraccion(5, 4)),       // escalar
+            |e| e.buscar_mut(11).unwrap().escalar(motor::q64::Q64::de_fraccion(5, 4)),       // escalar
             |e| e.buscar_mut(10).unwrap().minimizar(),                  // minimizar
             |_| {},                                                     // sin cambios
             |e| { e.cerrar(11); },                                      // cerrar

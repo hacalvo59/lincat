@@ -1,4 +1,4 @@
-//! Los decimales del código G: escribir números es la acción del tensor de texto (LA-NORMA), y el
+//! Los decimales del código G: escribir números es la acción del tensor de texto, y el
 //! redondeo, a 4 decimales, vive acá. Y cuántas cuerdas lleva una elipse (el código G no la tiene).
 
 use core::fmt::Write;

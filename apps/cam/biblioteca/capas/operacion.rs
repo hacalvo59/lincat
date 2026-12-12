@@ -3,7 +3,7 @@
 //!
 //! - Perforado, grabado y vaciado tienen su operación; los contornos (por dentro o por fuera) son
 //!   el contorno, **sin compensación escrita**: el lado lo elige el operador en el CNC (el CAM
-//!   dibuja; LA-NORMA).
+//!   dibuja).
 //! - La profundidad pasante es el espesor más la sobrepasada.
 //! - Si el taller comparte el setup (`con_herramientas`), la herramienta de la operación con el
 //!   giro y el avance de su ficha; si no, ninguna (el operador la pone).

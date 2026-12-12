@@ -3,7 +3,7 @@
 extern crate std;
 
 use super::*;
-use motor::q32::Q32;
+use motor::q64::Q64;
 use rustgraph_render::Rgb;
 use std::vec;
 use std::vec::Vec;
@@ -54,7 +54,7 @@ impl Cuadro {
     }
 
     /// Rota `angulo` (radianes) y escala `escala` alrededor del centro.
-    fn transformar(&mut self, angulo: Q32, escala: Q32) {
+    fn transformar(&mut self, angulo: Q64, escala: Q64) {
         let (s, c) = angulo.sin_cos();
         self.af.a = c * escala;
         self.af.b = -(s * escala);
@@ -208,12 +208,12 @@ fn por_zonas_es_igual_a_armar_todo_y_la_ventana_no_se_toca() {
         let w = &mut ws[k];
         match azar.hasta(3) {
             0 => {
-                let mover = |c: Q32, d: i32, max: i32| Q32::de_entero(((c.redondear() as i32) + d - 20).clamp(-30, max + 30) as i64);
+                let mover = |c: Q64, d: i32, max: i32| Q64::de_entero(((c.redondear() as i32) + d - 20).clamp(-30, max + 30) as i64);
                 w.af.centro_x = mover(w.af.centro_x, azar.hasta(41), W as i32);
                 w.af.centro_y = mover(w.af.centro_y, azar.hasta(41), H as i32);
             }
-            1 => w.transformar(Q32::de_fraccion(azar.hasta(4_000) as i64, 1_000) * Q32::PI_2, Q32::UNO),
-            _ => w.transformar(Q32::de_fraccion(azar.hasta(4_000) as i64, 1_000) * Q32::PI_2, Q32::de_fraccion(32768 + azar.hasta(98304) as i64, 65536)),
+            1 => w.transformar(Q64::de_fraccion(azar.hasta(4_000) as i64, 1_000) * Q64::PI_2, Q64::UNO),
+            _ => w.transformar(Q64::de_fraccion(azar.hasta(4_000) as i64, 1_000) * Q64::PI_2, Q64::de_fraccion(32768 + azar.hasta(98304) as i64, 65536)),
         }
         let (antes, ahora) = c.tomar_danio(&ws[k]);
         let orden = [&ws[0], &ws[1], &ws[2]];
@@ -241,8 +241,8 @@ fn mover_un_widget_cuesta_lo_que_mide_no_la_pantalla() {
     let s = vista(&mut salida, w, h);
     c.px_armados = 0;
     for _ in 0..10 {
-        q.af.centro_x = q.af.centro_x + Q32::de_entero(5);
-        q.transformar(Q32(Q32::PI_2.0 / 10), Q32::UNO);
+        q.af.centro_x = q.af.centro_x + Q64::de_entero(5);
+        q.transformar(Q64(Q64::PI_2.0 / 10), Q64::UNO);
         let (antes, ahora) = c.tomar_danio(&q);
         c.componer(&s, antes, [&q].into_iter());
         c.componer(&s, ahora, [&q].into_iter());
@@ -342,10 +342,10 @@ fn ventanas_reales_rotadas_por_zonas_igual_que_todo() {
     let bus = Bus::nuevo();
     for paso in 0..40 {
         let v = reg.buscar_mut(10 + (paso % 2) as u8).unwrap();
-        v.rotar(Q32(Q32::PI_2.0 / 7));
+        v.rotar(Q64(Q64::PI_2.0 / 7));
         v.mover(3, 1);
         if paso % 5 == 0 {
-            v.escalar(Q32::de_fraccion(65536 + 6000, 65536));
+            v.escalar(Q64::de_fraccion(65536 + 6000, 65536));
         }
         // Avisos por el bus, como en la app: solo la transformación cambió.
         for o in reg.iter_mut() {

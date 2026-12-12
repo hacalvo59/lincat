@@ -1,5 +1,5 @@
 //! **El croquis en el cubo** (la carga): de un croquis resuelto a los carriles de cubos, sin
-//! copiar la geometría (LA-NORMA, 2 quater). Sin asignación dinámica: quien carga da los búferes.
+//! copiar la geometría. Sin asignación dinámica: quien carga da los búferes.
 //!
 //! - **Acondicionar** ([`acondicionar`]): las puntas de cada arco a su casilla exacta de la
 //!   vuelta, con el radio de su cota.

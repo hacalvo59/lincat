@@ -17,14 +17,14 @@
 //! sobre negro (= color × opacidad) y sobre blanco: la diferencia da la
 //! opacidad. Así sirven todas las primitivas de dibujo que ya existen.
 //!
-//! Cuentas enteras: Q16.16 para la transformación y Q32 exacto para recorrer
+//! Cuentas enteras: Q64 exacto para la transformación y para recorrer
 //! la capa, así armar por zonas da lo mismo, píxel a píxel, que armar todo.
 #![no_std]
 
 use rustgraph_aspecto::Paleta;
 use escritorio::tabla_ids::{self, id, CONTROL, N_MATRICES, SIN_Z, TABLA};
 use bus::Bus;
-use motor::q32::Q32;
+use motor::q64::Q64;
 use motor::Rect;
 use rustgraph_render::Surface;
 
@@ -63,27 +63,27 @@ pub enum Error {
     Formato,
 }
 
-/// Transformación de un widget en la pantalla, en Q32.32: centro (píxeles,
+/// Transformación de un widget en la pantalla, en Q64.64: centro (píxeles,
 /// puede tener fracción) y la parte 2×2 de rotación × escala (local → pantalla).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Afin {
-    pub centro_x: Q32,
-    pub centro_y: Q32,
-    pub a: Q32,
-    pub b: Q32,
-    pub c: Q32,
-    pub d: Q32,
+    pub centro_x: Q64,
+    pub centro_y: Q64,
+    pub a: Q64,
+    pub b: Q64,
+    pub c: Q64,
+    pub d: Q64,
 }
 
 impl Afin {
     pub const fn en(centro_x: i32, centro_y: i32) -> Self {
-        Self { centro_x: Q32::de_entero(centro_x as i64), centro_y: Q32::de_entero(centro_y as i64), a: Q32::UNO, b: Q32::CERO, c: Q32::CERO, d: Q32::UNO }
+        Self { centro_x: Q64::de_entero(centro_x as i64), centro_y: Q64::de_entero(centro_y as i64), a: Q64::UNO, b: Q64::CERO, c: Q64::CERO, d: Q64::UNO }
     }
 
-    /// Inversa de la parte 2×2 (Q32). `None` si queda de canto.
-    fn inversa(&self) -> Option<[Q32; 4]> {
+    /// Inversa de la parte 2×2 (Q64). `None` si queda de canto.
+    fn inversa(&self) -> Option<[Q64; 4]> {
         let det = self.a * self.d - self.b * self.c;
-        if det.abs() < Q32::de_fraccion(1, 4096) {
+        if det.abs() < Q64::de_fraccion(1, 4096) {
             return None;
         }
         Some([self.d / det, -(self.b / det), -(self.c / det), self.a / det])
@@ -91,20 +91,21 @@ impl Afin {
 
     /// Caja en pantalla del rect local `(x0, y0)–(x1, y1)` (píxeles, origen en el centro).
     fn caja(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
-        let mut min = (Q32::MAX, Q32::MAX);
-        let mut max = (Q32::MIN, Q32::MIN);
+        let mut min = (Q64::MAX, Q64::MAX);
+        let mut max = (Q64::MIN, Q64::MIN);
         for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
-            let (x, y) = (Q32::de_entero(x as i64), Q32::de_entero(y as i64));
+            let (x, y) = (Q64::de_entero(x as i64), Q64::de_entero(y as i64));
             let px = self.centro_x + self.a * x + self.b * y;
             let py = self.centro_y + self.c * x + self.d * y;
             min = (min.0.min(px), min.1.min(py));
             max = (max.0.max(px), max.1.max(py));
         }
         // Piso del mínimo y techo del máximo, con un píxel de margen (bilineal).
-        let ax = (min.0 .0 >> 32) as i32 - 1;
-        let ay = (min.1 .0 >> 32) as i32 - 1;
-        let bx = ((max.0 .0 + 0xFFFF_FFFF) >> 32) as i32 + 1;
-        let by = ((max.1 .0 + 0xFFFF_FFFF) >> 32) as i32 + 1;
+        const CASI_UNO: i128 = (1 << 64) - 1;
+        let ax = (min.0 .0 >> 64) as i32 - 1;
+        let ay = (min.1 .0 >> 64) as i32 - 1;
+        let bx = ((max.0 .0 + CASI_UNO) >> 64) as i32 + 1;
+        let by = ((max.1 .0 + CASI_UNO) >> 64) as i32 + 1;
         Rect::new(ax, ay, (bx - ax).max(0) as u32, (by - ay).max(0) as u32)
     }
 }
@@ -561,7 +562,7 @@ impl<'a> Compositor<'a> {
 
     /// Pone una capa en la zona `z` de la salida, muestreando con bilineal.
     #[allow(clippy::too_many_arguments)]
-    fn poner_capa(&self, destino: *mut u32, stride: usize, z: Rect, af: &Afin, inv: &[Q32; 4], c: &Capa, (ro, go, bo): (u32, u32, u32)) {
+    fn poner_capa(&self, destino: *mut u32, stride: usize, z: Rect, af: &Afin, inv: &[Q64; 4], c: &Capa, (ro, go, bo): (u32, u32, u32)) {
         let ox = c.base_w as i64 / 2 + c.margen as i64;
         let oy = c.base_h as i64 / 2 + c.margen as i64;
         let (x0, y0) = (-ox as i32, -oy as i32);
@@ -575,22 +576,22 @@ impl<'a> Compositor<'a> {
                 pix[(v * cw + u) as usize]
             }
         };
-        // Centro del píxel de pantalla relativo al centro del widget (Q32). La
-        // capa se recorre en Q32 exacto: el inicio de cada fila se multiplica
-        // una vez; por píxel solo se suma (i64, sin redondeos entre píxeles).
-        let fx0 = Q32::de_entero(caja.x as i64) + Q32::MEDIO - af.centro_x;
+        // Centro del píxel de pantalla relativo al centro del widget (Q64). La
+        // capa se recorre en Q64 exacto: el inicio de cada fila se multiplica
+        // una vez; por píxel solo se suma (i128, sin redondeos entre píxeles).
+        let fx0 = Q64::de_entero(caja.x as i64) + Q64::MEDIO - af.centro_x;
         for y in caja.y..caja.bottom() as i32 {
-            let fy = Q32::de_entero(y as i64) + Q32::MEDIO - af.centro_y;
-            // u, v en Q32: local + origen de la capa − medio píxel (centros de texel).
-            let mut u = (inv[0] * fx0 + inv[1] * fy).0 + ((ox << 32) - (1 << 31));
-            let mut v = (inv[2] * fx0 + inv[3] * fy).0 + ((oy << 32) - (1 << 31));
+            let fy = Q64::de_entero(y as i64) + Q64::MEDIO - af.centro_y;
+            // u, v en Q64: local + origen de la capa − medio píxel (centros de texel).
+            let mut u = (inv[0] * fx0 + inv[1] * fy).0 + (((ox as i128) << 64) - (1 << 63));
+            let mut v = (inv[2] * fx0 + inv[3] * fy).0 + (((oy as i128) << 64) - (1 << 63));
             let (du, dv) = (inv[0].0, inv[2].0);
             // SAFETY: la fila y la caja están dentro de la salida.
             let fila = unsafe { core::slice::from_raw_parts_mut(destino.add(y as usize * stride + caja.x as usize), caja.w as usize) };
             for d in fila.iter_mut() {
-                let (ui, vi) = (u >> 32, v >> 32);
+                let (ui, vi) = ((u >> 64) as i64, (v >> 64) as i64);
                 if ui >= -1 && vi >= -1 && ui < cw && vi < ch {
-                    let (fu, fv) = (((u >> 24) & 0xFF) as u32, ((v >> 24) & 0xFF) as u32);
+                    let (fu, fv) = (((u >> 56) & 0xFF) as u32, ((v >> 56) & 0xFF) as u32);
                     let (w00, w10) = ((256 - fu) * (256 - fv), fu * (256 - fv));
                     let (w01, w11) = ((256 - fu) * fv, fu * fv);
                     let (p00, p10, p01, p11) = (texel(ui, vi), texel(ui + 1, vi), texel(ui, vi + 1), texel(ui + 1, vi + 1));

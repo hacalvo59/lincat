@@ -3,7 +3,7 @@
 //! Cada función recibe sus argumentos y devuelve su resultado, nada más. No sabe qué es
 //! un CAM, un CNC ni una ventana, y no pertenece a ninguna app. Cada una tiene su id en
 //! la tabla (`tabla`), el dominio declarado (fuera de él devuelve [`FueraDeDominio`],
-//! nunca se calla), la precisión medida en Q32 y una prueba contra una referencia.
+//! nunca se calla), la precisión medida en Q64 y una prueba contra una referencia.
 //!
 //! Los ids están en el módulo `tabla`.
 //!

@@ -1,4 +1,4 @@
-//! El encabezado del programa y los cambios de herramienta (LA-NORMA y CODIGO-W, «a prever el
+//! El encabezado del programa y los cambios de herramienta («a prever el
 //! encabezado»): con la herramienta asignada (el setup del taller, compartido por el CAM y el
 //! CNC), todo va al comienzo; el operador lo deja o lo cambia. **Cambiar** una herramienta (sacarla
 //! y poner otra) lleva la máquina al cero; **seleccionar** una montada es solo la orden T.

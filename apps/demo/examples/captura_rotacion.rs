@@ -5,7 +5,7 @@
 //!     cargo run --release -p demo --example captura_rotacion -- captura_rotacion.png
 
 use demo::{App, Memoria};
-use motor::q32::Q32;
+use motor::q64::Q64;
 use rustgraph_png::guardar_surface_png;
 use rustgraph_render::Surface;
 
@@ -24,11 +24,11 @@ fn main() {
     let mut app = Box::new(App::nuevo(W, H, mem).expect("capas"));
     // Ventana 11: girada 45° y ampliada 2× (el caso que dejaba agujeros y,
     // ampliado más aún, mataba el proceso con el índice fuera de rango).
-    app.transformar_ventana(11, Q32::de_entero(2), Q32(Q32::PI_2.0 / 2));
+    app.transformar_ventana(11, Q64::de_entero(2), Q64(Q64::PI_2.0 / 2));
     // Ventana 10: 22.5° y 1.25×.
-    app.transformar_ventana(10, Q32::de_fraccion(5, 4), Q32(Q32::PI_2.0 / 4));
+    app.transformar_ventana(10, Q64::de_fraccion(5, 4), Q64(Q64::PI_2.0 / 4));
     // Ventana 12: −30° sin escala (control).
-    app.transformar_ventana(12, Q32::CERO, Q32(-(Q32::PI_2.0 / 3)));
+    app.transformar_ventana(12, Q64::CERO, Q64(-(Q64::PI_2.0 / 3)));
     app.activar_ventana(11);
 
     // Un frame como en la pantalla: dibuja las capas una vez (con la activa
