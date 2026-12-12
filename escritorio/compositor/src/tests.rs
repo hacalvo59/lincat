@@ -79,7 +79,7 @@ impl Widget for Cuadro {
     fn afin(&self) -> Option<Afin> {
         Some(self.af)
     }
-    fn rasterizar(&self, m: u8, s: &Surface, r: Rect, _p: &Paleta) {
+    fn rasterizar(&self, m: u8, s: &Surface, r: Rect, _densidad: Q64, _p: &Paleta) {
         match m {
             id::CONTENIDO => {
                 s.fill_rounded_rect(r, 5, self.color);
@@ -162,7 +162,7 @@ fn sin_transformar_queda_igual_que_dibujado_directo() {
     // Lo mismo dibujado a mano sobre la ventana.
     let mut esperado = c.ventana.to_vec();
     let r = Rect::new(150 - 41 / 2, 90 - 27 / 2, 41, 27);
-    q.rasterizar(id::CONTENIDO, &vista(&mut esperado, W, H), r, &paleta());
+    q.rasterizar(id::CONTENIDO, &vista(&mut esperado, W, H), r, Q64::UNO, &paleta());
     assert_eq!(salida, esperado);
 }
 
@@ -369,4 +369,71 @@ fn ventanas_reales_rotadas_por_zonas_igual_que_todo() {
     assert_eq!(c.ventana.to_vec(), ventana_antes);
     // Las capas tienen algo: la ventana se ve (no quedó la ventana de abajo sola).
     assert!(pantalla != ventana_antes);
+}
+
+/// Píxeles «a medio camino» entre el fondo y el color del cuadro en la fila `y`: el borde
+/// desdibujado. Nítido = 1 o 2; estirado = muchos más.
+fn borroso_en_fila(px: &[u32], w: u32, y: u32, fondo: u32, color: u32) -> usize {
+    let canal = |p: u32| (p >> 16) & 0xFF;
+    let (f, c) = (canal(fondo), canal(color));
+    let (lo, hi) = (f.min(c) + 8, f.max(c).saturating_sub(8));
+    (0..w).filter(|&x| (lo..=hi).contains(&canal(px[(y * w + x) as usize]))).count()
+}
+
+#[test]
+fn al_agrandarse_mucho_la_capa_se_vuelve_a_dibujar_nitida() {
+    let mut c = compositor(W, H, 200);
+    let fondo = Rgb::new(10, 10, 10);
+    c.ventana().clear(fondo);
+    let color = Rgb::new(250, 250, 250);
+    let mut q = Cuadro::nuevo(3, 30, 20, 160, 100, color);
+    q.activas = tabla_ids::ACTIVAS_CNC;
+    c.rasterizar_todo(&q, &paleta()).unwrap();
+    assert_eq!(c.densidad(3), Q64::UNO);
+    let mut salida = vec![0u32; (W * H) as usize];
+    let componer = |c: &mut Compositor, q: &Cuadro, salida: &mut [u32]| {
+        let s = vista(salida, W, H);
+        c.componer(&s, c.pantalla(), core::iter::once(q));
+    };
+    // Agrandado 3 veces: primero se ve la capa vieja estirada (borde desdibujado).
+    q.transformar(Q64::CERO, Q64::de_entero(3));
+    let buscar = |_: u8| Some(&q);
+    c.aviso(3, id::TRANSFORMACION, buscar, |_| ());
+    assert_eq!(c.densidad(3), Q64::de_entero(3), "pide redibujar a densidad 3");
+    assert_ne!(c.pendientes(3), 0);
+    componer(&mut c, &q, &mut salida);
+    let f = c.formato.pack(fondo);
+    let k = c.formato.pack(color);
+    let estirado = borroso_en_fila(&salida, W, 100, f, k);
+    // Cuando le toca, se redibuja: el borde queda nítido.
+    for t in 0..64 {
+        c.atender_pendientes(t, &paleta(), |_| Some(&q), |_| ()).unwrap();
+    }
+    assert_eq!(c.pendientes(3), 0);
+    componer(&mut c, &q, &mut salida);
+    let nitido = borroso_en_fila(&salida, W, 100, f, k);
+    assert!(estirado >= 4 && nitido <= 2, "estirado {estirado} píxeles borrosos, redibujado {nitido}");
+    // Un cambio chico (×3 → ×3,5) no redibuja; volver a ×1 sí (achicó mucho).
+    q.transformar(Q64::CERO, Q64::de_fraccion(7, 2));
+    c.aviso(3, id::TRANSFORMACION, |_| Some(&q), |_| ());
+    assert_eq!((c.densidad(3), c.pendientes(3)), (Q64::de_entero(3), 0));
+    q.transformar(Q64::CERO, Q64::UNO);
+    c.aviso(3, id::TRANSFORMACION, |_| Some(&q), |_| ());
+    assert_eq!(c.densidad(3), Q64::UNO);
+}
+
+#[test]
+fn sin_bloques_para_tanta_densidad_se_dibuja_con_menos() {
+    // 300 × 200 a densidad 8 no entra en 40 bloques; a 1 sí: se baja a la mitad hasta que entra.
+    let mut c = compositor(W, H, 40);
+    let mut q = Cuadro::nuevo(5, 300, 200, 160, 100, Rgb::new(200, 0, 0));
+    q.activas = tabla_ids::ACTIVAS_CNC;
+    q.transformar(Q64::CERO, Q64::de_entero(8));
+    c.aviso(5, id::TRANSFORMACION, |_| Some(&q), |_| ());
+    c.rasterizar(&q, id::CONTENIDO, &paleta()).unwrap();
+    assert!(c.tiene_capa(5, id::CONTENIDO));
+    assert!(c.bloques_libres() < 40);
+    // Sin lugar ni a densidad 1: el error se dice.
+    let grande = Cuadro::nuevo(6, 2000, 2000, 0, 0, Rgb::new(0, 0, 0));
+    assert_eq!(c.rasterizar(&grande, id::CONTENIDO, &paleta()), Err(Error::SinBloques));
 }

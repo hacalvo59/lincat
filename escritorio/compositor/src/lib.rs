@@ -89,12 +89,11 @@ impl Afin {
         Some([self.d / det, -(self.b / det), -(self.c / det), self.a / det])
     }
 
-    /// Caja en pantalla del rect local `(x0, y0)–(x1, y1)` (píxeles, origen en el centro).
-    fn caja(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
+    /// Caja en pantalla del rect local `(x0, y0)–(x1, y1)` (píxeles base, origen en el centro).
+    fn caja(&self, x0: Q64, y0: Q64, x1: Q64, y1: Q64) -> Rect {
         let mut min = (Q64::MAX, Q64::MAX);
         let mut max = (Q64::MIN, Q64::MIN);
         for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
-            let (x, y) = (Q64::de_entero(x as i64), Q64::de_entero(y as i64));
             let px = self.centro_x + self.a * x + self.b * y;
             let py = self.centro_y + self.c * x + self.d * y;
             min = (min.0.min(px), min.1.min(py));
@@ -108,6 +107,29 @@ impl Afin {
         let by = ((max.1 .0 + CASI_UNO) >> 64) as i32 + 1;
         Rect::new(ax, ay, (bx - ax).max(0) as u32, (by - ay).max(0) as u32)
     }
+
+    /// Cuánto agranda (la raíz del determinante: con giro y escala pareja, la escala).
+    pub fn escala(&self) -> Q64 {
+        (self.a * self.d - self.b * self.c).abs().raiz()
+    }
+}
+
+/// Densidades posibles de una capa: de 1/4 a 8 píxeles de capa por píxel base, de a 1/4.
+pub const DENSIDAD_MIN: Q64 = Q64::de_fraccion(1, 4);
+pub const DENSIDAD_MAX: Q64 = Q64::de_entero(8);
+
+/// La densidad con que conviene dibujar una capa que se ve a `escala`: la escala misma, de a
+/// 1/4, entre [`DENSIDAD_MIN`] y [`DENSIDAD_MAX`].
+pub fn densidad_para(escala: Q64) -> Q64 {
+    let cuartos = (escala * Q64::de_entero(4)).redondear().clamp(1, 32);
+    Q64::de_fraccion(cuartos, 4)
+}
+
+/// ¿Hay que volver a dibujar la capa? Cuando se ve a más de 1,5 veces su densidad (se estira y
+/// se desdibuja) o a menos de la mitad (se achica de más y pierde detalle).
+pub fn hay_que_redibujar(escala: Q64, densidad: Q64) -> bool {
+    let objetivo = densidad_para(escala);
+    objetivo != densidad && (escala * Q64::de_entero(2) > densidad * Q64::de_entero(3) || escala * Q64::de_entero(2) < densidad)
 }
 
 /// Lo que un widget le ofrece al compositor. Todo en coordenadas locales: el
@@ -123,8 +145,10 @@ pub trait Widget {
     fn margen(&self, id_matriz: u8) -> u32;
     /// Dónde está en la pantalla. `None` si no se dibuja.
     fn afin(&self) -> Option<Afin>;
-    /// Dibuja la matriz `id_matriz` con el tamaño base en `r`, sobre `s`.
-    fn rasterizar(&self, id_matriz: u8, s: &Surface, r: Rect, p: &Paleta);
+    /// Dibuja la matriz `id_matriz` en `r` sobre `s`, a `densidad` píxeles de capa por píxel
+    /// base (`r` ya mide el tamaño base por la densidad). Más densidad = dibujar todo más
+    /// grande (el texto, los radios, la sombra), no estirar.
+    fn rasterizar(&self, id_matriz: u8, s: &Surface, r: Rect, densidad: Q64, p: &Paleta);
 }
 
 /// Una capa: dónde están sus píxeles en la reserva y qué tamaño tiene.
@@ -136,9 +160,11 @@ struct Capa {
     alto: u16,
     /// Distancia del borde de la capa al borde del tamaño base.
     margen: u16,
-    /// Tamaño base con que se dibujó.
+    /// Tamaño base con que se dibujó, en píxeles de la capa (el base por la densidad).
     base_w: u16,
     base_h: u16,
+    /// Píxeles de capa por píxel base.
+    densidad: Q64,
 }
 
 const SIN_CAPA: Option<Capa> = None;
@@ -195,6 +221,8 @@ pub struct Compositor<'a> {
     pintado: [Rect; MAX_IDS],
     /// Avisos de matrices que esperan su ciclo (bit n = matriz n).
     pendientes: [u8; MAX_IDS],
+    /// Densidad con que se dibujan las capas de cada objeto (sigue a su escala).
+    densidad: [Q64; MAX_IDS],
     formato: Surface,
     /// Píxeles de salida armados desde el arranque (prueba de cuánto trabajo hay).
     pub px_armados: u64,
@@ -238,6 +266,7 @@ impl<'a> Compositor<'a> {
             capas: [[SIN_CAPA; N_MATRICES]; MAX_IDS],
             pintado: [Rect::new(0, 0, 0, 0); MAX_IDS],
             pendientes: [0; MAX_IDS],
+            densidad: [Q64::UNO; MAX_IDS],
             formato,
             px_armados: 0,
             capas_dibujadas: 0,
@@ -338,24 +367,48 @@ impl<'a> Compositor<'a> {
         (id as usize) < MAX_IDS && (m as usize) < N_MATRICES && self.capas[id as usize][m as usize].is_some()
     }
 
-    /// Dibuja UNA vez la matriz `m` del widget en su capa. Si la matriz está
+    /// Densidad con que se dibujan las capas del objeto `id`.
+    pub fn densidad(&self, id: u8) -> Q64 {
+        self.densidad.get(id as usize).copied().unwrap_or(Q64::UNO)
+    }
+
+    /// Dibuja UNA vez la matriz `m` del widget en su capa, a la densidad del objeto. Si no
+    /// quedan bloques para esa densidad, prueba con la mitad hasta 1 (la capa queda más chica
+    /// y se estira, pero se ve); a densidad 1 sin bloques, es el error. Si la matriz está
     /// apagada o no se dibuja (la transformación), suelta la capa que hubiera.
     pub fn rasterizar<W: Widget + ?Sized>(&mut self, w: &W, m: u8, p: &Paleta) -> Result<(), Error> {
         let oid = w.id();
         if oid as usize >= MAX_IDS {
             return Err(Error::IdFueraDeRango);
         }
+        let mut d = self.densidad[oid as usize];
+        loop {
+            match self.rasterizar_a(w, m, p, d) {
+                Err(Error::SinBloques) if d > Q64::UNO => d = (d * Q64::MEDIO).max(Q64::UNO),
+                r => return r,
+            }
+        }
+    }
+
+    fn rasterizar_a<W: Widget + ?Sized>(&mut self, w: &W, m: u8, p: &Paleta, densidad: Q64) -> Result<(), Error> {
+        let oid = w.id();
         self.soltar(oid, m as usize);
         let Some(def) = tabla_ids::de(m) else { return Ok(()) };
         if def.z == SIN_Z || !tabla_ids::encendida(w.activas(), m) {
             return Ok(());
         }
-        let (bw, bh) = w.tamano();
-        if bw == 0 || bh == 0 {
+        let (bw0, bh0) = w.tamano();
+        if bw0 == 0 || bh0 == 0 {
             return Ok(());
         }
-        let margen = w.margen(m).min(255);
+        // A la densidad: el tamaño base redondeado y el margen hacia arriba (que no se corte).
+        let por_d = |v: u32| (Q64::de_entero(v as i64) * densidad).redondear().max(1) as u32;
+        let (bw, bh) = (por_d(bw0), por_d(bh0));
+        let margen = ((Q64::de_entero(w.margen(m) as i64) * densidad).0 + ((1i128 << 64) - 1) >> 64).clamp(0, 255) as u32;
         let (cw, ch) = (bw + 2 * margen, bh + 2 * margen);
+        if cw > u16::MAX as u32 || ch > u16::MAX as u32 {
+            return Err(Error::SinBloques);
+        }
         let px = cw as usize * ch as usize;
         let n = bloques_para(px);
         let ini = self.tomar(n)?;
@@ -383,8 +436,8 @@ impl<'a> Compositor<'a> {
         };
         sobre_negro.clear(negro);
         sobre_blanco.clear(blanco);
-        w.rasterizar(m, &sobre_negro, r, p);
-        w.rasterizar(m, &sobre_blanco, r, p);
+        w.rasterizar(m, &sobre_negro, r, densidad, p);
+        w.rasterizar(m, &sobre_blanco, r, densidad, p);
         // Opacidad = 255 − (blanco − negro), promedio de los tres canales.
         let (ro, go, bo) = canales(&formato);
         let base = ini * PX_BLOQUE;
@@ -399,7 +452,7 @@ impl<'a> Compositor<'a> {
             self.bloques[base + i] = (a << 24) | c(ro) | c(go) | c(bo);
         }
         self.marcar_bloques(borrador, n, true);
-        self.capas[oid as usize][m as usize] = Some(Capa { ini: ini as u16, n: n as u16, ancho: cw as u16, alto: ch as u16, margen: margen as u16, base_w: bw as u16, base_h: bh as u16 });
+        self.capas[oid as usize][m as usize] = Some(Capa { ini: ini as u16, n: n as u16, ancho: cw as u16, alto: ch as u16, margen: margen as u16, base_w: bw as u16, base_h: bh as u16, densidad });
         self.capas_dibujadas += 1;
         Ok(())
     }
@@ -421,8 +474,10 @@ impl<'a> Compositor<'a> {
         }
         let mut caja = Rect::new(0, 0, 0, 0);
         for c in self.capas[oid].iter().flatten() {
+            // Las puntas de la capa en píxeles base (la capa mide su densidad por píxel base).
+            let base = |v: i32| Q64::de_entero(v as i64) / c.densidad;
             let (x0, y0) = (-(c.base_w as i32 / 2) - c.margen as i32, -(c.base_h as i32 / 2) - c.margen as i32);
-            caja = caja.union(&af.caja(x0, y0, x0 + c.ancho as i32, y0 + c.alto as i32));
+            caja = caja.union(&af.caja(base(x0), base(y0), base(x0 + c.ancho as i32), base(y0 + c.alto as i32)));
         }
         caja
     }
@@ -473,6 +528,20 @@ impl<'a> Compositor<'a> {
                 let (antes, ahora) = self.tomar_danio(w);
                 marcar(antes);
                 marcar(ahora);
+                // ¿Se agrandó (o achicó) mucho? Sus capas se vuelven a dibujar a la escala nueva,
+                // cada una cuando le toca por su ciclo (mientras, se ve la vieja estirada).
+                if let Some(af) = w.afin() {
+                    let esc = af.escala();
+                    let o = oid as usize;
+                    if hay_que_redibujar(esc, self.densidad[o]) {
+                        self.densidad[o] = densidad_para(esc);
+                        for (mm, c) in self.capas[o].iter().enumerate() {
+                            if c.is_some() {
+                                self.pendientes[o] |= 1 << mm;
+                            }
+                        }
+                    }
+                }
             }
         } else {
             self.pendientes[oid as usize] |= 1 << m;
@@ -565,8 +634,10 @@ impl<'a> Compositor<'a> {
     fn poner_capa(&self, destino: *mut u32, stride: usize, z: Rect, af: &Afin, inv: &[Q64; 4], c: &Capa, (ro, go, bo): (u32, u32, u32)) {
         let ox = c.base_w as i64 / 2 + c.margen as i64;
         let oy = c.base_h as i64 / 2 + c.margen as i64;
-        let (x0, y0) = (-ox as i32, -oy as i32);
-        let Some(caja) = af.caja(x0, y0, x0 + c.ancho as i32, y0 + c.alto as i32).intersect(&z) else { return };
+        let base = |v: i64| Q64::de_entero(v) / c.densidad;
+        let Some(caja) = af.caja(base(-ox), base(-oy), base(c.ancho as i64 - ox), base(c.alto as i64 - oy)).intersect(&z) else { return };
+        // De la pantalla a los píxeles de la capa: la inversa por la densidad.
+        let inv = &[inv[0] * c.densidad, inv[1] * c.densidad, inv[2] * c.densidad, inv[3] * c.densidad];
         let pix = &self.bloques[c.ini as usize * PX_BLOQUE..];
         let (cw, ch) = (c.ancho as i64, c.alto as i64);
         let texel = |u: i64, v: i64| -> u32 {
@@ -633,8 +704,8 @@ impl Widget for escritorio::objeto::ObjetoUniversal {
         let (centro_x, centro_y, [a, b, c, d]) = self.afin_2d();
         Some(Afin { centro_x, centro_y, a, b, c, d })
     }
-    fn rasterizar(&self, m: u8, s: &Surface, r: Rect, p: &Paleta) {
-        escritorio::objeto::ObjetoUniversal::rasterizar(self, m, s, r, p);
+    fn rasterizar(&self, m: u8, s: &Surface, r: Rect, densidad: Q64, p: &Paleta) {
+        escritorio::objeto::ObjetoUniversal::rasterizar(self, m, s, r, densidad, p);
     }
 }
 

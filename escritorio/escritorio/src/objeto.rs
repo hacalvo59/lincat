@@ -454,10 +454,15 @@ impl ObjetoUniversal {
 
     /// Botones de la cabecera de un marco en `r`: (minimizar, cerrar).
     fn controles_en(r: Rect) -> (Rect, Rect) {
-        let d = Self::D_BOTON as i32;
-        let m = (Self::ALTO_CABECERA as i32 - d) / 2;
+        Self::controles_escala(r, ONE as i64)
+    }
+
+    /// Los botones con el marco dibujado a `marco` veces (Q16.16).
+    fn controles_escala(r: Rect, marco: i64) -> (Rect, Rect) {
+        let d = px_marco(Self::D_BOTON, marco) as i32;
+        let m = (px_marco(Self::ALTO_CABECERA, marco) as i32 - d) / 2;
         let cerrar = Rect::new(r.x + r.w as i32 - m - d, r.y + m, d as u32, d as u32);
-        let minim = Rect::new(cerrar.x - d - 8, r.y + m, d as u32, d as u32);
+        let minim = Rect::new(cerrar.x - d - px_marco(8, marco) as i32, r.y + m, d as u32, d as u32);
         (minim, cerrar)
     }
 
@@ -487,13 +492,14 @@ impl ObjetoUniversal {
     /// Camino alineado (sin rotación): sombra + marco con `pintar_estilo`,
     /// estampas de celdas contiguas, título e íconos rectos. Intacto a propósito.
     fn dibujar_alineado(&self, s: &Surface, p: &Paleta) {
-        self.pintar_partes(s, p, self.rect_marco(), self.transformacion.escala_q16(), Partes::TODAS);
+        self.pintar_partes(s, p, self.rect_marco(), self.transformacion.escala_q16(), ONE as i64, Partes::TODAS);
     }
 
-    /// Lo que pinta la matriz `m` de la tabla de ids, recto y a escala 1, con
-    /// el marco en `r` (para la capa del compositor, que pone la
-    /// transformación). La transformación (0) no pinta nada.
-    pub fn rasterizar(&self, m: u8, s: &Surface, r: Rect, p: &Paleta) {
+    /// Lo que pinta la matriz `m` de la tabla de ids, recto, con el marco en `r` (para la capa
+    /// del compositor, que pone la transformación). `densidad`: cuántos píxeles de la capa por
+    /// píxel base (1 = tamaño base; más, cuando la ventana se agrandó mucho: todo se dibuja más
+    /// grande y nítido, no estirado). La transformación (0) no pinta nada.
+    pub fn rasterizar(&self, m: u8, s: &Surface, r: Rect, densidad: Q64, p: &Paleta) {
         let partes = match m {
             matriz::SOMBRA => Partes::SOMBRA,
             matriz::CONTENIDO => Partes::CONTENIDO,
@@ -502,11 +508,13 @@ impl ObjetoUniversal {
             matriz::BRILLO => Partes::BRILLO,
             _ => return,
         };
-        let r = if self.esta_minimizado() { Rect::new(r.x, r.y, r.w, Self::ALTO_CABECERA.min(r.h)) } else { r };
-        self.pintar_partes(s, p, r, ONE as i64, partes);
+        let d = ((densidad.0 + (1 << 47)) >> 48) as i64;
+        let d = d.max(1);
+        let r = if self.esta_minimizado() { Rect::new(r.x, r.y, r.w, px_marco(Self::ALTO_CABECERA, d).min(r.h)) } else { r };
+        self.pintar_partes(s, p, r, d, d, partes);
     }
 
-    /// Lo que la matriz `m` pinta fuera del marco.
+    /// Lo que la matriz `m` pinta fuera del marco (a tamaño base: a otra densidad, por ella).
     pub const fn margen(&self, m: u8) -> u32 {
         if m == matriz::SOMBRA { Self::MARGEN_SOMBRA } else { 2 }
     }
@@ -523,32 +531,37 @@ impl ObjetoUniversal {
         (t.centro_x, t.centro_y, t.lineal())
     }
 
-    /// Pinta las partes pedidas con el marco en `r`. `escala` (Q16.16) solo
-    /// decide el tamaño de las celdas de contenido.
-    fn pintar_partes(&self, s: &Surface, p: &Paleta, r: Rect, escala: i64, partes: Partes) {
+    /// Pinta las partes pedidas con el marco en `r`. `escala` (Q16.16) decide el tamaño de las
+    /// celdas de contenido; `marco` (Q16.16), el de lo demás: cabecera, radios, sombra, título y
+    /// botones (1 en el dibujo directo, que queda como siempre; la densidad en la capa del
+    /// compositor).
+    #[allow(clippy::too_many_arguments)]
+    fn pintar_partes(&self, s: &Surface, p: &Paleta, r: Rect, escala: i64, marco: i64, partes: Partes) {
+        let px = |v: u32| px_marco(v, marco);
+        let radio = px(Self::RADIO);
         let activa = self.tiene(ACTIVO);
         let negro = Rgb::new(0, 0, 0);
         let blanco = Rgb::new(255, 255, 255);
         let cabecera = if activa { p.cabecera } else { p.cabecera_inactiva };
         let texto = if activa { p.texto } else { p.texto_tenue };
         let borde = if p.oscura { mezclar(blanco, p.fondo, 22) } else { mezclar(negro, p.fondo, 34) };
-        let hc = Self::ALTO_CABECERA.min(r.h);
+        let hc = px(Self::ALTO_CABECERA).min(r.h);
 
         // 1. Sombra + forma con color de cabecera + borde. Todo junto, como
         //    siempre, cuando se pide todo; por separado para las capas.
         let alfa_sombra: u8 = match (activa, p.oscura) {
             (true, true) => 160, (true, false) => 80, (false, true) => 90, (false, false) => 40,
         };
-        let sombra = Capa::Sombra { dx: 0, dy: if activa { 4 } else { 2 }, blur: if activa { 16 } else { 8 }, spread: 0, color: negro, alpha: alfa_sombra };
+        let sombra = Capa::Sombra { dx: 0, dy: px(if activa { 4 } else { 2 }).min(127) as i8, blur: px(if activa { 16 } else { 8 }).min(255) as u8, spread: 0, color: negro, alpha: alfa_sombra };
         let relleno = Capa::Relleno(Pintura::Solido(cabecera));
-        let contorno = Capa::Borde { grosor: 1, pintura: Pintura::Solido(borde), lado: Lado::Dentro };
+        let contorno = Capa::Borde { grosor: px(1).clamp(1, 255) as u8, pintura: Pintura::Solido(borde), lado: Lado::Dentro };
         if partes == Partes::TODAS {
             let forma = Estilo::vacio().con(sombra, NORMAL).con(relleno, NORMAL).con(contorno, NORMAL);
-            s.pintar_estilo(r, Self::RADIO, &forma, NORMAL);
+            s.pintar_estilo(r, radio, &forma, NORMAL);
         } else {
             for (parte, capa) in [(Partes::SOMBRA, sombra), (Partes::CONTENIDO, relleno)] {
                 if partes.tiene(parte) {
-                    s.pintar_estilo(r, Self::RADIO, &Estilo::vacio().con(capa, NORMAL), NORMAL);
+                    s.pintar_estilo(r, radio, &Estilo::vacio().con(capa, NORMAL), NORMAL);
                 }
             }
         }
@@ -557,25 +570,27 @@ impl ObjetoUniversal {
             // 2. Cuerpo: redondeado solo abajo. La unión con la cabecera queda
             //    RECTA: la banda superior cuadrada tapa las curvas superiores
             //    (si no, el cuerpo pincha contra la cabecera en las esquinas).
-            if !minimizado && r.h > hc + 1 {
-                let cuerpo = Rect::new(r.x + 1, r.y + hc as i32, r.w.saturating_sub(2), r.h - hc - 1);
+            let uno = px(1).max(1);
+            if !minimizado && r.h > hc + uno {
+                let cuerpo = Rect::new(r.x + uno as i32, r.y + hc as i32, r.w.saturating_sub(2 * uno), r.h - hc - uno);
                 let relleno = Estilo::vacio().con(Capa::Relleno(Pintura::Solido(p.vista)), NORMAL);
-                s.pintar_estilo(cuerpo, Self::RADIO - 1, &relleno, NORMAL);
-                s.fill_rect(Rect::new(cuerpo.x, cuerpo.y, cuerpo.w, Self::RADIO.min(cuerpo.h)), p.vista);
-                s.fill_rect(Rect::new(r.x + 1, r.y + hc as i32 - 1, r.w.saturating_sub(2), 1), p.borde());
+                s.pintar_estilo(cuerpo, radio.saturating_sub(uno), &relleno, NORMAL);
+                s.fill_rect(Rect::new(cuerpo.x, cuerpo.y, cuerpo.w, radio.min(cuerpo.h)), p.vista);
+                s.fill_rect(Rect::new(r.x + uno as i32, r.y + hc as i32 - uno as i32, r.w.saturating_sub(2 * uno), uno), p.borde());
             }
 
             // 3. Título centrado (negrita simulada).
-            let (bmin, bcer) = Self::controles_en(r);
-            let w_titulo = ancho_texto_con(self.titulo, &Fuente::NEGRITA) as i32;
-            let tx = (r.x + (r.w as i32 - w_titulo) / 2).min(bmin.x - 8 - w_titulo).max(r.x + 10);
-            let ty = r.y + (hc as i32 - alto_texto() as i32) / 2;
-            dibujar_texto_con(s, tx, ty, self.titulo, &Fuente::NEGRITA, texto);
+            let (bmin, bcer) = Self::controles_escala(r, marco);
+            let negrita = Fuente { alto: px(Fuente::NEGRITA.alto), ..Fuente::NEGRITA };
+            let w_titulo = ancho_texto_con(self.titulo, &negrita) as i32;
+            let tx = (r.x + (r.w as i32 - w_titulo) / 2).min(bmin.x - px(8) as i32 - w_titulo).max(r.x + px(10) as i32);
+            let ty = r.y + (hc as i32 - px(alto_texto()) as i32) / 2;
+            dibujar_texto_con(s, tx, ty, self.titulo, &negrita, texto);
 
             // 4. Botones redondos: minimizar/restaurar y cerrar.
             let fondo_boton = Estilo::vacio().con(Capa::Relleno(Pintura::Solido(mezclar(p.texto, cabecera, 26))), NORMAL);
-            let li = 14u32;
-            let off = (Self::D_BOTON - li) as i32 / 2;
+            let li = px(14);
+            let off = (bmin.w - li) as i32 / 2;
             s.pintar_estilo(bmin, bmin.w / 2, &fondo_boton, NORMAL);
             let ic_min = if minimizado { Icono::Restaurar } else { Icono::Minimizar };
             ic_min.dibujar(s, bmin.x + off, bmin.y + off, li, texto);
@@ -583,25 +598,25 @@ impl ObjetoUniversal {
             Icono::Cerrar.dibujar(s, bcer.x + off, bcer.y + off, li, texto);
 
             if !minimizado {
-                self.dibujar_contenido(s, r, hc, escala);
+                self.dibujar_contenido(s, r, hc, escala, marco);
             }
         }
         if partes != Partes::TODAS && partes.tiene(Partes::BORDE) {
-            s.pintar_estilo(r, Self::RADIO, &Estilo::vacio().con(contorno, NORMAL), NORMAL);
+            s.pintar_estilo(r, radio, &Estilo::vacio().con(contorno, NORMAL), NORMAL);
         }
         // 5. Resaltado: la ventana activa con un contorno del color de acento.
         if partes.tiene(Partes::RESALTADO) && partes != Partes::TODAS && activa {
-            let aro = Capa::Borde { grosor: 2, pintura: Pintura::Solido(p.acento), lado: Lado::Dentro };
-            s.pintar_estilo(r, Self::RADIO, &Estilo::vacio().con(aro, NORMAL), NORMAL);
+            let aro = Capa::Borde { grosor: px(2).clamp(1, 255) as u8, pintura: Pintura::Solido(p.acento), lado: Lado::Dentro };
+            s.pintar_estilo(r, radio, &Estilo::vacio().con(aro, NORMAL), NORMAL);
         }
         // 6. Brillo: un reflejo suave arriba de la cabecera.
         if partes.tiene(Partes::BRILLO) && partes != Partes::TODAS {
             let alto = (hc / 2) as i32;
             for k in 0..alto {
                 let a = (28 * (alto - k) / alto.max(1)) as u8;
-                let y = r.y + 2 + k;
-                let x0 = r.x + Self::RADIO as i32 / 2 + if k < 3 { 3 - k } else { 0 };
-                let x1 = r.right() as i32 - Self::RADIO as i32 / 2 - if k < 3 { 3 - k } else { 0 };
+                let y = r.y + px(2) as i32 + k;
+                let x0 = r.x + radio as i32 / 2 + if k < 3 { 3 - k } else { 0 };
+                let x1 = r.right() as i32 - radio as i32 / 2 - if k < 3 { 3 - k } else { 0 };
                 for x in x0..x1 {
                     s.blend_pixel(x, y, blanco, a);
                 }
@@ -614,12 +629,14 @@ impl ObjetoUniversal {
     /// construcción. Recortado al área de cliente. Con rotación el dibujo va
     /// por [`ObjetoUniversal::dibujar_rigido`], que muestrea las celdas con el
     /// mapeo inverso (estampar cuadrados girados deja agujeros).
-    fn dibujar_contenido(&self, s: &Surface, r: Rect, hc: u32, escala: i64) {
+    fn dibujar_contenido(&self, s: &Surface, r: Rect, hc: u32, escala: i64, marco: i64) {
+        let uno = px_marco(1, marco).max(1);
+        let medio_radio = px_marco(Self::RADIO, marco) / 2;
         let cliente = Rect::new(
-            r.x + 1,
+            r.x + uno as i32,
             r.y + hc as i32,
-            r.w.saturating_sub(2),
-            r.h.saturating_sub(hc + Self::RADIO / 2),
+            r.w.saturating_sub(2 * uno),
+            r.h.saturating_sub(hc + medio_radio),
         );
         if cliente.is_empty() {
             return;
@@ -630,8 +647,8 @@ impl ObjetoUniversal {
         }
         // Tamaño de celda con el tamaño base escalado (sin girar).
         let esc = escala;
-        let cw = ((self.ancho as i64 * esc) >> 16) - 2;
-        let ch = ((self.alto as i64 * esc) >> 16) - hc as i64 - (Self::RADIO / 2) as i64;
+        let cw = ((self.ancho as i64 * esc) >> 16) - 2 * uno as i64;
+        let ch = ((self.alto as i64 * esc) >> 16) - hc as i64 - medio_radio as i64;
         let celda = (cw.min(ch) / CAPA_LADO as i64).max(1) as i32;
         let lado = CAPA_LADO as i32 * celda;
         let c = cliente.centro();
@@ -973,6 +990,12 @@ fn inversa_local(t: &Transformacion) -> Option<(i64, i64, i64, i64)> {
     // 1/escala en Q16.16 (la escala vive acotada en [1/8, 8]).
     let ie = (ONE as i64 * ONE as i64) / t.escala_q16().max(1);
     Some((((i00 * ie) >> 16), ((i01 * ie) >> 16), ((i10 * ie) >> 16), ((i11 * ie) >> 16)))
+}
+
+/// Una medida del marco (píxeles a tamaño base) dibujada a `marco` veces (Q16.16), redondeada.
+/// Con `marco` = 1 da la misma medida.
+const fn px_marco(v: u32, marco: i64) -> u32 {
+    ((v as i64 * marco + 0x8000) >> 16) as u32
 }
 
 /// Q16.16 → entero, redondeando al más cercano.
