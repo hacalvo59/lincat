@@ -493,7 +493,16 @@ fn correr_tarea(a: &mut App) -> bool {
     let Some(t) = a.tomar_tarea() else { return false };
     let carpeta = String::from_utf8(a.proyecto().unwrap().to_vec()).unwrap();
     let orden = std::str::from_utf8(&t.orden()[..t.orden().len() - 1]).unwrap();
-    let r = std::process::Command::new("/bin/sh").args(["-c", orden, "ide-git", &carpeta]).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+    let texto = String::from_utf8(a.texto_tarea()[..a.texto_tarea().len() - 1].to_vec()).unwrap();
+    let clave = String::from_utf8(a.clave_tarea().to_vec()).unwrap();
+    let r = std::process::Command::new("/bin/sh")
+        .args(["-c", orden, "ide-git", &carpeta, &texto])
+        .env("IDE_CLAVE", clave)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "p").env("GIT_AUTHOR_EMAIL", "p@p").env("GIT_COMMITTER_NAME", "p").env("GIT_COMMITTER_EMAIL", "p@p")
+        .output()
+        .unwrap();
+    a.olvidar_clave();
     a.recibir_tarea(&r.stdout);
     a.recibir_tarea(&r.stderr);
     a.tarea_terminada(t, r.status.success());
@@ -540,4 +549,94 @@ fn el_menu_git_inicia_el_repositorio_y_dice_sin_git_antes() {
     std::fs::create_dir_all(&carpeta).unwrap();
     tecla(&mut a, codigo::F5);
     assert!(a.git_pedido);
+}
+
+#[test]
+fn confirmar_subir_y_bajar_desde_el_menu() {
+    let t = proyecto("git_ciclo");
+    let base = std::format!("{}", std::path::Path::new(&t.0).parent().unwrap().display());
+    let remoto = std::format!("{base}/git_ciclo_remoto.git");
+    let otra = std::format!("{base}/git_ciclo_otra");
+    let _ = std::fs::remove_dir_all(&remoto);
+    let _ = std::fs::remove_dir_all(&otra);
+    let sh = |dir: &str, orden: &str| {
+        let r = std::process::Command::new("/bin/sh")
+            .args(["-c", orden])
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "p").env("GIT_AUTHOR_EMAIL", "p@p").env("GIT_COMMITTER_NAME", "p").env("GIT_COMMITTER_EMAIL", "p@p")
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{orden}: {}", String::from_utf8_lossy(&r.stderr));
+        String::from_utf8(r.stdout).unwrap()
+    };
+    sh(&base, &std::format!("git init -q --bare -b principal {remoto}"));
+    sh(&t.0, &std::format!("git init -q -b principal && git add -A && git commit -qm uno && git remote add origin {remoto}"));
+    let mut a = app();
+    a.abrir_proyecto(t.0.as_bytes());
+    assert!(correr_git(&mut a, 1));
+    // Sin cambios: no abre el formulario, lo dice.
+    a.ejecutar(id::GIT_CONFIRMAR);
+    assert!(!a.form_git.abierta);
+    // Un cambio: el formulario pide el mensaje (vacío no deja).
+    std::fs::write(std::format!("{}/src/main.rs", t.0), "fn main() { dos }\n").unwrap();
+    a.pedir_git();
+    assert!(correr_git(&mut a, 2));
+    a.evento(&Evento::TeclaPresionada(codigo::CTRL_IZQ));
+    a.evento(&Evento::TeclaPresionada(codigo::MAYUS_IZQ));
+    tecla(&mut a, 34); // «g»
+    a.evento(&Evento::TeclaLiberada(codigo::MAYUS_IZQ));
+    a.evento(&Evento::TeclaLiberada(codigo::CTRL_IZQ));
+    assert!(a.form_git.abierta && a.form_git.cambios == 1);
+    tecla(&mut a, codigo::ENTER);
+    assert!(a.form_git.abierta && !a.form_git.error.is_empty(), "sin mensaje no confirma");
+    // El mensaje con barra y acento (teclas muertas incluidas).
+    a.form_git.mensaje.fijar("arreglo del menú / git");
+    let mut px = vec![0u32; 1280 * 760];
+    // SAFETY: el buffer mide 1280 × 760 y vive mientras se use la vista.
+    let s = unsafe { Surface::new(px.as_mut_ptr(), 1280, 760, 1280, 16, 8, 0) };
+    a.frame(&s, 0);
+    tecla(&mut a, codigo::ENTER);
+    assert!(!a.form_git.abierta);
+    assert!(correr_tarea(&mut a));
+    assert!(!a.aviso_error, "{} {:?}", a.aviso, String::from_utf8_lossy(a.salida_tarea()));
+    assert_eq!(sh(&t.0, "git log -1 --format=%s").trim(), "arreglo del menú / git");
+    assert!(correr_git(&mut a, 3));
+    assert_eq!(marca(&a, "src"), Marca::NINGUNA, "confirmado: sin marcas");
+    // Subir (la primera vez, con -u origin HEAD); con una clave que después no queda.
+    a.ejecutar(id::GIT_SUBIR);
+    assert!(a.form_git.abierta);
+    a.form_git.clave.fijar("secreta");
+    a.frame(&s, 0);
+    tecla(&mut a, codigo::ENTER);
+    assert!(correr_tarea(&mut a));
+    assert!(!a.aviso_error, "{} {:?}", a.aviso, String::from_utf8_lossy(a.salida_tarea()));
+    assert!(a.clave_tarea().is_empty(), "la clave no queda");
+    assert_eq!(sh(&remoto, "git log -1 --format=%s principal").trim(), "arreglo del menú / git");
+    assert!(correr_git(&mut a, 4));
+    assert_eq!((a.git.adelante, a.git.atras), (0, 0));
+    // Otro sube un cambio; bajarlo.
+    sh(&base, &std::format!("git clone -q {remoto} {otra}"));
+    sh(&otra, "printf 'nuevo\\n' > NUEVO.txt && git add -A && git commit -qm tres && git push -q");
+    a.ejecutar(id::GIT_BAJAR);
+    tecla(&mut a, codigo::ENTER);
+    assert!(correr_tarea(&mut a));
+    assert!(!a.aviso_error, "{} {:?}", a.aviso, String::from_utf8_lossy(a.salida_tarea()));
+    assert!(std::path::Path::new(&std::format!("{}/NUEVO.txt", t.0)).exists());
+    assert!(a.arbol.hijo_llamado(0, b"NUEVO.txt").is_some(), "el explorador lo muestra");
+    // Una falla se explica: confirmar sin cambios y sin agregar.
+    a.form_git.abrir_confirmar(1);
+    a.form_git.mensaje.fijar("nada");
+    a.form_git.todo = false;
+    tecla(&mut a, codigo::ENTER);
+    assert!(correr_tarea(&mut a));
+    assert!(a.aviso_error && a.n_detalle > 0);
+    a.frame(&s, 0);
+    // Escape cancela y borra la clave.
+    a.ejecutar(id::GIT_SUBIR);
+    a.form_git.clave.fijar("otra");
+    tecla(&mut a, codigo::ESC);
+    assert!(!a.form_git.abierta && a.clave_tarea().is_empty() && a.tarea.is_none());
+    let _ = std::fs::remove_dir_all(&remoto);
+    let _ = std::fs::remove_dir_all(&otra);
 }

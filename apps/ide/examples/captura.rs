@@ -71,4 +71,12 @@ fn main() {
     app.frame(&s, 0);
     rustgraph_png::guardar_surface_png(&format!("{dir}/4_menu.png"), &s).unwrap();
     println!("{dir}/4_menu.png");
+    // El formulario de confirmar (hay cambios sin confirmar en el proyecto).
+    app.evento(&Evento::TeclaPresionada(1)); // Esc cierra el menú
+    app.ejecutar(ide::id::GIT_CONFIRMAR);
+    for k in [30, 50, 19, 23, 18, 22] {
+        app.evento(&Evento::TeclaPresionada(k)); // «amriel» (unas letras)
+        app.evento(&Evento::TeclaLiberada(k));
+    }
+    guardar(&mut app, &s, "5_confirmar.png");
 }

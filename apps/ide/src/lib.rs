@@ -96,6 +96,9 @@ pub mod id {
     pub const ACERCA: u16 = 41;
     pub const GIT_INICIAR: u16 = 50;
     pub const GIT_ACTUALIZAR: u16 = 51;
+    pub const GIT_CONFIRMAR: u16 = 52;
+    pub const GIT_SUBIR: u16 = 53;
+    pub const GIT_BAJAR: u16 = 54;
 }
 
 const MENU_ARCHIVO: &[ItemMenu] = &[
@@ -114,8 +117,11 @@ const MENU_VER: &[ItemMenu] = &[
     ItemMenu::nuevo("Tema claro / oscuro", "", id::TEMA).con_separador(),
 ];
 const MENU_GIT: &[ItemMenu] = &[
+    ItemMenu::nuevo("Confirmar cambios (commit)…", "Ctrl+Mayús+G", id::GIT_CONFIRMAR),
+    ItemMenu::nuevo("Subir (push)…", "Ctrl+Mayús+U", id::GIT_SUBIR),
+    ItemMenu::nuevo("Bajar (pull)…", "", id::GIT_BAJAR),
+    ItemMenu::nuevo("Actualizar estado", "F5", id::GIT_ACTUALIZAR).con_separador(),
     ItemMenu::nuevo("Iniciar repositorio", "", id::GIT_INICIAR),
-    ItemMenu::nuevo("Actualizar estado", "F5", id::GIT_ACTUALIZAR),
 ];
 const MENU_AYUDA: &[ItemMenu] = &[ItemMenu::nuevo("Atajos de teclado", "F1", id::ATAJOS), ItemMenu::nuevo("Acerca del IDE", "", id::ACERCA)];
 const MENUS: &[Menu] = &[
@@ -245,6 +251,13 @@ pub struct App {
     /// Un aviso en la barra de estado.
     aviso: &'static str,
     aviso_error: bool,
+    /// El porqué de una falla (la línea de git), después del aviso.
+    detalle: [u8; 200],
+    n_detalle: usize,
+    /// El formulario de git (confirmar, subir, bajar).
+    form_git: form_git::FormGit,
+    /// El mensaje del commit pedido (va a la orden como `$2`), terminado en 0.
+    texto_tarea: [u8; 260],
     sucio: bool,
     parpadeo: u64,
     salir: bool,
@@ -399,6 +412,10 @@ impl App {
             inicio: inicio.and_then(|i| Ruta::de(i).ok()),
             aviso: "",
             aviso_error: false,
+            detalle: [0; 200],
+            n_detalle: 0,
+            form_git: form_git::FormGit::nuevo(),
+            texto_tarea: [0; 260],
             sucio: true,
             parpadeo: u64::MAX,
             salir: false,
@@ -521,12 +538,40 @@ impl App {
     /// proyecto, por lo que la orden haya creado).
     pub fn tarea_terminada(&mut self, t: git::Tarea, ok: bool) {
         self.tarea_corriendo = false;
+        self.form_git.olvidar_clave();
         self.avisar(if ok { t.hecho() } else { t.fallo() }, !ok);
         self.ultima_salida_tarea = self.tarea_n;
+        if !ok {
+            let l = git::por_que(&self.tarea_salida[..self.tarea_n]);
+            // Cortado en un límite de carácter.
+            let mut n = l.len().min(self.detalle.len());
+            while n > 0 && core::str::from_utf8(&l[..n]).is_err() {
+                n -= 1;
+            }
+            self.detalle[..n].copy_from_slice(&l[..n]);
+            self.n_detalle = n;
+        }
         if self.proyecto.is_some() {
             self.recargar_carpeta(0);
         }
         self.pedir_git();
+    }
+
+    /// El texto de la tarea que tomó `main` (el mensaje del commit, terminado en 0).
+    pub fn texto_tarea(&self) -> &[u8] {
+        let n = self.texto_tarea.iter().position(|&c| c == 0).unwrap_or(0);
+        &self.texto_tarea[..=n]
+    }
+
+    /// La clave del remoto para la tarea (vacía si no hay). `main` la usa al lanzar y enseguida
+    /// llama a [`olvidar_clave`](Self::olvidar_clave).
+    pub fn clave_tarea(&self) -> &[u8] {
+        self.form_git.clave.bytes()
+    }
+
+    /// Borra la clave de la memoria.
+    pub fn olvidar_clave(&mut self) {
+        self.form_git.olvidar_clave();
     }
 
     /// Lo que dijo la última orden (para ver por qué falló).
@@ -539,6 +584,10 @@ impl App {
         let hay = self.proyecto.is_some();
         self.barra.fijar_habilitado(id::GIT_INICIAR, hay && self.git_visto && !self.git.es_repo && !self.tarea_corriendo);
         self.barra.fijar_habilitado(id::GIT_ACTUALIZAR, hay);
+        let repo = hay && self.git.es_repo && !self.tarea_corriendo;
+        for i in [id::GIT_CONFIRMAR, id::GIT_SUBIR, id::GIT_BAJAR] {
+            self.barra.fijar_habilitado(i, repo);
+        }
     }
 
     /// Al cambiar de proyecto: lo de git era del otro (si la orden sigue corriendo, lo que traiga
@@ -673,6 +722,7 @@ impl App {
     fn avisar(&mut self, texto: &'static str, error: bool) {
         self.aviso = texto;
         self.aviso_error = error;
+        self.n_detalle = 0;
         self.sucio = true;
     }
 
@@ -1148,6 +1198,17 @@ impl App {
                 self.tarea = Some(git::Tarea::Iniciar);
                 self.avisar("Iniciando el repositorio…", false);
             }
+            id::GIT_CONFIRMAR if self.proyecto.is_some() && self.git.es_repo && !self.tarea_corriendo => {
+                let mut n = 0;
+                self.git.recorrer(|_, e| n += (e != git::EstadoArchivo::Ignorado) as usize);
+                if n == 0 {
+                    self.avisar("No hay cambios para confirmar", false);
+                } else {
+                    self.form_git.abrir_confirmar(n);
+                }
+            }
+            id::GIT_SUBIR if self.proyecto.is_some() && self.git.es_repo && !self.tarea_corriendo => self.form_git.abrir(form_git::ModoGit::Subir),
+            id::GIT_BAJAR if self.proyecto.is_some() && self.git.es_repo && !self.tarea_corriendo => self.form_git.abrir(form_git::ModoGit::Bajar),
             id::GIT_ACTUALIZAR => {
                 self.pedir_git();
                 self.avisar("", false);
@@ -1457,6 +1518,28 @@ impl App {
             }
             return;
         }
+        if self.form_git.abierta {
+            let pantalla = self.pantalla_rect();
+            let teclado = self.teclado;
+            if self.form_git.procesar(ev, pantalla, &teclado) == Some(form_git::AccionGit::Aceptar) {
+                let t = match self.form_git.modo {
+                    form_git::ModoGit::Confirmar => git::Tarea::Confirmar { todo: self.form_git.todo },
+                    form_git::ModoGit::Subir => git::Tarea::Subir,
+                    form_git::ModoGit::Bajar => git::Tarea::Bajar,
+                };
+                let m = self.form_git.mensaje.texto().trim().as_bytes();
+                let n = m.len().min(self.texto_tarea.len() - 1);
+                self.texto_tarea[..n].copy_from_slice(&m[..n]);
+                self.texto_tarea[n] = 0;
+                self.tarea = Some(t);
+                self.avisar(match t {
+                    git::Tarea::Subir => "Subiendo…",
+                    git::Tarea::Bajar => "Bajando…",
+                    _ => "Confirmando…",
+                }, false);
+            }
+            return;
+        }
         if self.form.abierta {
             let pantalla = self.pantalla_rect();
             let teclado = self.teclado;
@@ -1533,6 +1616,8 @@ impl App {
         let accion = match self.teclado.letra(t) {
             Some('o') => id::ABRIR_CARPETA,
             Some('n') if mayus => id::NUEVO_PROYECTO,
+            Some('g') if mayus => id::GIT_CONFIRMAR,
+            Some('u') if mayus => id::GIT_SUBIR,
             Some('s') if mayus => id::GUARDAR_TODO,
             Some('s') => id::GUARDAR,
             Some('w') => id::CERRAR_PESTANA,
@@ -1725,6 +1810,14 @@ impl App {
             let pant = self.pantalla_rect();
             self.form.dibujar(s, &p, pant);
         }
+        if self.form_git.abierta {
+            s.velar(self.pantalla_rect(), Rgb::new(0, 0, 0), 140);
+            let pant = self.pantalla_rect();
+            let mut rama = [0u8; 96];
+            let n = self.git.rama().len().min(96);
+            rama[..n].copy_from_slice(&self.git.rama()[..n]);
+            self.form_git.dibujar(s, &p, pant, texto_de(&rama[..n]));
+        }
         if self.archivos_abierto {
             let a = self.rect_archivos();
             s.velar(self.pantalla_rect(), Rgb::new(0, 0, 0), 140);
@@ -1845,7 +1938,14 @@ impl App {
         let y = r.y + 5;
         // A la izquierda: el aviso o el archivo; a la derecha: línea, columna y lenguaje.
         if !self.aviso.is_empty() {
-            dibujar_texto_con(s, r.x + 12, y, self.aviso, &Fuente::PEQUENA, if self.aviso_error { p.destructivo } else { p.acento });
+            let color = if self.aviso_error { p.destructivo } else { p.acento };
+            dibujar_texto_con(s, r.x + 12, y, self.aviso, &Fuente::PEQUENA, color);
+            if self.n_detalle > 0 {
+                let x = r.x + 12 + ancho_texto_con(self.aviso, &Fuente::PEQUENA) as i32;
+                dibujar_texto_con(s, x, y, ": ", &Fuente::PEQUENA, color);
+                let x = x + ancho_texto_con(": ", &Fuente::PEQUENA) as i32;
+                dibujar_texto_con(s, x, y, texto_de(&self.detalle[..self.n_detalle]), &Fuente::PEQUENA, p.texto);
+            }
         } else if let Some(rn) = self.ranura_activa().filter(|_| self.pantalla == Pantalla::Trabajo) {
             if let Some(ruta) = self.rutas[rn].as_ref() {
                 let base = self.proyecto.as_ref().map_or(0, |x| x.como_bytes().len() + 1);
@@ -1925,6 +2025,7 @@ impl core::fmt::Write for Escritor<'_> {
 }
 
 /// El formulario «Nuevo proyecto».
+pub mod form_git;
 pub mod git;
 pub mod nuevo;
 /// Crear, renombrar, copiar y mandar a la papelera (el explorador).

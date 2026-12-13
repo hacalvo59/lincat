@@ -18,6 +18,10 @@ pub struct CampoLinea {
     pub foco: bool,
     /// Tecla muerta esperando su letra (el teclado llega prestado, la espera es del campo).
     muerta: Option<char>,
+    /// Lo escrito se ve como puntos (una clave).
+    pub oculto: bool,
+    /// Acepta la «/» (un mensaje; en un nombre de archivo no va).
+    pub con_barra: bool,
 }
 
 impl Default for CampoLinea {
@@ -28,7 +32,23 @@ impl Default for CampoLinea {
 
 impl CampoLinea {
     pub const fn nuevo() -> Self {
-        Self { b: [0; CAP_CAMPO], n: 0, cur: 0, foco: false, muerta: None }
+        Self { b: [0; CAP_CAMPO], n: 0, cur: 0, foco: false, muerta: None, oculto: false, con_barra: false }
+    }
+
+    /// Lo borra todo, también de la memoria (para una clave: que no quede escrita).
+    pub fn borrar_todo(&mut self) {
+        for b in self.b.iter_mut() {
+            // SAFETY: escritura volátil a un byte propio (que el compilador no la saque).
+            unsafe { core::ptr::write_volatile(b, 0) };
+        }
+        self.n = 0;
+        self.cur = 0;
+        self.muerta = None;
+    }
+
+    /// Los bytes del texto (una clave puede no ser UTF-8 a mano; acá siempre lo es).
+    pub fn bytes(&self) -> &[u8] {
+        &self.b[..self.n]
     }
 
     pub fn texto(&self) -> &str {
@@ -116,7 +136,7 @@ impl CampoLinea {
                 // muertas: ´ + a = á).
                 let mut cambio = false;
                 for c in rustgraph_teclado::componer(&mut self.muerta, t, k) {
-                    if c != '/' {
+                    if c != '/' || self.con_barra {
                         cambio |= self.insertar(c);
                     }
                 }
@@ -134,7 +154,19 @@ impl CampoLinea {
         }
         let s = s.con_recorte(r.inset(3));
         let ty = r.y + (r.h as i32 - Fuente::NORMAL.alto as i32) / 2;
-        let antes = core::str::from_utf8(&self.b[..self.cur]).unwrap_or("");
+        // Oculto: un punto por letra.
+        let mut puntos = [0u8; CAP_CAMPO * 3];
+        let (antes, todo) = if self.oculto {
+            let letras = |b: &[u8]| b.iter().filter(|&&c| c & 0xC0 != 0x80).count();
+            let (na, nt) = (letras(&self.b[..self.cur]), letras(&self.b[..self.n]));
+            for i in 0..nt {
+                puntos[i * 3..i * 3 + 3].copy_from_slice("•".as_bytes());
+            }
+            let p = core::str::from_utf8(&puntos[..nt * 3]).unwrap_or("");
+            (&p[..na * 3], p)
+        } else {
+            (core::str::from_utf8(&self.b[..self.cur]).unwrap_or(""), self.texto())
+        };
         let xc = ancho_texto_con(antes, &Fuente::NORMAL) as i32;
         // Desplazar si el cursor no entra.
         let desp = (xc - (r.w as i32 - 24)).max(0);
@@ -142,7 +174,7 @@ impl CampoLinea {
         if self.n == 0 && !marcador.is_empty() {
             dibujar_texto_con(&s, x0, ty, marcador, &Fuente::NORMAL, p.texto_tenue);
         }
-        dibujar_texto_con(&s, x0, ty, self.texto(), &Fuente::NORMAL, p.texto);
+        dibujar_texto_con(&s, x0, ty, todo, &Fuente::NORMAL, p.texto);
         if self.foco {
             s.fill_rect(Rect::new(x0 + xc, r.y + 7, 2, r.h - 14), p.texto);
         }

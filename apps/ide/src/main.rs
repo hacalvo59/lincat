@@ -245,13 +245,44 @@ fn lanzar_git(carpeta: &[u8], entorno: *const *const u8) -> Option<proceso::Hijo
 
 /// Corre `orden` (terminada en 0) con `/bin/sh -c`, con la carpeta como `$1`.
 fn lanzar_en(orden: &[u8], carpeta: &[u8], entorno: *const *const u8, con_errores: bool) -> Option<proceso::Hijo> {
+    lanzar_tarea(orden, carpeta, b"\0", b"", entorno, con_errores)
+}
+
+/// Como [`lanzar_en`], con `texto` (terminado en 0) como `$2` y la clave, si hay, en la variable
+/// `IDE_CLAVE`: va en el entorno del hijo (que solo puede leer el mismo usuario), nunca en los
+/// argumentos (que cualquiera ve); la copia de acá se borra al lanzar.
+fn lanzar_tarea(orden: &[u8], carpeta: &[u8], texto: &[u8], clave: &[u8], entorno: *const *const u8, con_errores: bool) -> Option<proceso::Hijo> {
     let mut c = [0u8; 4097];
     let n = carpeta.len().min(4096);
     c[..n].copy_from_slice(&carpeta[..n]);
-    let argv = [b"/bin/sh\0".as_ptr(), b"-c\0".as_ptr(), orden.as_ptr(), b"ide-git\0".as_ptr(), c.as_ptr(), core::ptr::null()];
-    // SAFETY: cadenas terminadas en 0, lista terminada en nulo, vivas hasta lanzar; el entorno
-    // vive todo el programa.
-    unsafe { proceso::Hijo::lanzar(b"/bin/sh\0", &argv, entorno, con_errores) }.ok()
+    let argv = [b"/bin/sh\0".as_ptr(), b"-c\0".as_ptr(), orden.as_ptr(), b"ide-git\0".as_ptr(), c.as_ptr(), texto.as_ptr(), core::ptr::null()];
+    // El entorno con la clave: la variable primero, después las de siempre.
+    let mut var = [0u8; 300];
+    let mut lista = [core::ptr::null::<u8>(); 512];
+    let mut m = 0;
+    let con_clave = !clave.is_empty() && clave.len() < var.len() - 11;
+    if con_clave {
+        var[..10].copy_from_slice(b"IDE_CLAVE=");
+        var[10..10 + clave.len()].copy_from_slice(clave);
+        lista[0] = var.as_ptr();
+        m = 1;
+    }
+    let mut i = 0;
+    // SAFETY: la lista de entorno termina en un puntero nulo.
+    unsafe {
+        while !entorno.is_null() && !(*entorno.add(i)).is_null() && m < lista.len() - 1 {
+            lista[m] = *entorno.add(i);
+            m += 1;
+            i += 1;
+        }
+    }
+    // SAFETY: cadenas terminadas en 0, listas terminadas en nulo, vivas hasta lanzar.
+    let h = unsafe { proceso::Hijo::lanzar(b"/bin/sh\0", &argv, if con_clave { lista.as_ptr() } else { entorno }, con_errores) }.ok();
+    for b in var.iter_mut() {
+        // SAFETY: escritura volátil a un byte propio (que el compilador no la saque).
+        unsafe { core::ptr::write_volatile(b, 0) };
+    }
+    h
 }
 
 /// La terminal del IDE: el intérprete de órdenes en su pty.
@@ -501,7 +532,14 @@ fn run() -> i32 {
                     ruta[..n].copy_from_slice(&c[..n]);
                     n
                 });
-                match lanzar_en(t.orden(), &ruta[..n], entorno_hijos, true) {
+                let mut texto = [0u8; 260];
+                let tt = app.texto_tarea();
+                let nt = tt.len().min(texto.len());
+                texto[..nt].copy_from_slice(&tt[..nt]);
+                texto[texto.len() - 1] = 0;
+                let lanzado = lanzar_tarea(t.orden(), &ruta[..n], &texto, app.clave_tarea(), entorno_hijos, true);
+                app.olvidar_clave();
+                match lanzado {
                     Some(h) => tarea = Some((t, h)),
                     None => app.tarea_terminada(t, false),
                 }

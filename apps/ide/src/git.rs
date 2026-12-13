@@ -23,19 +23,42 @@ pub const PERIODO_GIT_NS: u64 = 3_000_000_000;
 /// `--no-optional-locks`: mirar no traba el índice si a la vez se usa git en la terminal.
 pub const ORDEN_ESTADO: &[u8] = b"cd -- \"$1\" && git rev-parse --show-prefix && exec git --no-optional-locks status --porcelain=v2 --branch -z --ignored=matching\0";
 
+/// Lo que va antes de cada orden del menú: git nunca pregunta nada (no hay a quién: la consola
+/// de atrás no tiene el teclado; si preguntara, esperaría para siempre), y `g` es git con la
+/// clave del remoto, si la hay, en la variable `IDE_CLAVE` (que no se guarda en ningún lado: un
+/// ayudante de credenciales de una sola vez la lee de ahí).
+macro_rules! previo {
+    () => {
+        "export GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes'; \
+         g() { if [ -n \"$IDE_CLAVE\" ]; then git -c credential.helper= -c \"credential.helper=!f() { echo username=x-access-token; echo password=\\$IDE_CLAVE; }; f\" \"$@\"; else git \"$@\"; fi; }; \
+         cd -- \"$1\" && "
+    };
+}
+
 /// Una orden de git que se pide desde el menú. `main` la corre con `/bin/sh -c` en la carpeta
-/// del proyecto (que llega como `$1`), con los errores en la salida.
+/// del proyecto (`$1`), con el texto de la tarea (el mensaje del commit) en `$2`, la clave en
+/// la variable `IDE_CLAVE`, y los errores en la salida.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Tarea {
     /// `git init`, y un `.gitignore` con `/target` si es un proyecto de cargo que no tiene.
     Iniciar,
+    /// `git commit` con el mensaje; con `todo`, antes `git add -A`.
+    Confirmar { todo: bool },
+    /// `git push` (la primera vez, a `origin` con el mismo nombre de rama).
+    Subir,
+    /// `git pull --ff-only` (solo si no hay que unir nada a mano).
+    Bajar,
 }
 
 impl Tarea {
     /// La orden (terminada en 0).
     pub const fn orden(self) -> &'static [u8] {
         match self {
-            Tarea::Iniciar => b"cd -- \"$1\" && git init -q && { [ -e .gitignore ] || [ ! -e Cargo.toml ] || printf '/target\\n' > .gitignore; }\0",
+            Tarea::Iniciar => concat!(previo!(), "git init -q && { [ -e .gitignore ] || [ ! -e Cargo.toml ] || printf '/target\\n' > .gitignore; }\0").as_bytes(),
+            Tarea::Confirmar { todo: true } => concat!(previo!(), "git add -A && git commit -q -m \"$2\"\0").as_bytes(),
+            Tarea::Confirmar { todo: false } => concat!(previo!(), "git commit -q -m \"$2\"\0").as_bytes(),
+            Tarea::Subir => concat!(previo!(), "if git rev-parse --abbrev-ref '@{u}' >/dev/null 2>&1; then g push -q; else g push -q -u origin HEAD; fi\0").as_bytes(),
+            Tarea::Bajar => concat!(previo!(), "g pull -q --ff-only\0").as_bytes(),
         }
     }
 
@@ -43,15 +66,31 @@ impl Tarea {
     pub const fn hecho(self) -> &'static str {
         match self {
             Tarea::Iniciar => "Repositorio iniciado",
+            Tarea::Confirmar { .. } => "Cambios confirmados (commit)",
+            Tarea::Subir => "Subido (push)",
+            Tarea::Bajar => "Bajado (pull)",
         }
     }
 
-    /// Lo que se dice si falló.
+    /// Lo que se dice si falló (después va la línea de git que dice por qué).
     pub const fn fallo(self) -> &'static str {
         match self {
-            Tarea::Iniciar => "No se pudo iniciar el repositorio (¿está git instalado?)",
+            Tarea::Iniciar => "No se pudo iniciar el repositorio",
+            Tarea::Confirmar { .. } => "No se pudo confirmar",
+            Tarea::Subir => "No se pudo subir",
+            Tarea::Bajar => "No se pudo bajar",
         }
     }
+}
+
+/// La línea que dice por qué falló una orden: la última que nombra un error (`fatal:`,
+/// `error:`…), o si no la última que no está vacía. Sin el prefijo de git.
+pub fn por_que(salida: &[u8]) -> &[u8] {
+    let lineas = || salida.split(|&c| c == b'\n' || c == b'\r').map(|l| l.trim_ascii()).filter(|l| !l.is_empty());
+    let es_error = |l: &&[u8]| [&b"fatal:"[..], b"error:", b"remote:"].iter().any(|p| l.starts_with(p));
+    let l = lineas().filter(es_error).last().or_else(|| lineas().last()).unwrap_or(b"");
+    let l = [&b"fatal: "[..], b"error: "].iter().find_map(|p| l.strip_prefix(*p)).unwrap_or(l);
+    l
 }
 
 /// El estado de un archivo o carpeta.
@@ -359,5 +398,40 @@ u UU N... 100644 100644 100644 100644 f1 f2 f3 apps/ide/Cargo.toml\0\
         let mut v = Vec::new();
         g.recorrer(|r, e| v.push((r.to_vec(), e)));
         assert_eq!(v, [(b"notas.txt".to_vec(), EstadoArchivo::SinSeguir)]);
+    }
+
+    #[test]
+    fn por_que_fallo() {
+        assert_eq!(por_que(b"algo\nfatal: could not read Username\n"), b"could not read Username");
+        assert_eq!(por_que(b"error: src refspec main\nerror: failed to push\n"), b"failed to push");
+        assert_eq!(por_que(b"Author identity unknown\n\n  git config --global user.email\n\n"), b"git config --global user.email");
+        assert_eq!(por_que(b""), b"");
+    }
+
+    /// La clave llega a git por el ayudante (sin pasar por los argumentos), y sin clave git no
+    /// pregunta: falla enseguida.
+    #[test]
+    fn la_clave_llega_por_el_ayudante_y_git_nunca_pregunta() {
+        let correr = |orden: &str, clave: &str| {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", orden, "ide-git", "/"])
+                .env("IDE_CLAVE", clave)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap()
+        };
+        let orden = concat!(previo!(), "printf 'protocol=https\\nhost=ejemplo.org\\n\\n' | g credential fill");
+        let r = correr(orden, "la clave; con espacios y $signos");
+        let salida = std::string::String::from_utf8(r.stdout).unwrap();
+        assert!(salida.contains("username=x-access-token\n"), "{salida}");
+        assert!(salida.contains("password=la clave; con espacios y $signos\n"), "{salida}");
+        // Sin clave: git no pregunta (no hay terminal a quién); falla y lo dice.
+        let t0 = std::time::Instant::now();
+        let r = correr(orden, "");
+        assert!(!r.status.success());
+        assert!(t0.elapsed().as_secs() < 10);
+        let e = std::string::String::from_utf8(r.stderr).unwrap();
+        assert!(e.contains("terminal prompts disabled") || e.contains("could not read"), "{e}");
     }
 }
