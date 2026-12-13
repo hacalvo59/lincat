@@ -9,7 +9,7 @@
 #![no_main]
 
 use core::mem::MaybeUninit;
-use display::Display;
+use display::{Display, Salida};
 use ide::{App, Memoria, BYTES_ARCHIVO, BYTES_NOMBRES, CELDAS_TERMINAL, MAX_ARCHIVOS, MAX_NODOS};
 use kernel::proceso::{self, Pty};
 use kernel::{self as k, Ruta};
@@ -95,19 +95,30 @@ impl Interprete {
 }
 
 fn run() -> i32 {
-    let carpeta = argumentos().nth(1);
-    if carpeta.is_some_and(|a| a == b"--ayuda" || a == b"-h") {
-        eprintln!("IDE de RustGraph. Uso: ide [carpeta del proyecto]");
-        eprintln!("Se ejecuta desde una consola de texto (Ctrl+Alt+F3), sin escritorio gráfico.");
-        return 0;
+    // Los argumentos: [--salida hdmi|dp|interna] [carpeta].
+    let mut carpeta: Option<&[u8]> = None;
+    let mut salida = Salida::Hdmi;
+    let mut args = argumentos().skip(1);
+    while let Some(a) = args.next() {
+        match a {
+            b"--ayuda" | b"-h" => {
+                eprintln!("IDE de RustGraph. Uso: ide [--salida hdmi|dp|interna] [carpeta del proyecto]");
+                eprintln!("Prefiere el HDMI si está conectado; si no, la primera pantalla conectada.");
+                eprintln!("Se ejecuta desde una consola de texto (Ctrl+Alt+F3), sin escritorio gráfico.");
+                return 0;
+            }
+            b"--salida" => salida = args.next().map_or(Salida::Hdmi, Salida::de_texto),
+            otro => carpeta = Some(otro),
+        }
     }
 
-    // ── Pantalla ──
-    let Some(mut d) = (0..4u8).find_map(|i| Display::open(&[b'/', b'd', b'e', b'v', b'/', b'd', b'r', b'i', b'/', b'c', b'a', b'r', b'd', b'0' + i, 0]).ok()) else {
+    // ── Pantalla: la salida preferida (el HDMI, si está conectado), en la primera placa que ande ──
+    let Some(mut d) = (0..4u8).find_map(|i| Display::open_salida(&[b'/', b'd', b'e', b'v', b'/', b'd', b'r', b'i', b'/', b'c', b'a', b'r', b'd', b'0' + i, 0], salida).ok()) else {
         eprintln!("ide: no se pudo abrir la pantalla. Ejecutalo desde una consola de texto (Ctrl+Alt+F3).");
         return 1;
     };
     let (w, h) = (d.width(), d.height());
+    eprintln!("ide: salida {} · {}×{}", d.nombre_salida(), w, h);
 
     // ── Memoria grande ──
     let memoria = (|| {

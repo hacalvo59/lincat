@@ -388,6 +388,23 @@ const NADA: Lenguaje = Lenguaje {
 /// Texto sin colores.
 pub const TEXTO: Lenguaje = Lenguaje { nombre: "Texto", extensiones: &["txt"], ..NADA };
 
+/// TOML (como `Cargo.toml`): `#` comenta; textos entre comillas; números, `true` y `false`; los
+/// nombres de Cargo (secciones y claves habituales) como especiales.
+pub const TOML: Lenguaje = Lenguaje {
+    nombre: "TOML",
+    extensiones: &["toml"],
+    comentario_linea: &["#"],
+    cadenas: b"\"'",
+    claves: &["true", "false"],
+    especiales: &[
+        "package", "dependencies", "dev-dependencies", "build-dependencies", "workspace", "features", "lib", "bin", "profile",
+        "release", "dev", "name", "version", "edition", "authors", "license", "description", "path", "members", "resolver",
+        "default", "optional", "default-features", "panic", "opt-level", "debug", "lto", "test", "bench", "env", "build",
+    ],
+    numeros_y_signos: true,
+    ..NADA
+};
+
 /// G-code: cada palabra es una letra y su número; `(…)` y `;` son comentarios.
 pub const GCODE: Lenguaje = Lenguaje {
     nombre: "G-code",

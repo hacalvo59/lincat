@@ -110,7 +110,7 @@ pub type EditorRanura = Editor<'static>;
 pub use rustgraph_interfaz::DialogoArchivo;
 
 /// Los lenguajes que el editor reconoce por la extensión.
-const LENGUAJES: &[&lenguaje::Lenguaje] = &[&lenguaje::RUST, &lenguaje::GCODE, &lenguaje::CODIGO_W, &lenguaje::TEXTO];
+const LENGUAJES: &[&lenguaje::Lenguaje] = &[&lenguaje::RUST, &lenguaje::TOML, &lenguaje::GCODE, &lenguaje::CODIGO_W, &lenguaje::TEXTO];
 
 // ── Paneles de la ventana de trabajo ────────────────────────────────
 
