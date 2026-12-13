@@ -198,14 +198,69 @@ impl Surface {
     /// queda detrás de un diálogo sin taparlo).
     pub fn velar(&self, r: Rect, c: Rgb, alfa: u8) {
         let Some(r) = r.intersect(&self.bounds()) else { return };
+        for y in r.y..r.y + r.h as i32 {
+            self.velar_fila(y, r.x, r.x + r.w as i32, c, alfa);
+        }
+    }
+
+    /// Un velo con las esquinas redondeadas: cada píxel se mezcla una sola vez, así la opacidad
+    /// es pareja en todo el rectángulo (también en las esquinas).
+    pub fn velar_redondeado(&self, r: Rect, radio: u32, c: Rgb, alfa: u8) {
+        let radio = radio.min(r.w / 2).min(r.h / 2) as i32;
+        let (arriba, abajo) = (r.y + radio, r.y + r.h as i32 - radio - 1);
+        let r2 = (radio as i64) * (radio as i64);
+        for y in r.y..r.y + r.h as i32 {
+            // En las filas de las esquinas se entra lo que falta para llegar al círculo.
+            let d = if y < arriba { arriba - y } else if y > abajo { y - abajo } else { 0 };
+            let entra = if d == 0 { 0 } else { radio - isqrt64((r2 - (d as i64) * (d as i64)).max(0) as u64) as i32 };
+            self.velar_fila(y, r.x + entra, r.x + r.w as i32 - entra, c, alfa);
+        }
+    }
+
+    /// Un vidrio: el velo redondeado con un filo de 1 px de opacidad `alfa_filo` (el canto). Cada
+    /// píxel se mezcla una sola vez: el filo y el relleno no se pisan.
+    pub fn vidrio_redondeado(&self, r: Rect, radio: u32, c: Rgb, alfa: u8, alfa_filo: u8) {
+        if r.w < 3 || r.h < 3 {
+            self.velar_redondeado(r, radio, c, alfa_filo);
+            return;
+        }
+        let tramo = |r: Rect, radio: i32, y: i32| -> (i32, i32) {
+            let (arriba, abajo) = (r.y + radio, r.y + r.h as i32 - radio - 1);
+            let d = if y < arriba { arriba - y } else if y > abajo { y - abajo } else { 0 };
+            let r2 = (radio as i64) * (radio as i64);
+            let entra = if d == 0 { 0 } else { radio - isqrt64((r2 - (d as i64) * (d as i64)).max(0) as u64) as i32 };
+            (r.x + entra, r.x + r.w as i32 - entra)
+        };
+        let radio = radio.min(r.w / 2).min(r.h / 2) as i32;
+        let dentro = Rect::new(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
+        let radio_dentro = (radio - 1).max(0).min(dentro.w as i32 / 2).min(dentro.h as i32 / 2);
+        for y in r.y..r.y + r.h as i32 {
+            let (a0, a1) = tramo(r, radio, y);
+            if y == r.y || y == r.y + r.h as i32 - 1 {
+                self.velar_fila(y, a0, a1, c, alfa_filo);
+                continue;
+            }
+            let (b0, b1) = tramo(dentro, radio_dentro, y);
+            let (b0, b1) = (b0.max(a0 + 1), b1.min(a1 - 1));
+            self.velar_fila(y, a0, b0, c, alfa_filo);
+            self.velar_fila(y, b0, b1, c, alfa);
+            self.velar_fila(y, b1, a1, c, alfa_filo);
+        }
+    }
+
+    /// Mezcla `c` con opacidad `alfa` en la fila `y`, de `x0` a `x1` (sin incluir), recortado.
+    fn velar_fila(&self, y: i32, x0: i32, x1: i32, c: Rgb, alfa: u8) {
+        let c0 = self.clip;
+        let (x0, x1) = (x0.max(c0.x), (x1 as i64).min(c0.right()) as i32);
+        if (y as i64) < c0.y as i64 || (y as i64) >= c0.bottom() || x0 >= x1 {
+            return;
+        }
         let (a, ia) = (alfa as u32, 255 - alfa as u32);
         let (cr, cg, cb) = (c.r as u32 * a, c.g as u32 * a, c.b as u32 * a);
         let (ro, go, bo) = (self.r_off, self.g_off, self.b_off);
-        for y in r.y as u32..(r.y as u32 + r.h) {
-            for d in self.row(y, r.x as u32, r.w).iter_mut() {
-                let m = |o: u32, cc: u32| (((cc + ((*d >> o) & 0xff) * ia) / 255) & 0xff) << o;
-                *d = m(ro, cr) | m(go, cg) | m(bo, cb);
-            }
+        for d in self.row(y as u32, x0 as u32, (x1 - x0) as u32).iter_mut() {
+            let m = |o: u32, cc: u32| (((cc + ((*d >> o) & 0xff) * ia) / 255) & 0xff) << o;
+            *d = m(ro, cr) | m(go, cg) | m(bo, cb);
         }
     }
 
@@ -979,6 +1034,42 @@ mod tests {
 
     fn surf(buf: &mut Vec<u32>, w: u32, h: u32) -> Surface {
         unsafe { Surface::new(buf.as_mut_ptr(), w, h, w, 16, 8, 0) }
+    }
+
+    #[test]
+    fn velo_redondeado_parejo_y_sin_esquinas() {
+        let mut px = [0u32; 40 * 20];
+        // SAFETY: el arreglo mide 40 × 20 y vive mientras se use la vista.
+        let s = unsafe { Surface::new(px.as_mut_ptr(), 40, 20, 40, 16, 8, 0) };
+        s.fill_rect(Rect::new(0, 0, 40, 20), Rgb::new(0, 0, 200));
+        s.velar_redondeado(Rect::new(0, 0, 40, 20), 6, Rgb::new(255, 0, 0), 128);
+        let esperado = (((255 * 128) / 255) << 16) | ((200 * 127) / 255);
+        // Por dentro, la misma mezcla en todos lados (cada píxel una sola vez, también donde
+        // se juntan las esquinas con los costados): lo de abajo se ve a través.
+        for (x, y) in [(20, 10), (6, 0), (0, 6), (33, 19), (39, 13), (6, 6)] {
+            assert_eq!(px[y * 40 + x], esperado, "({x}, {y})");
+        }
+        // Las esquinas quedan como estaban.
+        for (x, y) in [(0, 0), (39, 0), (0, 19), (39, 19)] {
+            assert_eq!(px[y * 40 + x], 200, "({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn vidrio_con_filo_y_relleno_sin_pisarse() {
+        let mut px = [0u32; 40 * 20];
+        // SAFETY: el arreglo mide 40 × 20 y vive mientras se use la vista.
+        let s = unsafe { Surface::new(px.as_mut_ptr(), 40, 20, 40, 16, 8, 0) };
+        s.vidrio_redondeado(Rect::new(0, 0, 40, 20), 6, Rgb::new(255, 0, 0), 50, 150);
+        let rojo = |a: u32| (255 * a / 255) << 16;
+        // El relleno, parejo; el filo, más fuerte, en los cuatro lados.
+        for (x, y) in [(20, 10), (1, 10), (38, 10), (20, 1), (20, 18), (6, 6)] {
+            assert_eq!(px[y * 40 + x], rojo(50), "relleno ({x}, {y})");
+        }
+        for (x, y) in [(20, 0), (20, 19), (0, 10), (39, 10)] {
+            assert_eq!(px[y * 40 + x], rojo(150), "filo ({x}, {y})");
+        }
+        assert_eq!(px[0], 0, "la esquina no se toca");
     }
 
     #[test]

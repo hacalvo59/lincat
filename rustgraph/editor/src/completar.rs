@@ -267,14 +267,15 @@ impl Editor<'_> {
         let dy = (ALTO_LINEA - self.fuente.alto as i32) / 2;
         for i in 0..n {
             let yi = y + 1 + i as i32 * ALTO_LINEA;
-            if i == self.completar.elegida {
-                s.fill_rect(Rect::new(x + 1, yi, w as u32 - 2, ALTO_LINEA as u32), p.resaltado_menu());
-            }
             let sg = self.completar.sug[i];
             let t = core::str::from_utf8(self.texto_de(sg.palabra)).unwrap_or("?");
             dibujar_texto_con(s, x + MARGEN, yi + dy, t, &self.fuente, p.texto);
             let xo = x + MARGEN + x_columna(&self.fuente, largo as u32 + 2);
             dibujar_texto_con(s, xo, yi + dy, sg.origen.nombre(), &self.fuente, p.texto_tenue);
+            // El resaltado encima del texto (matriz «Resaltado», z 3): se ve a través.
+            if i == self.completar.elegida {
+                p.resaltar(s, Rect::new(x + 1, yi, w as u32 - 2, ALTO_LINEA as u32), 0);
+            }
         }
     }
 

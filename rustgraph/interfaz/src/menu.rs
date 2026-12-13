@@ -232,11 +232,12 @@ impl BarraMenu {
         for (i, m) in self.menus.iter().enumerate() {
             let r = self.rect_titulo(i);
             let activo = self.abierto == Some(i) || (self.abierto.is_none() && r.contains(self.raton));
-            if activo {
-                s.fill_rounded_rect(r, 6, p.resaltado_menu());
-            }
             let ty = r.y + (r.h as i32 - Fuente::NORMAL.alto as i32) / 2;
             dibujar_texto_con(s, r.x + PAD, ty, m.titulo, &Fuente::NORMAL, p.texto);
+            // El resaltado va encima del texto (matriz «Resaltado», z 3): se ve a través.
+            if activo {
+                p.resaltar(s, r, 6);
+            }
         }
     }
 
@@ -257,9 +258,6 @@ impl BarraMenu {
                 s.fill_rect(Rect::new(d.x + 6, r.y - 5, d.w - 12, 1), p.borde());
             }
             let hab = self.habilitado(it.id);
-            if self.marcado == Some(k) && hab {
-                s.fill_rounded_rect(r, 6, p.resaltado_menu());
-            }
             let color = if hab { p.texto } else { p.texto_tenue };
             let ty = r.y + (ALTO_ITEM - Fuente::NORMAL.alto as i32) / 2;
             dibujar_texto_con(s, r.x + PAD - 4, ty, it.texto, &Fuente::NORMAL, color);
@@ -267,6 +265,9 @@ impl BarraMenu {
                 let w = ancho_texto_con(it.atajo, &Fuente::PEQUENA) as i32;
                 let ya = r.y + (ALTO_ITEM - Fuente::PEQUENA.alto as i32) / 2;
                 dibujar_texto_con(s, r.right() as i32 - PAD - w, ya, it.atajo, &Fuente::PEQUENA, p.texto_tenue);
+            }
+            if self.marcado == Some(k) && hab {
+                p.resaltar(s, r, 6);
             }
         }
     }

@@ -159,10 +159,12 @@ impl Lista {
             let r = Rect::new(area.x, y, area.w, ALTO_FILA_LISTA as u32);
             if self.elegida == Some(i) {
                 s.fill_rect(r, if self.foco { p.seleccion() } else { mezclar(p.texto, p.vista, 30) });
-            } else if r.contains(self.raton) {
-                s.fill_rect(r, p.resaltado_menu());
             }
             dibujar_texto_con(s, area.x + 8, y + dy, texto(i), &self.fuente, p.texto);
+            // Bajo el puntero: el resaltado encima del texto (matriz «Resaltado», z 3).
+            if self.elegida != Some(i) && r.contains(self.raton) {
+                p.resaltar(s, r, 0);
+            }
         }
         if n > v {
             let alto = ((area.h as u64 * v as u64 / n as u64) as u32).max(16).min(area.h);

@@ -175,13 +175,14 @@ impl MenuContextual {
             if it.separador {
                 s.fill_rect(Rect::new(caja.x + 8, r.y - 5, caja.w - 16, 1), p.borde());
             }
-            if self.marcado == Some(i) {
-                s.fill_rounded_rect(r, 4, p.resaltado_menu());
-            }
             let color = if self.prendida(i) { p.texto } else { p.texto_tenue };
             dibujar_texto_con(s, r.x + RELLENO, r.y + dy, it.texto, &self.fuente, color);
             let wa = ancho_texto_con(it.atajo, &self.fuente) as i32;
             dibujar_texto_con(s, r.x + r.w as i32 - RELLENO - wa, r.y + dy, it.atajo, &self.fuente, p.texto_tenue);
+            // El resaltado encima del texto (matriz «Resaltado», z 3): se ve a través.
+            if self.marcado == Some(i) {
+                p.resaltar(s, r, 4);
+            }
         }
     }
 }

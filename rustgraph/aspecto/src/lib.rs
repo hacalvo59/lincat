@@ -94,9 +94,17 @@ impl Paleta {
     pub const fn control(&self) -> Rgb { mezclar(self.texto, self.fondo, 26) }
     /// Botón bajo el puntero.
     pub const fn control_hover(&self) -> Rgb { mezclar(self.texto, self.fondo, 38) }
-    /// La opción bajo el puntero o el teclado en menús y desplegables: el acento, suave
-    /// (casi transparente) sobre el fondo.
-    pub const fn resaltado_menu(&self) -> Rgb { mezclar(self.acento, self.fondo, if self.oscura { 72 } else { 56 }) }
+    /// La opacidad del resaltado (la matriz «Resaltado» de la tabla de ids, id 4).
+    pub const fn alfa_resaltado(&self) -> u8 { if self.oscura { 52 } else { 44 } }
+    /// La opacidad del filo del resaltado (el canto del vidrio).
+    pub const fn alfa_filo_resaltado(&self) -> u8 { if self.oscura { 130 } else { 110 } }
+
+    /// El resaltado de la opción bajo el puntero o el teclado en menús y desplegables: la matriz
+    /// «Resaltado» (id 4, z 3: encima del contenido). Un velo del acento con opacidad, que se
+    /// pinta **después** del texto: lo de abajo se ve a través, como un vidrio naranja.
+    pub fn resaltar(&self, s: &Surface, r: motor::Rect, radio: u32) {
+        s.vidrio_redondeado(r, radio, self.acento, self.alfa_resaltado(), self.alfa_filo_resaltado());
+    }
     /// Botón presionado / activado.
     pub const fn control_presionado(&self) -> Rgb { mezclar(self.texto, self.fondo, 54) }
     /// Línea separadora y bordes finos.
