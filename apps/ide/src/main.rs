@@ -548,5 +548,10 @@ fn run() -> i32 {
     if let Some((_, h)) = tarea.take() {
         let _ = h.terminar();
     }
+    // Por las dudas: lo que haya quedado tecleado en la consola de atrás, se tira (que no se
+    // ejecute como órdenes al volver).
+    const TCFLSH: usize = 0x540B;
+    const TCIFLUSH: usize = 0;
+    let _ = k::ioctl(0, TCFLSH, TCIFLUSH);
     0
 }

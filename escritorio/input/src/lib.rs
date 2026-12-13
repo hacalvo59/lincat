@@ -114,6 +114,24 @@ pub struct Input {
 
 impl Input {
     /// Abre un dispositivo evdev. `path` debe terminar en 0, ej. `b"/dev/input/event0\0"`.
+    /// ¿Es un teclado (tiene la tecla A)? Los botones de encendido, la tapa o las teclas de
+    /// brillo no cuentan.
+    pub fn es_teclado(&self) -> bool {
+        // EVIOCGBIT(EV_KEY, 96): un bit por tecla (768 teclas).
+        const EVIOCGBIT_KEY: usize = 0x8060_4521;
+        const KEY_A: usize = 30;
+        let mut bits = [0u8; 96];
+        k::ioctl(self.fd, EVIOCGBIT_KEY, bits.as_mut_ptr() as usize).is_ok() && bits[KEY_A / 8] & (1 << (KEY_A % 8)) != 0
+    }
+
+    /// Toma el dispositivo en exclusiva (EVIOCGRAB): lo que se teclea no llega a la consola de
+    /// atrás (si no, al salir la consola recibe todo lo tecleado como si fueran órdenes). El
+    /// kernel lo suelta solo al cerrar el dispositivo, aunque el programa termine mal.
+    pub fn tomar_exclusivo(&self) -> Result<(), k::Errno> {
+        const EVIOCGRAB: usize = 0x4004_4590;
+        k::ioctl(self.fd, EVIOCGRAB, 1).map(|_| ())
+    }
+
     pub fn open(path: &[u8]) -> Result<Self, k::Errno> {
         let fd = k::open(path, k::O_RDONLY | k::O_NONBLOCK)?;
         Ok(Self {
@@ -331,6 +349,9 @@ pub const MAX_DISPOSITIVOS: usize = 32;
 /// Abre todos los /dev/input/eventN que se dejen abrir, acotados a la
 /// pantalla `w`×`h` y con el cursor en `cursor`. Teclados USB, ratones
 /// inalámbricos y touchpads suelen estar más allá del event7.
+///
+/// Los teclados se toman en exclusiva ([`Input::tomar_exclusivo`]): las apps de RustGraph
+/// corren desde una consola de texto, y sin eso la consola de atrás recibe todo lo tecleado.
 pub fn abrir_todos(w: u32, h: u32, cursor: Point2D) -> [Option<Input>; MAX_DISPOSITIVOS] {
     let mut ins: [Option<Input>; MAX_DISPOSITIVOS] = [const { None }; MAX_DISPOSITIVOS];
     let mut ruta = *b"/dev/input/event00\0";
@@ -346,6 +367,9 @@ pub fn abrir_todos(w: u32, h: u32, cursor: Point2D) -> [Option<Input>; MAX_DISPO
             19
         };
         if let Ok(mut inp) = Input::open(&ruta[..n]) {
+            if inp.es_teclado() {
+                let _ = inp.tomar_exclusivo();
+            }
             inp.fijar_limites(w, h);
             inp.fijar_posicion(cursor);
             *slot = Some(inp);
