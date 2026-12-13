@@ -487,3 +487,57 @@ fn git_marca_el_explorador_y_dice_la_rama() {
     a.git_terminado(true);
     assert_eq!(marca(&a, "src"), Marca::NINGUNA);
 }
+
+/// Corre la tarea pedida como `main` (con std).
+fn correr_tarea(a: &mut App) -> bool {
+    let Some(t) = a.tomar_tarea() else { return false };
+    let carpeta = String::from_utf8(a.proyecto().unwrap().to_vec()).unwrap();
+    let orden = std::str::from_utf8(&t.orden()[..t.orden().len() - 1]).unwrap();
+    let r = std::process::Command::new("/bin/sh").args(["-c", orden, "ide-git", &carpeta]).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+    a.recibir_tarea(&r.stdout);
+    a.recibir_tarea(&r.stderr);
+    a.tarea_terminada(t, r.status.success());
+    true
+}
+
+#[test]
+fn el_menu_git_inicia_el_repositorio_y_dice_sin_git_antes() {
+    let t = proyecto("git_iniciar");
+    let mut a = app();
+    a.abrir_proyecto(t.0.as_bytes());
+    // Antes de mirar, «Iniciar» no se puede (no se sabe si hay repositorio).
+    a.habilitar_menus();
+    assert!(!a.barra.habilitado(id::GIT_INICIAR));
+    assert!(correr_git(&mut a, 1));
+    assert!(a.git_visto && !a.git.es_repo);
+    a.habilitar_menus();
+    assert!(a.barra.habilitado(id::GIT_INICIAR), "sin repositorio: se puede iniciar");
+    // Se ve «sin git» (sin romper el dibujo).
+    let mut px = vec![0u32; 1280 * 760];
+    // SAFETY: el buffer mide 1280 × 760 y vive mientras se use la vista.
+    let s = unsafe { Surface::new(px.as_mut_ptr(), 1280, 760, 1280, 16, 8, 0) };
+    a.frame(&s, 0);
+    // Iniciar: git init y el .gitignore de cargo; el explorador lo muestra y git se vuelve a mirar.
+    std::fs::write(std::format!("{}/Cargo.toml", t.0), "[package]\nname = \"p\"\n").unwrap();
+    a.ejecutar(id::GIT_INICIAR);
+    assert!(correr_tarea(&mut a));
+    assert!(!a.aviso_error, "{}", a.aviso);
+    assert_eq!(std::fs::read_to_string(std::format!("{}/.gitignore", t.0)).unwrap(), "/target\n");
+    assert!(a.arbol.hijo_llamado(0, b".gitignore").is_none(), "los ocultos no se listan");
+    assert!(correr_git(&mut a, 2), "se pidió mirar enseguida");
+    assert!(a.git.es_repo);
+    assert_eq!(marca(&a, "src").letra, 'U', "una carpeta entera nueva: sin seguir");
+    a.habilitar_menus();
+    assert!(!a.barra.habilitado(id::GIT_INICIAR), "ya hay repositorio");
+    // Si falla, lo dice (otra vez sobre el mismo: git init no falla; se fuerza con una carpeta borrada).
+    a.tarea = Some(git::Tarea::Iniciar);
+    let carpeta = t.0.clone();
+    std::fs::remove_dir_all(&carpeta).unwrap();
+    assert!(correr_tarea(&mut a));
+    assert!(a.aviso_error);
+    // F5 pide mirar git.
+    a.git_pedido = false;
+    std::fs::create_dir_all(&carpeta).unwrap();
+    tecla(&mut a, codigo::F5);
+    assert!(a.git_pedido);
+}

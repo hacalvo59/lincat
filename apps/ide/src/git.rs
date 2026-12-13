@@ -23,6 +23,37 @@ pub const PERIODO_GIT_NS: u64 = 3_000_000_000;
 /// `--no-optional-locks`: mirar no traba el índice si a la vez se usa git en la terminal.
 pub const ORDEN_ESTADO: &[u8] = b"cd -- \"$1\" && git rev-parse --show-prefix && exec git --no-optional-locks status --porcelain=v2 --branch -z --ignored=matching\0";
 
+/// Una orden de git que se pide desde el menú. `main` la corre con `/bin/sh -c` en la carpeta
+/// del proyecto (que llega como `$1`), con los errores en la salida.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Tarea {
+    /// `git init`, y un `.gitignore` con `/target` si es un proyecto de cargo que no tiene.
+    Iniciar,
+}
+
+impl Tarea {
+    /// La orden (terminada en 0).
+    pub const fn orden(self) -> &'static [u8] {
+        match self {
+            Tarea::Iniciar => b"cd -- \"$1\" && git init -q && { [ -e .gitignore ] || [ ! -e Cargo.toml ] || printf '/target\\n' > .gitignore; }\0",
+        }
+    }
+
+    /// Lo que se dice si salió bien.
+    pub const fn hecho(self) -> &'static str {
+        match self {
+            Tarea::Iniciar => "Repositorio iniciado",
+        }
+    }
+
+    /// Lo que se dice si falló.
+    pub const fn fallo(self) -> &'static str {
+        match self {
+            Tarea::Iniciar => "No se pudo iniciar el repositorio (¿está git instalado?)",
+        }
+    }
+}
+
 /// El estado de un archivo o carpeta.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum EstadoArchivo {

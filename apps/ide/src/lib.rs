@@ -94,6 +94,8 @@ pub mod id {
     pub const PEGAR: u16 = 35;
     pub const ATAJOS: u16 = 40;
     pub const ACERCA: u16 = 41;
+    pub const GIT_INICIAR: u16 = 50;
+    pub const GIT_ACTUALIZAR: u16 = 51;
 }
 
 const MENU_ARCHIVO: &[ItemMenu] = &[
@@ -111,8 +113,17 @@ const MENU_VER: &[ItemMenu] = &[
     ItemMenu::nuevo("Minimapa", "", id::VER_MINIMAPA),
     ItemMenu::nuevo("Tema claro / oscuro", "", id::TEMA).con_separador(),
 ];
+const MENU_GIT: &[ItemMenu] = &[
+    ItemMenu::nuevo("Iniciar repositorio", "", id::GIT_INICIAR),
+    ItemMenu::nuevo("Actualizar estado", "F5", id::GIT_ACTUALIZAR),
+];
 const MENU_AYUDA: &[ItemMenu] = &[ItemMenu::nuevo("Atajos de teclado", "F1", id::ATAJOS), ItemMenu::nuevo("Acerca del IDE", "", id::ACERCA)];
-const MENUS: &[Menu] = &[Menu { titulo: "Archivo", items: MENU_ARCHIVO }, Menu { titulo: "Ver", items: MENU_VER }, Menu { titulo: "Ayuda", items: MENU_AYUDA }];
+const MENUS: &[Menu] = &[
+    Menu { titulo: "Archivo", items: MENU_ARCHIVO },
+    Menu { titulo: "Ver", items: MENU_VER },
+    Menu { titulo: "Git", items: MENU_GIT },
+    Menu { titulo: "Ayuda", items: MENU_AYUDA },
+];
 
 /// Una ranura de editor (para que `main` pida su lugar).
 pub type EditorRanura = Editor<'static>;
@@ -220,6 +231,14 @@ pub struct App {
     /// Lo que llega es de otro proyecto (se cambió mientras corría): no se usa.
     git_descartar: bool,
     git_ultimo: u64,
+    /// Ya se miró git en este proyecto (para decir «sin git» y no nada).
+    git_visto: bool,
+    /// Una orden de git pedida desde el menú (la corre `main`), y lo que va saliendo.
+    tarea: Option<git::Tarea>,
+    tarea_corriendo: bool,
+    tarea_salida: [u8; 2048],
+    tarea_n: usize,
+    ultima_salida_tarea: usize,
     raton: Point2D,
     /// Inicio de la carpeta personal (para el diálogo).
     inicio: Option<Ruta>,
@@ -339,6 +358,12 @@ impl App {
             git_corriendo: false,
             git_descartar: false,
             git_ultimo: 0,
+            git_visto: false,
+            tarea: None,
+            tarea_corriendo: false,
+            tarea_salida: [0; 2048],
+            tarea_n: 0,
+            ultima_salida_tarea: 0,
             pantalla: Pantalla::Bienvenida,
             barra: BarraMenu::nueva(MENUS),
             dist,
@@ -466,9 +491,54 @@ impl App {
             self.git_pedido = true;
             return;
         }
-        if self.git.terminado(ok) {
+        let antes = self.git_visto;
+        self.git_visto = true;
+        if self.git.terminado(ok) || !antes {
             self.marcar_git();
         }
+    }
+
+    /// Una orden de git pedida desde el menú, para que `main` la corra en la carpeta del
+    /// proyecto (con los errores mezclados en la salida). La da por empezada.
+    pub fn tomar_tarea(&mut self) -> Option<git::Tarea> {
+        if self.tarea_corriendo || self.proyecto.is_none() {
+            return None;
+        }
+        let t = self.tarea.take()?;
+        self.tarea_corriendo = true;
+        self.tarea_n = 0;
+        Some(t)
+    }
+
+    /// Lo que salió de la orden (se guarda lo primero que entra).
+    pub fn recibir_tarea(&mut self, datos: &[u8]) {
+        let entra = datos.len().min(self.tarea_salida.len() - self.tarea_n);
+        self.tarea_salida[self.tarea_n..self.tarea_n + entra].copy_from_slice(&datos[..entra]);
+        self.tarea_n += entra;
+    }
+
+    /// Terminó la orden: lo dice en la barra de estado y vuelve a mirar git (y la carpeta del
+    /// proyecto, por lo que la orden haya creado).
+    pub fn tarea_terminada(&mut self, t: git::Tarea, ok: bool) {
+        self.tarea_corriendo = false;
+        self.avisar(if ok { t.hecho() } else { t.fallo() }, !ok);
+        self.ultima_salida_tarea = self.tarea_n;
+        if self.proyecto.is_some() {
+            self.recargar_carpeta(0);
+        }
+        self.pedir_git();
+    }
+
+    /// Lo que dijo la última orden (para ver por qué falló).
+    pub fn salida_tarea(&self) -> &[u8] {
+        &self.tarea_salida[..self.ultima_salida_tarea]
+    }
+
+    /// Los ítems del menú Git, según haya repositorio o no.
+    fn habilitar_menus(&mut self) {
+        let hay = self.proyecto.is_some();
+        self.barra.fijar_habilitado(id::GIT_INICIAR, hay && self.git_visto && !self.git.es_repo && !self.tarea_corriendo);
+        self.barra.fijar_habilitado(id::GIT_ACTUALIZAR, hay);
     }
 
     /// Al cambiar de proyecto: lo de git era del otro (si la orden sigue corriendo, lo que traiga
@@ -479,6 +549,7 @@ impl App {
         }
         self.git.terminado(false);
         self.git_pedido = true;
+        self.git_visto = false;
     }
 
     /// Pide mirar git otra vez (después de guardar, crear, renombrar…).
@@ -1073,6 +1144,14 @@ impl App {
     pub fn ejecutar(&mut self, accion: u16) {
         self.sucio = true;
         match accion {
+            id::GIT_INICIAR if self.proyecto.is_some() && !self.git.es_repo => {
+                self.tarea = Some(git::Tarea::Iniciar);
+                self.avisar("Iniciando el repositorio…", false);
+            }
+            id::GIT_ACTUALIZAR => {
+                self.pedir_git();
+                self.avisar("", false);
+            }
             id::NUEVO_PROYECTO => {
                 // La ubicación de entrada: la carpeta donde está el proyecto abierto, o el inicio.
                 let desde = match self.proyecto.as_ref() {
@@ -1347,6 +1426,7 @@ impl App {
 
     pub fn evento(&mut self, ev: &Evento) {
         self.sucio = true;
+        self.habilitar_menus();
         match *ev {
             Evento::MouseMove(p) | Evento::MouseClick(p) | Evento::MouseSuelto(p) | Evento::MouseAuxClick(p) => self.raton = p,
             Evento::TeclaLiberada(t) => {
@@ -1440,6 +1520,10 @@ impl App {
     fn atajo(&mut self, t: u32) -> bool {
         if t == codigo::F1 {
             self.ejecutar(id::ATAJOS);
+            return true;
+        }
+        if t == codigo::F5 && self.proyecto.is_some() {
+            self.ejecutar(id::GIT_ACTUALIZAR);
             return true;
         }
         if !self.teclado.ctrl {
@@ -1631,6 +1715,7 @@ impl App {
             Pantalla::Trabajo => self.dibujar_trabajo(s, &p, ahora),
         }
         self.dibujar_estado(s, &p);
+        self.habilitar_menus();
         let barra = self.rect_barra();
         self.barra.dibujar(s, &p, barra);
         s.fill_rect(Rect::new(0, 0, ANCHO_LOGO, ALTO_BARRA), p.cabecera);
@@ -1772,6 +1857,12 @@ impl App {
         }
         // A la derecha de todo: la rama de git y cuánto falta subir y bajar.
         let mut derecha = r.right() as i32 - 14;
+        if self.git_visto && !self.git.es_repo && self.pantalla == Pantalla::Trabajo {
+            let t = "sin git (menú Git)";
+            let ancho = ancho_texto_con(t, &Fuente::PEQUENA) as i32;
+            dibujar_texto_con(s, derecha - ancho, y, t, &Fuente::PEQUENA, p.texto_tenue);
+            derecha -= ancho + 24;
+        }
         if self.git.es_repo && self.pantalla == Pantalla::Trabajo {
             let mut b = [0u8; 160];
             let mut w = Escritor { b: &mut b, n: 0 };

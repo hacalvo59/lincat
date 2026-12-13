@@ -240,13 +240,18 @@ fn probar_usuario(carpeta: &[u8]) -> i32 {
 
 /// Corre la orden de git ([`ide::git::ORDEN_ESTADO`]) en `carpeta`, sin terminal y sin errores.
 fn lanzar_git(carpeta: &[u8], entorno: *const *const u8) -> Option<proceso::Hijo> {
+    lanzar_en(ide::git::ORDEN_ESTADO, carpeta, entorno, false)
+}
+
+/// Corre `orden` (terminada en 0) con `/bin/sh -c`, con la carpeta como `$1`.
+fn lanzar_en(orden: &[u8], carpeta: &[u8], entorno: *const *const u8, con_errores: bool) -> Option<proceso::Hijo> {
     let mut c = [0u8; 4097];
     let n = carpeta.len().min(4096);
     c[..n].copy_from_slice(&carpeta[..n]);
-    let argv = [b"/bin/sh\0".as_ptr(), b"-c\0".as_ptr(), ide::git::ORDEN_ESTADO.as_ptr(), b"ide-git\0".as_ptr(), c.as_ptr(), core::ptr::null()];
+    let argv = [b"/bin/sh\0".as_ptr(), b"-c\0".as_ptr(), orden.as_ptr(), b"ide-git\0".as_ptr(), c.as_ptr(), core::ptr::null()];
     // SAFETY: cadenas terminadas en 0, lista terminada en nulo, vivas hasta lanzar; el entorno
     // vive todo el programa.
-    unsafe { proceso::Hijo::lanzar(b"/bin/sh\0", &argv, entorno, false) }.ok()
+    unsafe { proceso::Hijo::lanzar(b"/bin/sh\0", &argv, entorno, con_errores) }.ok()
 }
 
 /// La terminal del IDE: el intérprete de órdenes en su pty.
@@ -406,6 +411,7 @@ fn run() -> i32 {
     let mut interprete: Option<Interprete> = None;
     let mut salida = [0u8; 16 * 1024];
     let mut orden_git: Option<proceso::Hijo> = None;
+    let mut tarea: Option<(ide::git::Tarea, proceso::Hijo)> = None;
     loop {
         for inp in ins.iter_mut().flatten() {
             inp.fijar_posicion(app.cursor());
@@ -486,6 +492,36 @@ fn run() -> i32 {
                 }
             }
         }
+        // Una orden de git pedida desde el menú.
+        if tarea.is_none() {
+            if let Some(t) = app.tomar_tarea() {
+                let mut ruta = [0u8; 4096];
+                let n = app.proyecto().map_or(0, |c| {
+                    let n = c.len().min(4096);
+                    ruta[..n].copy_from_slice(&c[..n]);
+                    n
+                });
+                match lanzar_en(t.orden(), &ruta[..n], entorno_hijos, true) {
+                    Some(h) => tarea = Some((t, h)),
+                    None => app.tarea_terminada(t, false),
+                }
+            }
+        }
+        if let Some((_, h)) = tarea.as_ref() {
+            loop {
+                match h.leer(&mut salida) {
+                    Ok(Some(0)) => break,
+                    Ok(Some(n)) => app.recibir_tarea(&salida[..n]),
+                    Ok(None) | Err(_) => {
+                        if let Some((t, h)) = tarea.take() {
+                            let fin = h.terminar();
+                            app.tarea_terminada(t, matches!(fin, Ok(proceso::Fin::Codigo(0))));
+                        }
+                        break;
+                    }
+                }
+            }
+        }
         // Los recientes, cuando cambian.
         if let (Some(r), Some(n)) = (recientes.as_ref(), app.tomar_recientes(&mut buf)) {
             if let Ok(fd) = k::crear(r.con_cero(), 0o644) {
@@ -508,6 +544,9 @@ fn run() -> i32 {
     }
     if let Some(h) = orden_git.take() {
         h.cortar();
+    }
+    if let Some((_, h)) = tarea.take() {
+        let _ = h.terminar();
     }
     0
 }

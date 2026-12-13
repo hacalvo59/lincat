@@ -32,6 +32,7 @@ pub mod codigo {
     /// Tecla extra "< >" de los teclados ISO (latinoamericano, español).
     pub const ISO_102: u32 = 86;
     pub const F1: u32 = 59;
+    pub const F5: u32 = 63;
     pub const F2: u32 = 60;
 }
 
