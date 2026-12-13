@@ -30,9 +30,22 @@ fn reservar<T>(n: usize) -> Option<&'static mut [T]> {
     Some(unsafe { core::slice::from_raw_parts_mut(p as *mut T, n) })
 }
 
+/// La carpeta personal del usuario. Con `sudo`, HOME es la de root: se usa la de quien lo lanzó
+/// (`/home/$SUDO_USER`), para que los recientes y la papelera sean los suyos.
+fn inicio() -> Option<Ruta> {
+    if let Some(u) = entorno(b"SUDO_USER").filter(|u| !u.is_empty() && *u != b"root") {
+        let mut r = Ruta::de(b"/home").ok()?;
+        r.unir(u).ok()?;
+        if k::estado(r.con_cero()).is_ok() {
+            return Some(r);
+        }
+    }
+    Ruta::de(entorno(b"HOME")?).ok()
+}
+
 /// El archivo de los proyectos recientes: ~/.config/rustgraph-ide/recientes.
 fn ruta_recientes() -> Option<Ruta> {
-    let mut r = Ruta::de(entorno(b"HOME")?).ok()?;
+    let mut r = inicio()?;
     r.unir(b".config").ok()?;
     let _ = k::crear_carpeta(r.con_cero(), 0o755);
     r.unir(b"rustgraph-ide").ok()?;
@@ -136,7 +149,8 @@ fn run() -> i32 {
         eprintln!("ide: no hay memoria suficiente");
         return 3;
     };
-    let mut app = App::nueva(w, h, memoria, entorno(b"HOME"));
+    let casa = inicio();
+    let mut app = App::nueva(w, h, memoria, casa.as_ref().map(|r| r.como_bytes()));
 
     // El portapapeles compartido con las otras apps de RustGraph.
     static mut PORTAPAPELES: Option<rustgraph_portapapeles::Portapapeles> = None;

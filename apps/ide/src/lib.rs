@@ -20,6 +20,7 @@ use motor::{Point2D, Rect};
 use rustgraph_aspecto::{Icono, Paleta};
 use rustgraph_editor::{lenguaje, Editor};
 use rustgraph_interfaz::menu::{BarraMenu, ItemMenu, Menu, ALTO_BARRA};
+use rustgraph_interfaz::MenuContextual;
 use rustgraph_interfaz::{AccionArbol, AccionPestana, Arbol, Dialogo, Distribucion, ModoDialogo, NodoArbol, Pestanas, Respuesta, RespuestaDialogo, TipoDialogo, ALTO_PESTANAS};
 use rustgraph_render::{Rgb, Surface};
 use rustgraph_teclado::{codigo, Teclado};
@@ -83,6 +84,12 @@ pub mod id {
     pub const VER_TERMINAL: u16 = 21;
     pub const VER_MINIMAPA: u16 = 22;
     pub const TEMA: u16 = 23;
+    pub const NUEVO_ARCHIVO: u16 = 30;
+    pub const NUEVA_CARPETA: u16 = 31;
+    pub const RENOMBRAR: u16 = 32;
+    pub const ELIMINAR: u16 = 33;
+    pub const COPIAR: u16 = 34;
+    pub const PEGAR: u16 = 35;
     pub const ATAJOS: u16 = 40;
     pub const ACERCA: u16 = 41;
 }
@@ -108,6 +115,16 @@ const MENUS: &[Menu] = &[Menu { titulo: "Archivo", items: MENU_ARCHIVO }, Menu {
 /// Una ranura de editor (para que `main` pida su lugar).
 pub type EditorRanura = Editor<'static>;
 pub use rustgraph_interfaz::DialogoArchivo;
+
+/// El menú del botón derecho en el explorador.
+const MENU_EXPLORADOR: &[ItemMenu] = &[
+    ItemMenu::nuevo("Nuevo archivo", "", id::NUEVO_ARCHIVO),
+    ItemMenu::nuevo("Nueva carpeta", "", id::NUEVA_CARPETA),
+    ItemMenu::nuevo("Renombrar", "F2", id::RENOMBRAR).con_separador(),
+    ItemMenu::nuevo("Eliminar", "Supr", id::ELIMINAR),
+    ItemMenu::nuevo("Copiar", "Ctrl+C", id::COPIAR).con_separador(),
+    ItemMenu::nuevo("Pegar", "Ctrl+V", id::PEGAR),
+];
 
 /// Los lenguajes que el editor reconoce por la extensión.
 const LENGUAJES: &[&lenguaje::Lenguaje] = &[&lenguaje::RUST, &lenguaje::TOML, &lenguaje::GCODE, &lenguaje::CODIGO_W, &lenguaje::TEXTO];
@@ -141,6 +158,13 @@ enum Pendiente {
     SalirCambios,
     CambiarProyecto,
     CerrarProyecto,
+    /// El explorador: el nombre del archivo o la carpeta nueva dentro del nodo carpeta.
+    NuevoArchivo(u16),
+    NuevaCarpeta(u16),
+    /// El nombre nuevo del nodo.
+    Renombrar(u16),
+    /// Confirmar mandar el nodo a la papelera.
+    Eliminar(u16),
 }
 
 /// Para qué se abrió el diálogo de archivos.
@@ -178,6 +202,11 @@ pub struct App {
     pedido_carpeta: PedidoCarpeta,
     /// El formulario «Nuevo proyecto».
     form: nuevo::FormNuevo,
+    /// El menú del botón derecho en el explorador, y sobre qué nodo se abrió.
+    menu: MenuContextual,
+    menu_nodo: Option<u16>,
+    /// Lo copiado en el explorador (para pegar).
+    copiado: Option<Ruta>,
     /// El proyecto a abrir después de resolver los cambios sin guardar.
     proyecto_siguiente: Option<Ruta>,
     pub foco: Foco,
@@ -220,6 +249,11 @@ pub fn paleta(oscura: bool) -> Paleta {
     // Sobre naranja se lee mejor en negro.
     p.sobre_acento = Rgb::new(16, 16, 16);
     p
+}
+
+/// Un nombre de archivo o carpeta aceptable: no vacío, sin «/» ni ceros, y no «.» ni «..».
+fn nombre_valido(n: &[u8]) -> bool {
+    !n.is_empty() && n != b"." && n != b".." && !n.contains(&b'/') && !n.contains(&0)
 }
 
 fn texto_de(b: &[u8]) -> &str {
@@ -288,6 +322,9 @@ impl App {
             archivos_abierto: false,
             pedido_carpeta: PedidoCarpeta::Abrir,
             form: nuevo::FormNuevo::nuevo(),
+            menu: MenuContextual::nuevo(),
+            menu_nodo: None,
+            copiado: None,
             proyecto_siguiente: None,
             foco: Foco::Editor,
             teclado: Teclado::default(),
@@ -483,6 +520,125 @@ impl App {
             r.unir(self.arbol.texto(id)).ok()?;
         }
         Some(r)
+    }
+
+    /// La carpeta del nodo: él mismo si es carpeta; si no, la de arriba (la raíz si no hay nodo).
+    fn carpeta_de(&self, nodo: Option<u16>) -> u16 {
+        match nodo {
+            Some(n) if self.arbol.nodo(n).is_some_and(|x| x.carpeta) => n,
+            Some(n) => self.arbol.padre(n).unwrap_or(0),
+            None => 0,
+        }
+    }
+
+    /// Vuelve a leer la carpeta del nodo (después de crear, renombrar, pegar o eliminar) y la
+    /// deja abierta.
+    fn recargar_carpeta(&mut self, nodo: u16) {
+        self.arbol.quitar_hijos(nodo);
+        self.arbol.poner_dato(nodo, 0);
+        self.cargar_carpeta(nodo);
+        if self.arbol.nodo(nodo).is_some_and(|x| !x.abierto) {
+            self.arbol.alternar(nodo);
+        }
+    }
+
+    /// Las pestañas de lo que estaba en `viejo` (o adentro): pasan a `nuevo`, o se cierran si
+    /// `nuevo` es `None` (se mandó a la papelera).
+    fn corregir_pestanas(&mut self, viejo: &[u8], nuevo: Option<&Ruta>) {
+        for i in 0..self.editores.len() {
+            let Some(r) = self.rutas[i].as_ref() else { continue };
+            if !operaciones::esta_dentro(r.como_bytes(), viejo) {
+                continue;
+            }
+            match nuevo {
+                Some(n) => {
+                    let resto = &r.como_bytes()[viejo.len()..];
+                    let Ok(mut x) = Ruta::de(n.como_bytes()) else { continue };
+                    if x.agregar(resto).is_ok() {
+                        if let Some(p) = self.pestanas.buscar_dato(i as u32) {
+                            self.pestanas.poner_titulo(p, texto_de(nombre_de(x.como_bytes())));
+                        }
+                        self.rutas[i] = Some(x);
+                    }
+                }
+                None => self.quitar_ranura(i),
+            }
+        }
+    }
+
+    /// La papelera del usuario: `$XDG_DATA_HOME/Trash` (lo da `main`) o `inicio/.local/share/Trash`.
+    fn papelera(&self) -> Option<Ruta> {
+        let mut r = self.inicio.clone()?;
+        r.unir(b".local/share/Trash").ok()?;
+        Some(r)
+    }
+
+    /// Una acción del menú del explorador sobre el nodo `nodo` (o sobre la raíz).
+    fn accion_explorador(&mut self, accion: u16, nodo: Option<u16>) {
+        let carpeta = self.carpeta_de(nodo);
+        let raiz = nodo.is_none_or(|n| self.arbol.padre(n).is_none());
+        match accion {
+            id::NUEVO_ARCHIVO => {
+                self.pendiente = Pendiente::NuevoArchivo(carpeta);
+                self.dialogo.entrada("Nuevo archivo", "Nombre del archivo:", "nuevo.rs");
+            }
+            id::NUEVA_CARPETA => {
+                self.pendiente = Pendiente::NuevaCarpeta(carpeta);
+                self.dialogo.entrada("Nueva carpeta", "Nombre de la carpeta:", "nueva");
+            }
+            id::RENOMBRAR if !raiz => {
+                let n = nodo.unwrap_or(0);
+                let mut actual = [0u8; 255];
+                let t = self.arbol.texto(n);
+                let l = t.len().min(255);
+                actual[..l].copy_from_slice(&t[..l]);
+                self.pendiente = Pendiente::Renombrar(n);
+                self.dialogo.entrada("Renombrar", "Nombre nuevo:", texto_de(&actual[..l]));
+            }
+            id::ELIMINAR if !raiz => {
+                let n = nodo.unwrap_or(0);
+                self.pendiente = Pendiente::Eliminar(n);
+                let texto = if self.arbol.nodo(n).is_some_and(|x| x.carpeta) {
+                    "¿Mandar la carpeta y todo lo que tiene a la papelera? Se puede recuperar desde ahí."
+                } else {
+                    "¿Mandar el archivo a la papelera? Se puede recuperar desde ahí."
+                };
+                self.dialogo.abrir(TipoDialogo::Pregunta, "Eliminar", texto, &["A la papelera", "Cancelar"]);
+            }
+            id::COPIAR if !raiz => {
+                self.copiado = nodo.and_then(|n| self.ruta_de(n));
+                self.avisar("Copiado: elegí una carpeta y pegá (Ctrl+V)", false);
+            }
+            id::COPIAR => self.avisar("La carpeta del proyecto no se copia desde acá", true),
+            id::PEGAR => self.pegar_en(carpeta),
+            id::RENOMBRAR | id::ELIMINAR => self.avisar("La carpeta del proyecto no se renombra ni se elimina desde acá", true),
+            _ => {}
+        }
+    }
+
+    /// Pega lo copiado dentro de la carpeta `carpeta` (con un nombre libre: nada se pisa).
+    fn pegar_en(&mut self, carpeta: u16) {
+        let Some(de) = self.copiado.clone() else {
+            self.avisar("No hay nada copiado", true);
+            return;
+        };
+        let Some(destino_carpeta) = self.ruta_de(carpeta) else { return };
+        let Some(a) = operaciones::nombre_libre(&destino_carpeta, nombre_de(de.como_bytes())) else {
+            self.avisar("No hay un nombre libre para pegar", true);
+            return;
+        };
+        match operaciones::copiar(&de, &a, self.lectura) {
+            Ok(()) => {
+                self.recargar_carpeta(carpeta);
+                self.avisar("Pegado", false);
+            }
+            Err(e) if e == operaciones::ADENTRO => self.avisar("Una carpeta no se puede pegar dentro de sí misma", true),
+            Err(e) if e == operaciones::DEMASIADO => self.avisar("Demasiado grande u hondo para copiar de una vez", true),
+            Err(_) => {
+                self.recargar_carpeta(carpeta);
+                self.avisar("No se pudo copiar todo", true);
+            }
+        }
     }
 
     /// Lee la carpeta del nodo y agrega sus entradas (carpetas primero, por nombre). Se hace
@@ -724,7 +880,9 @@ impl App {
         let desde = if pedido == PedidoCarpeta::DondeCrear && !self.form.ubicacion.como_bytes().is_empty() {
             self.form.ubicacion.clone()
         } else {
-            self.proyecto.clone().or_else(|| self.inicio.clone()).unwrap_or_else(|| Ruta::de(b"/").unwrap_or(Ruta::vacia()))
+            // El proyecto abierto; si no hay, el último abierto (si todavía existe); si no, el inicio.
+            let ultimo = self.recientes[0].clone().filter(operaciones::existe);
+            self.proyecto.clone().or(ultimo).or_else(|| self.inicio.clone()).unwrap_or_else(|| Ruta::de(b"/").unwrap_or(Ruta::vacia()))
         };
         let _ = self.archivos.abrir_en(desde.como_bytes());
         self.archivos_abierto = true;
@@ -817,6 +975,78 @@ impl App {
             Respuesta::Cancelar => None,
         };
         match (p, boton) {
+            (Pendiente::NuevoArchivo(c) | Pendiente::NuevaCarpeta(c), Some(0)) => {
+                let mut nombre = [0u8; 255];
+                let t = self.dialogo.texto_escrito().trim();
+                let n = t.len().min(255);
+                nombre[..n].copy_from_slice(&t.as_bytes()[..n]);
+                let nombre = &nombre[..n];
+                if !nombre_valido(nombre) {
+                    self.avisar("Nombre inválido (sin «/» y no vacío)", true);
+                    return;
+                }
+                let Some(mut r) = self.ruta_de(c) else { return };
+                if r.unir(nombre).is_err() {
+                    return;
+                }
+                let archivo = matches!(p, Pendiente::NuevoArchivo(_));
+                let hecho = if archivo { operaciones::crear_archivo(&r) } else { operaciones::crear_carpeta(&r) };
+                match hecho {
+                    Ok(()) => {
+                        self.recargar_carpeta(c);
+                        if archivo {
+                            self.abrir_archivo(r.como_bytes());
+                        }
+                    }
+                    Err(e) if e.0 == k::EEXIST => self.avisar("Ya existe uno con ese nombre", true),
+                    Err(_) => self.avisar("No se pudo crear", true),
+                }
+            }
+            (Pendiente::Renombrar(nodo), Some(0)) => {
+                let mut nombre = [0u8; 255];
+                let t = self.dialogo.texto_escrito().trim();
+                let n = t.len().min(255);
+                nombre[..n].copy_from_slice(&t.as_bytes()[..n]);
+                let nombre = &nombre[..n];
+                if !nombre_valido(nombre) {
+                    self.avisar("Nombre inválido (sin «/» y no vacío)", true);
+                    return;
+                }
+                let (Some(viejo), Some(padre)) = (self.ruta_de(nodo), self.arbol.padre(nodo)) else { return };
+                let Some(mut nuevo) = self.ruta_de(padre) else { return };
+                if nuevo.unir(nombre).is_err() || nuevo.como_bytes() == viejo.como_bytes() {
+                    return;
+                }
+                match operaciones::renombrar(&viejo, &nuevo) {
+                    Ok(()) => {
+                        self.corregir_pestanas(viejo.como_bytes(), Some(&nuevo));
+                        if self.copiado.as_ref().is_some_and(|c| operaciones::esta_dentro(c.como_bytes(), viejo.como_bytes())) {
+                            self.copiado = None;
+                        }
+                        self.recargar_carpeta(padre);
+                        self.avisar("Renombrado", false);
+                    }
+                    Err(e) if e.0 == k::EEXIST => self.avisar("Ya existe uno con ese nombre", true),
+                    Err(_) => self.avisar("No se pudo renombrar", true),
+                }
+            }
+            (Pendiente::Eliminar(nodo), Some(0)) => {
+                let (Some(r), Some(padre), Some(papelera)) = (self.ruta_de(nodo), self.arbol.padre(nodo), self.papelera()) else {
+                    self.avisar("No se encontró la papelera", true);
+                    return;
+                };
+                match operaciones::a_la_papelera(&r, &papelera, k::ahora_unix()) {
+                    Ok(()) => {
+                        self.corregir_pestanas(r.como_bytes(), None);
+                        if self.copiado.as_ref().is_some_and(|c| operaciones::esta_dentro(c.como_bytes(), r.como_bytes())) {
+                            self.copiado = None;
+                        }
+                        self.recargar_carpeta(padre);
+                        self.avisar("Mandado a la papelera", false);
+                    }
+                    Err(_) => self.avisar("No se pudo mandar a la papelera (¿está en otro disco?)", true),
+                }
+            }
             (Pendiente::CerrarCambios(ranura), Some(0)) => {
                 if self.guardar(ranura) {
                     self.quitar_ranura(ranura);
@@ -845,6 +1075,15 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Para las pruebas: responde el diálogo de entrada con `texto` y «Aceptar».
+    #[cfg(test)]
+    fn responder_con_texto(&mut self, texto: &str) {
+        let p = self.pendiente;
+        self.dialogo.entrada("", "", texto);
+        self.pendiente = p;
+        self.responder(Respuesta::Boton(0));
     }
 
     // ── Geometría ───────────────────────────────────────────────────
@@ -981,6 +1220,15 @@ impl App {
             }
             return;
         }
+        // El menú del botón derecho, si está abierto.
+        if self.menu.abierto() {
+            let pantalla = self.pantalla_rect();
+            if let (_, Some(a)) = self.menu.procesar(ev, pantalla) {
+                let nodo = self.menu_nodo.take();
+                self.accion_explorador(a, nodo);
+            }
+            return;
+        }
         // 2. La barra de menús.
         let barra = self.rect_barra();
         let (_, elegido) = self.barra.procesar(ev, barra);
@@ -1099,9 +1347,33 @@ impl App {
         if a_todos || destino == Some(EXPLORADOR) {
             if let Some(r) = r_explorador {
                 self.arbol.foco = self.foco == Foco::Explorador;
+                // Las teclas del explorador: F2, Supr, Ctrl+C y Ctrl+V.
+                if let (Evento::TeclaPresionada(t), Foco::Explorador) = (*ev, self.foco) {
+                    let elegido = self.arbol.elegido();
+                    let accion = match (t, self.teclado.ctrl, self.teclado.letra(t)) {
+                        (codigo::F2, _, _) => Some(id::RENOMBRAR),
+                        (codigo::SUPRIMIR, _, _) => Some(id::ELIMINAR),
+                        (_, true, Some('c')) => Some(id::COPIAR),
+                        (_, true, Some('v')) => Some(id::PEGAR),
+                        _ => None,
+                    };
+                    if let Some(a) = accion {
+                        self.accion_explorador(a, elegido);
+                        return;
+                    }
+                }
                 match self.arbol.procesar(ev, Self::area_arbol(r)) {
                     (_, Some(AccionArbol::Abrir(n))) => self.abrir_nodo(n),
                     (_, Some(AccionArbol::Alternar(n))) => self.cargar_carpeta(n),
+                    (_, Some(AccionArbol::Menu { nodo, punto })) => {
+                        self.menu_nodo = nodo;
+                        self.menu.abrir(MENU_EXPLORADOR, punto);
+                        self.menu.apagar(id::PEGAR, self.copiado.is_none());
+                        let raiz = nodo.is_none_or(|n| self.arbol.padre(n).is_none());
+                        for a in [id::RENOMBRAR, id::ELIMINAR, id::COPIAR] {
+                            self.menu.apagar(a, raiz);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1194,6 +1466,10 @@ impl App {
             self.dialogo.dibujar(s, &p, pant, ahora);
         }
         self.barra.dibujar_desplegable(s, &p);
+        if self.menu.abierto() {
+            let pant = self.pantalla_rect();
+            self.menu.dibujar(s, &p, pant);
+        }
         self.dibujar_cursor(s);
     }
 
@@ -1356,6 +1632,8 @@ impl core::fmt::Write for Escritor<'_> {
 
 /// El formulario «Nuevo proyecto».
 pub mod nuevo;
+/// Crear, renombrar, copiar y mandar a la papelera (el explorador).
+pub mod operaciones;
 
 #[cfg(test)]
 mod tests;

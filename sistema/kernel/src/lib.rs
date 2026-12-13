@@ -270,6 +270,14 @@ pub struct Timespec {
     pub nsec: i64,
 }
 
+/// La hora del reloj civil: segundos desde 1970 (UTC).
+pub fn ahora_unix() -> i64 {
+    let mut ts = Timespec::default();
+    // SAFETY: CLOCK_REALTIME (0) escribe un Timespec propio.
+    unsafe { syscall6(nr::CLOCK_GETTIME, 0, &mut ts as *mut _ as usize, 0, 0, 0, 0) };
+    ts.sec
+}
+
 pub fn monotonic() -> Timespec {
     let mut ts = Timespec::default();
     unsafe { syscall6(nr::CLOCK_GETTIME, 1, &mut ts as *mut _ as usize, 0, 0, 0, 0) };
@@ -567,6 +575,8 @@ pub struct Estado {
     pub tipo: TipoEntrada,
     /// Última modificación, segundos desde 1970.
     pub modificado: i64,
+    /// Los permisos (los 12 bits de abajo del modo: 0o755, 0o644…).
+    pub permisos: u32,
 }
 
 const fn tipo_de_modo(modo: u32) -> TipoEntrada {
@@ -592,6 +602,7 @@ fn statx_crudo(dirfd: isize, path: &[u8], flags: usize) -> Res<Estado> {
         tamano: b[5],
         tipo: tipo_de_modo(modo),
         modificado: b[14] as i64,
+        permisos: modo & 0o7777,
     })
 }
 

@@ -48,7 +48,7 @@ fn app() -> App {
 
 /// Los nombres de los hijos del nodo, en el orden del explorador.
 fn hijos(a: &App, nodo: u16) -> Vec<String> {
-    (0..a.arbol.cantidad() as u16).filter(|&i| a.arbol.padre(i) == Some(nodo)).map(|i| String::from_utf8(a.arbol.texto(i).to_vec()).unwrap()).collect()
+    a.arbol.hijos(nodo).map(|i| String::from_utf8(a.arbol.texto(i).to_vec()).unwrap()).collect()
 }
 
 fn tecla(a: &mut App, k: u32) {
@@ -276,4 +276,93 @@ fn la_x_saca_un_proyecto_de_los_recientes_sin_tocar_la_carpeta() {
     a.cargar_recientes(t.0.as_bytes());
     a.evento(&Evento::MouseClick(Point2D::new(f.x + 20, f.y + 20)));
     assert_eq!(a.pantalla, Pantalla::Trabajo);
+}
+
+#[test]
+fn el_menu_del_explorador_crea_renombra_copia_pega_y_manda_a_la_papelera() {
+    let t = proyecto("menu");
+    let casa = std::format!("{}/casa", t.0);
+    std::fs::create_dir_all(&casa).unwrap();
+    let mut a = App::nueva(1280, 760, memoria(), Some(casa.as_bytes()));
+    a.abrir_proyecto(t.0.as_bytes());
+    let nodo = |a: &App, n: &str| (0..a.arbol.cantidad() as u16).rev().find(|&i| a.arbol.texto(i) == n.as_bytes()).unwrap();
+    let docs = nodo(&a, "docs");
+    // Nueva carpeta y nuevo archivo dentro de «docs».
+    a.accion_explorador(id::NUEVA_CARPETA, Some(docs));
+    a.dialogo.cerrar();
+    a.pendiente = Pendiente::NuevaCarpeta(docs);
+    a.responder_con_texto("planos");
+    assert!(std::path::Path::new(&std::format!("{}/docs/planos", t.0)).is_dir());
+    a.pendiente = Pendiente::NuevoArchivo(docs);
+    a.responder_con_texto("pieza.nc");
+    assert!(std::path::Path::new(&std::format!("{}/docs/pieza.nc", t.0)).is_file());
+    assert_eq!(a.pestanas.cantidad(), 1, "el archivo nuevo queda abierto");
+    assert_eq!(hijos(&a, docs), ["planos", "pieza.nc"], "el explorador se actualizó");
+    // Uno que ya existe no se pisa.
+    a.pendiente = Pendiente::NuevoArchivo(docs);
+    a.responder_con_texto("pieza.nc");
+    assert!(a.aviso_error);
+    // Renombrar: el archivo abierto sigue en su pestaña con el nombre nuevo.
+    let pieza = nodo(&a, "pieza.nc");
+    a.pendiente = Pendiente::Renombrar(pieza);
+    a.responder_con_texto("tapa.nc");
+    assert!(std::path::Path::new(&std::format!("{}/docs/tapa.nc", t.0)).exists());
+    assert_eq!(a.pestanas.titulo(0), "tapa.nc");
+    // Copiar y pegar en la misma carpeta: «tapa_copia.nc»; otra vez: «tapa_copia2.nc».
+    let tapa = nodo(&a, "tapa.nc");
+    a.accion_explorador(id::COPIAR, Some(tapa));
+    a.accion_explorador(id::PEGAR, Some(docs));
+    a.accion_explorador(id::PEGAR, Some(tapa)); // sobre un archivo: en su carpeta
+    for n in ["tapa_copia.nc", "tapa_copia2.nc"] {
+        assert!(std::path::Path::new(&std::format!("{}/docs/{n}", t.0)).exists(), "{n}");
+    }
+    // Una carpeta entera, con lo que tiene; y no adentro de sí misma.
+    std::fs::write(std::format!("{}/docs/planos/a.txt", t.0), "hola").unwrap();
+    let docs = nodo(&a, "docs");
+    a.accion_explorador(id::COPIAR, Some(docs));
+    a.accion_explorador(id::PEGAR, None); // en la raíz
+    assert_eq!(std::fs::read_to_string(std::format!("{}/docs_copia/planos/a.txt", t.0)).unwrap(), "hola");
+    let planos = nodo(&a, "planos");
+    a.accion_explorador(id::PEGAR, Some(planos));
+    assert!(a.aviso_error, "no se pega dentro de sí misma");
+    // Eliminar: a la papelera (con su ficha), y la pestaña se cierra.
+    let tapa = nodo(&a, "tapa.nc");
+    a.accion_explorador(id::ELIMINAR, Some(tapa));
+    assert!(a.dialogo.abierto(), "pregunta antes");
+    a.responder(Respuesta::Boton(0));
+    assert!(!std::path::Path::new(&std::format!("{}/docs/tapa.nc", t.0)).exists());
+    let papelera = std::format!("{casa}/.local/share/Trash");
+    assert!(std::path::Path::new(&std::format!("{papelera}/files/tapa.nc")).exists(), "está en la papelera");
+    let ficha = std::fs::read_to_string(std::format!("{papelera}/info/tapa.nc.trashinfo")).unwrap();
+    assert!(ficha.starts_with("[Trash Info]\nPath=") && ficha.contains("/docs/tapa.nc\nDeletionDate=20"), "{ficha}");
+    assert_eq!(a.pestanas.cantidad(), 0, "la pestaña del archivo eliminado se cerró");
+    // La raíz no se renombra ni se elimina.
+    a.dialogo.cerrar();
+    a.accion_explorador(id::ELIMINAR, None);
+    assert!(!a.dialogo.abierto() && a.aviso_error);
+}
+
+#[test]
+fn la_fecha_de_la_papelera() {
+    assert_eq!(operaciones::fecha(0), (1970, 1, 1, 0, 0, 0));
+    assert_eq!(operaciones::fecha(1_700_000_000), (2023, 11, 14, 22, 13, 20));
+    assert_eq!(operaciones::fecha(951_782_400), (2000, 2, 29, 0, 0, 0));
+    let mut b = [0u8; 256];
+    let n = operaciones::ficha_trashinfo("/home/a b/ñ.rs".as_bytes(), 1_700_000_000, &mut b);
+    assert_eq!(core::str::from_utf8(&b[..n]).unwrap(), "[Trash Info]\nPath=/home/a%20b/%C3%B1.rs\nDeletionDate=2023-11-14T22:13:20\n");
+}
+
+#[test]
+fn abrir_carpeta_arranca_en_el_ultimo_proyecto() {
+    let t = proyecto("ultimo");
+    let mut a = app();
+    a.cargar_recientes(std::format!("{}\n/no/existe\n", t.0).as_bytes());
+    a.ejecutar(id::ABRIR_CARPETA);
+    assert!(a.archivos_abierto);
+    assert_eq!(a.archivos.carpeta(), t.0.as_bytes(), "en el último proyecto abierto");
+    // Si el último ya no existe, en el inicio.
+    let mut b = App::nueva(1280, 760, memoria(), Some(b"/tmp"));
+    b.cargar_recientes(b"/no/existe\n");
+    b.ejecutar(id::ABRIR_CARPETA);
+    assert_eq!(b.archivos.carpeta(), b"/tmp");
 }

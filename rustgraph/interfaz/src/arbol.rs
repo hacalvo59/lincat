@@ -178,6 +178,12 @@ impl<'a> Arbol<'a> {
         }
     }
 
+    /// Los hijos del nodo `id`, en orden (los que se ven al abrirlo).
+    pub fn hijos(&self, id: u16) -> impl Iterator<Item = u16> + '_ {
+        let primero = self.nodos.get(id as usize).filter(|_| (id as usize) < self.n).map_or(NADA, |n| n.primer_hijo);
+        core::iter::successors(Some(primero).filter(|&h| h != NADA), move |&h| Some(self.nodos[h as usize].siguiente).filter(|&x| x != NADA))
+    }
+
     pub fn nodo(&self, id: u16) -> Option<&NodoArbol> {
         self.nodos[..self.n].get(id as usize)
     }
