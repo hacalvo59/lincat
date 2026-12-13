@@ -24,6 +24,7 @@ fn memoria() -> Memoria {
         indice_banco: leak(indice::BYTES_INDICE),
         busqueda_filas: Vec::leak(vec![busqueda::Fila::default(); busqueda::MAX_FILAS]),
         busqueda_banco: leak(busqueda::BYTES_BUSQUEDA),
+        ia: leak(ia::BYTES_IA),
     }
 }
 
@@ -701,7 +702,8 @@ fn ctrl_clic_en_un_error_de_cargo_abre_el_archivo_ahi() {
     std::fs::write(std::format!("{}/src/main.rs", t.0), "fn main() {\n    let x: u8 = \"no\";\n}\n").unwrap();
     let mut a = app();
     a.abrir_proyecto(t.0.as_bytes());
-    let r = a.dist.rect_de(TERMINAL, a.rect_trabajo()).unwrap();
+    // La terminal, debajo de las pestañas «Terminal | IA».
+    let r = App::area_abajo(a.dist.rect_de(TERMINAL, a.rect_trabajo()).unwrap());
     // El punto de la pantalla donde está la celda (columna, renglón).
     let punto = |a: &App, c: u16, f: u16| {
         (r.y..r.y + r.h as i32)
@@ -912,4 +914,88 @@ fn todas_las_ordenes_con_ctrl_mayus_p() {
     abrir(&mut a);
     tecla(&mut a, codigo::ESC);
     assert!(!a.lanzador.abierto);
+}
+
+#[test]
+fn la_ia_responde_de_a_pedazos_y_se_inserta_su_codigo() {
+    let t = proyecto("ia");
+    std::fs::write(std::format!("{}/src/main.rs", t.0), "fn main() {}\n").unwrap();
+    let mut a = app();
+    a.abrir_proyecto(t.0.as_bytes());
+    // Sin un archivo abierto no hay qué explicar; igual se muestra el panel.
+    a.ejecutar(id::IA_EXPLICAR);
+    assert_eq!(a.abajo, Abajo::Ia);
+    assert!(a.tomar_pedido_ia().is_none());
+    a.ir_a_ubicacion(b"src/main.rs", 1, 0);
+    a.ejecutar(id::IA_EXPLICAR);
+    let p = String::from_utf8_lossy(a.tomar_pedido_ia().unwrap()).into_owned();
+    assert!(p.starts_with("POST /api/chat HTTP/1.0\r\n"), "{p}");
+    assert!(p.contains("\"model\":\"qwen2.5:7b\""), "{p}");
+    assert!(p.contains("Archivo src/main.rs:\\n```rust\\nfn main() {}"), "{p}");
+    // Mientras responde no se pregunta otra cosa.
+    a.ejecutar(id::IA_REVISAR);
+    assert!(a.tomar_pedido_ia().is_none());
+    // La respuesta llega cortada en cualquier lado (hasta en medio de una letra).
+    a.recibir_ia(b"HTTP/1.0 200 OK\r\nContent-Type: application/x-ndjson\r\n\r\n{\"message\":{\"role\":\"assistant\",\"content\":\"Hola. Us\xc3");
+    a.recibir_ia(b"\xa1:\\n```rust\\nfn uno() {}\\n```\"},\"done\":false}\n{\"message\":{\"content\":\"\"},\"done\":true}\n");
+    a.ia_terminada(true);
+    assert!(!a.ia_error);
+    assert_eq!(a.conversacion.turno(1).unwrap().1, "Hola. Usá:\n```rust\nfn uno() {}\n```".as_bytes());
+    // «Insertar código» lo pone en el editor, donde está el cursor.
+    a.ejecutar(id::IA_INSERTAR);
+    let rn = a.ranura_activa().unwrap();
+    assert!(String::from_utf8_lossy(a.editores[rn].texto()).contains("fn uno() {}"));
+    assert_eq!(a.foco, Foco::Editor);
+    // La pregunta siguiente lleva lo conversado.
+    a.panel_ia.pregunta.fijar("¿y después?");
+    a.accion_ia(panel_ia::AccionIa::Preguntar);
+    assert_eq!(a.panel_ia.pregunta.texto(), "");
+    let p = String::from_utf8_lossy(a.tomar_pedido_ia().unwrap()).into_owned();
+    assert!(p.contains("Hola. Usá") && p.contains("¿y después?"), "{p}");
+    assert_eq!(a.conversacion.cantidad(), 4);
+    // Sin Ollama (no se pudo conectar): lo dice.
+    a.ia_terminada(false);
+    assert!(a.ia_error);
+    assert_eq!(a.conversacion.turno(3).unwrap().1, b"[sin respuesta]");
+    // Parar corta la respuesta en curso.
+    a.ejecutar(id::IA_EXPLICAR);
+    assert!(a.tomar_pedido_ia().is_some());
+    a.recibir_ia(b"HTTP/1.0 200 OK\r\n\r\n{\"message\":{\"content\":\"Es\"},\"done\":false}\n");
+    a.accion_ia(panel_ia::AccionIa::Parar);
+    assert!(a.cortar_ia());
+    a.ia_terminada(false);
+    assert_eq!(a.conversacion.turno(5).unwrap().1, b"Es [cortado]");
+    // Un modelo que no está: el error de Ollama va al aviso.
+    a.accion_ia(panel_ia::AccionIa::Nueva);
+    assert_eq!(a.conversacion.cantidad(), 0);
+    a.panel_ia.pregunta.fijar("hola");
+    a.accion_ia(panel_ia::AccionIa::Preguntar);
+    assert!(a.tomar_pedido_ia().is_some());
+    a.recibir_ia(b"HTTP/1.0 404 Not Found\r\n\r\n{\"error\":\"model 'x' not found\"}");
+    a.ia_terminada(true);
+    assert!(a.ia_error);
+    assert_eq!(&a.detalle[..a.n_detalle], b"model 'x' not found");
+    // Los modelos instalados: se piden y se pasa al siguiente (y main lo guarda).
+    a.ejecutar(id::IA_MODELO);
+    assert_eq!(a.tomar_pedido_ia(), Some(ia::PEDIDO_MODELOS));
+    a.recibir_ia(b"HTTP/1.0 200 OK\r\n\r\n{\"models\":[{\"name\":\"qwen2.5:7b\",\"model\":\"qwen2.5:7b\"},{\"name\":\"gemma4:12b\"}]}");
+    a.ia_terminada(true);
+    assert_eq!(a.tomar_modelo_ia(), Some(&b"gemma4:12b"[..]));
+    assert_eq!(a.tomar_modelo_ia(), None);
+    a.ejecutar(id::IA_MODELO);
+    assert_eq!(a.tomar_modelo_ia(), Some(&b"qwen2.5:7b"[..]), "da la vuelta");
+    a.cargar_modelo_ia(b"gemma4:12b\n");
+    a.panel_ia.pregunta.fijar("hola");
+    a.accion_ia(panel_ia::AccionIa::Preguntar);
+    let p = String::from_utf8_lossy(a.tomar_pedido_ia().unwrap()).into_owned();
+    assert!(p.contains("\"model\":\"gemma4:12b\""), "{p}");
+}
+
+#[test]
+fn la_ventana_de_un_archivo_largo_toma_lineas_enteras() {
+    let t = b"uno\ndos\ntres\ncuatro\ncinco\n";
+    assert_eq!(ventana(t, 0, 100), &t[..]);
+    let v = ventana(t, 10, 12);
+    assert!(v.len() <= 12 && v.ends_with(b"\n"), "{:?}", String::from_utf8_lossy(v));
+    assert!(v.starts_with(b"dos") || v.starts_with(b"tres"), "{:?}", String::from_utf8_lossy(v));
 }

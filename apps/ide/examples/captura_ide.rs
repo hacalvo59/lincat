@@ -24,6 +24,7 @@ fn memoria() -> Memoria {
         indice_banco: leak(ide::indice::BYTES_INDICE),
         busqueda_filas: Vec::leak(vec![ide::busqueda::Fila::default(); ide::busqueda::MAX_FILAS]),
         busqueda_banco: leak(ide::busqueda::BYTES_BUSQUEDA),
+        ia: leak(ide::ia::BYTES_IA),
     }
 }
 
@@ -115,4 +116,13 @@ fn main() {
         app.evento(&Evento::TeclaLiberada(k));
     }
     guardar(&mut app, &s, "9_ordenes.png");
+    // La IA local: una pregunta y una respuesta de muestra (sin conectarse a Ollama).
+    app.evento(&Evento::TeclaPresionada(1)); // Esc cierra la lista de órdenes
+    app.ejecutar(ide::id::IA_PREGUNTAR);
+    let q = "¿Cómo guardo 64 lecturas de un sensor sin usar Vec? Dame un ejemplo corto.";
+    app.preguntar_ia(q.as_bytes(), q.as_bytes(), false);
+    assert!(app.tomar_pedido_ia().is_some());
+    app.recibir_ia("HTTP/1.0 200 OK\r\n\r\n{\"message\":{\"content\":\"Con un arreglo fijo y un contador:\\n```rust\\nconst MAX: usize = 64;\\nlet mut lecturas = [0i128; MAX];\\nlet mut n = 0;\\n```\\nAl llegar a MAX, se avisa (no se agranda).\"},\"done\":true}\n".as_bytes());
+    app.ia_terminada(true);
+    guardar(&mut app, &s, "10_ia.png");
 }

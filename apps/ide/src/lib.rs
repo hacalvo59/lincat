@@ -76,6 +76,8 @@ pub struct Memoria {
     /// La búsqueda en el proyecto: `busqueda::MAX_FILAS` filas y `busqueda::BYTES_BUSQUEDA` bytes.
     pub busqueda_filas: &'static mut [busqueda::Fila],
     pub busqueda_banco: &'static mut [u8],
+    /// La IA local: `ia::BYTES_IA` bytes (el pedido, la línea que se lee y la conversación).
+    pub ia: &'static mut [u8],
 }
 
 // ── Menús ────────────────────────────────────────────────────────────
@@ -94,6 +96,12 @@ pub mod id {
     pub const TEMA: u16 = 23;
     pub const BUSCAR_PROYECTO: u16 = 24;
     pub const ORDENES: u16 = 25;
+    pub const IA_PREGUNTAR: u16 = 60;
+    pub const IA_EXPLICAR: u16 = 61;
+    pub const IA_REVISAR: u16 = 62;
+    pub const IA_INSERTAR: u16 = 63;
+    pub const IA_NUEVA: u16 = 64;
+    pub const IA_MODELO: u16 = 65;
     pub const NUEVO_ARCHIVO: u16 = 30;
     pub const NUEVA_CARPETA: u16 = 31;
     pub const RENOMBRAR: u16 = 32;
@@ -126,6 +134,14 @@ const MENU_VER: &[ItemMenu] = &[
     ItemMenu::nuevo("Minimapa", "", id::VER_MINIMAPA),
     ItemMenu::nuevo("Tema claro / oscuro", "", id::TEMA).con_separador(),
 ];
+const MENU_IA: &[ItemMenu] = &[
+    ItemMenu::nuevo("Preguntar a la IA", "Ctrl+Mayús+I", id::IA_PREGUNTAR),
+    ItemMenu::nuevo("Explicar lo elegido", "", id::IA_EXPLICAR),
+    ItemMenu::nuevo("Revisar lo elegido con la norma", "", id::IA_REVISAR),
+    ItemMenu::nuevo("Insertar el código de la respuesta", "", id::IA_INSERTAR).con_separador(),
+    ItemMenu::nuevo("Conversación nueva", "", id::IA_NUEVA),
+    ItemMenu::nuevo("Cambiar de modelo", "", id::IA_MODELO),
+];
 const MENU_GIT: &[ItemMenu] = &[
     ItemMenu::nuevo("Confirmar cambios (commit)…", "Ctrl+Mayús+G", id::GIT_CONFIRMAR),
     ItemMenu::nuevo("Subir (push)…", "Ctrl+Mayús+U", id::GIT_SUBIR),
@@ -138,6 +154,7 @@ const MENUS: &[Menu] = &[
     Menu { titulo: "Archivo", items: MENU_ARCHIVO },
     Menu { titulo: "Ver", items: MENU_VER },
     Menu { titulo: "Git", items: MENU_GIT },
+    Menu { titulo: "IA", items: MENU_IA },
     Menu { titulo: "Ayuda", items: MENU_AYUDA },
 ];
 
@@ -197,6 +214,24 @@ enum Pendiente {
     /// Confirmar reemplazar lo encontrado en el proyecto.
     ReemplazarProyecto,
 }
+
+/// Lo que muestra el panel de abajo.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Abajo {
+    Terminal,
+    Ia,
+}
+
+/// Qué se le pidió a la IA.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PedidoIa {
+    Chat,
+    Modelos,
+}
+
+/// Cuántos modelos se recuerdan y lo más largo de un nombre.
+pub const MAX_MODELOS: usize = 16;
+pub const LARGO_MODELO: usize = 64;
 
 /// Lo que muestra el panel de la izquierda.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -261,6 +296,26 @@ pub struct App {
     panel_buscar: panel_buscar::PanelBuscar,
     /// Las carpetas vigiladas (lo hecho afuera aparece solo).
     vigilancia: vigilancia::Vigilancia,
+    /// El panel de abajo: la terminal o la IA.
+    pub abajo: Abajo,
+    /// La IA local: el panel, la conversación, el pedido (que lanza `main`) y lo que se lee.
+    panel_ia: panel_ia::PanelIa,
+    conversacion: conversacion::Conversacion,
+    pedido_ia: &'static mut [u8],
+    n_pedido_ia: usize,
+    lector_ia: ia::Lector<'static>,
+    /// El pedido que espera a `main` y el que está corriendo.
+    ia_pendiente: Option<PedidoIa>,
+    ia_corriendo: Option<PedidoIa>,
+    ia_cortar: bool,
+    ia_error: bool,
+    /// Los modelos instalados y el elegido (se guarda: `main` lo toma cuando cambia).
+    modelos: [[u8; LARGO_MODELO]; MAX_MODELOS],
+    largo_modelos: [u8; MAX_MODELOS],
+    n_modelos: usize,
+    modelo: [u8; LARGO_MODELO],
+    n_modelo: usize,
+    modelo_cambiado: bool,
     git_pedido: bool,
     git_corriendo: bool,
     /// Lo que llega es de otro proyecto (se cambió mientras corría): no se usa.
@@ -356,6 +411,21 @@ fn nombre_valido(n: &[u8]) -> bool {
     !n.is_empty() && n != b"." && n != b".." && !n.contains(&b'/') && !n.contains(&0)
 }
 
+/// Hasta `max` bytes de `t` alrededor de `pos`, cortados en principios de línea.
+fn ventana(t: &[u8], pos: usize, max: usize) -> &[u8] {
+    if t.len() <= max {
+        return t;
+    }
+    let pos = pos.min(t.len());
+    let mut ini = pos.saturating_sub(max / 2);
+    let fin = (ini + max).min(t.len());
+    ini = fin.saturating_sub(max);
+    // Desde el principio de una línea entera, hasta el final de una línea.
+    let ini = if ini == 0 { 0 } else { t[ini..fin].iter().position(|&c| c == b'\n').map_or(ini, |k| ini + k + 1) };
+    let fin = if fin == t.len() { fin } else { t[ini..fin].iter().rposition(|&c| c == b'\n').map_or(fin, |k| ini + k + 1) };
+    &t[ini..fin]
+}
+
 fn texto_de(b: &[u8]) -> &str {
     core::str::from_utf8(b).unwrap_or("?")
 }
@@ -373,6 +443,9 @@ impl App {
             e.poner_lenguaje(&lenguaje::TEXTO);
             ranura.write(e);
         }
+        // La memoria de la IA: el pedido, la línea que se lee y la conversación.
+        let (pedido_ia, resto_ia) = m.ia.split_at_mut(ia::BYTES_PEDIDO.min(m.ia.len()));
+        let (linea_ia, conv_ia) = resto_ia.split_at_mut(ia::MAX_LINEA.min(resto_ia.len()));
         // SAFETY: las `n` primeras ranuras quedaron inicializadas arriba.
         let editores: &'static mut [Editor<'static>] = unsafe { core::slice::from_raw_parts_mut(m.editores.as_mut_ptr() as *mut Editor<'static>, n) };
         let archivos = m.archivos.write(DialogoArchivo::nuevo(ModoDialogo::Carpeta, "Abrir carpeta de proyecto"));
@@ -404,6 +477,26 @@ impl App {
             busqueda: busqueda::Busqueda::nueva(m.busqueda_filas, m.busqueda_banco),
             panel_buscar: panel_buscar::PanelBuscar::nuevo(),
             vigilancia: vigilancia::Vigilancia::nueva(),
+            abajo: Abajo::Terminal,
+            panel_ia: panel_ia::PanelIa::nuevo(),
+            conversacion: conversacion::Conversacion::nueva(conv_ia),
+            pedido_ia,
+            n_pedido_ia: 0,
+            lector_ia: ia::Lector::nuevo(linea_ia),
+            ia_pendiente: None,
+            ia_corriendo: None,
+            ia_cortar: false,
+            ia_error: false,
+            modelos: [[0; LARGO_MODELO]; MAX_MODELOS],
+            largo_modelos: [0; MAX_MODELOS],
+            n_modelos: 0,
+            modelo: {
+                let mut m = [0u8; LARGO_MODELO];
+                m[..ia::MODELO_INICIAL.len()].copy_from_slice(ia::MODELO_INICIAL.as_bytes());
+                m
+            },
+            n_modelo: ia::MODELO_INICIAL.len(),
+            modelo_cambiado: false,
             git_pedido: false,
             git_corriendo: false,
             git_descartar: false,
@@ -787,6 +880,306 @@ impl App {
         let n = self.n_detalle;
         self.avisar(texto, error);
         self.n_detalle = n;
+    }
+
+    // ── IA local ────────────────────────────────────────────────────
+
+    /// Muestra el panel de la IA (abre el de abajo si estaba cerrado) con el foco en la pregunta.
+    fn mostrar_ia(&mut self) {
+        if !self.ver_terminal {
+            self.ejecutar(id::VER_TERMINAL);
+        }
+        self.abajo = Abajo::Ia;
+        self.foco = Foco::Terminal;
+        self.panel_ia.pregunta.foco = true;
+        self.sucio = true;
+    }
+
+    /// ¿Hay un pedido a la IA esperando o corriendo?
+    fn ia_ocupada(&self) -> bool {
+        self.ia_pendiente.is_some() || self.ia_corriendo.is_some()
+    }
+
+    /// Lo que pide un botón (o el menú) del panel de la IA.
+    fn accion_ia(&mut self, a: panel_ia::AccionIa) {
+        use panel_ia::AccionIa;
+        self.sucio = true;
+        match a {
+            AccionIa::Preguntar => {
+                let mut t = [0u8; 2048];
+                let b = self.panel_ia.pregunta.bytes();
+                let n = b.len().min(t.len());
+                t[..n].copy_from_slice(&b[..n]);
+                let t = t[..n].trim_ascii();
+                if !t.is_empty() && self.preguntar_ia(t, t, false) {
+                    self.panel_ia.pregunta.borrar_todo();
+                }
+            }
+            AccionIa::Explicar => {
+                let _ = self.preguntar_ia("Explicá qué hace este código, paso a paso y en simple.".as_bytes(), "Explicar".as_bytes(), true);
+            }
+            AccionIa::Revisar => {
+                let _ = self.preguntar_ia("Revisá este código: las fallas que tenga y lo que no cumple la norma de LINCAT. Proponé el arreglo.".as_bytes(), b"Revisar", true);
+            }
+            AccionIa::Insertar => {
+                let Some(rn) = self.ranura_activa() else {
+                    self.avisar("No hay un archivo abierto donde insertar", true);
+                    return;
+                };
+                let (c, e) = (&self.conversacion, &mut self.editores[rn]);
+                match c.ultimo_codigo() {
+                    Some(codigo) => {
+                        if e.insertar(codigo) {
+                            self.foco = Foco::Editor;
+                            self.avisar("Código insertado (Ctrl+Z lo deshace)", false);
+                        } else {
+                            self.avisar("El código no entra en el archivo", true);
+                        }
+                    }
+                    None => self.avisar("La última respuesta no trae código", true),
+                }
+            }
+            AccionIa::Nueva => {
+                if self.ia_corriendo == Some(PedidoIa::Chat) {
+                    self.ia_cortar = true;
+                }
+                if self.ia_pendiente == Some(PedidoIa::Chat) {
+                    self.ia_pendiente = None;
+                }
+                self.conversacion.vaciar();
+                self.ia_error = false;
+                self.panel_ia.seguir_final();
+            }
+            AccionIa::Parar => {
+                if self.ia_pendiente == Some(PedidoIa::Chat) {
+                    self.ia_pendiente = None;
+                    let _ = self.conversacion.sumar(" [cortado]".as_bytes());
+                }
+                if self.ia_corriendo == Some(PedidoIa::Chat) {
+                    self.ia_cortar = true;
+                }
+            }
+            AccionIa::Modelo => {
+                if self.n_modelos > 0 {
+                    self.siguiente_modelo();
+                } else if self.ia_ocupada() {
+                    self.avisar("Esperá a que la IA termine de responder", true);
+                } else {
+                    // La lista de los modelos instalados; al llegar, se pasa al siguiente.
+                    let n = ia::PEDIDO_MODELOS.len();
+                    self.pedido_ia[..n].copy_from_slice(ia::PEDIDO_MODELOS);
+                    self.n_pedido_ia = n;
+                    self.ia_pendiente = Some(PedidoIa::Modelos);
+                }
+            }
+        }
+    }
+
+    /// Arma el pedido del chat: la norma, lo conversado y la pregunta (con el código del editor
+    /// activo si `con_codigo`, o lo elegido si hay algo elegido). `mostrar`: lo que queda escrito
+    /// en la conversación. `false` si no se pudo.
+    pub fn preguntar_ia(&mut self, pregunta: &[u8], mostrar: &[u8], con_codigo: bool) -> bool {
+        if self.ia_ocupada() {
+            self.avisar("Esperá a que la IA termine de responder (o tocá «Parar»)", true);
+            return false;
+        }
+        // El código: lo elegido, o el archivo entero (si es largo, lo de alrededor del cursor).
+        let mut ruta: &[u8] = b"";
+        let mut codigo: &[u8] = b"";
+        let mut elegido = false;
+        if let Some(rn) = self.ranura_activa() {
+            let e = &self.editores[rn];
+            let (a, b) = e.seleccion();
+            let (a, b) = (a.min(b), a.max(b));
+            if b > a {
+                elegido = true;
+                codigo = &e.texto()[a..b.min(a + ia::MAX_ARCHIVO)];
+            } else if con_codigo {
+                codigo = ventana(e.texto(), a, ia::MAX_ARCHIVO);
+            }
+            if let Some(r) = self.rutas[rn].as_ref() {
+                let r = r.como_bytes();
+                let raiz = self.proyecto.as_ref().map_or(&b""[..], |p| p.como_bytes());
+                ruta = r.strip_prefix(raiz).map_or(r, |x| x.strip_prefix(b"/").unwrap_or(x));
+            }
+        }
+        if con_codigo && codigo.is_empty() {
+            self.avisar("Abrí un archivo (o elegí el código) para que la IA lo mire", true);
+            return false;
+        }
+        // Los mensajes: la norma, los turnos de antes y el nuevo.
+        let mut partes: [[&[u8]; 1]; conversacion::MAX_TURNOS] = [[b""]; conversacion::MAX_TURNOS];
+        let mut roles = [ia::Rol::Usuario; conversacion::MAX_TURNOS];
+        let n_turnos = self.conversacion.cantidad().min(conversacion::MAX_TURNOS);
+        for i in 0..n_turnos {
+            if let Some((rol, t)) = self.conversacion.turno(i) {
+                roles[i] = rol;
+                partes[i] = [t];
+            }
+        }
+        let nueva: [&[u8]; 6] = if codigo.is_empty() {
+            [pregunta, b"", b"", b"", b"", b""]
+        } else {
+            [b"Archivo ", ruta, b":\n```rust\n", codigo, b"\n```\n\n", pregunta]
+        };
+        let sistema: [&[u8]; 1] = [ia::SISTEMA];
+        let mut mensajes: [(ia::Rol, &[&[u8]]); conversacion::MAX_TURNOS + 2] = [(ia::Rol::Sistema, &[]); conversacion::MAX_TURNOS + 2];
+        mensajes[0] = (ia::Rol::Sistema, &sistema);
+        let mut m = 1;
+        for i in 0..n_turnos {
+            mensajes[m] = (roles[i], &partes[i]);
+            m += 1;
+        }
+        mensajes[m] = (ia::Rol::Usuario, &nueva);
+        m += 1;
+        let mut nombre = [0u8; LARGO_MODELO];
+        nombre[..self.n_modelo].copy_from_slice(&self.modelo[..self.n_modelo]);
+        let Some(n) = ia::armar_chat(self.pedido_ia, texto_de(&nombre[..self.n_modelo]), &mensajes[..m]) else {
+            self.avisar("La pregunta no entra: elegí menos código o empezá una conversación nueva", true);
+            return false;
+        };
+        // Lo que se ve en la conversación (sin el código, que ya está en el editor).
+        let mut visto = [0u8; 2048 + 300];
+        let mut w = ia::Escritura { b: &mut visto, n: 0, lleno: false };
+        w.poner(mostrar);
+        if !codigo.is_empty() {
+            w.poner(" (".as_bytes());
+            w.poner(if ruta.is_empty() { b"el archivo" } else { ruta });
+            w.poner(if elegido { ", lo elegido)".as_bytes() } else { b")" });
+        }
+        let nv = w.n;
+        if !self.conversacion.preguntar(&visto[..nv]) {
+            self.avisar("La conversación está llena: empezá una nueva", true);
+            return false;
+        }
+        self.n_pedido_ia = n;
+        self.ia_pendiente = Some(PedidoIa::Chat);
+        self.ia_error = false;
+        self.panel_ia.seguir_final();
+        self.sucio = true;
+        true
+    }
+
+    /// Pasa al modelo siguiente de los instalados.
+    fn siguiente_modelo(&mut self) {
+        if self.n_modelos == 0 {
+            return;
+        }
+        let actual = &self.modelo[..self.n_modelo];
+        let i = (0..self.n_modelos).position(|i| &self.modelos[i][..self.largo_modelos[i] as usize] == actual).map_or(0, |i| (i + 1) % self.n_modelos);
+        let n = self.largo_modelos[i] as usize;
+        self.modelo[..n].copy_from_slice(&self.modelos[i][..n]);
+        self.n_modelo = n;
+        self.modelo_cambiado = true;
+        self.sucio = true;
+    }
+
+    /// El pedido a la IA que espera (el HTTP entero): `main` abre la conexión, lo manda y pasa
+    /// lo que vuelve a [`recibir_ia`](Self::recibir_ia).
+    pub fn tomar_pedido_ia(&mut self) -> Option<&[u8]> {
+        let p = self.ia_pendiente.take()?;
+        self.ia_corriendo = Some(p);
+        self.ia_cortar = false;
+        self.lector_ia.empezar();
+        if p == PedidoIa::Modelos {
+            self.n_modelos = 0;
+        }
+        Some(&self.pedido_ia[..self.n_pedido_ia])
+    }
+
+    /// ¿Hay que cortar la respuesta que está llegando? (`main` cierra la conexión y avisa con
+    /// [`ia_terminada`](Self::ia_terminada)).
+    pub fn cortar_ia(&self) -> bool {
+        self.ia_cortar && self.ia_corriendo.is_some()
+    }
+
+    /// Lo que llegó de la IA.
+    pub fn recibir_ia(&mut self, datos: &[u8]) {
+        self.leer_ia(datos, false);
+    }
+
+    /// Lee `datos` (o lo último, si `fin`): el texto va a la conversación; los nombres, a la
+    /// lista de modelos; un error, al aviso.
+    fn leer_ia(&mut self, datos: &[u8], fin: bool) {
+        let Some(pedido) = self.ia_corriendo else { return };
+        let mut error = [0u8; 300];
+        let mut n_error = None;
+        let (lector, conv, modelos, largos, n_modelos) = (&mut self.lector_ia, &mut self.conversacion, &mut self.modelos, &mut self.largo_modelos, &mut self.n_modelos);
+        let mut f = |p: ia::Pedazo| match p {
+            ia::Pedazo::Texto(t) if pedido == PedidoIa::Chat => {
+                let _ = conv.sumar(t);
+            }
+            ia::Pedazo::Linea(l) if pedido == PedidoIa::Modelos => ia::cada_texto(l, b"name", &mut |nombre| {
+                if *n_modelos < MAX_MODELOS && nombre.len() <= LARGO_MODELO {
+                    modelos[*n_modelos][..nombre.len()].copy_from_slice(nombre);
+                    largos[*n_modelos] = nombre.len() as u8;
+                    *n_modelos += 1;
+                }
+            }),
+            ia::Pedazo::Error(e) => {
+                let n = e.len().min(error.len());
+                error[..n].copy_from_slice(&e[..n]);
+                n_error = Some(n);
+            }
+            _ => {}
+        };
+        if fin {
+            lector.terminar(&mut f);
+        } else {
+            lector.recibir(datos, &mut f);
+        }
+        if let Some(n) = n_error {
+            self.ia_error = true;
+            let n = n.min(self.detalle.len());
+            self.detalle[..n].copy_from_slice(&error[..n]);
+            self.n_detalle = n;
+            self.avisar_con_detalle("La IA respondió con un error", true);
+            if pedido == PedidoIa::Chat {
+                let _ = self.conversacion.sumar(" [error]".as_bytes());
+            }
+        }
+        self.sucio = true;
+    }
+
+    /// Terminó la conexión con la IA. `ok`: se cerró bien (no por un error ni porque se cortó).
+    pub fn ia_terminada(&mut self, ok: bool) {
+        let Some(pedido) = self.ia_corriendo else { return };
+        self.leer_ia(&[], true);
+        self.ia_corriendo = None;
+        let cortado = core::mem::take(&mut self.ia_cortar);
+        let codigo = self.lector_ia.codigo();
+        if cortado {
+            if pedido == PedidoIa::Chat {
+                let _ = self.conversacion.sumar(" [cortado]".as_bytes());
+            }
+        } else if codigo == 0 || (!ok && !self.ia_error) {
+            self.ia_error = true;
+            self.avisar("La IA local no responde (Ollama en 127.0.0.1:11434)", true);
+            if pedido == PedidoIa::Chat {
+                let _ = self.conversacion.sumar("[sin respuesta]".as_bytes());
+            }
+        } else if pedido == PedidoIa::Modelos {
+            if self.n_modelos == 0 {
+                self.avisar("Ollama no tiene modelos instalados (ollama pull qwen2.5:7b)", true);
+            } else {
+                self.siguiente_modelo();
+            }
+        }
+        self.sucio = true;
+    }
+
+    /// El modelo guardado (lo que `main` leyó de su archivo).
+    pub fn cargar_modelo_ia(&mut self, t: &[u8]) {
+        let t = t.trim_ascii();
+        if !t.is_empty() && t.len() <= LARGO_MODELO {
+            self.modelo[..t.len()].copy_from_slice(t);
+            self.n_modelo = t.len();
+        }
+    }
+
+    /// El modelo elegido, si cambió (para que `main` lo guarde).
+    pub fn tomar_modelo_ia(&mut self) -> Option<&[u8]> {
+        core::mem::take(&mut self.modelo_cambiado).then(|| &self.modelo[..self.n_modelo])
     }
 
     // ── Proyecto ────────────────────────────────────────────────────
@@ -1452,6 +1845,18 @@ impl App {
                 }
             }
             id::ORDENES => self.lanzador.abrir(MENUS),
+            id::IA_PREGUNTAR if self.pantalla == Pantalla::Trabajo => self.mostrar_ia(),
+            id::IA_EXPLICAR if self.pantalla == Pantalla::Trabajo => {
+                self.mostrar_ia();
+                self.accion_ia(panel_ia::AccionIa::Explicar);
+            }
+            id::IA_REVISAR if self.pantalla == Pantalla::Trabajo => {
+                self.mostrar_ia();
+                self.accion_ia(panel_ia::AccionIa::Revisar);
+            }
+            id::IA_INSERTAR => self.accion_ia(panel_ia::AccionIa::Insertar),
+            id::IA_NUEVA => self.accion_ia(panel_ia::AccionIa::Nueva),
+            id::IA_MODELO => self.accion_ia(panel_ia::AccionIa::Modelo),
             id::BUSCAR_PROYECTO if self.pantalla == Pantalla::Trabajo => {
                 if !self.ver_explorador {
                     self.ejecutar(id::VER_EXPLORADOR);
@@ -1794,6 +2199,22 @@ impl App {
 
     /// El árbol dentro del panel del explorador (debajo del título «EXPLORADOR»). El mismo
     /// rectángulo para dibujar y para los clics.
+    /// La pestaña «Terminal» o «IA» en el título del panel de abajo.
+    fn pestana_abajo(r: Rect, l: Abajo) -> Rect {
+        let f = &Fuente::PEQUENA;
+        let w1 = ancho_texto_con("TERMINAL", f) + 8;
+        let (x, w) = match l {
+            Abajo::Terminal => (r.x + 8, w1),
+            Abajo::Ia => (r.x + 8 + w1 as i32 + 10, ancho_texto_con("IA …", f) + 8),
+        };
+        Rect::new(x, r.y + 1, w, ALTO_TITULO_EXPLORADOR - 2)
+    }
+
+    /// Lo de adentro del panel de abajo (sin su título).
+    fn area_abajo(r: Rect) -> Rect {
+        Rect::new(r.x, r.y + ALTO_TITULO_EXPLORADOR as i32, r.w, r.h.saturating_sub(ALTO_TITULO_EXPLORADOR))
+    }
+
     /// La pestaña «Explorador» o «Buscar» en el título del panel de la izquierda.
     fn pestana_lateral(r: Rect, l: Lateral) -> Rect {
         let f = &Fuente::PEQUENA;
@@ -1995,6 +2416,7 @@ impl App {
             Some('g') if mayus => id::GIT_CONFIRMAR,
             Some('f') if mayus => id::BUSCAR_PROYECTO,
             Some('p') if mayus => id::ORDENES,
+            Some('i') if mayus => id::IA_PREGUNTAR,
             Some('u') if mayus => id::GIT_SUBIR,
             Some('s') if mayus => id::GUARDAR_TODO,
             Some('s') => id::GUARDAR,
@@ -2157,8 +2579,30 @@ impl App {
                 }
             }
         }
-        if a_todos || destino == Some(TERMINAL) {
+        // Las pestañas del panel de abajo: «Terminal» e «IA».
+        if let (Evento::MouseClick(p), Some(r)) = (ev, r_terminal) {
+            if let Some(l) = [Abajo::Terminal, Abajo::Ia].into_iter().find(|&l| Self::pestana_abajo(r, l).contains(*p)) {
+                if l == Abajo::Ia {
+                    self.mostrar_ia();
+                } else {
+                    self.abajo = Abajo::Terminal;
+                }
+                return;
+            }
+        }
+        if (a_todos || destino == Some(TERMINAL)) && self.abajo == Abajo::Ia {
             if let Some(r) = r_terminal {
+                let area = Self::area_abajo(r);
+                let corriendo = self.ia_corriendo == Some(PedidoIa::Chat) || self.ia_pendiente == Some(PedidoIa::Chat);
+                let mut m = [0u8; LARGO_MODELO];
+                m[..self.n_modelo].copy_from_slice(&self.modelo[..self.n_modelo]);
+                if let Some(a) = self.panel_ia.procesar(ev, area, &self.teclado, corriendo, texto_de(&m[..self.n_modelo])) {
+                    self.accion_ia(a);
+                }
+            }
+        }
+        if (a_todos || destino == Some(TERMINAL)) && self.abajo == Abajo::Terminal {
+            if let Some(r) = r_terminal.map(Self::area_abajo) {
                 // Ctrl+clic sobre una ubicación (`src/lib.rs:12:5`) abre el archivo ahí.
                 if let (Evento::MouseClick(p), true) = (ev, self.teclado.ctrl) {
                     if let Some((u, _, texto)) = self.ubicacion_en(r, *p) {
@@ -2236,7 +2680,7 @@ impl App {
     /// La terminal toma el tamaño de su panel (y `main` se lo dice al programa).
     fn ajustar_terminal(&mut self) {
         let area = self.rect_trabajo();
-        let Some(r) = self.dist.rect_de(TERMINAL, area) else { return };
+        let Some(r) = self.dist.rect_de(TERMINAL, area).map(Self::area_abajo) else { return };
         let (c, f) = medida_para(r, &Fuente::MONO);
         let (c, f) = (c.clamp(2, TERMINAL_COLUMNAS), f.clamp(2, TERMINAL_FILAS));
         if (c, f) != self.tamano_terminal && self.terminal.redimensionar(c, f).is_ok() {
@@ -2399,12 +2843,42 @@ impl App {
                     }
                 }
                 TERMINAL => {
-                    s.fill_rect(r, p.vista);
-                    self.terminal.foco = foco == Foco::Terminal;
-                    self.terminal.dibujar(s, p, r, &Fuente::MONO);
-                    // La ubicación bajo el ratón, subrayada (Ctrl+clic la abre).
-                    if let Some((u, f, _)) = self.ubicacion_en(r, self.raton) {
-                        self.terminal.subrayar(s, r, &Fuente::MONO, f, u.desde, u.hasta, p.acento);
+                    s.fill_rect(r, p.cabecera_inactiva);
+                    let corriendo = self.ia_corriendo == Some(PedidoIa::Chat);
+                    for (l, t) in [(Abajo::Terminal, "TERMINAL"), (Abajo::Ia, if corriendo { "IA …" } else { "IA" })] {
+                        let pr = Self::pestana_abajo(r, l);
+                        let activa = self.abajo == l;
+                        let color = match (activa, foco == Foco::Terminal) {
+                            (true, true) => p.acento,
+                            (true, false) => p.texto,
+                            (false, _) => p.texto_tenue,
+                        };
+                        dibujar_texto_con(s, pr.x + 4, r.y + 6, t, &Fuente::PEQUENA, color);
+                        if activa {
+                            s.fill_rect(Rect::new(pr.x + 4, pr.bottom() as i32 - 3, pr.w.saturating_sub(8), 2), color);
+                        } else if pr.contains(self.raton) {
+                            p.resaltar(s, pr, 4);
+                        }
+                    }
+                    let r = Self::area_abajo(r);
+                    if self.abajo == Abajo::Ia {
+                        let mut m = [0u8; LARGO_MODELO];
+                        m[..self.n_modelo].copy_from_slice(&self.modelo[..self.n_modelo]);
+                        let estado = if self.ia_error {
+                            "La IA local no respondió (Ollama en 127.0.0.1:11434). Mirá abajo el porqué."
+                        } else {
+                            "La IA corre en esta máquina (Ollama): nada sale de la computadora. Elegí código en el editor y tocá «Explicar» o «Revisar», o preguntá algo."
+                        };
+                        let corriendo = self.ia_corriendo == Some(PedidoIa::Chat) || self.ia_pendiente == Some(PedidoIa::Chat);
+                        self.panel_ia.dibujar(s, p, r, &self.conversacion, corriendo, texto_de(&m[..self.n_modelo]), estado, foco == Foco::Terminal);
+                    } else {
+                        s.fill_rect(r, p.vista);
+                        self.terminal.foco = foco == Foco::Terminal;
+                        self.terminal.dibujar(s, p, r, &Fuente::MONO);
+                        // La ubicación bajo el ratón, subrayada (Ctrl+clic la abre).
+                        if let Some((u, f, _)) = self.ubicacion_en(r, self.raton) {
+                            self.terminal.subrayar(s, r, &Fuente::MONO, f, u.desde, u.hasta, p.acento);
+                        }
                     }
                 }
                 _ => {}
@@ -2421,7 +2895,8 @@ impl App {
         // A la izquierda: el aviso o el archivo; a la derecha: línea, columna y lenguaje. Sobre
         // una ubicación de la terminal, cómo abrirla.
         let sobre_ubicacion = self.pantalla == Pantalla::Trabajo
-            && self.dist.rect_de(TERMINAL, self.rect_trabajo()).and_then(|t| self.ubicacion_en(t, self.raton)).is_some();
+            && self.abajo == Abajo::Terminal
+            && self.dist.rect_de(TERMINAL, self.rect_trabajo()).and_then(|t| self.ubicacion_en(Self::area_abajo(t), self.raton)).is_some();
         if sobre_ubicacion {
             dibujar_texto_con(s, r.x + 12, y, "Ctrl+clic: abrir el archivo en esa línea", &Fuente::PEQUENA, p.acento);
         } else if !self.aviso.is_empty() {
@@ -2520,12 +2995,15 @@ impl core::fmt::Write for Escritor<'_> {
 
 /// El formulario «Nuevo proyecto».
 pub mod busqueda;
+pub mod conversacion;
 pub mod form_git;
 pub mod git;
+pub mod ia;
 pub mod indice;
 pub mod nuevo;
 /// Crear, renombrar, copiar y mandar a la papelera (el explorador).
 pub mod operaciones;
+pub mod panel_ia;
 pub mod panel_buscar;
 pub mod recorrer;
 pub mod ubicacion;

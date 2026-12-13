@@ -44,15 +44,74 @@ fn inicio() -> Option<Ruta> {
     Ruta::de(entorno(b"HOME")?).ok()
 }
 
-/// El archivo de los proyectos recientes: ~/.config/rustgraph-ide/recientes.
-fn ruta_recientes() -> Option<Ruta> {
+/// Los archivos de la configuración del IDE (en ~/.config/rustgraph-ide/).
+const CONFIGURACION: [&[u8]; 2] = [b"recientes", b"ia-modelo"];
+
+/// El archivo `nombre` de la configuración: ~/.config/rustgraph-ide/`nombre`.
+fn ruta_configuracion(nombre: &[u8]) -> Option<Ruta> {
     let mut r = inicio()?;
     r.unir(b".config").ok()?;
     let _ = k::crear_carpeta(r.con_cero(), 0o755);
     r.unir(b"rustgraph-ide").ok()?;
     let _ = k::crear_carpeta(r.con_cero(), 0o755);
-    r.unir(b"recientes").ok()?;
+    r.unir(nombre).ok()?;
     Some(r)
+}
+
+/// Escribe `datos` en el archivo `r` (entero, de nuevo).
+fn guardar_en(r: &Ruta, datos: &[u8]) {
+    if let Ok(fd) = k::crear(r.con_cero(), 0o644) {
+        let _ = k::escribir_todo(fd, datos);
+        let _ = k::close(fd);
+    }
+}
+
+/// La conexión con la IA local (Ollama): se manda el pedido entero y se lee la respuesta a
+/// medida que llega, sin esperar.
+struct ConexionIa {
+    fd: i32,
+    ep: i32,
+}
+
+/// Lo que se leyó de la IA.
+enum LeidoIa {
+    Nada,
+    Datos(usize),
+    /// Se cerró: bien (`true`) o por un error.
+    Fin(bool),
+}
+
+impl ConexionIa {
+    fn abrir(pedido: &[u8]) -> Option<ConexionIa> {
+        let fd = k::tcp_conectar(ide::ia::IP, ide::ia::PUERTO, 2000).ok()?;
+        let c = ConexionIa { fd, ep: k::epoll_crear().unwrap_or(-1) };
+        if c.ep < 0 || k::epoll_agregar(c.ep, fd, 0).is_err() || k::escribir_todo(fd, pedido).is_err() {
+            c.cerrar();
+            return None;
+        }
+        Some(c)
+    }
+
+    fn leer(&self, buf: &mut [u8]) -> LeidoIa {
+        let mut evs = [k::EpollEvento::nuevo(); 1];
+        match k::epoll_esperar(self.ep, &mut evs, 0) {
+            Ok(0) | Err(k::Errno(k::EINTR)) => LeidoIa::Nada,
+            Ok(_) => match k::read(self.fd, buf) {
+                Ok(0) => LeidoIa::Fin(true),
+                Ok(n) => LeidoIa::Datos(n),
+                Err(k::Errno(k::EAGAIN | k::EINTR)) => LeidoIa::Nada,
+                Err(_) => LeidoIa::Fin(false),
+            },
+            Err(_) => LeidoIa::Fin(false),
+        }
+    }
+
+    fn cerrar(self) {
+        if self.ep >= 0 {
+            let _ = k::close(self.ep);
+        }
+        let _ = k::close(self.fd);
+    }
 }
 
 /// La distribución del teclado que tiene configurada el sistema.
@@ -105,8 +164,11 @@ fn volver_al_usuario() -> Option<&'static Usuario> {
             }
         }
         let _ = k::cambiar_dueno(r.con_cero(), uid, gid);
-        if r.unir(b"recientes").is_ok() {
-            let _ = k::cambiar_dueno(r.con_cero(), uid, gid);
+        for nombre in CONFIGURACION {
+            let mut a = r.clone();
+            if a.unir(nombre).is_ok() {
+                let _ = k::cambiar_dueno(a.con_cero(), uid, gid);
+            }
         }
     }
     // Sus grupos.
@@ -390,6 +452,7 @@ fn run() -> i32 {
             indice_banco: reservar::<u8>(ide::indice::BYTES_INDICE)?,
             busqueda_filas: reservar::<ide::busqueda::Fila>(ide::busqueda::MAX_FILAS)?,
             busqueda_banco: reservar::<u8>(ide::busqueda::BYTES_BUSQUEDA)?,
+            ia: reservar::<u8>(ide::ia::BYTES_IA)?,
         })
     })();
     let Some(memoria) = memoria else {
@@ -431,11 +494,18 @@ fn run() -> i32 {
     }
 
     // Los proyectos recientes.
-    let recientes = ruta_recientes();
+    let recientes = ruta_configuracion(CONFIGURACION[0]);
     let mut buf = [0u8; 8192];
     if let Some(r) = recientes.as_ref() {
         if let Ok(n) = k::leer_archivo(r.con_cero(), &mut buf) {
             app.cargar_recientes(&buf[..n]);
+        }
+    }
+    // El modelo de la IA que se eligió la última vez.
+    let modelo_ia = ruta_configuracion(CONFIGURACION[1]);
+    if let Some(r) = modelo_ia.as_ref() {
+        if let Ok(n) = k::leer_archivo(r.con_cero(), &mut buf) {
+            app.cargar_modelo_ia(&buf[..n]);
         }
     }
     if let Some(c) = carpeta {
@@ -447,6 +517,7 @@ fn run() -> i32 {
     let mut salida = [0u8; 16 * 1024];
     let mut orden_git: Option<proceso::Hijo> = None;
     let mut tarea: Option<(ide::git::Tarea, proceso::Hijo)> = None;
+    let mut conexion_ia: Option<ConexionIa> = None;
     loop {
         for inp in ins.iter_mut().flatten() {
             inp.fijar_posicion(app.cursor());
@@ -566,10 +637,41 @@ fn run() -> i32 {
         }
         // Los recientes, cuando cambian.
         if let (Some(r), Some(n)) = (recientes.as_ref(), app.tomar_recientes(&mut buf)) {
-            if let Ok(fd) = k::crear(r.con_cero(), 0o644) {
-                let _ = k::escribir_todo(fd, &buf[..n]);
-                let _ = k::close(fd);
+            guardar_en(r, &buf[..n]);
+        }
+        // La IA local: el pedido, cuando lo hay; lo que responde, sin esperar.
+        if conexion_ia.is_none() {
+            if let Some(p) = app.tomar_pedido_ia() {
+                conexion_ia = ConexionIa::abrir(p);
+                if conexion_ia.is_none() {
+                    app.ia_terminada(false);
+                }
             }
+        }
+        if let Some(c) = conexion_ia.as_ref() {
+            loop {
+                if app.cortar_ia() {
+                    if let Some(c) = conexion_ia.take() {
+                        c.cerrar();
+                    }
+                    app.ia_terminada(false);
+                    break;
+                }
+                match c.leer(&mut salida) {
+                    LeidoIa::Nada => break,
+                    LeidoIa::Datos(n) => app.recibir_ia(&salida[..n]),
+                    LeidoIa::Fin(ok) => {
+                        if let Some(c) = conexion_ia.take() {
+                            c.cerrar();
+                        }
+                        app.ia_terminada(ok);
+                        break;
+                    }
+                }
+            }
+        }
+        if let (Some(r), Some(m)) = (modelo_ia.as_ref(), app.tomar_modelo_ia()) {
+            guardar_en(r, m);
         }
         // Lo que cambió afuera (en la terminal, con otro programa).
         app.revisar_cambios();
@@ -591,6 +693,9 @@ fn run() -> i32 {
     }
     if let Some((_, h)) = tarea.take() {
         let _ = h.terminar();
+    }
+    if let Some(c) = conexion_ia.take() {
+        c.cerrar();
     }
     // Por las dudas: lo que haya quedado tecleado en la consola de atrás, se tira (que no se
     // ejecute como órdenes al volver).
