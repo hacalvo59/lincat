@@ -571,6 +571,8 @@ fn run() -> i32 {
                 let _ = k::close(fd);
             }
         }
+        // Lo que cambió afuera (en la terminal, con otro programa).
+        app.revisar_cambios();
         let s = d.back();
         if app.frame(&s, k::monotonic_ns()) {
             if let Err(e) = d.present() {

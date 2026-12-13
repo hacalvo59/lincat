@@ -818,3 +818,60 @@ fn buscar_y_reemplazar_en_todo_el_proyecto() {
     a.evento(&Evento::MouseClick(Point2D::new(pe.x + 5, pe.y + 5)));
     assert_eq!(a.lateral, Lateral::Explorador);
 }
+
+#[test]
+fn lo_hecho_afuera_aparece_solo() {
+    let t = proyecto("vigilar");
+    let mut a = app();
+    a.abrir_proyecto(t.0.as_bytes());
+    let src = a.arbol.hijo_llamado(0, b"src").unwrap();
+    a.cargar_carpeta(src);
+    a.arbol.alternar(src);
+    assert!(!a.revisar_cambios(), "sin cambios, nada");
+    // Afuera: un archivo en la raíz, uno en src y una carpeta nueva.
+    std::fs::write(std::format!("{}/build.rs", t.0), "fn main() {}\n").unwrap();
+    std::fs::write(std::format!("{}/src/aaa.rs", t.0), "\n").unwrap();
+    std::fs::create_dir(std::format!("{}/Ejemplos", t.0)).unwrap();
+    assert!(a.revisar_cambios());
+    assert_eq!(hijos(&a, 0), ["docs", "Ejemplos", "src", "binario.bin", "build.rs", "Cargo.toml"], "cada uno en su lugar");
+    assert_eq!(hijos(&a, src), ["aaa.rs", "main.rs"]);
+    assert_eq!(a.arbol.hijo_llamado(0, b"src"), Some(src), "src es el mismo nodo");
+    assert!(a.arbol.nodo(src).unwrap().abierto, "y sigue abierta");
+    // Borrado afuera: se va.
+    std::fs::remove_file(std::format!("{}/src/aaa.rs", t.0)).unwrap();
+    std::fs::remove_dir(std::format!("{}/Ejemplos", t.0)).unwrap();
+    assert!(a.revisar_cambios());
+    assert_eq!(hijos(&a, src), ["main.rs"]);
+    assert_eq!(hijos(&a, 0), ["docs", "src", "binario.bin", "build.rs", "Cargo.toml"]);
+    // Un archivo abierto sin cambios que cambia afuera se vuelve a leer.
+    let main_rs = std::format!("{}/src/main.rs", t.0);
+    a.abrir_archivo(main_rs.as_bytes());
+    let rn = a.ranura_activa().unwrap();
+    std::fs::write(&main_rs, "fn main() { afuera() }\n").unwrap();
+    assert!(a.revisar_cambios());
+    assert_eq!(a.editores[rn].texto(), b"fn main() { afuera() }\n");
+    assert!(!a.editores[rn].modificado());
+    // Con cambios sin guardar, no se toca.
+    a.editores[rn].insertar(b"// mio\n");
+    std::fs::write(&main_rs, "otra cosa\n").unwrap();
+    a.revisar_cambios();
+    assert!(a.editores[rn].texto().starts_with(b"// mio\n"));
+    // Un archivo abierto de una carpeta que no está abierta en el explorador también.
+    std::fs::write(std::format!("{}/docs/leeme.txt", t.0), "uno\n").unwrap();
+    a.revisar_cambios();
+    a.abrir_archivo(std::format!("{}/docs/leeme.txt", t.0).as_bytes());
+    let rd = a.ranura_activa().unwrap();
+    std::fs::write(std::format!("{}/docs/leeme.txt", t.0), "dos\n").unwrap();
+    assert!(a.revisar_cambios());
+    assert_eq!(a.editores[rd].texto(), b"dos\n");
+    // Muchos cambios seguidos: los lugares del explorador se vuelven a usar.
+    let antes = a.arbol.cantidad();
+    for i in 0..50 {
+        let f = std::format!("{}/src/tmp{i}.rs", t.0);
+        std::fs::write(&f, "").unwrap();
+        a.revisar_cambios();
+        std::fs::remove_file(&f).unwrap();
+        a.revisar_cambios();
+    }
+    assert!(a.arbol.cantidad() <= antes + 1, "{} > {}", a.arbol.cantidad(), antes + 1);
+}

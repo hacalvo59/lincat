@@ -20,6 +20,8 @@ pub const ALTO_FILA: i32 = 24;
 const SANGRIA: i32 = 16;
 /// Sin nodo.
 const NADA: u16 = u16::MAX;
+/// El `padre` de un nodo quitado (su lugar espera en la lista de libres).
+const LIBRE: u16 = u16::MAX - 1;
 
 /// Una marca que la app pone en un nodo (por ejemplo, el estado de git de un archivo): una
 /// letra a la derecha de la fila y el color del nombre. `Marca::NINGUNA`: sin marca.
@@ -88,6 +90,8 @@ pub struct Arbol<'a> {
     n: usize,
     n_texto: usize,
     primero: u16,
+    /// Los nodos quitados, para volver a usarlos (encadenados por `siguiente`).
+    libre: u16,
     elegido: Option<u16>,
     /// La primera fila que se ve.
     desde: u32,
@@ -120,6 +124,7 @@ impl<'a> Arbol<'a> {
             n: 0,
             n_texto: 0,
             primero: NADA,
+            libre: NADA,
             elegido: None,
             desde: 0,
             foco: false,
@@ -140,58 +145,160 @@ impl<'a> Arbol<'a> {
         self.n = 0;
         self.n_texto = 0;
         self.primero = NADA;
+        self.libre = NADA;
         self.elegido = None;
         self.desde = 0;
     }
 
     /// Agrega un nodo al final de los hijos de `padre` (o de la raíz). Devuelve su número.
     pub fn agregar(&mut self, padre: Option<u16>, texto: &[u8], carpeta: bool, dato: u32) -> Result<u16, ErrorArbol> {
+        self.agregar_antes(padre, None, texto, carpeta, dato)
+    }
+
+    /// Agrega un nodo entre los hijos de `padre` (o de la raíz): antes de su hijo `antes`, o al
+    /// final si es `None`. Usa el lugar de un nodo quitado si hay. Devuelve su número.
+    pub fn agregar_antes(&mut self, padre: Option<u16>, antes: Option<u16>, texto: &[u8], carpeta: bool, dato: u32) -> Result<u16, ErrorArbol> {
         if let Some(p) = padre {
-            if p as usize >= self.n || !self.nodos[p as usize].carpeta {
+            if self.nodo(p).is_none_or(|x| !x.carpeta) {
                 return Err(ErrorArbol::PadreMalo);
             }
         }
-        if self.n >= self.nodos.len() || self.n >= NADA as usize {
-            return Err(ErrorArbol::SinNodos);
+        let padre_n = padre.unwrap_or(NADA);
+        if antes.is_some_and(|a| self.nodo(a).is_none_or(|x| x.padre != padre_n)) {
+            return Err(ErrorArbol::PadreMalo);
         }
         let largo = texto.len().min(u16::MAX as usize);
-        if self.n_texto + largo > self.textos.len() {
+        // Un lugar libre: primero uno cuyo texto alcance (se reusa también el texto).
+        let (mut previo, mut h, mut elegido) = (NADA, self.libre, None);
+        while h != NADA {
+            if self.nodos[h as usize].largo as usize >= largo {
+                elegido = Some((previo, h, true));
+                break;
+            }
+            if elegido.is_none() {
+                elegido = Some((previo, h, false));
+            }
+            previo = h;
+            h = self.nodos[h as usize].siguiente;
+        }
+        let con_texto = elegido.is_some_and(|e| e.2);
+        if !con_texto && self.n_texto + largo > self.textos.len() {
             return Err(ErrorArbol::SinTexto);
         }
-        self.textos[self.n_texto..self.n_texto + largo].copy_from_slice(&texto[..largo]);
-        let id = self.n as u16;
-        self.nodos[self.n] = NodoArbol { padre: padre.unwrap_or(NADA), primer_hijo: NADA, siguiente: NADA, ini: self.n_texto as u32, largo: largo as u16, carpeta, abierto: false, dato, marca: Marca::NINGUNA };
-        self.n += 1;
-        self.n_texto += largo;
-        // Al final de sus hermanos.
+        let id = match elegido {
+            Some((previo, h, _)) => {
+                let sig = self.nodos[h as usize].siguiente;
+                if previo == NADA {
+                    self.libre = sig;
+                } else {
+                    self.nodos[previo as usize].siguiente = sig;
+                }
+                h
+            }
+            None => {
+                if self.n >= self.nodos.len() || self.n >= LIBRE as usize {
+                    return Err(ErrorArbol::SinNodos);
+                }
+                self.n += 1;
+                (self.n - 1) as u16
+            }
+        };
+        let ini = if con_texto {
+            self.nodos[id as usize].ini as usize
+        } else {
+            self.n_texto += largo;
+            self.n_texto - largo
+        };
+        self.textos[ini..ini + largo].copy_from_slice(&texto[..largo]);
+        self.nodos[id as usize] = NodoArbol { padre: padre_n, primer_hijo: NADA, siguiente: NADA, ini: ini as u32, largo: largo as u16, carpeta, abierto: false, dato, marca: Marca::NINGUNA };
+        // Entre sus hermanos.
         let cabeza = match padre {
             Some(p) => self.nodos[p as usize].primer_hijo,
             None => self.primero,
         };
-        if cabeza == NADA {
+        if cabeza == NADA || antes == Some(cabeza) {
+            self.nodos[id as usize].siguiente = cabeza;
             match padre {
                 Some(p) => self.nodos[p as usize].primer_hijo = id,
                 None => self.primero = id,
             }
         } else {
             let mut h = cabeza;
-            while self.nodos[h as usize].siguiente != NADA {
+            while self.nodos[h as usize].siguiente != NADA && Some(self.nodos[h as usize].siguiente) != antes {
                 h = self.nodos[h as usize].siguiente;
             }
+            self.nodos[id as usize].siguiente = self.nodos[h as usize].siguiente;
             self.nodos[h as usize].siguiente = id;
         }
         Ok(id)
     }
 
-    /// Saca los hijos de la carpeta `id` (para volver a llenarla). Su lugar no se recupera hasta
-    /// vaciar el árbol.
+    /// Manda el nodo `id` y todo lo de adentro a la lista de libres (ya desenganchado).
+    fn liberar(&mut self, id: u16) {
+        let mut h = self.nodos[id as usize].primer_hijo;
+        while h != NADA {
+            let sig = self.nodos[h as usize].siguiente;
+            self.liberar(h);
+            h = sig;
+        }
+        let x = &mut self.nodos[id as usize];
+        x.padre = LIBRE;
+        x.primer_hijo = NADA;
+        x.carpeta = false;
+        x.abierto = false;
+        x.marca = Marca::NINGUNA;
+        x.siguiente = self.libre;
+        self.libre = id;
+    }
+
+    /// Si el elegido está dentro de `id` (sin ser él), pasa a ser `id`.
+    fn subir_elegido(&mut self, id: u16) {
+        if self.elegido.is_some_and(|e| e != id && self.es_descendiente(e, id)) {
+            self.elegido = Some(id);
+        }
+    }
+
+    /// Saca los hijos de la carpeta `id` (para volver a llenarla); sus lugares se vuelven a
+    /// usar.
     pub fn quitar_hijos(&mut self, id: u16) {
-        if (id as usize) < self.n {
-            self.nodos[id as usize].primer_hijo = NADA;
-            if self.elegido.is_some_and(|e| self.es_descendiente(e, id) && e != id) {
-                self.elegido = Some(id);
+        if self.nodo(id).is_none() {
+            return;
+        }
+        self.subir_elegido(id);
+        let mut h = core::mem::replace(&mut self.nodos[id as usize].primer_hijo, NADA);
+        while h != NADA {
+            let sig = self.nodos[h as usize].siguiente;
+            self.liberar(h);
+            h = sig;
+        }
+    }
+
+    /// Saca el nodo `id` con todo lo de adentro; sus lugares se vuelven a usar. Si el elegido
+    /// estaba ahí, pasa a ser el padre.
+    pub fn quitar(&mut self, id: u16) {
+        let Some(x) = self.nodo(id) else { return };
+        let padre = x.padre;
+        if self.elegido.is_some_and(|e| self.es_descendiente(e, id)) {
+            self.elegido = (padre != NADA).then_some(padre);
+        }
+        let cabeza = if padre == NADA { self.primero } else { self.nodos[padre as usize].primer_hijo };
+        let sig = self.nodos[id as usize].siguiente;
+        if cabeza == id {
+            if padre == NADA {
+                self.primero = sig;
+            } else {
+                self.nodos[padre as usize].primer_hijo = sig;
+            }
+        } else {
+            let mut h = cabeza;
+            while h != NADA && self.nodos[h as usize].siguiente != id {
+                h = self.nodos[h as usize].siguiente;
+            }
+            if h != NADA {
+                self.nodos[h as usize].siguiente = sig;
             }
         }
+        self.liberar(id);
     }
 
     /// Los hijos del nodo `id`, en orden (los que se ven al abrirlo).
@@ -219,8 +326,9 @@ impl<'a> Arbol<'a> {
         self.hijos(id).find(|&h| self.texto(h) == nombre)
     }
 
+    /// El nodo `id` (`None` si no existe o se quitó).
     pub fn nodo(&self, id: u16) -> Option<&NodoArbol> {
-        self.nodos[..self.n].get(id as usize)
+        self.nodos[..self.n].get(id as usize).filter(|x| x.padre != LIBRE)
     }
 
     /// Cambia el número de la app del nodo `id` (por ejemplo, para anotar que una carpeta ya
@@ -248,7 +356,7 @@ impl<'a> Arbol<'a> {
 
     /// Elige el nodo `id` y abre sus carpetas de arriba para que se vea.
     pub fn elegir(&mut self, id: u16) {
-        if (id as usize) < self.n {
+        if self.nodo(id).is_some() {
             let mut p = self.nodos[id as usize].padre;
             while p != NADA {
                 self.nodos[p as usize].abierto = true;
@@ -285,6 +393,8 @@ impl<'a> Arbol<'a> {
         false
     }
 
+    /// Cuántos lugares de nodo se usaron (los quitados cuentan hasta que se vuelvan a usar;
+    /// [`nodo`](Self::nodo) da `None` para ellos).
     pub const fn cantidad(&self) -> usize {
         self.n
     }
@@ -585,6 +695,49 @@ impl<'a> Arbol<'a> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn quitar_y_agregar_ordenado_vuelve_a_usar_los_lugares() {
+        let mut nodos = [NODO_VACIO; 6];
+        let mut textos = [0u8; 40];
+        let mut a = Arbol::nuevo(&mut nodos, &mut textos);
+        let src = a.agregar(None, b"src", true, 0).unwrap();
+        let lib = a.agregar(Some(src), b"lib.rs", false, 0).unwrap();
+        let sub = a.agregar(Some(src), b"sub", true, 0).unwrap();
+        a.agregar(Some(sub), b"x.rs", false, 0).unwrap();
+        let hijos = |a: &Arbol, id: u16| a.hijos(id).map(|h| std::string::String::from_utf8(a.texto(h).to_vec()).unwrap()).collect::<std::vec::Vec<_>>();
+        // Antes de un hermano, al principio y al final.
+        let main = a.agregar_antes(Some(src), Some(sub), b"main.rs", false, 0).unwrap();
+        assert_eq!(hijos(&a, src), ["lib.rs", "main.rs", "sub"]);
+        a.agregar_antes(Some(src), Some(lib), b"a.rs", false, 0).unwrap();
+        assert_eq!(hijos(&a, src), ["a.rs", "lib.rs", "main.rs", "sub"]);
+        assert_eq!(a.agregar(Some(src), b"lleno", false, 0), Err(ErrorArbol::SinNodos));
+        assert_eq!(a.agregar_antes(Some(src), Some(src), b"z", false, 0), Err(ErrorArbol::PadreMalo), "«antes» tiene que ser un hijo");
+        // Quitar «sub» (con lo de adentro) con el elegido adentro: el elegido sube al padre.
+        let x = a.hijo_llamado(sub, b"x.rs").unwrap();
+        a.elegir(x);
+        a.quitar(sub);
+        assert_eq!(hijos(&a, src), ["a.rs", "lib.rs", "main.rs"]);
+        assert_eq!(a.elegido(), Some(src));
+        assert!(a.nodo(sub).is_none() && a.nodo(x).is_none() && a.texto(x).is_empty());
+        // Sus dos lugares se vuelven a usar (con su texto, si alcanza).
+        let n = a.cantidad();
+        a.agregar(Some(src), b"b.rs", false, 0).unwrap();
+        a.agregar(Some(src), b"c", false, 0).unwrap();
+        assert_eq!(a.cantidad(), n);
+        assert_eq!(hijos(&a, src), ["a.rs", "lib.rs", "main.rs", "b.rs", "c"]);
+        // Quitar el primero y vaciar una carpeta.
+        a.quitar(a.hijo_llamado(src, b"a.rs").unwrap());
+        assert_eq!(hijos(&a, src)[0], "lib.rs");
+        a.quitar_hijos(src);
+        assert!(hijos(&a, src).is_empty());
+        for nombre in [&b"1"[..], b"2", b"3", b"4", b"5"] {
+            a.agregar(Some(src), nombre, false, 0).unwrap();
+        }
+        assert_eq!(a.cantidad(), 6, "todo con lugares reusados");
+        let _ = (main, lib);
+    }
+
     use super::*;
     use crate::DOBLE_CLIC_NS;
     extern crate std;

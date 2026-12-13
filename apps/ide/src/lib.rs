@@ -257,6 +257,8 @@ pub struct App {
     pub lateral: Lateral,
     busqueda: busqueda::Busqueda,
     panel_buscar: panel_buscar::PanelBuscar,
+    /// Las carpetas vigiladas (lo hecho afuera aparece solo).
+    vigilancia: vigilancia::Vigilancia,
     git_pedido: bool,
     git_corriendo: bool,
     /// Lo que llega es de otro proyecto (se cambió mientras corría): no se usa.
@@ -397,6 +399,7 @@ impl App {
             lateral: Lateral::Explorador,
             busqueda: busqueda::Busqueda::nueva(m.busqueda_filas, m.busqueda_banco),
             panel_buscar: panel_buscar::PanelBuscar::nuevo(),
+            vigilancia: vigilancia::Vigilancia::nueva(),
             git_pedido: false,
             git_corriendo: false,
             git_descartar: false,
@@ -806,6 +809,7 @@ impl App {
         self.cerrar_todo();
         self.arbol.vaciar();
         self.olvidar_git();
+        self.vigilancia.empezar();
         let raiz = self.arbol.agregar(None, nombre_de(r.como_bytes()), true, 0);
         self.proyecto = Some(r.clone());
         if let Ok(raiz) = raiz {
@@ -849,6 +853,7 @@ impl App {
         self.cerrar_todo();
         self.arbol.vaciar();
         self.olvidar_git();
+        self.vigilancia.parar();
         self.proyecto = None;
         self.pantalla = Pantalla::Bienvenida;
         self.sucio = true;
@@ -887,9 +892,11 @@ impl App {
     /// Vuelve a leer la carpeta del nodo (después de crear, renombrar, pegar o eliminar) y la
     /// deja abierta.
     fn recargar_carpeta(&mut self, nodo: u16) {
-        self.arbol.quitar_hijos(nodo);
-        self.arbol.poner_dato(nodo, 0);
-        self.cargar_carpeta(nodo);
+        if self.arbol.nodo(nodo).is_some_and(|x| x.dato == 1) {
+            self.refrescar_carpeta(nodo);
+        } else {
+            self.cargar_carpeta(nodo);
+        }
         self.pedir_git();
         if self.arbol.nodo(nodo).is_some_and(|x| !x.abierto) {
             self.arbol.alternar(nodo);
@@ -996,12 +1003,24 @@ impl App {
     }
 
     /// Lee la carpeta del nodo y agrega sus entradas (carpetas primero, por nombre). Se hace
-    /// una vez: el nodo queda anotado (`dato` = 1).
+    /// una vez: el nodo queda anotado (`dato` = 1) y vigilado (lo de afuera aparece solo).
     fn cargar_carpeta(&mut self, nodo: u16) {
         if self.arbol.nodo(nodo).is_none_or(|n| !n.carpeta || n.dato == 1) {
             return;
         }
-        let Some(ruta) = self.ruta_de(nodo) else { return };
+        if self.refrescar_carpeta(nodo) {
+            self.arbol.poner_dato(nodo, 1);
+            if let Some(r) = self.ruta_de(nodo) {
+                self.vigilancia.vigilar(r.con_cero(), Some(nodo));
+            }
+        }
+    }
+
+    /// Deja los hijos del nodo iguales a lo que hay en el disco: saca lo que ya no está, suma lo
+    /// nuevo en su lugar (carpetas primero, por nombre) y lo que sigue igual no se toca (ni sus
+    /// carpetas abiertas). `false` si no se pudo leer.
+    fn refrescar_carpeta(&mut self, nodo: u16) -> bool {
+        let Some(ruta) = self.ruta_de(nodo) else { return false };
         // Los nombres van a `lectura` (sobra lugar); las entradas, a una lista fija.
         let mut entradas = [(0u32, 0u16, false); MAX_ENTRADAS];
         let (mut n, mut usados, mut de_mas) = (0usize, 0usize, false);
@@ -1021,23 +1040,136 @@ impl App {
         });
         if r.is_err() {
             self.avisar("No se pudo leer la carpeta", true);
-            return;
+            return false;
         }
         let banco = &*self.lectura;
         let nombre = |e: &(u32, u16, bool)| &banco[e.0 as usize..e.0 as usize + e.1 as usize];
+        // El orden del explorador: carpetas primero, después por nombre sin mirar mayúsculas.
+        let orden = |c1: bool, n1: &[u8], c2: bool, n2: &[u8]| c2.cmp(&c1).then_with(|| n1.iter().map(u8::to_ascii_lowercase).cmp(n2.iter().map(u8::to_ascii_lowercase)));
         let lista = &mut entradas[..n];
-        lista.sort_unstable_by(|a, b| b.2.cmp(&a.2).then_with(|| nombre(a).iter().map(u8::to_ascii_lowercase).cmp(nombre(b).iter().map(u8::to_ascii_lowercase))));
+        lista.sort_unstable_by(|a, b| orden(a.2, nombre(a), b.2, nombre(b)));
+        // 1. Lo que ya no está (o cambió de carpeta a archivo), afuera.
+        let mut hijos = [0u16; MAX_ENTRADAS];
+        let mut k_hijos = 0;
+        for h in self.arbol.hijos(nodo) {
+            if k_hijos == hijos.len() {
+                break;
+            }
+            hijos[k_hijos] = h;
+            k_hijos += 1;
+        }
+        for &h in &hijos[..k_hijos] {
+            let (t, c) = (self.arbol.texto(h), self.arbol.nodo(h).is_some_and(|x| x.carpeta));
+            if !lista.iter().any(|e| nombre(e) == t && e.2 == c) {
+                self.arbol.quitar(h);
+            }
+        }
+        // 2. Lo nuevo, antes del primero que va después (los que quedan ya están en orden).
+        k_hijos = 0;
+        for h in self.arbol.hijos(nodo) {
+            if k_hijos == hijos.len() {
+                break;
+            }
+            hijos[k_hijos] = h;
+            k_hijos += 1;
+        }
+        let mut j = 0;
         for e in lista.iter() {
-            if self.arbol.agregar(Some(nodo), nombre(e), e.2, 0).is_err() {
+            let (ne, ce) = (nombre(e), e.2);
+            while j < k_hijos && orden(self.arbol.nodo(hijos[j]).is_some_and(|x| x.carpeta), self.arbol.texto(hijos[j]), ce, ne).is_lt() {
+                j += 1;
+            }
+            if j < k_hijos && self.arbol.texto(hijos[j]) == ne {
+                j += 1;
+                continue;
+            }
+            let antes = (j < k_hijos).then(|| hijos[j]);
+            if self.arbol.agregar_antes(Some(nodo), antes, ne, ce, 0).is_err() {
                 de_mas = true;
                 break;
             }
         }
-        self.arbol.poner_dato(nodo, 1);
         // Lo recién leído toma su estado de git.
         self.marcar_git();
         if de_mas {
             self.avisar("Hay más archivos de los que entran en el explorador", true);
+        }
+        true
+    }
+
+    /// Lo que cambió afuera (en la terminal, con otro programa): el explorador se pone al día y
+    /// los archivos abiertos sin cambios se vuelven a leer. Lo llama `main` en cada vuelta (no
+    /// espera). `true` si hubo algo.
+    pub fn revisar_cambios(&mut self) -> bool {
+        if self.proyecto.is_none() {
+            return false;
+        }
+        let mut nodos = [0u16; 32];
+        let (mut n, mut todo, mut rs, mut alguno) = (0usize, false, false, false);
+        self.vigilancia.leer(|a| {
+            alguno = true;
+            match a {
+                vigilancia::Aviso::Todo => todo = true,
+                vigilancia::Aviso::Cambio { nodo, nombre } => {
+                    rs |= nombre.ends_with(b".rs");
+                    if let Some(x) = nodo.filter(|x| !nodos[..n].contains(x)) {
+                        if n < nodos.len() {
+                            nodos[n] = x;
+                            n += 1;
+                        } else {
+                            todo = true;
+                        }
+                    }
+                }
+            }
+        });
+        if !alguno {
+            return false;
+        }
+        let leida = |a: &Arbol, x: u16| a.nodo(x).is_some_and(|y| y.carpeta && y.dato == 1);
+        if todo {
+            for x in 0..self.arbol.cantidad() as u16 {
+                if leida(&self.arbol, x) {
+                    self.refrescar_carpeta(x);
+                }
+            }
+        } else {
+            for &x in &nodos[..n] {
+                if leida(&self.arbol, x) {
+                    self.refrescar_carpeta(x);
+                }
+            }
+        }
+        self.revisar_editores();
+        self.pedir_git();
+        self.indice_pedido |= rs || todo;
+        self.sucio = true;
+        true
+    }
+
+    /// Los archivos abiertos sin cambios que en el disco son otra cosa: se vuelven a leer (el
+    /// cursor queda donde estaba). Los que tienen cambios sin guardar no se tocan.
+    fn revisar_editores(&mut self) {
+        let mut recargados = 0;
+        for i in 0..self.editores.len() {
+            let Some(r) = self.rutas[i].as_ref() else { continue };
+            if self.editores[i].modificado() {
+                continue;
+            }
+            let Ok(n) = k::leer_archivo(r.con_cero(), self.lectura) else { continue };
+            let t = &self.lectura[..n];
+            if t == self.editores[i].texto() || core::str::from_utf8(t).is_err() {
+                continue;
+            }
+            let e = &mut self.editores[i];
+            let pos = e.seleccion().0;
+            if e.cargar(t).is_ok() {
+                e.ir_a(pos.min(n), false);
+                recargados += 1;
+            }
+        }
+        if recargados > 0 {
+            self.avisar("Se volvió a leer lo que cambió afuera", false);
         }
     }
 
@@ -1089,6 +1221,13 @@ impl App {
             self.avisar("No entran más pestañas", true);
             return;
         };
+        // Su carpeta, vigilada: si cambia afuera, se vuelve a leer (aunque no esté abierta en el
+        // explorador).
+        if let Some(barra) = r.como_bytes().iter().rposition(|&c| c == b'/').filter(|&b| b > 0) {
+            if let Ok(carpeta) = Ruta::de(&r.como_bytes()[..barra]) {
+                self.vigilancia.vigilar(carpeta.con_cero(), None);
+            }
+        }
         self.rutas[ranura] = Some(r);
         self.activar_ranura(ranura);
         self.avisar("", false);
@@ -2372,6 +2511,7 @@ pub mod panel_buscar;
 pub mod recorrer;
 pub mod ubicacion;
 pub mod usuario;
+pub mod vigilancia;
 
 #[cfg(test)]
 mod tests;
