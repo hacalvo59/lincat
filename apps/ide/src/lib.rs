@@ -1795,13 +1795,61 @@ impl App {
         }
         if a_todos || destino == Some(TERMINAL) {
             if let Some(r) = r_terminal {
+                // Ctrl+clic sobre una ubicación (`src/lib.rs:12:5`) abre el archivo ahí.
+                if let (Evento::MouseClick(p), true) = (ev, self.teclado.ctrl) {
+                    if let Some((u, _, texto)) = self.ubicacion_en(r, *p) {
+                        self.ir_a_ubicacion(&texto[u.desde as usize..u.fin_ruta as usize], u.linea, u.columna);
+                        return;
+                    }
+                }
                 self.terminal.foco = self.foco == Foco::Terminal;
                 self.terminal.procesar(ev, r);
             }
         }
     }
 
-    // ── Dibujo ──────────────────────────────────────────────────────
+    /// La ubicación (`ruta:línea:columna`) que hay en la terminal bajo el punto `p`, con el texto
+    /// de su renglón.
+    fn ubicacion_en(&self, r: Rect, p: Point2D) -> Option<(ubicacion::Ubicacion, u16, [u8; TERMINAL_COLUMNAS as usize])> {
+        let (c, f) = self.terminal.celda_en(r, &Fuente::MONO, p)?;
+        let mut texto = [0u8; TERMINAL_COLUMNAS as usize];
+        let n = self.terminal.texto_visible(f, &mut texto);
+        let u = ubicacion::en(&texto[..n], c as usize)?;
+        Some((u, f, texto))
+    }
+
+    /// Abre `ruta` (relativa a la carpeta del proyecto, como las escribe cargo) en la línea y
+    /// la columna (1 = la primera; columna 0 = el principio).
+    fn ir_a_ubicacion(&mut self, ruta: &[u8], linea: u32, columna: u32) {
+        let completa = match (ruta.first(), &self.proyecto) {
+            (Some(b'/'), _) => Ruta::de(ruta).ok(),
+            (_, Some(p)) => {
+                let mut r = p.clone();
+                r.unir(ruta.strip_prefix(b"./").unwrap_or(ruta)).ok().map(|_| r)
+            }
+            _ => None,
+        };
+        let Some(r) = completa.filter(|r| k::estado(r.con_cero()).is_ok()) else {
+            self.avisar("No se encontró ese archivo en el proyecto", true);
+            return;
+        };
+        self.abrir_archivo(r.como_bytes());
+        let Some(rn) = self.ranura_activa().filter(|&i| self.rutas[i].as_ref().is_some_and(|x| x.como_bytes() == r.como_bytes())) else { return };
+        let e = &mut self.editores[rn];
+        e.ir_a_linea(linea);
+        // La columna, en caracteres (sin pasarse del fin de la línea).
+        let ini = e.seleccion().0;
+        let texto = e.texto();
+        let mut pos = ini;
+        for _ in 1..columna {
+            match texto.get(pos) {
+                None | Some(b'\n') => break,
+                Some(&c) => pos += if c < 0x80 { 1 } else if c >= 0xF0 { 4 } else if c >= 0xE0 { 3 } else { 2 },
+            }
+        }
+        e.ir_a(pos, false);
+        self.foco = Foco::Editor;
+    }
 
     /// Dibuja la pantalla entera si algo cambió (o si le toca parpadear al cursor). `true` si
     /// dibujó (hay que mostrarla).
@@ -1966,6 +2014,10 @@ impl App {
                     s.fill_rect(r, p.vista);
                     self.terminal.foco = foco == Foco::Terminal;
                     self.terminal.dibujar(s, p, r, &Fuente::MONO);
+                    // La ubicación bajo el ratón, subrayada (Ctrl+clic la abre).
+                    if let Some((u, f, _)) = self.ubicacion_en(r, self.raton) {
+                        self.terminal.subrayar(s, r, &Fuente::MONO, f, u.desde, u.hasta, p.acento);
+                    }
                 }
                 _ => {}
             }
@@ -1978,8 +2030,13 @@ impl App {
         s.fill_rect(r, p.cabecera_inactiva);
         s.fill_rect(Rect::new(r.x, r.y, r.w, 1), p.borde());
         let y = r.y + 5;
-        // A la izquierda: el aviso o el archivo; a la derecha: línea, columna y lenguaje.
-        if !self.aviso.is_empty() {
+        // A la izquierda: el aviso o el archivo; a la derecha: línea, columna y lenguaje. Sobre
+        // una ubicación de la terminal, cómo abrirla.
+        let sobre_ubicacion = self.pantalla == Pantalla::Trabajo
+            && self.dist.rect_de(TERMINAL, self.rect_trabajo()).and_then(|t| self.ubicacion_en(t, self.raton)).is_some();
+        if sobre_ubicacion {
+            dibujar_texto_con(s, r.x + 12, y, "Ctrl+clic: abrir el archivo en esa línea", &Fuente::PEQUENA, p.acento);
+        } else if !self.aviso.is_empty() {
             let color = if self.aviso_error { p.destructivo } else { p.acento };
             dibujar_texto_con(s, r.x + 12, y, self.aviso, &Fuente::PEQUENA, color);
             if self.n_detalle > 0 {
@@ -2073,6 +2130,7 @@ pub mod indice;
 pub mod nuevo;
 /// Crear, renombrar, copiar y mandar a la papelera (el explorador).
 pub mod operaciones;
+pub mod ubicacion;
 pub mod usuario;
 
 #[cfg(test)]

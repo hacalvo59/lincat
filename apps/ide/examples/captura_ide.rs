@@ -90,4 +90,12 @@ fn main() {
         app.evento(&Evento::TeclaLiberada(k));
     }
     guardar(&mut app, &s, "6_completar.png");
+    // Un error de cargo en la terminal, con el ratón encima: subrayado, Ctrl+clic lo abre.
+    app.evento(&Evento::TeclaPresionada(1)); // Esc cierra la lista
+    app.recibir_terminal(b"cargo build --release -p ide\r\n\x1b[1m\x1b[31merror[E0308]\x1b[0m\x1b[1m: mismatched types\x1b[0m\r\n  \x1b[1m\x1b[34m-->\x1b[0m apps/ide/src/lib.rs:1741:29\r\n\x1b[32m~/lincat\x1b[0m $ ");
+    app.frame(&s, 0);
+    app.evento(&Evento::MouseMove(Point2D::new(420, 616)));
+    app.frame(&s, 0);
+    rustgraph_png::guardar_surface_png(&format!("{dir}/7_error_cargo.png"), &s).unwrap();
+    println!("{dir}/7_error_cargo.png");
 }

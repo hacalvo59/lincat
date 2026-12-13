@@ -102,6 +102,37 @@ impl Terminal<'_> {
         }
     }
 
+    /// La celda (columna, renglón) que está en el punto `p` de `area`, si hay una.
+    pub fn celda_en(&self, area: Rect, fuente: &Fuente, p: motor::Point2D) -> Option<(u16, u16)> {
+        let celda = x_columna(fuente, 1).max(1);
+        let (dx, dy) = (p.x - area.x - MARGEN, p.y - area.y - MARGEN);
+        if !area.contains(p) || dx < 0 || dy < 0 {
+            return None;
+        }
+        let (c, f) = (dx / celda, dy / ALTO_FILA);
+        (c < self.ancho as i32 && f < self.alto as i32).then_some((c as u16, f as u16))
+    }
+
+    /// El texto del renglón `y` tal como se ve (con el historial, si se está mirando atrás):
+    /// un byte por columna, y `?` por cada carácter que no es ASCII (así las columnas quedan).
+    pub fn texto_visible(&self, y: u16, salida: &mut [u8]) -> usize {
+        let fila = self.fila_visible(y);
+        let fin = fila.iter().rposition(|c| c.c != ' ').map_or(0, |i| i + 1).min(salida.len());
+        for (o, c) in salida.iter_mut().zip(&fila[..fin]) {
+            *o = if c.c.is_ascii() { c.c as u8 } else { b'?' };
+        }
+        fin
+    }
+
+    /// Subraya las columnas `desde..hasta` del renglón `y` (un enlace bajo el ratón).
+    pub fn subrayar(&self, s: &Surface, area: Rect, fuente: &Fuente, y: u16, desde: u16, hasta: u16, color: Rgb) {
+        let s = &s.con_recorte(area);
+        let xa = area.x + MARGEN + x_columna(fuente, desde as u32);
+        let xb = area.x + MARGEN + x_columna(fuente, hasta as u32);
+        let yp = area.y + MARGEN + y as i32 * ALTO_FILA;
+        s.fill_rect(Rect::new(xa, yp + ALTO_FILA - 3, (xb - xa).max(0) as u32, 1), color);
+    }
+
     /// Dibuja la terminal en `area`.
     pub fn dibujar(&self, s: &Surface, p: &Paleta, area: Rect, fuente: &Fuente) {
         let s = &s.con_recorte(area);
@@ -222,5 +253,28 @@ mod tests {
         let xc = area.x + MARGEN + x_columna(&f, 9) + 1;
         assert_eq!(px[(y as u32 * w + xc as u32) as usize], s.pack(mezclar(p.texto, p.vista, 200)));
         assert_eq!(medida_para(area, &f), (((300 - 8) / x_columna(&f, 1)) as u16, ((100 - 8) / ALTO_FILA) as u16));
+    }
+
+    #[test]
+    fn la_celda_bajo_el_raton_y_el_texto_que_se_ve() {
+        let mut m = memoria(20, 3, 10);
+        let mut t = Terminal::nueva(&mut m, 20, 3).unwrap();
+        t.recibir("uno\r\ndós x\r\ntres\r\ncuatro".as_bytes());
+        let f = Fuente::MONO;
+        let area = Rect::new(10, 10, 300, 100);
+        let c = x_columna(&f, 1);
+        let en = |col: i32, fila: i32| Point2D::new(area.x + MARGEN + col * c + 1, area.y + MARGEN + fila * ALTO_FILA + 1);
+        assert_eq!(t.celda_en(area, &f, en(2, 1)), Some((2, 1)));
+        assert_eq!(t.celda_en(area, &f, Point2D::new(5, 5)), None);
+        assert_eq!(t.celda_en(area, &f, en(25, 1)), None, "más allá de las columnas");
+        let mut b = [0u8; 40];
+        let n = t.texto_visible(0, &mut b);
+        assert_eq!(&b[..n], b"d?s x", "una columna por byte");
+        // Mirando atrás, se ve el historial.
+        t.desplazar(1);
+        let n = t.texto_visible(0, &mut b);
+        assert_eq!(&b[..n], b"uno");
+        let n = t.texto_visible(0, &mut b[..2]);
+        assert_eq!(&b[..n], b"un", "lo que no entra se corta");
     }
 }

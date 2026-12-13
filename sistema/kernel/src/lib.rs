@@ -958,9 +958,16 @@ mod tests {
         cerrar_envio(fd).unwrap();
         close(fd).unwrap();
         assert_eq!(recibir.join().unwrap(), b"%\nG0 X0\nM30\n%\n");
-        // Puerto cerrado: conexión rechazada.
-        let libre = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        assert_eq!(tcp_conectar([127, 0, 0, 1], libre, 2000), Err(Errno(ECONNREFUSED)));
+        // Puerto cerrado: conexión rechazada. Otra prueba en paralelo puede tomar justo el puerto
+        // que se soltó: se prueba con varios (alguno tiene que rechazar).
+        let rechazada = (0..8).any(|_| {
+            let libre = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            match tcp_conectar([127, 0, 0, 1], libre, 2000) {
+                Err(e) => e == Errno(ECONNREFUSED),
+                Ok(fd) => close(fd).is_err(),
+            }
+        });
+        assert!(rechazada);
     }
 
     #[test]

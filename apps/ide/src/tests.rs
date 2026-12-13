@@ -692,3 +692,48 @@ fn completa_con_lo_del_proyecto_y_avisa_la_norma() {
     assert!(correr_git(&mut a, 2));
     assert_eq!(a.indice(), (2, false));
 }
+
+#[test]
+fn ctrl_clic_en_un_error_de_cargo_abre_el_archivo_ahi() {
+    let t = proyecto("ubicacion");
+    std::fs::write(std::format!("{}/src/main.rs", t.0), "fn main() {\n    let x: u8 = \"no\";\n}\n").unwrap();
+    let mut a = app();
+    a.abrir_proyecto(t.0.as_bytes());
+    let r = a.dist.rect_de(TERMINAL, a.rect_trabajo()).unwrap();
+    // El punto de la pantalla donde está la celda (columna, renglón).
+    let punto = |a: &App, c: u16, f: u16| {
+        (r.y..r.y + r.h as i32)
+            .flat_map(|y| (r.x..r.x + r.w as i32).map(move |x| Point2D::new(x, y)))
+            .find(|&p| a.terminal.celda_en(r, &Fuente::MONO, p) == Some((c, f)))
+            .unwrap()
+    };
+    let mut px = vec![0u32; 1280 * 760];
+    // SAFETY: el buffer mide 1280 × 760 y vive mientras se use la vista.
+    let s = unsafe { Surface::new(px.as_mut_ptr(), 1280, 760, 1280, 16, 8, 0) };
+    a.recibir_terminal(b"error[E0308]: mismatched types\r\n --> src/main.rs:2:17\r\n --> src/falta.rs:1:1\r\n");
+    a.frame(&s, 0); // la terminal toma el tamaño de su panel: lo escrito queda
+    // Encima: se subraya y la barra de estado dice qué hacer.
+    let sobre = punto(&a, 8, 1);
+    a.evento(&Evento::MouseMove(sobre));
+    assert!(a.ubicacion_en(r, sobre).is_some());
+    assert!(a.ubicacion_en(r, punto(&a, 2, 0)).is_none(), "«error[E0308]» no es una ubicación");
+    a.frame(&s, 0);
+    // Un clic solo da el foco a la terminal; con Ctrl abre el archivo.
+    a.evento(&Evento::MouseClick(sobre));
+    a.evento(&Evento::MouseSuelto(sobre));
+    assert_eq!(a.pestanas.cantidad(), 0);
+    a.evento(&Evento::TeclaPresionada(codigo::CTRL_IZQ));
+    a.evento(&Evento::MouseClick(sobre));
+    a.evento(&Evento::MouseSuelto(sobre));
+    let rn = a.ranura_activa().unwrap();
+    assert_eq!(a.pestanas.cantidad(), 1);
+    assert_eq!(a.foco, Foco::Editor);
+    let e = &a.editores[rn];
+    assert_eq!(&e.texto()[e.seleccion().0..][..4], b"\"no\"", "línea 2, columna 17");
+    // Lo que no existe se dice.
+    let falta = punto(&a, 8, 2);
+    a.evento(&Evento::MouseClick(falta));
+    a.evento(&Evento::TeclaLiberada(codigo::CTRL_IZQ));
+    assert!(a.aviso_error);
+    assert_eq!(a.pestanas.cantidad(), 1);
+}

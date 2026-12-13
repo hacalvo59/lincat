@@ -18,6 +18,7 @@ use rustgraph_teclado::Teclado;
 
 mod ansi;
 mod dibujo;
+mod medida;
 mod teclas;
 
 pub use dibujo::{color_ansi, medida_para, ALTO_FILA};
@@ -96,13 +97,13 @@ pub(crate) struct Guardado {
 }
 
 pub struct Terminal<'a> {
-    celdas: &'a mut [Celda],
+    pub(crate) celdas: &'a mut [Celda],
     pub(crate) ancho: u16,
     pub(crate) alto: u16,
     /// Filas del anillo (pantalla + historial).
-    filas_anillo: u32,
+    pub(crate) filas_anillo: u32,
     /// Fila del anillo donde empieza la pantalla.
-    base: u32,
+    pub(crate) base: u32,
     /// Cuántas líneas de historial valen.
     pub(crate) en_historial: u32,
     /// Escribiendo en la pantalla alternativa.
@@ -229,23 +230,6 @@ impl<'a> Terminal<'a> {
     /// El título que puso el programa (vacío si ninguno).
     pub fn titulo(&self) -> &[u8] {
         &self.titulo[..self.n_titulo]
-    }
-
-    /// Cambia el tamaño. La pantalla y el historial se borran (el programa vuelve a dibujar al
-    /// recibir el aviso del cambio de tamaño). `Err` si no entra en la memoria.
-    pub fn redimensionar(&mut self, ancho: u16, alto: u16) -> Result<(), ErrorTerminal> {
-        if ancho == 0 || alto == 0 {
-            return Err(ErrorTerminal::Medida);
-        }
-        let necesario = celdas_memoria(ancho, alto, 0);
-        if self.celdas.len() < necesario {
-            return Err(ErrorTerminal::NoEntra { necesario, capacidad: self.celdas.len() });
-        }
-        self.ancho = ancho;
-        self.alto = alto;
-        self.filas_anillo = (self.celdas.len() / ancho as usize - alto as usize) as u32;
-        self.reiniciar();
-        Ok(())
     }
 
     // ── La grilla ────────────────────────────────────────────────────
