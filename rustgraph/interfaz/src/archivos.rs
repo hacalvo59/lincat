@@ -205,7 +205,6 @@ impl DialogoArchivo {
         let mut n_banco = 0;
         let mut truncado = false;
         let banco = &mut self.banco;
-        let solo_carpetas = self.modo == ModoDialogo::Carpeta;
         let extensiones_ok = |nombre: &[u8]| -> bool {
             if self.extensiones.is_empty() {
                 return true;
@@ -218,9 +217,10 @@ impl DialogoArchivo {
             if nombre.first() == Some(&b'.') {
                 return;
             }
-            // Los enlaces y "otros" se muestran como archivo; las carpetas siempre.
+            // Los enlaces y "otros" se muestran como archivo; las carpetas siempre. Al elegir una
+            // carpeta los archivos también se ven (apagados), para saber dónde se está.
             let carpeta = tipo == TipoEntrada::Carpeta;
-            if !carpeta && (solo_carpetas || !extensiones_ok(nombre)) {
+            if !carpeta && !extensiones_ok(nombre) {
                 return;
             }
             if n == MAX_ENTRADAS || n_banco + nombre.len() > BANCO_NOMBRES || nombre.len() > u16::MAX as usize {
@@ -258,6 +258,11 @@ impl DialogoArchivo {
         let _ = &mut padre;
         let p = padre.clone();
         self.abrir_en(p.como_bytes())
+    }
+
+    /// Un archivo cuando se elige una carpeta: se ve, apagado, pero no se elige.
+    fn solo_mirar(&self, i: usize) -> bool {
+        self.modo == ModoDialogo::Carpeta && !self.entradas[i].carpeta
     }
 
     /// Entra a la carpeta `i` o, si es archivo, lo elige.
@@ -410,7 +415,8 @@ impl DialogoArchivo {
                 let lista = self.rect_lista();
                 if lista.contains(p) {
                     let i = self.primera + ((p.y - lista.y) / ALTO_FILA) as usize;
-                    if i < self.n {
+                    // Al elegir una carpeta, los archivos solo se miran.
+                    if i < self.n && !self.solo_mirar(i) {
                         // Segundo clic sobre la elegida = abrir (doble clic).
                         if self.elegida == Some(i) {
                             return (true, self.activar(i));
@@ -552,9 +558,10 @@ impl DialogoArchivo {
                 sl.fill_rounded_rect(r, 6, mezclar(p.acento, p.vista, 90));
             }
             let icono = if self.entradas[i].carpeta { Icono::Carpeta } else { Icono::Documento };
-            icono.dibujar(&sl, r.x + 8, y + 7, 16, p.texto);
+            let color = if self.solo_mirar(i) { p.texto_tenue } else { p.texto };
+            icono.dibujar(&sl, r.x + 8, y + 7, 16, color);
             let nombre = core::str::from_utf8(self.nombre_entrada(i)).unwrap_or("(nombre no UTF-8)");
-            dibujar_texto_con(&sl, r.x + 34, y + 6, nombre, &Fuente::NORMAL, p.texto);
+            dibujar_texto_con(&sl, r.x + 34, y + 6, nombre, &Fuente::NORMAL, color);
         }
         if self.truncado {
             dibujar_texto_con(&sl, lista.x + 12, lista.bottom() as i32 - 24, "(hay más archivos de los que se muestran)", &Fuente::PEQUENA, p.texto_tenue);
@@ -693,7 +700,15 @@ mod tests {
         std::fs::write(std::format!("{}/notas.txt", t.0), b"x").unwrap();
         let mut d = DialogoArchivo::nuevo(ModoDialogo::Carpeta, "Abrir carpeta de proyecto");
         d.abrir_en(t.0.as_bytes()).unwrap();
-        assert_eq!(nombres(&d), ["archivo_viejo", "lincat", "otro", "Programas"], "solo carpetas, sin los archivos");
+        // Las carpetas primero; los archivos también se ven (apagados), pero no se eligen.
+        let todos = nombres(&d);
+        assert!(todos.iter().any(|n| n == "notas.txt"), "{todos:?}");
+        let i = todos.iter().position(|n| n == "notas.txt").unwrap();
+        assert!(d.solo_mirar(i));
+        let lista = d.rect_lista();
+        let fila = Point2D::new(lista.x + 40, lista.y + (i - d.primera) as i32 * ALTO_FILA + 5);
+        d.procesar(&Evento::MouseClick(fila), area());
+        assert_eq!(d.elegida, None, "un archivo no se elige al buscar una carpeta");
         // Bajar hasta «lincat», entrar con Enter y elegirla con el botón.
         let a = area();
         d.procesar(&Evento::TeclaPresionada(codigo::ABAJO), a);
