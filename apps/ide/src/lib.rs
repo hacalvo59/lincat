@@ -43,6 +43,8 @@ pub const TERMINAL_HISTORIAL: u32 = 5000;
 pub const MAX_RECIENTES: usize = 8;
 /// Entradas de una carpeta que se listan (las de más se dicen).
 const MAX_ENTRADAS: usize = 2048;
+/// Alto del título «EXPLORADOR».
+const ALTO_TITULO_EXPLORADOR: u32 = 28;
 /// Alto de la barra de estado.
 const ALTO_ESTADO: u32 = 28;
 
@@ -269,6 +271,7 @@ impl App {
             arbol: {
                 let mut a = Arbol::nuevo(m.nodos, m.nombres);
                 a.icono_de = Some(icono_archivo);
+                a.un_clic = true;
                 a
             },
             editores,
@@ -869,6 +872,12 @@ impl App {
         Rect::new((self.w - w) as i32 / 2, (self.h - h) as i32 / 2, w, h)
     }
 
+    /// El árbol dentro del panel del explorador (debajo del título «EXPLORADOR»). El mismo
+    /// rectángulo para dibujar y para los clics.
+    fn area_arbol(r: Rect) -> Rect {
+        Rect::new(r.x, r.y + ALTO_TITULO_EXPLORADOR as i32, r.w, r.h.saturating_sub(ALTO_TITULO_EXPLORADOR))
+    }
+
     /// Las pestañas y el editor dentro del panel del editor.
     fn partes_editor(r: Rect) -> (Rect, Rect) {
         let a = ALTO_PESTANAS as u32;
@@ -1090,7 +1099,7 @@ impl App {
         if a_todos || destino == Some(EXPLORADOR) {
             if let Some(r) = r_explorador {
                 self.arbol.foco = self.foco == Foco::Explorador;
-                match self.arbol.procesar(ev, r) {
+                match self.arbol.procesar(ev, Self::area_arbol(r)) {
                     (_, Some(AccionArbol::Abrir(n))) => self.abrir_nodo(n),
                     (_, Some(AccionArbol::Alternar(n))) => self.cargar_carpeta(n),
                     _ => {}
@@ -1252,11 +1261,9 @@ impl App {
             match id {
                 EXPLORADOR => {
                     s.fill_rect(r, p.cabecera_inactiva);
-                    let titulo = Rect::new(r.x, r.y, r.w, 28);
                     dibujar_texto_con(s, r.x + 12, r.y + 6, "EXPLORADOR", &Fuente::PEQUENA, if foco == Foco::Explorador { p.acento } else { p.texto_tenue });
                     self.arbol.foco = foco == Foco::Explorador;
-                    let resto = Rect::new(r.x, r.y + titulo.h as i32, r.w, r.h.saturating_sub(titulo.h));
-                    self.arbol.dibujar(s, p, resto, ahora);
+                    self.arbol.dibujar(s, p, Self::area_arbol(r), ahora);
                 }
                 EDITOR => {
                     let (pest, ed) = Self::partes_editor(r);

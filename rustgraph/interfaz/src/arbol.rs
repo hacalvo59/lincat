@@ -81,6 +81,9 @@ pub struct Arbol<'a> {
     /// La app elige el ícono de un nodo por su nombre (por ejemplo, un cangrejo para los `.rs`);
     /// `None` o una respuesta `None`: carpeta o documento. Los elegidos van con el acento.
     pub icono_de: Option<fn(nombre: &[u8], carpeta: bool) -> Option<Icono>>,
+    /// Un clic alcanza: en una carpeta la abre o la cierra, en un archivo lo abre (sin doble
+    /// clic; como en los exploradores de proyectos).
+    pub un_clic: bool,
     raton: Point2D,
     /// Apretado sobre un nodo: (nodo, dónde).
     apretado: Option<(u16, Point2D)>,
@@ -107,6 +110,7 @@ impl<'a> Arbol<'a> {
             teclado: Teclado::default(),
             fuente: Fuente::NORMAL,
             icono_de: None,
+            un_clic: false,
             raton: Point2D::new(i32::MIN, i32::MIN),
             apretado: None,
             arrastrando: false,
@@ -345,6 +349,13 @@ impl<'a> Arbol<'a> {
                 }
                 self.elegido = Some(x);
                 self.apretado = Some((x, p));
+                if self.un_clic {
+                    if self.nodos[x as usize].carpeta {
+                        self.alternar(x);
+                        return (true, Some(AccionArbol::Alternar(x)));
+                    }
+                    return (true, Some(AccionArbol::Abrir(x)));
+                }
                 let (u, t) = self.ultimo_clic;
                 self.ultimo_clic = (x, self.ahora);
                 if doble_clic(u == x, t, self.ahora) {
@@ -650,5 +661,29 @@ mod tests {
         a.procesar(&Evento::TeclaPresionada(codigo::ABAJO), area);
         assert_eq!(a.elegido(), Some(4));
         assert_eq!(a.desde, 2);
+    }
+
+    #[test]
+    fn con_un_clic_alcanza() {
+        let mut nodos = [NODO_VACIO; 16];
+        let mut textos = [0u8; 256];
+        let mut a = Arbol::nuevo(&mut nodos, &mut textos);
+        a.un_clic = true;
+        let raiz = a.agregar(None, b"proyecto", true, 0).unwrap();
+        let src = a.agregar(Some(raiz), b"src", true, 0).unwrap();
+        a.agregar(Some(src), b"main.rs", false, 0).unwrap();
+        a.alternar(raiz);
+        let area = Rect::new(0, 0, 300, 300);
+        let fila = |n: u32| Point2D::new(120, area.y + n as i32 * ALTO_FILA + ALTO_FILA / 2);
+        // Clic en el nombre de «src» (no en el triángulo): se abre.
+        assert_eq!(a.procesar(&Evento::MouseClick(fila(1)), area).1, Some(AccionArbol::Alternar(src)));
+        assert!(a.nodo(src).unwrap().abierto);
+        a.procesar(&Evento::MouseSuelto(fila(1)), area);
+        // Clic en «main.rs»: se abre el archivo.
+        assert_eq!(a.procesar(&Evento::MouseClick(fila(2)), area).1, Some(AccionArbol::Abrir(2)));
+        a.procesar(&Evento::MouseSuelto(fila(2)), area);
+        // Otro clic en «src»: se cierra (dos clics seguidos no se anulan).
+        assert_eq!(a.procesar(&Evento::MouseClick(fila(1)), area).1, Some(AccionArbol::Alternar(src)));
+        assert!(!a.nodo(src).unwrap().abierto);
     }
 }
