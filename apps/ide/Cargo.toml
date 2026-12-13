@@ -1,0 +1,35 @@
+[package]
+name = "ide"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "IDE de RustGraph: explorador, pestañas, editor y terminal, sin escritorio gráfico"
+
+[lib]
+name = "ide"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ide"
+path = "src/main.rs"
+test = false  # sin libc ni std: no puede llevar el arnés de tests
+bench = false
+
+[dependencies]
+rt = { path = "../../sistema/rt" }
+kernel = { path = "../../sistema/kernel" }
+display = { path = "../../escritorio/display" }
+input = { path = "../../escritorio/input" }
+bus = { path = "../../bus/bus" }
+motor = { path = "../../modulos/motor" }
+rustgraph-render = { path = "../../rustgraph/render" }
+rustgraph-texto = { path = "../../rustgraph/texto" }
+rustgraph-aspecto = { path = "../../rustgraph/aspecto" }
+rustgraph-teclado = { path = "../../rustgraph/teclado" }
+rustgraph-editor = { path = "../../rustgraph/editor" }
+rustgraph-terminal = { path = "../../rustgraph/terminal" }
+rustgraph-interfaz = { path = "../../rustgraph/interfaz" }
+rustgraph-portapapeles = { path = "../../rustgraph/portapapeles" }
+
+[dev-dependencies]
+rustgraph-png = { path = "../../rustgraph/png" }

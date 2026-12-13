@@ -1,0 +1,1259 @@
+//! **El IDE de RustGraph**: un entorno para escribir programas hecho entero con la librería, sin
+//! escritorio gráfico, sin memoria dinámica y sin libc.
+//!
+//! Etapa 1:
+//! - la bienvenida: «Nuevo proyecto», «Abrir carpeta» y los proyectos recientes;
+//! - la ventana de trabajo: el explorador (leído del disco a medida que se abren las carpetas),
+//!   las pestañas con sus editores (cada uno con su texto, su cursor y su deshacer), y la
+//!   terminal abajo, en la carpeta del proyecto;
+//! - la barra de menús, la barra de estado y los diálogos (abrir carpeta, nombre del proyecto,
+//!   cambios sin guardar).
+//!
+//! Todo lo de este archivo se prueba sin hardware. `main` abre la pantalla y la entrada, pide la
+//! memoria grande ([`Memoria`]) y hace de puente con el intérprete de órdenes de la terminal.
+#![no_std]
+
+use bus::Evento;
+use core::mem::MaybeUninit;
+use kernel::{self as k, Errno, Ruta, TipoEntrada};
+use motor::{Point2D, Rect};
+use rustgraph_aspecto::{Icono, Paleta};
+use rustgraph_editor::{lenguaje, Editor};
+use rustgraph_interfaz::menu::{BarraMenu, ItemMenu, Menu, ALTO_BARRA};
+use rustgraph_interfaz::{AccionArbol, AccionPestana, Arbol, Dialogo, Distribucion, ModoDialogo, NodoArbol, Pestanas, Respuesta, RespuestaDialogo, TipoDialogo, ALTO_PESTANAS};
+use rustgraph_render::{Rgb, Surface};
+use rustgraph_teclado::{codigo, Teclado};
+use rustgraph_terminal::{medida_para, Celda, Terminal};
+use rustgraph_texto::{ancho_texto_con, dibujar_texto_con, Fuente};
+
+// ── Tamaños ──────────────────────────────────────────────────────────
+
+/// Archivos abiertos a la vez (una pestaña y un editor cada uno).
+pub const MAX_ARCHIVOS: usize = 8;
+/// Lo más grande que se abre (4 MB por archivo).
+pub const BYTES_ARCHIVO: usize = 4 << 20;
+/// Nodos y bytes de nombres del explorador.
+pub const MAX_NODOS: usize = 16 * 1024;
+pub const BYTES_NOMBRES: usize = 1 << 20;
+/// La terminal: hasta 400 columnas por 150 filas, con 5000 filas de historial.
+pub const TERMINAL_COLUMNAS: u16 = 400;
+pub const TERMINAL_FILAS: u16 = 150;
+pub const TERMINAL_HISTORIAL: u32 = 5000;
+/// Proyectos recientes que se recuerdan.
+pub const MAX_RECIENTES: usize = 8;
+/// Entradas de una carpeta que se listan (las de más se dicen).
+const MAX_ENTRADAS: usize = 2048;
+/// Alto de la barra de estado.
+const ALTO_ESTADO: u32 = 28;
+
+/// Celdas de la terminal (para que `main` las pida).
+pub const CELDAS_TERMINAL: usize = rustgraph_terminal::celdas_memoria(TERMINAL_COLUMNAS, TERMINAL_FILAS, TERMINAL_HISTORIAL);
+
+/// La memoria grande: la da `main` (mmap) o las pruebas. Las ranuras de los editores y el
+/// diálogo de archivos se arman adentro (son estructuras grandes que no van en la app).
+pub struct Memoria {
+    /// `MAX_ARCHIVOS` ranuras para los editores.
+    pub editores: &'static mut [MaybeUninit<Editor<'static>>],
+    /// `MAX_ARCHIVOS × BYTES_ARCHIVO` bytes: el texto de cada editor.
+    pub textos: &'static mut [u8],
+    /// `BYTES_ARCHIVO` bytes para leer del disco.
+    pub lectura: &'static mut [u8],
+    /// El explorador: `MAX_NODOS` nodos y `BYTES_NOMBRES` bytes de nombres.
+    pub nodos: &'static mut [NodoArbol],
+    pub nombres: &'static mut [u8],
+    /// Las celdas de la terminal (`CELDAS_TERMINAL`).
+    pub celdas: &'static mut [Celda],
+    /// Lugar para el diálogo de archivos.
+    pub archivos: &'static mut MaybeUninit<DialogoArchivo>,
+}
+
+// ── Menús ────────────────────────────────────────────────────────────
+
+pub mod id {
+    pub const NUEVO_PROYECTO: u16 = 1;
+    pub const ABRIR_CARPETA: u16 = 2;
+    pub const GUARDAR: u16 = 3;
+    pub const GUARDAR_TODO: u16 = 4;
+    pub const CERRAR_PESTANA: u16 = 5;
+    pub const CERRAR_PROYECTO: u16 = 6;
+    pub const SALIR: u16 = 7;
+    pub const VER_EXPLORADOR: u16 = 20;
+    pub const VER_TERMINAL: u16 = 21;
+    pub const VER_MINIMAPA: u16 = 22;
+    pub const TEMA: u16 = 23;
+    pub const ATAJOS: u16 = 40;
+    pub const ACERCA: u16 = 41;
+}
+
+const MENU_ARCHIVO: &[ItemMenu] = &[
+    ItemMenu::nuevo("Nuevo proyecto…", "Ctrl+Mayús+N", id::NUEVO_PROYECTO),
+    ItemMenu::nuevo("Abrir carpeta…", "Ctrl+O", id::ABRIR_CARPETA),
+    ItemMenu::nuevo("Guardar", "Ctrl+S", id::GUARDAR).con_separador(),
+    ItemMenu::nuevo("Guardar todo", "Ctrl+Mayús+S", id::GUARDAR_TODO),
+    ItemMenu::nuevo("Cerrar pestaña", "Ctrl+W", id::CERRAR_PESTANA).con_separador(),
+    ItemMenu::nuevo("Cerrar proyecto", "", id::CERRAR_PROYECTO),
+    ItemMenu::nuevo("Salir", "Ctrl+Q", id::SALIR).con_separador(),
+];
+const MENU_VER: &[ItemMenu] = &[
+    ItemMenu::nuevo("Explorador", "Ctrl+B", id::VER_EXPLORADOR),
+    ItemMenu::nuevo("Terminal", "Ctrl+J", id::VER_TERMINAL),
+    ItemMenu::nuevo("Minimapa", "", id::VER_MINIMAPA),
+    ItemMenu::nuevo("Tema claro / oscuro", "", id::TEMA).con_separador(),
+];
+const MENU_AYUDA: &[ItemMenu] = &[ItemMenu::nuevo("Atajos de teclado", "F1", id::ATAJOS), ItemMenu::nuevo("Acerca del IDE", "", id::ACERCA)];
+const MENUS: &[Menu] = &[Menu { titulo: "Archivo", items: MENU_ARCHIVO }, Menu { titulo: "Ver", items: MENU_VER }, Menu { titulo: "Ayuda", items: MENU_AYUDA }];
+
+/// Una ranura de editor (para que `main` pida su lugar).
+pub type EditorRanura = Editor<'static>;
+pub use rustgraph_interfaz::DialogoArchivo;
+
+/// Los lenguajes que el editor reconoce por la extensión.
+const LENGUAJES: &[&lenguaje::Lenguaje] = &[&lenguaje::RUST, &lenguaje::GCODE, &lenguaje::CODIGO_W, &lenguaje::TEXTO];
+
+// ── Paneles de la ventana de trabajo ────────────────────────────────
+
+const EXPLORADOR: u16 = 1;
+const EDITOR: u16 = 2;
+const TERMINAL: u16 = 3;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Pantalla {
+    Bienvenida,
+    Trabajo,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Foco {
+    Explorador,
+    Editor,
+    Terminal,
+}
+
+/// Lo que espera la respuesta de un diálogo.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Pendiente {
+    Nada,
+    /// El nombre del proyecto nuevo (la carpeta donde va, en `padre_nuevo`).
+    NombreProyecto,
+    /// Cerrar la pestaña del editor `ranura`, que tiene cambios.
+    CerrarCambios(usize),
+    /// Antes de salir o de cambiar de proyecto: hay cambios sin guardar.
+    SalirCambios,
+    CambiarProyecto,
+    CerrarProyecto,
+}
+
+/// Para qué se abrió el diálogo de archivos.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum PedidoCarpeta {
+    Abrir,
+    DondeCrear,
+}
+
+/// El IDE.
+pub struct App {
+    w: u32,
+    h: u32,
+    pub paleta: Paleta,
+    pub pantalla: Pantalla,
+    barra: BarraMenu,
+    dist: Distribucion,
+    ver_explorador: bool,
+    ver_terminal: bool,
+    arbol: Arbol<'static>,
+    editores: &'static mut [Editor<'static>],
+    /// La ruta de cada ranura de editor (None = libre).
+    rutas: [Option<Ruta>; MAX_ARCHIVOS],
+    pestanas: Pestanas,
+    terminal: Terminal<'static>,
+    lectura: &'static mut [u8],
+    /// La carpeta del proyecto abierto.
+    proyecto: Option<Ruta>,
+    recientes: [Option<Ruta>; MAX_RECIENTES],
+    recientes_cambiados: bool,
+    dialogo: Dialogo,
+    pendiente: Pendiente,
+    archivos: &'static mut DialogoArchivo,
+    archivos_abierto: bool,
+    pedido_carpeta: PedidoCarpeta,
+    /// Dónde crear el proyecto nuevo (mientras se pide el nombre).
+    padre_nuevo: Option<Ruta>,
+    /// El proyecto a abrir después de resolver los cambios sin guardar.
+    proyecto_siguiente: Option<Ruta>,
+    pub foco: Foco,
+    teclado: Teclado,
+    raton: Point2D,
+    /// Inicio de la carpeta personal (para el diálogo).
+    inicio: Option<Ruta>,
+    /// Un aviso en la barra de estado.
+    aviso: &'static str,
+    aviso_error: bool,
+    sucio: bool,
+    parpadeo: u64,
+    salir: bool,
+    pedido_shell: bool,
+    tamano_terminal: (u16, u16),
+    tamano_cambiado: bool,
+}
+
+/// El nombre (lo de después de la última `/`).
+fn nombre_de(ruta: &[u8]) -> &[u8] {
+    let r = ruta.strip_suffix(b"/").unwrap_or(ruta);
+    match r.iter().rposition(|&c| c == b'/') {
+        Some(i) => &r[i + 1..],
+        None => r,
+    }
+}
+
+fn texto_de(b: &[u8]) -> &str {
+    core::str::from_utf8(b).unwrap_or("?")
+}
+
+impl App {
+    /// Arma el IDE en la memoria `m`. `inicio`: la carpeta personal ($HOME), para el diálogo.
+    pub fn nueva(w: u32, h: u32, m: Memoria, inicio: Option<&[u8]>) -> App {
+        // Las ranuras de los editores, cada una con su parte del texto.
+        let n = m.editores.len().min(MAX_ARCHIVOS).min(m.textos.len() / BYTES_ARCHIVO);
+        let mut resto: &'static mut [u8] = m.textos;
+        for ranura in m.editores[..n].iter_mut() {
+            let (texto, r) = resto.split_at_mut(BYTES_ARCHIVO);
+            resto = r;
+            let mut e = Editor::nuevo(texto);
+            e.poner_lenguaje(&lenguaje::TEXTO);
+            ranura.write(e);
+        }
+        // SAFETY: las `n` primeras ranuras quedaron inicializadas arriba.
+        let editores: &'static mut [Editor<'static>] = unsafe { core::slice::from_raw_parts_mut(m.editores.as_mut_ptr() as *mut Editor<'static>, n) };
+        let archivos = m.archivos.write(DialogoArchivo::nuevo(ModoDialogo::Carpeta, "Abrir carpeta de proyecto"));
+        // Los lugares rápidos del diálogo: la carpeta personal, el escritorio y la raíz.
+        if let Some(i) = inicio {
+            archivos.agregar_lugar("Inicio", i);
+            for (nombre, sub) in [("Escritorio", &b"Escritorio"[..]), ("Documentos", b"Documentos")] {
+                if let Ok(mut r) = Ruta::de(i) {
+                    if r.unir(sub).is_ok() && k::estado(r.con_cero()).is_ok() {
+                        archivos.agregar_lugar(nombre, r.como_bytes());
+                    }
+                }
+            }
+        }
+        archivos.agregar_lugar("Raíz", b"/");
+        let mut terminal = Terminal::nueva(m.celdas, 80, 24).unwrap_or_else(|_| panic!("la terminal necesita al menos 80 × 24 celdas"));
+        terminal.foco = false;
+        let mut dist = Distribucion::con_panel(EDITOR);
+        dist.dividir(EDITOR, EXPLORADOR, true, 220, false);
+        dist.dividir(EDITOR, TERMINAL, false, 700, true);
+        App {
+            w,
+            h,
+            paleta: Paleta::oscura(),
+            pantalla: Pantalla::Bienvenida,
+            barra: BarraMenu::nueva(MENUS),
+            dist,
+            ver_explorador: true,
+            ver_terminal: true,
+            arbol: Arbol::nuevo(m.nodos, m.nombres),
+            editores,
+            rutas: [const { None }; MAX_ARCHIVOS],
+            pestanas: Pestanas::nuevas(),
+            terminal,
+            lectura: m.lectura,
+            proyecto: None,
+            recientes: [const { None }; MAX_RECIENTES],
+            recientes_cambiados: false,
+            dialogo: Dialogo::nuevo(),
+            pendiente: Pendiente::Nada,
+            archivos,
+            archivos_abierto: false,
+            pedido_carpeta: PedidoCarpeta::Abrir,
+            padre_nuevo: None,
+            proyecto_siguiente: None,
+            foco: Foco::Editor,
+            teclado: Teclado::default(),
+            raton: Point2D::new(w as i32 / 2, h as i32 / 2),
+            inicio: inicio.and_then(|i| Ruta::de(i).ok()),
+            aviso: "",
+            aviso_error: false,
+            sucio: true,
+            parpadeo: u64::MAX,
+            salir: false,
+            pedido_shell: false,
+            tamano_terminal: (80, 24),
+            tamano_cambiado: false,
+        }
+    }
+
+    // ── Lo que pide `main` ──────────────────────────────────────────
+
+    pub const fn quiere_salir(&self) -> bool {
+        self.salir
+    }
+
+    pub const fn cursor(&self) -> Point2D {
+        self.raton
+    }
+
+    /// La carpeta del proyecto abierto.
+    pub fn proyecto(&self) -> Option<&[u8]> {
+        self.proyecto.as_ref().map(|r| r.como_bytes())
+    }
+
+    /// ¿Hay que (re)lanzar el intérprete de la terminal en la carpeta del proyecto? Lo deja en no.
+    pub fn tomar_pedido_shell(&mut self) -> bool {
+        core::mem::take(&mut self.pedido_shell)
+    }
+
+    /// Lo que salió del programa de la terminal.
+    pub fn recibir_terminal(&mut self, datos: &[u8]) {
+        if !datos.is_empty() {
+            self.terminal.recibir(datos);
+            self.sucio = true;
+        }
+    }
+
+    /// Lo que hay que mandarle al programa de la terminal; después, [`terminal_enviado`].
+    pub fn terminal_para_enviar(&self) -> &[u8] {
+        self.terminal.para_enviar()
+    }
+
+    pub fn terminal_enviado(&mut self, n: usize) {
+        self.terminal.enviado(n);
+    }
+
+    /// El tamaño nuevo de la terminal (columnas, filas), si cambió desde la última vez.
+    pub fn tomar_tamano_terminal(&mut self) -> Option<(u16, u16)> {
+        core::mem::take(&mut self.tamano_cambiado).then_some(self.tamano_terminal)
+    }
+
+    /// El portapapeles compartido con las otras apps (lo da `main`).
+    pub fn usar_portapapeles(&mut self, p: &'static rustgraph_portapapeles::Portapapeles) {
+        for e in self.editores.iter_mut() {
+            e.compartido = Some(p);
+        }
+        self.terminal.compartido = Some(p);
+    }
+
+    /// Los proyectos recientes, uno por línea (lo que `main` guarda en su archivo).
+    pub fn cargar_recientes(&mut self, texto: &[u8]) {
+        let mut i = 0;
+        for linea in texto.split(|&c| c == b'\n') {
+            let linea = linea.strip_suffix(b"\r").unwrap_or(linea);
+            if i < MAX_RECIENTES && !linea.is_empty() {
+                if let Ok(r) = Ruta::de(linea) {
+                    self.recientes[i] = Some(r);
+                    i += 1;
+                }
+            }
+        }
+    }
+
+    /// ¿Cambiaron los recientes? Escribe la lista en `salida` y dice cuántos bytes. `None` si no
+    /// cambió nada.
+    pub fn tomar_recientes(&mut self, salida: &mut [u8]) -> Option<usize> {
+        if !core::mem::take(&mut self.recientes_cambiados) {
+            return None;
+        }
+        let mut n = 0;
+        for r in self.recientes.iter().flatten() {
+            let b = r.como_bytes();
+            if n + b.len() + 1 > salida.len() {
+                break;
+            }
+            salida[n..n + b.len()].copy_from_slice(b);
+            salida[n + b.len()] = b'\n';
+            n += b.len() + 1;
+        }
+        Some(n)
+    }
+
+    fn avisar(&mut self, texto: &'static str, error: bool) {
+        self.aviso = texto;
+        self.aviso_error = error;
+        self.sucio = true;
+    }
+
+    // ── Proyecto ────────────────────────────────────────────────────
+
+    fn hay_cambios(&self) -> bool {
+        (0..self.editores.len()).any(|i| self.rutas[i].is_some() && self.editores[i].modificado())
+    }
+
+    /// Abre la carpeta `ruta` como proyecto (si hay cambios sin guardar, pregunta antes).
+    pub fn abrir_proyecto(&mut self, ruta: &[u8]) {
+        let Ok(r) = Ruta::de(ruta) else {
+            self.avisar("La ruta es demasiado larga", true);
+            return;
+        };
+        if k::estado(r.con_cero()).is_err() {
+            self.avisar("La carpeta no existe", true);
+            return;
+        }
+        if self.hay_cambios() {
+            self.proyecto_siguiente = Some(r);
+            self.pendiente = Pendiente::CambiarProyecto;
+            self.dialogo.abrir(TipoDialogo::Pregunta, "Cambios sin guardar", "Hay archivos con cambios sin guardar.", &["Guardar todo", "Descartar", "Cancelar"]);
+            return;
+        }
+        self.cerrar_todo();
+        self.arbol.vaciar();
+        let raiz = self.arbol.agregar(None, nombre_de(r.como_bytes()), true, 0);
+        self.proyecto = Some(r.clone());
+        if let Ok(raiz) = raiz {
+            self.cargar_carpeta(raiz);
+            self.arbol.alternar(raiz);
+            self.arbol.elegir(raiz);
+        }
+        self.recordar(r);
+        self.pantalla = Pantalla::Trabajo;
+        self.foco = Foco::Explorador;
+        self.pedido_shell = true;
+        self.avisar("", false);
+    }
+
+    /// Pone el proyecto primero en los recientes (sin repetir).
+    fn recordar(&mut self, r: Ruta) {
+        let ya = self.recientes.iter().position(|x| x.as_ref().is_some_and(|x| x.como_bytes() == r.como_bytes()));
+        let hasta = ya.unwrap_or(MAX_RECIENTES - 1);
+        for i in (1..=hasta).rev() {
+            self.recientes[i] = self.recientes[i - 1].take();
+        }
+        self.recientes[0] = Some(r);
+        self.recientes_cambiados = true;
+    }
+
+    fn cerrar_todo(&mut self) {
+        while self.pestanas.cantidad() > 0 {
+            self.pestanas.quitar(0);
+        }
+        for r in self.rutas.iter_mut() {
+            *r = None;
+        }
+    }
+
+    fn cerrar_proyecto(&mut self) {
+        if self.hay_cambios() {
+            self.pendiente = Pendiente::CerrarProyecto;
+            self.dialogo.abrir(TipoDialogo::Pregunta, "Cambios sin guardar", "Hay archivos con cambios sin guardar.", &["Guardar todo", "Descartar", "Cancelar"]);
+            return;
+        }
+        self.cerrar_todo();
+        self.arbol.vaciar();
+        self.proyecto = None;
+        self.pantalla = Pantalla::Bienvenida;
+        self.sucio = true;
+    }
+
+    /// La ruta del nodo del explorador (la del proyecto más los nombres hasta el nodo).
+    fn ruta_de(&self, nodo: u16) -> Option<Ruta> {
+        let mut cadena = [0u16; 256];
+        let mut n = 0;
+        let mut x = Some(nodo);
+        while let Some(id) = x {
+            if n == cadena.len() {
+                return None;
+            }
+            cadena[n] = id;
+            n += 1;
+            x = self.arbol.padre(id);
+        }
+        let mut r = self.proyecto.clone()?;
+        // El último es la raíz (el proyecto mismo).
+        for &id in cadena[..n.saturating_sub(1)].iter().rev() {
+            r.unir(self.arbol.texto(id)).ok()?;
+        }
+        Some(r)
+    }
+
+    /// Lee la carpeta del nodo y agrega sus entradas (carpetas primero, por nombre). Se hace
+    /// una vez: el nodo queda anotado (`dato` = 1).
+    fn cargar_carpeta(&mut self, nodo: u16) {
+        if self.arbol.nodo(nodo).is_none_or(|n| !n.carpeta || n.dato == 1) {
+            return;
+        }
+        let Some(ruta) = self.ruta_de(nodo) else { return };
+        // Los nombres van a `lectura` (sobra lugar); las entradas, a una lista fija.
+        let mut entradas = [(0u32, 0u16, false); MAX_ENTRADAS];
+        let (mut n, mut usados, mut de_mas) = (0usize, 0usize, false);
+        let banco = &mut *self.lectura;
+        let r = k::listar_carpeta(ruta.con_cero(), |nombre, tipo| {
+            if nombre.first() == Some(&b'.') {
+                return;
+            }
+            if n == MAX_ENTRADAS || usados + nombre.len() > banco.len() {
+                de_mas = true;
+                return;
+            }
+            banco[usados..usados + nombre.len()].copy_from_slice(nombre);
+            entradas[n] = (usados as u32, nombre.len() as u16, tipo == TipoEntrada::Carpeta);
+            usados += nombre.len();
+            n += 1;
+        });
+        if r.is_err() {
+            self.avisar("No se pudo leer la carpeta", true);
+            return;
+        }
+        let banco = &*self.lectura;
+        let nombre = |e: &(u32, u16, bool)| &banco[e.0 as usize..e.0 as usize + e.1 as usize];
+        let lista = &mut entradas[..n];
+        lista.sort_unstable_by(|a, b| b.2.cmp(&a.2).then_with(|| nombre(a).iter().map(u8::to_ascii_lowercase).cmp(nombre(b).iter().map(u8::to_ascii_lowercase))));
+        for e in lista.iter() {
+            if self.arbol.agregar(Some(nodo), nombre(e), e.2, 0).is_err() {
+                de_mas = true;
+                break;
+            }
+        }
+        self.arbol.poner_dato(nodo, 1);
+        if de_mas {
+            self.avisar("Hay más archivos de los que entran en el explorador", true);
+        }
+    }
+
+    /// Abre en una pestaña el archivo del nodo (o la elige, si ya estaba abierto).
+    fn abrir_nodo(&mut self, nodo: u16) {
+        if let Some(r) = self.ruta_de(nodo) {
+            self.abrir_archivo(r.como_bytes());
+        }
+    }
+
+    /// Abre el archivo `ruta` en una pestaña.
+    pub fn abrir_archivo(&mut self, ruta: &[u8]) {
+        let Ok(r) = Ruta::de(ruta) else { return };
+        if let Some(i) = (0..self.editores.len()).find(|&i| self.rutas[i].as_ref().is_some_and(|x| x.como_bytes() == r.como_bytes())) {
+            self.activar_ranura(i);
+            return;
+        }
+        let Some(ranura) = (0..self.editores.len()).find(|&i| self.rutas[i].is_none()) else {
+            self.avisar("Ya hay 8 archivos abiertos: cerrá alguno", true);
+            return;
+        };
+        let n = match k::leer_archivo(r.con_cero(), self.lectura) {
+            Ok(n) => n,
+            Err(Errno(27)) => {
+                self.avisar("El archivo pasa de 4 MB", true);
+                return;
+            }
+            Err(_) => {
+                self.avisar("No se pudo leer el archivo", true);
+                return;
+            }
+        };
+        if core::str::from_utf8(&self.lectura[..n]).is_err() {
+            self.avisar("No es un archivo de texto (UTF-8)", true);
+            return;
+        }
+        let e = &mut self.editores[ranura];
+        if e.cargar(&self.lectura[..n]).is_err() {
+            self.avisar("El archivo no entra en el editor", true);
+            return;
+        }
+        let nombre = texto_de(nombre_de(r.como_bytes()));
+        e.poner_lenguaje(lenguaje::por_extension(nombre, LENGUAJES).unwrap_or(&lenguaje::TEXTO));
+        e.minimapa = true;
+        e.marcar_guardado();
+        let Some(_) = self.pestanas.agregar(nombre, ranura as u32) else {
+            self.avisar("No entran más pestañas", true);
+            return;
+        };
+        self.rutas[ranura] = Some(r);
+        self.activar_ranura(ranura);
+        self.avisar("", false);
+    }
+
+    fn activar_ranura(&mut self, ranura: usize) {
+        if let Some(p) = self.pestanas.buscar_dato(ranura as u32) {
+            self.pestanas.elegir(p);
+        }
+        self.foco = Foco::Editor;
+        self.sucio = true;
+    }
+
+    /// La ranura del editor de la pestaña elegida.
+    fn ranura_activa(&self) -> Option<usize> {
+        self.pestanas.activa().and_then(|p| self.pestanas.dato(p)).map(|d| d as usize)
+    }
+
+    /// Guarda el editor de la ranura: en un archivo aparte y renombrándolo encima (si algo
+    /// falla a la mitad, el archivo original queda entero).
+    fn guardar(&mut self, ranura: usize) -> bool {
+        let Some(ruta) = self.rutas[ranura].clone() else { return false };
+        let mut aparte = ruta.clone();
+        if aparte.agregar(b".guardando").is_err() {
+            return false;
+        }
+        let r = (|| {
+            let fd = k::crear(aparte.con_cero(), 0o644)?;
+            let escrito = k::escribir_todo(fd, self.editores[ranura].texto());
+            let cerrado = k::close(fd);
+            escrito.and(cerrado)?;
+            k::renombrar(aparte.con_cero(), ruta.con_cero())
+        })();
+        match r {
+            Ok(()) => {
+                self.editores[ranura].marcar_guardado();
+                if let Some(p) = self.pestanas.buscar_dato(ranura as u32) {
+                    self.pestanas.marcar_modificada(p, false);
+                }
+                self.avisar("Guardado", false);
+                true
+            }
+            Err(_) => {
+                let _ = k::borrar(aparte.con_cero());
+                self.avisar("No se pudo guardar", true);
+                false
+            }
+        }
+    }
+
+    fn guardar_todo(&mut self) -> bool {
+        let mut ok = true;
+        for i in 0..self.editores.len() {
+            if self.rutas[i].is_some() && self.editores[i].modificado() {
+                ok &= self.guardar(i);
+            }
+        }
+        ok
+    }
+
+    /// Cierra la pestaña `p` (si tiene cambios, pregunta).
+    fn cerrar_pestana(&mut self, p: usize) {
+        let Some(ranura) = self.pestanas.dato(p).map(|d| d as usize) else { return };
+        if self.editores[ranura].modificado() {
+            self.pendiente = Pendiente::CerrarCambios(ranura);
+            self.dialogo.abrir(TipoDialogo::Pregunta, "Cambios sin guardar", "El archivo tiene cambios sin guardar.", &["Guardar", "No guardar", "Cancelar"]);
+            return;
+        }
+        self.quitar_ranura(ranura);
+    }
+
+    fn quitar_ranura(&mut self, ranura: usize) {
+        if let Some(p) = self.pestanas.buscar_dato(ranura as u32) {
+            self.pestanas.quitar(p);
+        }
+        self.rutas[ranura] = None;
+        self.sucio = true;
+    }
+
+    /// Crea el proyecto `nombre` en `padre`: su carpeta, `Cargo.toml` y `src/main.rs`.
+    fn crear_proyecto(&mut self, padre: &Ruta, nombre: &str) {
+        let valido = !nombre.is_empty() && nombre.len() <= 64 && nombre.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') && !nombre.as_bytes()[0].is_ascii_digit();
+        if !valido {
+            self.avisar("Nombre inválido: letras, números, _ o -, sin empezar con número", true);
+            return;
+        }
+        let mut carpeta = padre.clone();
+        if carpeta.unir(nombre.as_bytes()).is_err() {
+            return;
+        }
+        if k::estado(carpeta.con_cero()).is_ok() {
+            self.avisar("Ya existe una carpeta con ese nombre", true);
+            return;
+        }
+        let r = (|| {
+            k::crear_carpeta(carpeta.con_cero(), 0o755)?;
+            let mut src = carpeta.clone();
+            src.unir(b"src")?;
+            k::crear_carpeta(src.con_cero(), 0o755)?;
+            let escribir = |ruta: &Ruta, partes: &[&[u8]]| -> k::Res<()> {
+                let fd = k::crear(ruta.con_cero(), 0o644)?;
+                let mut r = Ok(());
+                for p in partes {
+                    r = r.and(k::escribir_todo(fd, p));
+                }
+                k::close(fd)?;
+                r
+            };
+            let mut cargo = carpeta.clone();
+            cargo.unir(b"Cargo.toml")?;
+            escribir(&cargo, &[b"[package]\nname = \"", nombre.as_bytes(), b"\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n"])?;
+            let mut main = src.clone();
+            main.unir(b"main.rs")?;
+            escribir(&main, &[b"fn main() {\n    println!(\"Hola desde ", nombre.as_bytes(), b"\");\n}\n"])
+        })();
+        if r.is_err() {
+            self.avisar("No se pudo crear el proyecto", true);
+            return;
+        }
+        let c = carpeta.clone();
+        self.abrir_proyecto(c.como_bytes());
+        let mut main = carpeta;
+        if main.unir(b"src/main.rs").is_ok() {
+            self.abrir_archivo(main.como_bytes());
+        }
+    }
+
+    // ── Acciones ────────────────────────────────────────────────────
+
+    fn abrir_dialogo_carpeta(&mut self, pedido: PedidoCarpeta) {
+        self.pedido_carpeta = pedido;
+        self.archivos.titulo = if pedido == PedidoCarpeta::Abrir { "Abrir carpeta de proyecto" } else { "Dónde crear el proyecto" };
+        let desde = self.proyecto.clone().or_else(|| self.inicio.clone()).unwrap_or_else(|| Ruta::de(b"/").unwrap_or(Ruta::vacia()));
+        let _ = self.archivos.abrir_en(desde.como_bytes());
+        self.archivos_abierto = true;
+        self.sucio = true;
+    }
+
+    pub fn ejecutar(&mut self, accion: u16) {
+        self.sucio = true;
+        match accion {
+            id::NUEVO_PROYECTO => self.abrir_dialogo_carpeta(PedidoCarpeta::DondeCrear),
+            id::ABRIR_CARPETA => self.abrir_dialogo_carpeta(PedidoCarpeta::Abrir),
+            id::GUARDAR => {
+                if let Some(r) = self.ranura_activa() {
+                    self.guardar(r);
+                }
+            }
+            id::GUARDAR_TODO => {
+                self.guardar_todo();
+            }
+            id::CERRAR_PESTANA => {
+                if let Some(p) = self.pestanas.activa() {
+                    self.cerrar_pestana(p);
+                }
+            }
+            id::CERRAR_PROYECTO => self.cerrar_proyecto(),
+            id::SALIR => {
+                if self.hay_cambios() {
+                    self.pendiente = Pendiente::SalirCambios;
+                    self.dialogo.abrir(TipoDialogo::Pregunta, "Salir", "Hay archivos con cambios sin guardar.", &["Guardar todo", "Salir sin guardar", "Cancelar"]);
+                } else {
+                    self.salir = true;
+                }
+            }
+            id::VER_EXPLORADOR => {
+                self.ver_explorador = !self.ver_explorador;
+                if self.ver_explorador {
+                    self.dist.dividir(EDITOR, EXPLORADOR, true, 220, false);
+                } else {
+                    self.dist.quitar(EXPLORADOR);
+                    if self.foco == Foco::Explorador {
+                        self.foco = Foco::Editor;
+                    }
+                }
+            }
+            id::VER_TERMINAL => {
+                self.ver_terminal = !self.ver_terminal;
+                if self.ver_terminal {
+                    self.dist.dividir(EDITOR, TERMINAL, false, 700, true);
+                    self.foco = Foco::Terminal;
+                } else {
+                    self.dist.quitar(TERMINAL);
+                    if self.foco == Foco::Terminal {
+                        self.foco = Foco::Editor;
+                    }
+                }
+            }
+            id::VER_MINIMAPA => {
+                let si = !self.editores.first().is_some_and(|e| e.minimapa);
+                for e in self.editores.iter_mut() {
+                    e.minimapa = si;
+                }
+            }
+            id::TEMA => self.paleta = if self.paleta.oscura { Paleta::clara() } else { Paleta::oscura() },
+            id::ATAJOS => self.dialogo.mensaje(
+                "Atajos de teclado",
+                "Ctrl+O abrir carpeta · Ctrl+Mayús+N nuevo proyecto · Ctrl+S guardar · Ctrl+Mayús+S guardar todo · Ctrl+W cerrar pestaña · Ctrl+Tab otra pestaña · Ctrl+B explorador · Ctrl+J terminal (y pasar el foco) · Ctrl+Q salir. En la terminal, Ctrl+Mayús+V pega.",
+            ),
+            id::ACERCA => self.dialogo.mensaje("IDE de RustGraph", "Hecho entero con RustGraph: sin escritorio gráfico, sin memoria dinámica y sin libc. Software libre (GPLv3)."),
+            _ => {}
+        }
+    }
+
+    /// La respuesta del diálogo a lo que estaba pendiente.
+    fn responder(&mut self, r: Respuesta) {
+        let p = core::mem::replace(&mut self.pendiente, Pendiente::Nada);
+        let boton = match r {
+            Respuesta::Boton(b) => Some(b),
+            Respuesta::Cancelar => None,
+        };
+        match (p, boton) {
+            (Pendiente::NombreProyecto, Some(0)) => {
+                let mut nombre = [0u8; 64];
+                let t = self.dialogo.texto_escrito().trim();
+                let n = t.len().min(64);
+                nombre[..n].copy_from_slice(&t.as_bytes()[..n]);
+                if let Some(padre) = self.padre_nuevo.take() {
+                    self.crear_proyecto(&padre, texto_de(&nombre[..n]));
+                }
+            }
+            (Pendiente::CerrarCambios(ranura), Some(0)) => {
+                if self.guardar(ranura) {
+                    self.quitar_ranura(ranura);
+                }
+            }
+            (Pendiente::CerrarCambios(ranura), Some(1)) => self.quitar_ranura(ranura),
+            (Pendiente::SalirCambios, Some(0)) => {
+                if self.guardar_todo() {
+                    self.salir = true;
+                }
+            }
+            (Pendiente::SalirCambios, Some(1)) => self.salir = true,
+            (Pendiente::CambiarProyecto | Pendiente::CerrarProyecto, Some(b @ (0 | 1))) => {
+                if b == 0 && !self.guardar_todo() {
+                    return;
+                }
+                // Descartar: los editores quedan sin cambios (se cierran igual).
+                for e in self.editores.iter_mut() {
+                    e.marcar_guardado();
+                }
+                if p == Pendiente::CerrarProyecto {
+                    self.cerrar_proyecto();
+                } else if let Some(r) = self.proyecto_siguiente.take() {
+                    self.abrir_proyecto(r.como_bytes());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ── Geometría ───────────────────────────────────────────────────
+
+    pub const fn pantalla_rect(&self) -> Rect {
+        Rect::new(0, 0, self.w, self.h)
+    }
+
+    fn rect_barra(&self) -> Rect {
+        Rect::new(0, 0, self.w, ALTO_BARRA)
+    }
+
+    fn rect_estado(&self) -> Rect {
+        Rect::new(0, self.h as i32 - ALTO_ESTADO as i32, self.w, ALTO_ESTADO)
+    }
+
+    /// El lugar de trabajo (entre la barra de menús y la de estado).
+    fn rect_trabajo(&self) -> Rect {
+        Rect::new(0, ALTO_BARRA as i32, self.w, self.h.saturating_sub(ALTO_BARRA + ALTO_ESTADO))
+    }
+
+    fn rect_archivos(&self) -> Rect {
+        let (w, h) = (self.w.saturating_sub(80).min(900), self.h.saturating_sub(80).min(580));
+        Rect::new((self.w - w) as i32 / 2, (self.h - h) as i32 / 2, w, h)
+    }
+
+    /// Las pestañas y el editor dentro del panel del editor.
+    fn partes_editor(r: Rect) -> (Rect, Rect) {
+        let a = ALTO_PESTANAS as u32;
+        (Rect::new(r.x, r.y, r.w, a.min(r.h)), Rect::new(r.x, r.y + a as i32, r.w, r.h.saturating_sub(a)))
+    }
+
+    // Bienvenida: el bloque central, sus dos botones y las filas de recientes.
+    fn rect_bienvenida(&self) -> Rect {
+        let t = self.rect_trabajo();
+        let (w, h) = (t.w.saturating_sub(80).min(760), t.h.saturating_sub(60).min(560));
+        Rect::new(t.x + (t.w - w) as i32 / 2, t.y + (t.h - h) as i32 / 2, w, h)
+    }
+
+    fn boton_bienvenida(&self, i: usize) -> Rect {
+        let b = self.rect_bienvenida();
+        Rect::new(b.x + 32 + i as i32 * 210, b.y + 110, 190, 40)
+    }
+
+    fn fila_reciente(&self, i: usize) -> Rect {
+        let b = self.rect_bienvenida();
+        Rect::new(b.x + 24, b.y + 210 + i as i32 * 50, b.w.saturating_sub(48), 46)
+    }
+
+    // ── Eventos ─────────────────────────────────────────────────────
+
+    pub fn evento(&mut self, ev: &Evento) {
+        self.sucio = true;
+        match *ev {
+            Evento::MouseMove(p) | Evento::MouseClick(p) | Evento::MouseSuelto(p) | Evento::MouseAuxClick(p) => self.raton = p,
+            Evento::TeclaLiberada(t) => {
+                self.teclado.registrar(t, false);
+            }
+            Evento::TeclaPresionada(t) => {
+                self.teclado.registrar(t, true);
+            }
+            Evento::Salir => {
+                self.ejecutar(id::SALIR);
+                return;
+            }
+            _ => {}
+        }
+        // 1. Lo modal: el diálogo de archivos y los diálogos.
+        if self.archivos_abierto {
+            let area = self.rect_archivos();
+            if let (_, Some(r)) = self.archivos.procesar(ev, area) {
+                self.archivos_abierto = false;
+                if r == RespuestaDialogo::Aceptar {
+                    let elegida = Ruta::de(self.archivos.ruta_elegida()).ok();
+                    match (self.pedido_carpeta, elegida) {
+                        (PedidoCarpeta::Abrir, Some(c)) => self.abrir_proyecto(c.como_bytes()),
+                        (PedidoCarpeta::DondeCrear, Some(c)) => {
+                            self.padre_nuevo = Some(c);
+                            self.pendiente = Pendiente::NombreProyecto;
+                            self.dialogo.entrada("Nuevo proyecto", "Nombre del proyecto (letras, números, _ o -):", "mi_proyecto");
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            return;
+        }
+        if self.dialogo.abierto() {
+            if let (_, Some(r)) = self.dialogo.procesar(ev, self.pantalla_rect()) {
+                self.responder(r);
+            }
+            return;
+        }
+        // 2. La barra de menús.
+        let barra = self.rect_barra();
+        let (_, elegido) = self.barra.procesar(ev, barra);
+        if let Some(a) = elegido {
+            self.ejecutar(a);
+            return;
+        }
+        if self.barra.esta_abierto() {
+            return;
+        }
+        // 3. Los atajos.
+        if let Evento::TeclaPresionada(t) = *ev {
+            if self.atajo(t) {
+                return;
+            }
+        }
+        // 4. La pantalla.
+        match self.pantalla {
+            Pantalla::Bienvenida => self.evento_bienvenida(ev),
+            Pantalla::Trabajo => self.evento_trabajo(ev),
+        }
+    }
+
+    /// Los atajos de teclado. `true` si la tecla era uno.
+    fn atajo(&mut self, t: u32) -> bool {
+        if t == codigo::F1 {
+            self.ejecutar(id::ATAJOS);
+            return true;
+        }
+        if !self.teclado.ctrl {
+            return false;
+        }
+        let mayus = self.teclado.mayus;
+        let accion = match self.teclado.letra(t) {
+            Some('o') => id::ABRIR_CARPETA,
+            Some('n') if mayus => id::NUEVO_PROYECTO,
+            Some('s') if mayus => id::GUARDAR_TODO,
+            Some('s') => id::GUARDAR,
+            Some('w') => id::CERRAR_PESTANA,
+            Some('q') => id::SALIR,
+            Some('b') => id::VER_EXPLORADOR,
+            Some('j') => {
+                // Con la terminal a la vista: pasa el foco (y vuelve al editor).
+                if self.ver_terminal && self.pantalla == Pantalla::Trabajo {
+                    self.foco = if self.foco == Foco::Terminal { Foco::Editor } else { Foco::Terminal };
+                    return true;
+                }
+                id::VER_TERMINAL
+            }
+            _ if t == codigo::TAB && self.pantalla == Pantalla::Trabajo => {
+                let n = self.pestanas.cantidad();
+                if n > 0 {
+                    let i = self.pestanas.activa().map_or(0, |a| if mayus { (a + n - 1) % n } else { (a + 1) % n });
+                    self.pestanas.elegir(i);
+                    self.foco = Foco::Editor;
+                }
+                return true;
+            }
+            _ => return false,
+        };
+        self.ejecutar(accion);
+        true
+    }
+
+    fn evento_bienvenida(&mut self, ev: &Evento) {
+        let Evento::MouseClick(p) = *ev else { return };
+        if self.boton_bienvenida(0).contains(p) {
+            self.ejecutar(id::NUEVO_PROYECTO);
+        } else if self.boton_bienvenida(1).contains(p) {
+            self.ejecutar(id::ABRIR_CARPETA);
+        } else if let Some(i) = (0..MAX_RECIENTES).find(|&i| self.recientes[i].is_some() && self.fila_reciente(i).contains(p)) {
+            if let Some(r) = self.recientes[i].clone() {
+                self.abrir_proyecto(r.como_bytes());
+            }
+        }
+    }
+
+    fn evento_trabajo(&mut self, ev: &Evento) {
+        let area = self.rect_trabajo();
+        if self.dist.procesar(ev, area) || self.dist.arrastrando() {
+            return;
+        }
+        // Un clic elige el panel que recibe el teclado.
+        let panel_en = |p: Point2D| {
+            let mut en = None;
+            self.dist.paneles(area, |id, r| {
+                if r.contains(p) {
+                    en = Some(id);
+                }
+            });
+            en
+        };
+        if let Evento::MouseClick(p) | Evento::MouseAuxClick(p) = *ev {
+            self.foco = match panel_en(p) {
+                Some(EXPLORADOR) => Foco::Explorador,
+                Some(TERMINAL) => Foco::Terminal,
+                Some(EDITOR) => Foco::Editor,
+                _ => self.foco,
+            };
+        }
+        // El ratón va al panel que tiene abajo; el teclado, al que tiene el foco.
+        let destino = match *ev {
+            Evento::MouseMove(p) | Evento::MouseClick(p) | Evento::MouseAuxClick(p) => panel_en(p),
+            Evento::Rueda(_) => panel_en(self.raton),
+            _ => Some(match self.foco {
+                Foco::Explorador => EXPLORADOR,
+                Foco::Editor => EDITOR,
+                Foco::Terminal => TERMINAL,
+            }),
+        };
+        // Soltar el botón va a todos (cada uno sabe si estaba arrastrando).
+        let a_todos = matches!(ev, Evento::MouseSuelto(_));
+        let (r_explorador, r_editor, r_terminal) = (self.dist.rect_de(EXPLORADOR, area), self.dist.rect_de(EDITOR, area), self.dist.rect_de(TERMINAL, area));
+        if a_todos || destino == Some(EXPLORADOR) {
+            if let Some(r) = r_explorador {
+                self.arbol.foco = self.foco == Foco::Explorador;
+                match self.arbol.procesar(ev, r) {
+                    (_, Some(AccionArbol::Abrir(n))) => self.abrir_nodo(n),
+                    (_, Some(AccionArbol::Alternar(n))) => self.cargar_carpeta(n),
+                    _ => {}
+                }
+            }
+        }
+        if a_todos || destino == Some(EDITOR) {
+            if let Some(r) = r_editor {
+                let (pest, ed) = Self::partes_editor(r);
+                match self.pestanas.procesar(ev, pest) {
+                    (_, Some(AccionPestana::Elegir(_))) => self.foco = Foco::Editor,
+                    (_, Some(AccionPestana::Cerrar(i))) => self.cerrar_pestana(i),
+                    _ => {
+                        if let Some(rn) = self.ranura_activa() {
+                            let e = &mut self.editores[rn];
+                            e.poner_foco(self.foco == Foco::Editor);
+                            e.procesar(ev, ed);
+                            let m = e.modificado();
+                            if let Some(p) = self.pestanas.activa() {
+                                self.pestanas.marcar_modificada(p, m);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if a_todos || destino == Some(TERMINAL) {
+            if let Some(r) = r_terminal {
+                self.terminal.foco = self.foco == Foco::Terminal;
+                self.terminal.procesar(ev, r);
+            }
+        }
+    }
+
+    // ── Dibujo ──────────────────────────────────────────────────────
+
+    /// Dibuja la pantalla entera si algo cambió (o si le toca parpadear al cursor). `true` si
+    /// dibujó (hay que mostrarla).
+    pub fn frame(&mut self, s: &Surface, ahora_ns: u64) -> bool {
+        // El cursor del editor parpadea cada medio segundo.
+        let fase = ahora_ns / 530_000_000;
+        if fase != self.parpadeo && self.pantalla == Pantalla::Trabajo && self.foco == Foco::Editor {
+            self.parpadeo = fase;
+            self.sucio = true;
+        }
+        self.ajustar_terminal();
+        if !self.sucio {
+            return false;
+        }
+        self.sucio = false;
+        self.dibujar(s, ahora_ns);
+        true
+    }
+
+    /// La terminal toma el tamaño de su panel (y `main` se lo dice al programa).
+    fn ajustar_terminal(&mut self) {
+        let area = self.rect_trabajo();
+        let Some(r) = self.dist.rect_de(TERMINAL, area) else { return };
+        let (c, f) = medida_para(r, &Fuente::MONO);
+        let (c, f) = (c.clamp(2, TERMINAL_COLUMNAS), f.clamp(2, TERMINAL_FILAS));
+        if (c, f) != self.tamano_terminal && self.terminal.redimensionar(c, f).is_ok() {
+            self.tamano_terminal = (c, f);
+            self.tamano_cambiado = true;
+            self.sucio = true;
+        }
+    }
+
+    fn dibujar(&mut self, s: &Surface, ahora: u64) {
+        let p = self.paleta;
+        s.clear(p.fondo);
+        match self.pantalla {
+            Pantalla::Bienvenida => self.dibujar_bienvenida(s, &p),
+            Pantalla::Trabajo => self.dibujar_trabajo(s, &p, ahora),
+        }
+        self.dibujar_estado(s, &p);
+        let barra = self.rect_barra();
+        self.barra.dibujar(s, &p, barra);
+        if self.archivos_abierto {
+            let a = self.rect_archivos();
+            s.velar(self.pantalla_rect(), Rgb::new(0, 0, 0), 140);
+            self.archivos.dibujar(s, &p, a);
+        }
+        if self.dialogo.abierto() {
+            let pant = self.pantalla_rect();
+            self.dialogo.dibujar(s, &p, pant, ahora);
+        }
+        self.barra.dibujar_desplegable(s, &p);
+        self.dibujar_cursor(s);
+    }
+
+    fn dibujar_bienvenida(&self, s: &Surface, p: &Paleta) {
+        let b = self.rect_bienvenida();
+        s.fill_rounded_rect(b, 12, p.vista);
+        s.fill_rect(Rect::new(b.x + 24, b.y + 36, 6, 52), p.acento);
+        dibujar_texto_con(s, b.x + 44, b.y + 34, "RustGraph IDE", &Fuente::TITULO, p.texto);
+        dibujar_texto_con(s, b.x + 44, b.y + 70, "Creá un proyecto nuevo o abrí uno existente", &Fuente::NORMAL, p.texto_tenue);
+        for (i, (texto, icono)) in [("Nuevo proyecto", Icono::Mas), ("Abrir carpeta", Icono::Carpeta)].into_iter().enumerate() {
+            let r = self.boton_bienvenida(i);
+            let encima = r.contains(self.raton);
+            let fondo = match (i, encima) {
+                (0, true) => p.acento_hover(),
+                (0, false) => p.acento,
+                (_, true) => p.control_hover(),
+                _ => p.control(),
+            };
+            let color = if i == 0 { p.sobre_acento } else { p.texto };
+            s.fill_rounded_rect(r, 8, fondo);
+            icono.dibujar(s, r.x + 14, r.y + 11, 18, color);
+            dibujar_texto_con(s, r.x + 42, r.y + 10, texto, &Fuente::NORMAL, color);
+        }
+        dibujar_texto_con(s, b.x + 32, b.y + 178, "PROYECTOS RECIENTES", &Fuente::PEQUENA, p.texto_tenue);
+        let mut alguno = false;
+        for i in 0..MAX_RECIENTES {
+            let Some(r) = self.recientes[i].as_ref() else { continue };
+            let f = self.fila_reciente(i);
+            if f.bottom() > b.bottom() {
+                break;
+            }
+            alguno = true;
+            if f.contains(self.raton) {
+                s.fill_rounded_rect(f, 6, p.control_hover());
+                s.fill_rect(Rect::new(f.x, f.y + 4, 3, f.h - 8), p.acento);
+            }
+            Icono::Carpeta.dibujar(s, f.x + 10, f.y + 14, 18, p.texto);
+            dibujar_texto_con(s, f.x + 38, f.y + 4, texto_de(nombre_de(r.como_bytes())), &Fuente::NEGRITA, p.texto);
+            dibujar_texto_con(s, f.x + 38, f.y + 24, texto_de(r.como_bytes()), &Fuente::PEQUENA, p.texto_tenue);
+        }
+        if !alguno {
+            dibujar_texto_con(s, b.x + 32, b.y + 212, "Todavía no hay ninguno.", &Fuente::NORMAL, p.texto_tenue);
+        }
+    }
+
+    fn dibujar_trabajo(&mut self, s: &Surface, p: &Paleta, ahora: u64) {
+        let area = self.rect_trabajo();
+        let foco = self.foco;
+        let mut paneles = [(0u16, Rect::new(0, 0, 0, 0)); 3];
+        let mut n = 0;
+        self.dist.paneles(area, |id, r| {
+            if n < 3 {
+                paneles[n] = (id, r);
+                n += 1;
+            }
+        });
+        for &(id, r) in &paneles[..n] {
+            let s = &s.con_recorte(r);
+            match id {
+                EXPLORADOR => {
+                    s.fill_rect(r, p.cabecera_inactiva);
+                    let titulo = Rect::new(r.x, r.y, r.w, 28);
+                    dibujar_texto_con(s, r.x + 12, r.y + 6, "EXPLORADOR", &Fuente::PEQUENA, if foco == Foco::Explorador { p.acento } else { p.texto_tenue });
+                    self.arbol.foco = foco == Foco::Explorador;
+                    let resto = Rect::new(r.x, r.y + titulo.h as i32, r.w, r.h.saturating_sub(titulo.h));
+                    self.arbol.dibujar(s, p, resto, ahora);
+                }
+                EDITOR => {
+                    let (pest, ed) = Self::partes_editor(r);
+                    self.pestanas.dibujar(s, p, pest);
+                    match self.ranura_activa() {
+                        Some(rn) => {
+                            let e = &mut self.editores[rn];
+                            e.poner_foco(foco == Foco::Editor);
+                            e.dibujar(s, p, ed, ahora);
+                        }
+                        None => {
+                            s.fill_rect(ed, p.vista);
+                            let t = "Abrí un archivo desde el explorador";
+                            let w = ancho_texto_con(t, &Fuente::NORMAL) as i32;
+                            dibujar_texto_con(s, ed.x + (ed.w as i32 - w) / 2, ed.y + ed.h as i32 / 2 - 10, t, &Fuente::NORMAL, p.texto_tenue);
+                        }
+                    }
+                }
+                TERMINAL => {
+                    s.fill_rect(r, p.vista);
+                    self.terminal.foco = foco == Foco::Terminal;
+                    self.terminal.dibujar(s, p, r, &Fuente::MONO);
+                }
+                _ => {}
+            }
+        }
+        self.dist.dibujar(s, p, area);
+    }
+
+    fn dibujar_estado(&self, s: &Surface, p: &Paleta) {
+        let r = self.rect_estado();
+        s.fill_rect(r, p.cabecera_inactiva);
+        s.fill_rect(Rect::new(r.x, r.y, r.w, 1), p.borde());
+        let y = r.y + 5;
+        // A la izquierda: el aviso o el archivo; a la derecha: línea, columna y lenguaje.
+        if !self.aviso.is_empty() {
+            dibujar_texto_con(s, r.x + 12, y, self.aviso, &Fuente::PEQUENA, if self.aviso_error { p.destructivo } else { p.acento });
+        } else if let Some(rn) = self.ranura_activa().filter(|_| self.pantalla == Pantalla::Trabajo) {
+            if let Some(ruta) = self.rutas[rn].as_ref() {
+                let base = self.proyecto.as_ref().map_or(0, |x| x.como_bytes().len() + 1);
+                let rel = ruta.como_bytes().get(base..).unwrap_or(ruta.como_bytes());
+                dibujar_texto_con(s, r.x + 12, y, texto_de(rel), &Fuente::PEQUENA, p.texto_tenue);
+            }
+        } else if let Some(pr) = self.proyecto.as_ref() {
+            dibujar_texto_con(s, r.x + 12, y, texto_de(pr.como_bytes()), &Fuente::PEQUENA, p.texto_tenue);
+        }
+        if let Some(rn) = self.ranura_activa().filter(|_| self.pantalla == Pantalla::Trabajo) {
+            let e = &self.editores[rn];
+            let mut b = [0u8; 96];
+            let mut w = Escritor { b: &mut b, n: 0 };
+            let _ = core::fmt::Write::write_fmt(&mut w, format_args!("Línea {}, Col {}  ·  {}{}", e.linea_cursor(), e.columna_cursor() + 1, e.lenguaje().nombre, if e.modificado() { "  ·  sin guardar" } else { "" }));
+            let n = w.n;
+            let t = texto_de(&b[..n]);
+            let ancho = ancho_texto_con(t, &Fuente::PEQUENA) as i32;
+            dibujar_texto_con(s, r.right() as i32 - ancho - 14, y, t, &Fuente::PEQUENA, p.texto_tenue);
+        }
+    }
+
+    fn dibujar_cursor(&self, s: &Surface) {
+        let (x, y) = (self.raton.x, self.raton.y);
+        let (borde, cuerpo) = (Rgb::new(0, 0, 0), Rgb::new(255, 255, 255));
+        for f in 0..17 {
+            let ancho = (f / 2 + 1).min(9) as u32;
+            s.fill_rect(Rect::new(x - 1, y + f - 1, ancho + 2, 1), borde);
+        }
+        for f in 0..15 {
+            let ancho = (f / 2 + 1).min(8) as u32;
+            s.fill_rect(Rect::new(x, y + f, ancho, 1), cuerpo);
+        }
+    }
+}
+
+/// Escribe texto con formato en un arreglo fijo (lo que no entra se corta).
+struct Escritor<'b> {
+    b: &'b mut [u8],
+    n: usize,
+}
+
+impl core::fmt::Write for Escritor<'_> {
+    fn write_str(&mut self, t: &str) -> core::fmt::Result {
+        let mut l = t.len().min(self.b.len() - self.n);
+        while !t.is_char_boundary(l) {
+            l -= 1;
+        }
+        self.b[self.n..self.n + l].copy_from_slice(&t.as_bytes()[..l]);
+        self.n += l;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

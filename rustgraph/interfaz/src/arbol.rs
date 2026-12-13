@@ -174,6 +174,14 @@ impl<'a> Arbol<'a> {
         self.nodos[..self.n].get(id as usize)
     }
 
+    /// Cambia el número de la app del nodo `id` (por ejemplo, para anotar que una carpeta ya
+    /// se leyó del disco).
+    pub fn poner_dato(&mut self, id: u16, dato: u32) {
+        if let Some(n) = self.nodos.get_mut(id as usize).filter(|_| (id as usize) < self.n) {
+            n.dato = dato;
+        }
+    }
+
     pub fn texto(&self, id: u16) -> &[u8] {
         match self.nodo(id) {
             Some(x) => &self.textos[x.ini as usize..x.ini as usize + x.largo as usize],

@@ -167,6 +167,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "ide"
+version = "0.1.0"
+dependencies = [
+ "bus",
+ "display",
+ "input",
+ "kernel",
+ "motor",
+ "rt",
+ "rustgraph-aspecto",
+ "rustgraph-editor",
+ "rustgraph-interfaz",
+ "rustgraph-png",
+ "rustgraph-portapapeles",
+ "rustgraph-render",
+ "rustgraph-teclado",
+ "rustgraph-terminal",
+ "rustgraph-texto",
+]
+
+[[package]]
 name = "input"
 version = "0.1.0"
 dependencies = [

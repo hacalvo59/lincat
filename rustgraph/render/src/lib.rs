@@ -194,6 +194,21 @@ impl Surface {
         }
     }
 
+    /// Un velo: mezcla `c` con opacidad `alfa` sobre todo el rectángulo (para oscurecer lo que
+    /// queda detrás de un diálogo sin taparlo).
+    pub fn velar(&self, r: Rect, c: Rgb, alfa: u8) {
+        let Some(r) = r.intersect(&self.bounds()) else { return };
+        let (a, ia) = (alfa as u32, 255 - alfa as u32);
+        let (cr, cg, cb) = (c.r as u32 * a, c.g as u32 * a, c.b as u32 * a);
+        let (ro, go, bo) = (self.r_off, self.g_off, self.b_off);
+        for y in r.y as u32..(r.y as u32 + r.h) {
+            for d in self.row(y, r.x as u32, r.w).iter_mut() {
+                let m = |o: u32, cc: u32| (((cc + ((*d >> o) & 0xff) * ia) / 255) & 0xff) << o;
+                *d = m(ro, cr) | m(go, cg) | m(bo, cb);
+            }
+        }
+    }
+
     /// Pone un píxel individual en (x, y), recortando si está fuera de los límites.
     pub fn set_pixel(&self, x: i32, y: i32, c: Rgb) {
         if !self.dentro(x, y) {

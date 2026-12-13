@@ -1,0 +1,52 @@
+//! Capturas del IDE en PNG (sin la pantalla real):
+//!
+//!     cargo run --release -p ide --example captura -- <carpeta de salida> [proyecto]
+use bus::Evento;
+use core::mem::MaybeUninit;
+use ide::{App, Memoria, BYTES_ARCHIVO, BYTES_NOMBRES, CELDAS_TERMINAL, MAX_ARCHIVOS, MAX_NODOS};
+use motor::Point2D;
+use rustgraph_interfaz::NODO_VACIO;
+use rustgraph_render::Surface;
+use rustgraph_terminal::CELDA_VACIA;
+
+fn memoria() -> Memoria {
+    let leak = |n| Vec::leak(vec![0u8; n]);
+    Memoria {
+        editores: Vec::leak((0..MAX_ARCHIVOS).map(|_| MaybeUninit::uninit()).collect()),
+        textos: leak(MAX_ARCHIVOS * BYTES_ARCHIVO),
+        lectura: leak(BYTES_ARCHIVO),
+        nodos: Vec::leak(vec![NODO_VACIO; MAX_NODOS]),
+        nombres: leak(BYTES_NOMBRES),
+        celdas: Vec::leak(vec![CELDA_VACIA; CELDAS_TERMINAL]),
+        archivos: Box::leak(Box::new(MaybeUninit::uninit())),
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let dir = args.get(1).cloned().unwrap_or_else(|| ".".into());
+    let proyecto = args.get(2).cloned().unwrap_or_else(|| std::env::current_dir().unwrap().display().to_string());
+    let (w, h) = (1280u32, 760u32);
+    let mut px = vec![0u32; (w * h) as usize];
+    // SAFETY: `px` vive hasta el final y mide w × h.
+    let s = unsafe { Surface::new(px.as_mut_ptr(), w, h, w, 16, 8, 0) };
+    let mut app = App::nueva(w, h, memoria(), std::env::var("HOME").ok().map(|h| Vec::leak(h.into_bytes()) as &[u8]));
+    app.cargar_recientes(format!("{proyecto}\n/home/usuario/proyectos/torno\n").as_bytes());
+    let guardar = |app: &mut App, s: &Surface, nombre: &str| {
+        app.evento(&Evento::MouseMove(Point2D::new(1000, 700)));
+        app.frame(s, 0);
+        let ruta = format!("{dir}/{nombre}");
+        rustgraph_png::guardar_surface_png(&ruta, s).unwrap();
+        println!("{ruta}");
+    };
+    guardar(&mut app, &s, "1_bienvenida.png");
+    app.ejecutar(ide::id::ABRIR_CARPETA);
+    guardar(&mut app, &s, "2_abrir_carpeta.png");
+    app.evento(&Evento::TeclaPresionada(1)); // Esc cierra el diálogo
+    app.abrir_proyecto(proyecto.as_bytes());
+    for f in ["Cargo.toml", "apps/ide/src/main.rs", "apps/ide/src/lib.rs"] {
+        app.abrir_archivo(format!("{proyecto}/{f}").as_bytes());
+    }
+    app.recibir_terminal(b"\x1b[32m~/lincat\x1b[0m $ cargo build --release -p ide\r\n    Finished `release` profile [optimized]\r\n\x1b[32m~/lincat\x1b[0m $ ");
+    guardar(&mut app, &s, "3_trabajo.png");
+}
