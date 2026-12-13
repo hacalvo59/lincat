@@ -22,6 +22,8 @@ fn memoria() -> Memoria {
         git: leak(ide::git::BYTES_GIT),
         indice_entradas: Vec::leak(vec![ide::indice::Entrada::default(); ide::indice::MAX_ENTRADAS]),
         indice_banco: leak(ide::indice::BYTES_INDICE),
+        busqueda_filas: Vec::leak(vec![ide::busqueda::Fila::default(); ide::busqueda::MAX_FILAS]),
+        busqueda_banco: leak(ide::busqueda::BYTES_BUSQUEDA),
     }
 }
 
@@ -98,4 +100,12 @@ fn main() {
     app.frame(&s, 0);
     rustgraph_png::guardar_surface_png(&format!("{dir}/7_error_cargo.png"), &s).unwrap();
     println!("{dir}/7_error_cargo.png");
+    // Buscar en todo el proyecto.
+    app.ejecutar(ide::id::BUSCAR_PROYECTO);
+    for k in [19, 18, 31, 30, 38, 20, 30, 19, 28] {
+        app.evento(&Evento::TeclaPresionada(k)); // «resaltar» y Enter
+        app.evento(&Evento::TeclaLiberada(k));
+    }
+    app.evento(&Evento::MouseMove(Point2D::new(150, 300)));
+    guardar(&mut app, &s, "8_buscar.png");
 }

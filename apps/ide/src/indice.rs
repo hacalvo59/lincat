@@ -9,7 +9,8 @@
 //! La memoria la da `main` ([`MAX_ENTRADAS`] entradas y [`BYTES_INDICE`] bytes de textos); al
 //! llegar al tope se dice ([`Indice::cortado`]).
 
-use kernel::{self as k, TipoEntrada, RUTA_MAX};
+use crate::recorrer;
+use kernel as k;
 use rustgraph_editor::{lenguaje, FuenteCompletar, Fragmento, Lenguaje};
 
 /// Cuántas palabras entran en el índice.
@@ -21,11 +22,6 @@ const MAX_EXPLICACION: usize = 110;
 
 /// Cuántos archivos se leen como mucho (por si la carpeta no es un proyecto).
 pub const MAX_ARCHIVOS_INDICE: usize = 4096;
-/// Hasta qué profundidad se baja en las carpetas.
-pub const MAX_PROFUNDIDAD: usize = 12;
-/// Las entradas que se miran por carpeta.
-const ENTRADAS_CARPETA: usize = 512;
-
 /// Rust con los fragmentos de LINCAT: lo que se escribe siempre igual bajo la norma.
 pub const RUST_LINCAT: Lenguaje = Lenguaje {
     fragmentos: &[
@@ -225,72 +221,17 @@ impl Indice {
     /// las carpetas ocultas, `target` y lo que `ignorado(ruta relativa)` diga.
     pub fn anotar_carpeta(&mut self, raiz: &[u8], lectura: &mut [u8], ignorado: &mut dyn FnMut(&[u8]) -> bool) {
         self.vaciar();
-        let mut ruta = [0u8; RUTA_MAX];
-        let raiz = raiz.strip_suffix(b"/").unwrap_or(raiz);
-        if raiz.len() + 1 >= RUTA_MAX {
-            return;
-        }
-        ruta[..raiz.len()].copy_from_slice(raiz);
-        self.anotar_en(&mut ruta, raiz.len(), raiz.len() + 1, 0, lectura, ignorado);
-    }
-
-    fn anotar_en(&mut self, ruta: &mut [u8; RUTA_MAX], largo: usize, rel: usize, prof: usize, lectura: &mut [u8], ignorado: &mut dyn FnMut(&[u8]) -> bool) {
-        let mut banco = [0u8; 8192];
-        let mut entradas = [(0u16, 0u8, false); ENTRADAS_CARPETA];
-        let (mut n, mut usados) = (0usize, 0usize);
-        let mut de_mas = false;
-        ruta[largo] = 0;
-        let r = k::listar_carpeta(&ruta[..=largo], |nombre, tipo| {
-            let carpeta = tipo == TipoEntrada::Carpeta;
-            if nombre.first() == Some(&b'.') || (carpeta && nombre == b"target") || (!carpeta && !nombre.ends_with(b".rs")) || nombre.len() > 255 {
-                return;
+        let completo = recorrer::recorrer(raiz, ignorado, &|n| n.ends_with(b".rs"), &mut |a| {
+            if self.archivos == MAX_ARCHIVOS_INDICE {
+                return false;
             }
-            if n == ENTRADAS_CARPETA || usados + nombre.len() > banco.len() {
-                de_mas = true;
-                return;
+            match k::leer_archivo(a.ruta, lectura) {
+                Ok(m) => self.anotar(&lectura[..m]),
+                Err(_) => self.cortado = true,
             }
-            banco[usados..usados + nombre.len()].copy_from_slice(nombre);
-            entradas[n] = (usados as u16, nombre.len() as u8, carpeta);
-            usados += nombre.len();
-            n += 1;
+            true
         });
-        self.cortado |= de_mas;
-        if r.is_err() {
-            return;
-        }
-        // Los archivos primero, por nombre (el mismo orden en cada máquina).
-        let lista = &mut entradas[..n];
-        let nombre = |e: &(u16, u8, bool)| &banco[e.0 as usize..e.0 as usize + e.1 as usize];
-        lista.sort_unstable_by(|a, b| a.2.cmp(&b.2).then_with(|| nombre(a).cmp(nombre(b))));
-        for e in lista.iter() {
-            let nom = nombre(e);
-            let fin = largo + 1 + nom.len();
-            if fin + 1 >= RUTA_MAX {
-                self.cortado = true;
-                continue;
-            }
-            ruta[largo] = b'/';
-            ruta[largo + 1..fin].copy_from_slice(nom);
-            ruta[fin] = 0;
-            if ignorado(&ruta[rel.min(fin)..fin]) {
-                continue;
-            }
-            if e.2 {
-                if prof + 1 < MAX_PROFUNDIDAD {
-                    self.anotar_en(ruta, fin, rel, prof + 1, lectura, ignorado);
-                } else {
-                    self.cortado = true;
-                }
-            } else if self.archivos == MAX_ARCHIVOS_INDICE {
-                self.cortado = true;
-                return;
-            } else {
-                match k::leer_archivo(&ruta[..=fin], lectura) {
-                    Ok(m) => self.anotar(&lectura[..m]),
-                    Err(_) => self.cortado = true,
-                }
-            }
-        }
+        self.cortado |= !completo;
     }
 
     fn nombre(&self, e: &Entrada) -> &[u8] {

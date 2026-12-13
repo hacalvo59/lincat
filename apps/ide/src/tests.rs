@@ -22,6 +22,8 @@ fn memoria() -> Memoria {
         git: leak(git::BYTES_GIT),
         indice_entradas: Vec::leak(vec![indice::Entrada::default(); indice::MAX_ENTRADAS]),
         indice_banco: leak(indice::BYTES_INDICE),
+        busqueda_filas: Vec::leak(vec![busqueda::Fila::default(); busqueda::MAX_FILAS]),
+        busqueda_banco: leak(busqueda::BYTES_BUSQUEDA),
     }
 }
 
@@ -736,4 +738,83 @@ fn ctrl_clic_en_un_error_de_cargo_abre_el_archivo_ahi() {
     a.evento(&Evento::TeclaLiberada(codigo::CTRL_IZQ));
     assert!(a.aviso_error);
     assert_eq!(a.pestanas.cantidad(), 1);
+}
+
+#[test]
+fn buscar_y_reemplazar_en_todo_el_proyecto() {
+    let t = proyecto("buscar");
+    std::fs::write(std::format!("{}/src/main.rs", t.0), "fn main() {\n    pieza();\n}\n").unwrap();
+    std::fs::write(std::format!("{}/src/pieza.rs", t.0), "pub fn pieza() {}\n// otra pieza, no piezas\n").unwrap();
+    std::fs::write(std::format!("{}/docs/notas.txt", t.0), "la pieza\n").unwrap();
+    let mut a = app();
+    a.abrir_proyecto(t.0.as_bytes());
+    assert!(correr_git(&mut a, 1));
+    // main.rs abierto y cambiado sin guardar: se busca en lo que tiene el editor.
+    a.abrir_archivo(std::format!("{}/src/main.rs", t.0).as_bytes());
+    let rn = a.ranura_activa().unwrap();
+    a.editores[rn].ir_a(0, false);
+    a.editores[rn].insertar(b"// pieza nueva\n");
+    // Ctrl+Mayús+F abre el panel con el teclado en «Buscar»; se escribe y Enter.
+    a.evento(&Evento::TeclaPresionada(codigo::CTRL_IZQ));
+    a.evento(&Evento::TeclaPresionada(codigo::MAYUS_IZQ));
+    tecla(&mut a, 33);
+    a.evento(&Evento::TeclaLiberada(codigo::MAYUS_IZQ));
+    a.evento(&Evento::TeclaLiberada(codigo::CTRL_IZQ));
+    assert_eq!((a.lateral, a.foco), (Lateral::Buscar, Foco::Explorador));
+    for k in [25, 23, 18, 44, 30] {
+        tecla(&mut a, k); // «pieza»
+    }
+    tecla(&mut a, codigo::ENTER);
+    let filas = |a: &App| -> Vec<(u32, String)> { (0..a.busqueda.filas()).map(|i| { let f = a.busqueda.fila(i).unwrap(); (f.linea, String::from(a.busqueda.texto(f))) }).collect() };
+    assert_eq!(
+        filas(&a),
+        [
+            (0, "Cargo.toml".into()),
+            (2, "name = \"pieza\"".into()),
+            (0, "docs/notas.txt".into()),
+            (1, "la pieza".into()),
+            (0, "src/main.rs".into()),
+            (1, "// pieza nueva".into()),
+            (3, "pieza();".into()),
+            (0, "src/pieza.rs".into()),
+            (1, "pub fn pieza() {}".into()),
+            (2, "// otra pieza, no piezas".into()),
+            (2, "// otra pieza, no piezas".into()),
+        ]
+    );
+    // Se dibuja sin romper nada.
+    let mut px = vec![0u32; 1280 * 760];
+    // SAFETY: el buffer mide 1280 × 760 y vive mientras se use la vista.
+    let s = unsafe { Surface::new(px.as_mut_ptr(), 1280, 760, 1280, 16, 8, 0) };
+    a.frame(&s, 0);
+    // Abrir un resultado: el archivo, con lo encontrado elegido.
+    a.abrir_resultado(9);
+    let r = a.ranura_activa().unwrap();
+    assert!(a.rutas[r].as_ref().unwrap().como_bytes().ends_with(b"src/pieza.rs"));
+    assert_eq!(a.editores[r].texto_seleccionado(), b"pieza");
+    assert_eq!(a.editores[r].seleccion().0, "pub fn pieza() {}\n// otra ".len());
+    a.quitar_ranura(r);
+    // Con palabra entera, «piezas» no cuenta; reemplazar todo pregunta antes.
+    a.panel_buscar.palabra = true;
+    a.panel_buscar.reemplazar.fijar("parte");
+    a.accion_buscar(panel_buscar::AccionBuscar::ReemplazarTodo);
+    assert_eq!(a.busqueda.coincidencias, 6);
+    assert_eq!(a.pendiente, Pendiente::ReemplazarProyecto);
+    a.responder(Respuesta::Boton(0));
+    // Los cerrados, en el disco; el abierto, en el editor (sin guardar).
+    assert_eq!(std::fs::read_to_string(std::format!("{}/src/pieza.rs", t.0)).unwrap(), "pub fn parte() {}\n// otra parte, no piezas\n");
+    assert_eq!(std::fs::read_to_string(std::format!("{}/docs/notas.txt", t.0)).unwrap(), "la parte\n");
+    assert_eq!(std::fs::read_to_string(std::format!("{}/src/main.rs", t.0)).unwrap(), "fn main() {\n    pieza();\n}\n");
+    assert_eq!(a.editores[rn].texto(), b"// parte nueva\nfn main() {\n    parte();\n}\n");
+    assert!(a.editores[rn].modificado());
+    assert_eq!((a.busqueda.coincidencias, a.aviso, a.aviso_error), (0, "Reemplazado", false));
+    assert_eq!(&a.detalle[..a.n_detalle], b"6 en 4 archivos");
+    assert!(std::fs::read_to_string(std::format!("{}/Cargo.toml", t.0)).unwrap().contains("name = \"parte\""));
+    // Esc vuelve al editor; la pestaña «Explorador» vuelve al árbol.
+    tecla(&mut a, codigo::ESC);
+    assert_eq!(a.foco, Foco::Editor);
+    let r = a.dist.rect_de(EXPLORADOR, a.rect_trabajo()).unwrap();
+    let pe = App::pestana_lateral(r, Lateral::Explorador);
+    a.evento(&Evento::MouseClick(Point2D::new(pe.x + 5, pe.y + 5)));
+    assert_eq!(a.lateral, Lateral::Explorador);
 }

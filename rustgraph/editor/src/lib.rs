@@ -118,6 +118,30 @@ pub struct OpcionesBusqueda {
     pub atras: bool,
 }
 
+/// ¿Está `patron` en la posición `i` de `texto`, con las opciones `op`? (Lo mismo que usa el
+/// editor al buscar; sirve para buscar en otros textos igual.) Si `previo` es `Some(b)`, para la
+/// palabra entera se toma `b` como el byte de antes de `i`.
+pub fn coincide(texto: &[u8], i: usize, patron: &[u8], op: OpcionesBusqueda, previo: Option<u8>) -> bool {
+    let m = patron.len();
+    if m == 0 || i + m > texto.len() {
+        return false;
+    }
+    let t = &texto[i..i + m];
+    let iguales = if op.mayusculas { t == patron } else { t.iter().zip(patron).all(|(a, b)| a.eq_ignore_ascii_case(b)) };
+    if !iguales {
+        return false;
+    }
+    if op.palabra {
+        let antes = match previo {
+            Some(b) => de_palabra(b),
+            None => i > 0 && de_palabra(texto[i - 1]),
+        };
+        let despues = i + m < texto.len() && de_palabra(texto[i + m]);
+        return !antes && !despues;
+    }
+    true
+}
+
 /// Lo que hizo un «reemplazar todo».
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Reemplazos {
@@ -983,24 +1007,7 @@ impl<'a> Editor<'a> {
     /// Como [`coincide_en`](Self::coincide_en), pero si `previo` es `Some(b)`, para la palabra
     /// entera se toma `b` como el byte de antes de `i` (el que había antes de un reemplazo).
     fn coincide_tras(&self, i: usize, patron: &[u8], op: OpcionesBusqueda, previo: Option<u8>) -> bool {
-        let m = patron.len();
-        if m == 0 || i + m > self.n {
-            return false;
-        }
-        let t = &self.buf[i..i + m];
-        let iguales = if op.mayusculas { t == patron } else { t.iter().zip(patron).all(|(a, b)| a.eq_ignore_ascii_case(b)) };
-        if !iguales {
-            return false;
-        }
-        if op.palabra {
-            let antes = match previo {
-                Some(b) => de_palabra(b),
-                None => i > 0 && de_palabra(self.buf[i - 1]),
-            };
-            let despues = i + m < self.n && de_palabra(self.buf[i + m]);
-            return !antes && !despues;
-        }
-        true
+        coincide(&self.buf[..self.n], i, patron, op, previo)
     }
 
     /// La primera coincidencia desde `desde` hacia adelante (sin dar la vuelta).

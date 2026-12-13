@@ -4,6 +4,7 @@
 //! La clave se ve como puntos y no se guarda: la toma `main` para lanzar la orden y enseguida se
 //! borra de la memoria ([`FormGit::olvidar_clave`]). Lo mismo al cancelar.
 
+use crate::Escritor;
 use bus::Evento;
 use motor::{Point2D, Rect};
 use rustgraph_aspecto::{Icono, Paleta};
@@ -220,23 +221,3 @@ impl FormGit {
     }
 }
 
-/// Escribe texto con formato en un arreglo fijo (lo que no entra, se corta).
-struct Escritor<'b> {
-    b: &'b mut [u8],
-    n: usize,
-}
-
-impl core::fmt::Write for Escritor<'_> {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        for c in s.chars() {
-            let mut t = [0u8; 4];
-            let t = c.encode_utf8(&mut t).as_bytes();
-            if self.n + t.len() > self.b.len() {
-                break;
-            }
-            self.b[self.n..self.n + t.len()].copy_from_slice(t);
-            self.n += t.len();
-        }
-        Ok(())
-    }
-}

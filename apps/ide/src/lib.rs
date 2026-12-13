@@ -73,6 +73,9 @@ pub struct Memoria {
     /// El índice para completar: `indice::MAX_ENTRADAS` entradas y `indice::BYTES_INDICE` bytes.
     pub indice_entradas: &'static mut [indice::Entrada],
     pub indice_banco: &'static mut [u8],
+    /// La búsqueda en el proyecto: `busqueda::MAX_FILAS` filas y `busqueda::BYTES_BUSQUEDA` bytes.
+    pub busqueda_filas: &'static mut [busqueda::Fila],
+    pub busqueda_banco: &'static mut [u8],
 }
 
 // ── Menús ────────────────────────────────────────────────────────────
@@ -89,6 +92,7 @@ pub mod id {
     pub const VER_TERMINAL: u16 = 21;
     pub const VER_MINIMAPA: u16 = 22;
     pub const TEMA: u16 = 23;
+    pub const BUSCAR_PROYECTO: u16 = 24;
     pub const NUEVO_ARCHIVO: u16 = 30;
     pub const NUEVA_CARPETA: u16 = 31;
     pub const RENOMBRAR: u16 = 32;
@@ -115,6 +119,7 @@ const MENU_ARCHIVO: &[ItemMenu] = &[
 ];
 const MENU_VER: &[ItemMenu] = &[
     ItemMenu::nuevo("Explorador", "Ctrl+B", id::VER_EXPLORADOR),
+    ItemMenu::nuevo("Buscar en el proyecto", "Ctrl+Mayús+F", id::BUSCAR_PROYECTO),
     ItemMenu::nuevo("Terminal", "Ctrl+J", id::VER_TERMINAL),
     ItemMenu::nuevo("Minimapa", "", id::VER_MINIMAPA),
     ItemMenu::nuevo("Tema claro / oscuro", "", id::TEMA).con_separador(),
@@ -187,6 +192,15 @@ enum Pendiente {
     Renombrar(u16),
     /// Confirmar mandar el nodo a la papelera.
     Eliminar(u16),
+    /// Confirmar reemplazar lo encontrado en el proyecto.
+    ReemplazarProyecto,
+}
+
+/// Lo que muestra el panel de la izquierda.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Lateral {
+    Explorador,
+    Buscar,
 }
 
 /// Para qué se abrió el diálogo de archivos.
@@ -239,6 +253,10 @@ pub struct App {
     /// guardar un `.rs`).
     indice: indice::Indice,
     indice_pedido: bool,
+    /// El panel de la izquierda: el explorador o la búsqueda en el proyecto.
+    pub lateral: Lateral,
+    busqueda: busqueda::Busqueda,
+    panel_buscar: panel_buscar::PanelBuscar,
     git_pedido: bool,
     git_corriendo: bool,
     /// Lo que llega es de otro proyecto (se cambió mientras corría): no se usa.
@@ -376,6 +394,9 @@ impl App {
             git: git::Git::nuevo(m.git),
             indice: indice::Indice::nuevo(m.indice_entradas, m.indice_banco),
             indice_pedido: false,
+            lateral: Lateral::Explorador,
+            busqueda: busqueda::Busqueda::nueva(m.busqueda_filas, m.busqueda_banco),
+            panel_buscar: panel_buscar::PanelBuscar::nuevo(),
             git_pedido: false,
             git_corriendo: false,
             git_descartar: false,
@@ -532,11 +553,7 @@ impl App {
     fn armar_indice(&mut self) {
         let Some(raiz) = self.proyecto.as_ref() else { return };
         let git = &self.git;
-        self.indice.anotar_carpeta(raiz.como_bytes(), self.lectura, &mut |rel| {
-            let mut si = false;
-            git.recorrer(|r, e| si |= e == git::EstadoArchivo::Ignorado && r.strip_suffix(b"/").unwrap_or(r) == rel);
-            si
-        });
+        self.indice.anotar_carpeta(raiz.como_bytes(), self.lectura, &mut |rel| es_ignorado(git, rel));
     }
 
     /// Cuántas palabras tiene el índice para completar, y si quedó algo afuera.
@@ -755,6 +772,13 @@ impl App {
         self.aviso_error = error;
         self.n_detalle = 0;
         self.sucio = true;
+    }
+
+    /// Como [`avisar`](Self::avisar), pero conserva el detalle ya escrito (va después de «: »).
+    fn avisar_con_detalle(&mut self, texto: &'static str, error: bool) {
+        let n = self.n_detalle;
+        self.avisar(texto, error);
+        self.n_detalle = n;
     }
 
     // ── Proyecto ────────────────────────────────────────────────────
@@ -1283,6 +1307,24 @@ impl App {
                     self.salir = true;
                 }
             }
+            id::BUSCAR_PROYECTO if self.pantalla == Pantalla::Trabajo => {
+                if !self.ver_explorador {
+                    self.ejecutar(id::VER_EXPLORADOR);
+                }
+                self.lateral = Lateral::Buscar;
+                self.foco = Foco::Explorador;
+                // Lo elegido en el editor va a «Buscar».
+                let mut elegido = [0u8; busqueda::MAX_PATRON];
+                let mut n = 0;
+                if let Some(rn) = self.ranura_activa() {
+                    let t = self.editores[rn].texto_seleccionado();
+                    if t.len() <= elegido.len() {
+                        elegido[..t.len()].copy_from_slice(t);
+                        n = t.len();
+                    }
+                }
+                self.panel_buscar.enfocar(core::str::from_utf8(&elegido[..n]).unwrap_or(""));
+            }
             id::VER_EXPLORADOR => {
                 self.ver_explorador = !self.ver_explorador;
                 if self.ver_explorador {
@@ -1431,7 +1473,143 @@ impl App {
                     self.abrir_proyecto(r.como_bytes());
                 }
             }
+            (Pendiente::ReemplazarProyecto, Some(0)) => self.reemplazar_en_proyecto(),
             _ => {}
+        }
+    }
+
+    // ── Buscar en el proyecto ───────────────────────────────────────
+
+    /// Lo que pidió el panel de búsqueda.
+    fn accion_buscar(&mut self, a: panel_buscar::AccionBuscar) {
+        match a {
+            panel_buscar::AccionBuscar::Buscar => self.buscar_en_proyecto(),
+            panel_buscar::AccionBuscar::Abrir(i) => self.abrir_resultado(i),
+            panel_buscar::AccionBuscar::ReemplazarTodo => {
+                // Lo que se reemplaza es lo que se ve: si cambió lo escrito, se busca otra vez.
+                let b = &self.busqueda;
+                if b.patron() != self.panel_buscar.buscar.bytes() || b.op != self.panel_buscar.opciones() {
+                    self.buscar_en_proyecto();
+                }
+                let b = &self.busqueda;
+                if b.coincidencias == 0 {
+                    return;
+                }
+                let mut t = [0u8; 300];
+                let mut w = Escritor { b: &mut t, n: 0 };
+                let s_ = |n: usize| if n == 1 { "" } else { "s" };
+                let _ = core::fmt::Write::write_fmt(
+                    &mut w,
+                    format_args!(
+                        "¿Cambiar {} resultado{} en {} archivo{} por «{}»? Los archivos abiertos quedan con los cambios sin guardar (se puede deshacer); los cerrados se guardan.",
+                        b.coincidencias,
+                        s_(b.coincidencias),
+                        b.archivos,
+                        s_(b.archivos),
+                        self.panel_buscar.reemplazar.texto()
+                    ),
+                );
+                let n = w.n;
+                self.pendiente = Pendiente::ReemplazarProyecto;
+                self.dialogo.abrir(TipoDialogo::Pregunta, "Reemplazar en el proyecto", texto_de(&t[..n]), &["Reemplazar", "Cancelar"]);
+            }
+        }
+    }
+
+    /// Busca lo escrito en el panel en todos los archivos de texto del proyecto (en los abiertos,
+    /// lo que tiene el editor).
+    fn buscar_en_proyecto(&mut self) {
+        let Some(raiz) = self.proyecto.as_ref() else { return };
+        let (git, editores, rutas) = (&self.git, &*self.editores, &self.rutas);
+        let abierto = |r: &[u8]| -> Option<&[u8]> { (0..editores.len()).find(|&i| rutas[i].as_ref().is_some_and(|x| x.como_bytes() == r)).map(|i| editores[i].texto()) };
+        self.busqueda.buscar(raiz.como_bytes(), self.panel_buscar.buscar.bytes(), self.panel_buscar.opciones(), self.lectura, &mut |rel| es_ignorado(git, rel), &abierto);
+        self.panel_buscar.nuevos_resultados();
+    }
+
+    /// Abre la fila `i` de los resultados: el archivo, y si es una línea, con lo encontrado
+    /// elegido.
+    fn abrir_resultado(&mut self, i: usize) {
+        let Some(f) = self.busqueda.fila(i).copied() else { return };
+        let Some(archivo) = self.busqueda.fila(f.archivo as usize).copied() else { return };
+        let mut rel = [0u8; kernel::RUTA_MAX];
+        let t = self.busqueda.texto(&archivo).as_bytes();
+        rel[..t.len()].copy_from_slice(t);
+        let rel = &rel[..t.len()];
+        if f.linea == 0 {
+            self.ir_a_ubicacion(rel, 1, 0);
+            return;
+        }
+        self.ir_a_ubicacion(rel, f.linea, f.columna);
+        let largo = self.busqueda.patron().len();
+        if let Some(rn) = self.ranura_activa().filter(|_| self.foco == Foco::Editor) {
+            let e = &mut self.editores[rn];
+            let (a, _) = e.seleccion();
+            if rustgraph_editor::coincide(e.texto(), a, self.busqueda.patron(), self.busqueda.op, None) {
+                e.ir_a(a + largo, true);
+            }
+        }
+    }
+
+    /// Cambia lo encontrado por lo escrito en «Reemplazar»: en los abiertos, en el editor (un
+    /// paso de deshacer, sin guardar); en los cerrados, en el disco.
+    fn reemplazar_en_proyecto(&mut self) {
+        let Some(raiz) = self.proyecto.clone() else { return };
+        let mut nuevo = [0u8; rustgraph_interfaz::campo::CAP_CAMPO];
+        let t = self.panel_buscar.reemplazar.bytes();
+        nuevo[..t.len()].copy_from_slice(t);
+        let nuevo = &nuevo[..t.len()];
+        let mut patron = [0u8; busqueda::MAX_PATRON];
+        let pb = self.busqueda.patron();
+        patron[..pb.len()].copy_from_slice(pb);
+        let patron = &patron[..pb.len()];
+        let op = self.busqueda.op;
+        let (mut cambios, mut archivos, mut fallas) = (0usize, 0usize, 0usize);
+        for i in 0..self.busqueda.filas() {
+            let Some(f) = self.busqueda.fila(i).copied().filter(|f| f.linea == 0) else { continue };
+            let mut ruta = raiz.clone();
+            if ruta.unir(self.busqueda.texto(&f).as_bytes()).is_err() {
+                fallas += 1;
+                continue;
+            }
+            let abierto = (0..self.editores.len()).find(|&k| self.rutas[k].as_ref().is_some_and(|x| x.como_bytes() == ruta.como_bytes()));
+            let hechos = match abierto {
+                Some(k) => {
+                    let r = self.editores[k].reemplazar_todo(patron, nuevo, op);
+                    if r.sin_lugar {
+                        fallas += 1;
+                    }
+                    if let Some(p) = self.pestanas.buscar_dato(k as u32) {
+                        self.pestanas.marcar_modificada(p, self.editores[k].modificado());
+                    }
+                    r.cuantos
+                }
+                None => match busqueda::reemplazar_en_disco(&ruta, patron, nuevo, op, self.lectura) {
+                    Ok(c) => c,
+                    Err(_) => {
+                        fallas += 1;
+                        0
+                    }
+                },
+            };
+            if hechos > 0 {
+                cambios += hechos;
+                archivos += 1;
+            }
+        }
+        // Lo que quedó (nada, si salió todo bien).
+        self.buscar_en_proyecto();
+        self.pedir_git();
+        self.indice_pedido = true;
+        let mut t = [0u8; 120];
+        let mut w = Escritor { b: &mut t, n: 0 };
+        let _ = core::fmt::Write::write_fmt(&mut w, format_args!("{cambios} en {archivos} archivo{}", if archivos == 1 { "" } else { "s" }));
+        let n = w.n;
+        self.n_detalle = n.min(self.detalle.len());
+        self.detalle[..self.n_detalle].copy_from_slice(&t[..self.n_detalle]);
+        if fallas > 0 {
+            self.avisar_con_detalle("Hubo archivos que no se pudieron cambiar", true);
+        } else {
+            self.avisar_con_detalle("Reemplazado", false);
         }
     }
 
@@ -1471,6 +1649,17 @@ impl App {
 
     /// El árbol dentro del panel del explorador (debajo del título «EXPLORADOR»). El mismo
     /// rectángulo para dibujar y para los clics.
+    /// La pestaña «Explorador» o «Buscar» en el título del panel de la izquierda.
+    fn pestana_lateral(r: Rect, l: Lateral) -> Rect {
+        let f = &Fuente::PEQUENA;
+        let w1 = ancho_texto_con("EXPLORADOR", f) + 8;
+        let (x, w) = match l {
+            Lateral::Explorador => (r.x + 8, w1),
+            Lateral::Buscar => (r.x + 8 + w1 as i32 + 10, ancho_texto_con("BUSCAR", f) + 8),
+        };
+        Rect::new(x, r.y + 1, w, ALTO_TITULO_EXPLORADOR - 2)
+    }
+
     fn area_arbol(r: Rect) -> Rect {
         Rect::new(r.x, r.y + ALTO_TITULO_EXPLORADOR as i32, r.w, r.h.saturating_sub(ALTO_TITULO_EXPLORADOR))
     }
@@ -1651,6 +1840,7 @@ impl App {
             Some('o') => id::ABRIR_CARPETA,
             Some('n') if mayus => id::NUEVO_PROYECTO,
             Some('g') if mayus => id::GIT_CONFIRMAR,
+            Some('f') if mayus => id::BUSCAR_PROYECTO,
             Some('u') if mayus => id::GIT_SUBIR,
             Some('s') if mayus => id::GUARDAR_TODO,
             Some('s') => id::GUARDAR,
@@ -1731,7 +1921,27 @@ impl App {
         // Soltar el botón va a todos (cada uno sabe si estaba arrastrando).
         let a_todos = matches!(ev, Evento::MouseSuelto(_));
         let (r_explorador, r_editor, r_terminal) = (self.dist.rect_de(EXPLORADOR, area), self.dist.rect_de(EDITOR, area), self.dist.rect_de(TERMINAL, area));
-        if a_todos || destino == Some(EXPLORADOR) {
+        // Las pestañas del panel de la izquierda: «Explorador» y «Buscar».
+        if let (Evento::MouseClick(p), Some(r)) = (ev, r_explorador) {
+            if let Some(l) = [Lateral::Explorador, Lateral::Buscar].into_iter().find(|&l| Self::pestana_lateral(r, l).contains(*p)) {
+                self.lateral = l;
+                if l == Lateral::Buscar {
+                    self.panel_buscar.enfocar("");
+                }
+                return;
+            }
+        }
+        if (a_todos || destino == Some(EXPLORADOR)) && self.lateral == Lateral::Buscar {
+            if let Some(r) = r_explorador {
+                let area = Self::area_arbol(r);
+                if let Evento::TeclaPresionada(codigo::ESC) = ev {
+                    self.foco = Foco::Editor;
+                } else if let Some(a) = self.panel_buscar.procesar(ev, area, &self.teclado, self.busqueda.filas()) {
+                    self.accion_buscar(a);
+                }
+            }
+        }
+        if (a_todos || destino == Some(EXPLORADOR)) && self.lateral == Lateral::Explorador {
             if let Some(r) = r_explorador {
                 self.arbol.foco = self.foco == Foco::Explorador;
                 // Las teclas del explorador: F2, Supr, Ctrl+C y Ctrl+V.
@@ -1989,9 +2199,29 @@ impl App {
             match id {
                 EXPLORADOR => {
                     s.fill_rect(r, p.cabecera_inactiva);
-                    dibujar_texto_con(s, r.x + 12, r.y + 6, "EXPLORADOR", &Fuente::PEQUENA, if foco == Foco::Explorador { p.acento } else { p.texto_tenue });
-                    self.arbol.foco = foco == Foco::Explorador;
-                    self.arbol.dibujar(s, p, Self::area_arbol(r), ahora);
+                    for (l, t) in [(Lateral::Explorador, "EXPLORADOR"), (Lateral::Buscar, "BUSCAR")] {
+                        let pr = Self::pestana_lateral(r, l);
+                        let activa = self.lateral == l;
+                        let color = match (activa, foco == Foco::Explorador) {
+                            (true, true) => p.acento,
+                            (true, false) => p.texto,
+                            (false, _) => p.texto_tenue,
+                        };
+                        dibujar_texto_con(s, pr.x + 4, r.y + 6, t, &Fuente::PEQUENA, color);
+                        if activa {
+                            s.fill_rect(Rect::new(pr.x + 4, pr.bottom() as i32 - 3, pr.w.saturating_sub(8), 2), color);
+                        } else if pr.contains(self.raton) {
+                            p.resaltar(s, pr, 4);
+                        }
+                    }
+                    if self.lateral == Lateral::Buscar {
+                        let b = &self.busqueda;
+                        let buscado = b.patron() == self.panel_buscar.buscar.bytes() && b.op == self.panel_buscar.opciones() && !b.patron().is_empty();
+                        self.panel_buscar.dibujar(s, p, Self::area_arbol(r), b, buscado, foco == Foco::Explorador);
+                    } else {
+                        self.arbol.foco = foco == Foco::Explorador;
+                        self.arbol.dibujar(s, p, Self::area_arbol(r), ahora);
+                    }
                 }
                 EDITOR => {
                     let (pest, ed) = Self::partes_editor(r);
@@ -2106,9 +2336,16 @@ impl App {
 }
 
 /// Escribe texto con formato en un arreglo fijo (lo que no entra se corta).
-struct Escritor<'b> {
-    b: &'b mut [u8],
-    n: usize,
+/// ¿Git ignora la ruta `rel` (relativa a la raíz del proyecto)?
+fn es_ignorado(git: &git::Git, rel: &[u8]) -> bool {
+    let mut si = false;
+    git.recorrer(|r, e| si |= e == git::EstadoArchivo::Ignorado && r.strip_suffix(b"/").unwrap_or(r) == rel);
+    si
+}
+
+pub(crate) struct Escritor<'b> {
+    pub(crate) b: &'b mut [u8],
+    pub(crate) n: usize,
 }
 
 impl core::fmt::Write for Escritor<'_> {
@@ -2124,12 +2361,15 @@ impl core::fmt::Write for Escritor<'_> {
 }
 
 /// El formulario «Nuevo proyecto».
+pub mod busqueda;
 pub mod form_git;
 pub mod git;
 pub mod indice;
 pub mod nuevo;
 /// Crear, renombrar, copiar y mandar a la papelera (el explorador).
 pub mod operaciones;
+pub mod panel_buscar;
+pub mod recorrer;
 pub mod ubicacion;
 pub mod usuario;
 
