@@ -108,4 +108,11 @@ fn main() {
     }
     app.evento(&Evento::MouseMove(Point2D::new(150, 300)));
     guardar(&mut app, &s, "8_buscar.png");
+    // Todas las órdenes (Ctrl+Mayús+P), con «git» escrito.
+    app.ejecutar(ide::id::ORDENES);
+    for k in [34, 23, 20] {
+        app.evento(&Evento::TeclaPresionada(k));
+        app.evento(&Evento::TeclaLiberada(k));
+    }
+    guardar(&mut app, &s, "9_ordenes.png");
 }

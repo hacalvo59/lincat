@@ -875,3 +875,41 @@ fn lo_hecho_afuera_aparece_solo() {
     }
     assert!(a.arbol.cantidad() <= antes + 1, "{} > {}", a.arbol.cantidad(), antes + 1);
 }
+
+#[test]
+fn todas_las_ordenes_con_ctrl_mayus_p() {
+    let t = proyecto("ordenes");
+    let mut a = app();
+    a.abrir_proyecto(t.0.as_bytes());
+    let abrir = |a: &mut App| {
+        a.evento(&Evento::TeclaPresionada(codigo::CTRL_IZQ));
+        a.evento(&Evento::TeclaPresionada(codigo::MAYUS_IZQ));
+        tecla(a, 25); // «p»
+        a.evento(&Evento::TeclaLiberada(codigo::MAYUS_IZQ));
+        a.evento(&Evento::TeclaLiberada(codigo::CTRL_IZQ));
+    };
+    abrir(&mut a);
+    assert!(a.lanzador.abierto);
+    // «termi» + Enter: oculta la terminal (como el menú Ver).
+    for k in [20, 18, 19, 50, 23] {
+        tecla(&mut a, k);
+    }
+    assert!(a.ver_terminal);
+    tecla(&mut a, codigo::ENTER);
+    assert!(!a.lanzador.abierto && !a.ver_terminal);
+    // «buscar»: el panel de búsqueda.
+    abrir(&mut a);
+    for k in [48, 22, 31, 46, 30, 19] {
+        tecla(&mut a, k);
+    }
+    let mut px = vec![0u32; 1280 * 760];
+    // SAFETY: el buffer mide 1280 × 760 y vive mientras se use la vista.
+    let s = unsafe { Surface::new(px.as_mut_ptr(), 1280, 760, 1280, 16, 8, 0) };
+    a.frame(&s, 0);
+    tecla(&mut a, codigo::ENTER);
+    assert_eq!(a.lateral, Lateral::Buscar);
+    // Esc cierra sin hacer nada.
+    abrir(&mut a);
+    tecla(&mut a, codigo::ESC);
+    assert!(!a.lanzador.abierto);
+}

@@ -20,7 +20,7 @@ use motor::{Point2D, Rect};
 use rustgraph_aspecto::{Icono, Paleta};
 use rustgraph_editor::{lenguaje, Editor};
 use rustgraph_interfaz::menu::{BarraMenu, ItemMenu, Menu, ALTO_BARRA};
-use rustgraph_interfaz::MenuContextual;
+use rustgraph_interfaz::{AccionLanzador, Lanzador, MenuContextual};
 use rustgraph_interfaz::{AccionArbol, AccionPestana, Arbol, Dialogo, Distribucion, Marca, ModoDialogo, NodoArbol, Pestanas, Respuesta, RespuestaDialogo, TipoDialogo, ALTO_PESTANAS};
 use rustgraph_render::{Rgb, Surface};
 use rustgraph_teclado::{codigo, Teclado};
@@ -93,6 +93,7 @@ pub mod id {
     pub const VER_MINIMAPA: u16 = 22;
     pub const TEMA: u16 = 23;
     pub const BUSCAR_PROYECTO: u16 = 24;
+    pub const ORDENES: u16 = 25;
     pub const NUEVO_ARCHIVO: u16 = 30;
     pub const NUEVA_CARPETA: u16 = 31;
     pub const RENOMBRAR: u16 = 32;
@@ -120,6 +121,7 @@ const MENU_ARCHIVO: &[ItemMenu] = &[
 const MENU_VER: &[ItemMenu] = &[
     ItemMenu::nuevo("Explorador", "Ctrl+B", id::VER_EXPLORADOR),
     ItemMenu::nuevo("Buscar en el proyecto", "Ctrl+Mayús+F", id::BUSCAR_PROYECTO),
+    ItemMenu::nuevo("Todas las órdenes…", "Ctrl+Mayús+P", id::ORDENES),
     ItemMenu::nuevo("Terminal", "Ctrl+J", id::VER_TERMINAL),
     ItemMenu::nuevo("Minimapa", "", id::VER_MINIMAPA),
     ItemMenu::nuevo("Tema claro / oscuro", "", id::TEMA).con_separador(),
@@ -283,6 +285,8 @@ pub struct App {
     n_detalle: usize,
     /// El formulario de git (confirmar, subir, bajar).
     form_git: form_git::FormGit,
+    /// El lanzador de órdenes (Ctrl+Mayús+P): las de los menús, buscadas por su nombre.
+    lanzador: Lanzador,
     /// El mensaje del commit pedido (va a la orden como `$2`), terminado en 0.
     texto_tarea: [u8; 260],
     sucio: bool,
@@ -448,6 +452,7 @@ impl App {
             detalle: [0; 200],
             n_detalle: 0,
             form_git: form_git::FormGit::nuevo(),
+            lanzador: Lanzador::nuevo(),
             texto_tarea: [0; 260],
             sucio: true,
             parpadeo: u64::MAX,
@@ -1446,6 +1451,7 @@ impl App {
                     self.salir = true;
                 }
             }
+            id::ORDENES => self.lanzador.abrir(MENUS),
             id::BUSCAR_PROYECTO if self.pantalla == Pantalla::Trabajo => {
                 if !self.ver_explorador {
                     self.ejecutar(id::VER_EXPLORADOR);
@@ -1880,6 +1886,14 @@ impl App {
             }
             return;
         }
+        if self.lanzador.abierto {
+            let pantalla = self.pantalla_rect();
+            let barra = &self.barra;
+            if let Some(AccionLanzador::Ejecutar(id)) = self.lanzador.procesar(ev, pantalla, &self.teclado, MENUS, &|id| barra.habilitado(id)) {
+                self.ejecutar(id);
+            }
+            return;
+        }
         if self.form_git.abierta {
             let pantalla = self.pantalla_rect();
             let teclado = self.teclado;
@@ -1980,6 +1994,7 @@ impl App {
             Some('n') if mayus => id::NUEVO_PROYECTO,
             Some('g') if mayus => id::GIT_CONFIRMAR,
             Some('f') if mayus => id::BUSCAR_PROYECTO,
+            Some('p') if mayus => id::ORDENES,
             Some('u') if mayus => id::GIT_SUBIR,
             Some('s') if mayus => id::GUARDAR_TODO,
             Some('s') => id::GUARDAR,
@@ -2256,6 +2271,10 @@ impl App {
             let n = self.git.rama().len().min(96);
             rama[..n].copy_from_slice(&self.git.rama()[..n]);
             self.form_git.dibujar(s, &p, pant, texto_de(&rama[..n]));
+        }
+        if self.lanzador.abierto {
+            let barra = &self.barra;
+            self.lanzador.dibujar(s, &p, self.pantalla_rect(), MENUS, &|id| barra.habilitado(id));
         }
         if self.archivos_abierto {
             let a = self.rect_archivos();
