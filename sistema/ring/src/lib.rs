@@ -105,6 +105,30 @@ impl<T: Copy, const N: usize> Ring<T, N> {
         Some(unsafe { self.slot(t).read().assume_init() })
     }
 
+    /// Solo el consumidor. Hasta dónde publicó el productor (para cortar una vuelta: lo de
+    /// después del corte espera a la próxima).
+    pub fn corte(&self) -> usize {
+        self.head.0.load(Acquire)
+    }
+
+    /// Solo el consumidor. Cuántos quedan antes del corte `c`.
+    pub fn antes_del_corte(&self, c: usize) -> usize {
+        c.wrapping_sub(self.tail.0.load(Relaxed)).min(N)
+    }
+
+    /// Solo el consumidor. El próximo, si está antes del corte `c` (de [`corte`](Self::corte)).
+    pub fn pop_antes(&self, c: usize) -> Option<T> {
+        let t = self.tail.0.load(Relaxed);
+        let antes = c.wrapping_sub(t);
+        if antes == 0 || antes > N {
+            return None;
+        }
+        // SAFETY: t está antes del corte, que el productor ya publicó (Acquire en `corte`).
+        let v = unsafe { self.slot(t).read().assume_init() };
+        self.tail.0.store(t.wrapping_add(1), Release);
+        Some(v)
+    }
+
     pub fn len(&self) -> usize {
         self.head.0.load(Acquire).wrapping_sub(self.tail.0.load(Acquire))
     }
@@ -194,5 +218,22 @@ mod tests {
         }
         prod.join().unwrap();
         assert!(R.is_empty());
+    }
+
+    #[test]
+    fn el_corte_deja_lo_nuevo_para_la_proxima_vuelta() {
+        let r: Ring<u32, 8> = Ring::new();
+        r.push(1);
+        r.push(2);
+        let c = r.corte();
+        r.push(3); // llegó después del corte
+        assert_eq!(r.antes_del_corte(c), 2);
+        assert_eq!((r.pop_antes(c), r.pop_antes(c), r.pop_antes(c)), (Some(1), Some(2), None));
+        assert_eq!(r.pop_antes(r.corte()), Some(3), "en la vuelta siguiente");
+        // Dando la vuelta al anillo varias veces.
+        for v in 0..40 {
+            r.push(v);
+            assert_eq!(r.pop_antes(r.corte()), Some(v));
+        }
     }
 }

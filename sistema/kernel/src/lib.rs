@@ -129,6 +129,8 @@ pub mod hilo;
 pub mod proceso;
 /// Avisos de archivos y carpetas que cambian (inotify).
 pub mod vigilar;
+/// El reloj invariante del procesador (el tiempo T del bus).
+pub mod reloj;
 
 // ── Errores ─────────────────────────────────────────────────────────────
 

@@ -141,6 +141,8 @@ impl Default for Bus {
 pub mod evento_registro;
 /// Buzones por jerarquía (el planificador del bus, parte 1).
 pub mod buzones;
+/// El ciclo T: vueltas de período fijo con el reloj invariante (el planificador, parte 3).
+pub mod ciclo;
 /// El planificador: un trabajador fijo por núcleo (parte 2).
 pub mod planificador;
 
