@@ -391,6 +391,19 @@ impl App {
         self.terminal.compartido = Some(p);
     }
 
+    /// La distribución del teclado (la del sistema la lee `main`): llega a todos los paneles.
+    pub fn fijar_teclado(&mut self, d: rustgraph_teclado::Distribucion) {
+        self.teclado.distribucion = d;
+        for e in self.editores.iter_mut() {
+            e.teclado.distribucion = d;
+        }
+        self.terminal.teclado.distribucion = d;
+        self.arbol.teclado.distribucion = d;
+        self.archivos.teclado.distribucion = d;
+        self.menu.teclado.distribucion = d;
+        self.dialogo.teclado.distribucion = d;
+    }
+
     /// Los proyectos recientes, uno por línea (lo que `main` guarda en su archivo).
     pub fn cargar_recientes(&mut self, texto: &[u8]) {
         let mut i = 0;

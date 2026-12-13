@@ -13,6 +13,7 @@ use display::{Display, Salida};
 use ide::{App, Memoria, BYTES_ARCHIVO, BYTES_NOMBRES, CELDAS_TERMINAL, MAX_ARCHIVOS, MAX_NODOS};
 use kernel::proceso::{self, Pty};
 use kernel::{self as k, Ruta};
+use rustgraph_teclado::Distribucion;
 use rt::{argumentos, entorno, entorno_crudo, entry, eprintln};
 
 entry!(run);
@@ -52,6 +53,13 @@ fn ruta_recientes() -> Option<Ruta> {
     let _ = k::crear_carpeta(r.con_cero(), 0o755);
     r.unir(b"recientes").ok()?;
     Some(r)
+}
+
+/// La distribución del teclado que tiene configurada el sistema.
+fn teclado_del_sistema() -> Option<Distribucion> {
+    let mut buf = [0u8; 2048];
+    let n = k::leer_archivo(b"/etc/default/keyboard\0", &mut buf).ok()?;
+    Distribucion::de_xkb(&buf[..n])
 }
 
 /// La terminal del IDE: el intérprete de órdenes en su pty.
@@ -108,19 +116,28 @@ impl Interprete {
 }
 
 fn run() -> i32 {
-    // Los argumentos: [--salida hdmi|dp|interna] [carpeta].
+    // Los argumentos: [--salida hdmi|dp|interna] [--teclado es|latam|us] [carpeta].
     let mut carpeta: Option<&[u8]> = None;
     let mut salida = Salida::Hdmi;
+    let mut teclado: Option<Distribucion> = None;
     let mut args = argumentos().skip(1);
     while let Some(a) = args.next() {
         match a {
             b"--ayuda" | b"-h" => {
-                eprintln!("IDE de RustGraph. Uso: ide [--salida hdmi|dp|interna] [carpeta del proyecto]");
+                eprintln!("IDE de RustGraph. Uso: ide [--salida hdmi|dp|interna] [--teclado es|latam|us] [carpeta del proyecto]");
                 eprintln!("Prefiere el HDMI si está conectado; si no, la primera pantalla conectada.");
+                eprintln!("El teclado es el del sistema (/etc/default/keyboard) salvo que se diga otro.");
                 eprintln!("Se ejecuta desde una consola de texto (Ctrl+Alt+F3), sin escritorio gráfico.");
                 return 0;
             }
             b"--salida" => salida = args.next().map_or(Salida::Hdmi, Salida::de_texto),
+            b"--teclado" => match args.next().and_then(Distribucion::de_nombre) {
+                Some(t) => teclado = Some(t),
+                None => {
+                    eprintln!("ide: --teclado lleva es, latam o us");
+                    return 2;
+                }
+            },
             otro => carpeta = Some(otro),
         }
     }
@@ -151,6 +168,11 @@ fn run() -> i32 {
     };
     let casa = inicio();
     let mut app = App::nueva(w, h, memoria, casa.as_ref().map(|r| r.como_bytes()));
+
+    // El teclado: el pedido, o el del sistema (sin él, el de EE. UU.).
+    let teclado = teclado.or_else(teclado_del_sistema).unwrap_or_default();
+    app.fijar_teclado(teclado);
+    eprintln!("ide: teclado {:?}", teclado);
 
     // El portapapeles compartido con las otras apps de RustGraph.
     static mut PORTAPAPELES: Option<rustgraph_portapapeles::Portapapeles> = None;

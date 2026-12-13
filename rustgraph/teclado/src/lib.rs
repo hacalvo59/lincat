@@ -44,6 +44,33 @@ pub enum Distribucion {
     Espana,
 }
 
+impl Distribucion {
+    /// La distribución por su nombre corto de XKB: `es`, `latam`, `us`. `None` si no se conoce.
+    pub fn de_nombre(nombre: &[u8]) -> Option<Self> {
+        match nombre {
+            b"es" => Some(Self::Espana),
+            b"latam" => Some(Self::Latinoamerica),
+            b"us" => Some(Self::Us),
+            _ => None,
+        }
+    }
+
+    /// La distribución del sistema, leída del texto de `/etc/default/keyboard`
+    /// (`XKBLAYOUT="es"`; si hay varias, `"es,us"`, vale la primera). `None` si no se conoce.
+    pub fn de_xkb(texto: &[u8]) -> Option<Self> {
+        for linea in texto.split(|&c| c == b'\n') {
+            let linea = linea.trim_ascii();
+            if let Some(v) = linea.strip_prefix(b"XKBLAYOUT=") {
+                let v = v.trim_ascii();
+                let v = v.strip_prefix(b"\"").and_then(|v| v.strip_suffix(b"\"")).unwrap_or(v);
+                let primera = v.split(|&c| c == b',').next().unwrap_or(b"");
+                return Self::de_nombre(primera.trim_ascii());
+            }
+        }
+        None
+    }
+}
+
 /// Estado de modificadores (se actualiza con cada evento de tecla).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Teclado {
@@ -299,6 +326,15 @@ pub fn caracter_de(d: Distribucion, k: u32, mayus: bool, altgr: bool) -> Option<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn distribucion_del_sistema() {
+        assert_eq!(super::Distribucion::de_xkb(b"XKBMODEL=\"pc105\"\nXKBLAYOUT=\"es\"\nXKBVARIANT=\"\"\n"), Some(super::Distribucion::Espana));
+        assert_eq!(super::Distribucion::de_xkb(b"XKBLAYOUT=\"latam,us\"\n"), Some(super::Distribucion::Latinoamerica));
+        assert_eq!(super::Distribucion::de_xkb(b"XKBLAYOUT=us"), Some(super::Distribucion::Us));
+        assert_eq!(super::Distribucion::de_xkb(b"XKBLAYOUT=\"fr\""), None);
+        assert_eq!(super::Distribucion::de_xkb(b""), None);
+    }
+
     extern crate std;
     use super::*;
 

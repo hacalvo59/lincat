@@ -258,6 +258,38 @@ fn la_terminal_toma_el_tamano_de_su_panel() {
 }
 
 #[test]
+fn el_teclado_del_sistema_llega_a_todos_los_paneles() {
+    let t = proyecto("teclado");
+    let mut a = app();
+    a.abrir_proyecto(t.0.as_bytes());
+    a.fijar_teclado(rustgraph_teclado::Distribucion::Espana);
+    // En la terminal: la tecla de la derecha de la L es la «ñ», y Mayús+7 es la barra.
+    a.evento(&Evento::TeclaPresionada(codigo::CTRL_IZQ));
+    tecla(&mut a, 36); // «j»
+    a.evento(&Evento::TeclaLiberada(codigo::CTRL_IZQ));
+    assert_eq!(a.foco, Foco::Terminal);
+    tecla(&mut a, 39);
+    a.evento(&Evento::TeclaPresionada(codigo::MAYUS_IZQ));
+    tecla(&mut a, 8);
+    a.evento(&Evento::TeclaLiberada(codigo::MAYUS_IZQ));
+    assert_eq!(a.terminal_para_enviar(), "ñ/".as_bytes());
+    let n = a.terminal_para_enviar().len();
+    a.terminal_enviado(n);
+    // En el editor, lo mismo.
+    let main_rs = std::format!("{}/src/main.rs", t.0);
+    a.abrir_archivo(main_rs.as_bytes());
+    let rn = a.ranura_activa().unwrap();
+    tecla(&mut a, codigo::FIN);
+    tecla(&mut a, 39);
+    a.evento(&Evento::TeclaPresionada(codigo::CTRL_IZQ));
+    tecla(&mut a, 31); // «s»
+    a.evento(&Evento::TeclaLiberada(codigo::CTRL_IZQ));
+    assert!(!a.editores[rn].modificado());
+    let guardado = std::fs::read_to_string(&main_rs).unwrap();
+    assert!(guardado.starts_with("fn main() {}ñ"), "{guardado:?}");
+}
+
+#[test]
 fn la_x_saca_un_proyecto_de_los_recientes_sin_tocar_la_carpeta() {
     let t = proyecto("quitar");
     let mut a = app();
