@@ -60,11 +60,20 @@ fn run() -> i32 {
         return 3;
     }
 
-    // El plano de la placa en uso (número, ancho, alto) y dónde se mostró por última vez.
-    let mut plano: Option<(u8, u32, u32)> = None;
+    // Un plano de la placa, encendido desde el arranque con un cuadrito transparente: P solo le
+    // cambia la imagen y la posición. Encender o apagar un plano hace que la placa recalcule
+    // cuánto lee por cuadro (parpadea); cambiarle la imagen, no.
+    let plano: Option<u8> = match d.crear_plano(16, 16).and_then(|n| d.mostrar_plano(n, 0, 0, 16, 16).map(|_| n)) {
+        Ok(n) => Some(n),
+        Err(e) => {
+            eprintln!("rustgraph: plano: {e} (P no va a poder subir ventanas)");
+            None
+        }
+    };
+    // ¿Tiene una ventana? ¿Dónde se mostró? ¿Hay que dejarlo transparente después del cuadro?
+    let mut plano_arriba = false;
     let mut plano_en: Option<motor::Rect> = None;
-    // El plano que hay que soltar después de mostrar el cuadro (no antes: parpadearía).
-    let mut soltar: Option<u8> = None;
+    let mut vaciar_tras_cuadro = false;
     loop {
         // ── 1. Eventos de todos los dispositivos ──
         for inp in ins.iter_mut().flatten() {
@@ -81,49 +90,46 @@ fn run() -> i32 {
         // ── 2. Frame: solo dibuja (y presenta) si algo cambió ──
         let s = d.back();
         let mut dibujo = app.frame(&s);
-        let mut fallo = false;
         // ── La ventana del plano (P): la placa la pone encima; moverla no rearma nada ──
-        match app.plano() {
-            Some((_, zona)) => {
-                // Un buffer del tamaño con que se ve; si cambió (escala), uno nuevo.
-                let rehacer = plano.is_none_or(|(_, w, h)| (w, h) != (zona.w, zona.h));
-                if rehacer {
-                    // El viejo se suelta recién cuando el nuevo ya se ve (si no, parpadea).
-                    soltar = plano.take().map(|(n, _, _)| n);
-                    plano_en = None;
-                    match d.crear_plano(zona.w, zona.h) {
-                        Ok(n) => plano = Some((n, zona.w, zona.h)),
-                        Err(e) => {
-                            eprintln!("rustgraph: plano: {e} (la ventana sigue en la pantalla)");
-                            app.fallo_plano(motivo(e));
-                            fallo = true;
-                        }
+        let mut fallo = false;
+        match (app.plano(), plano) {
+            (Some(_), None) => {
+                app.fallo_plano("la placa no dio un plano libre");
+                fallo = true;
+            }
+            (Some((_, zona)), Some(n)) => {
+                // Un buffer del tamaño con que se ve (al subir, o si cambió la escala).
+                let rehacer = !plano_arriba || d.tamano_plano(n) != Some((zona.w, zona.h));
+                let mut r = if rehacer { d.cambiar_tamano_plano(n, zona.w, zona.h) } else { Ok(()) };
+                if r.is_ok() && (rehacer || app.plano_sucio()) {
+                    if let Some(sp) = d.superficie_plano(n) {
+                        app.aplanar_plano(&sp);
                     }
                 }
-                if let Some((n, _, _)) = plano {
-                    if rehacer || app.plano_sucio() {
-                        if let Some(sp) = d.superficie_plano(n) {
-                            app.aplanar_plano(&sp);
-                        }
-                    }
-                    if plano_en != Some(zona) {
-                        if let Err(e) = d.mostrar_plano(n, zona.x, zona.y, zona.w, zona.h) {
-                            eprintln!("rustgraph: plano: {e} (la ventana sigue en la pantalla)");
-                            d.soltar_plano(n);
-                            plano = None;
-                            app.fallo_plano(motivo(e));
-                            fallo = true;
-                        } else {
-                            plano_en = Some(zona);
-                        }
+                if r.is_ok() && (rehacer || plano_en != Some(zona)) {
+                    r = d.mostrar_plano(n, zona.x, zona.y, zona.w, zona.h);
+                    plano_en = Some(zona);
+                }
+                match r {
+                    Ok(()) => plano_arriba = true,
+                    Err(e) => {
+                        eprintln!("rustgraph: plano: {e} (la ventana sigue en la pantalla)");
+                        app.fallo_plano(motivo(e));
+                        fallo = true;
+                        vaciar_tras_cuadro = plano_arriba;
+                        plano_arriba = false;
+                        plano_en = None;
                     }
                 }
             }
-            None => {
-                // Vuelve a la pantalla: el plano se saca recién después de mostrar la pantalla
-                // con la ventana adentro (si no, un cuadro sin la ventana: parpadeo).
-                soltar = plano.take().map(|(n, _, _)| n);
-                plano_en = None;
+            (None, _) => {
+                // Volvió a la pantalla: el plano se vacía recién después de mostrar la pantalla
+                // con la ventana adentro (si no, un cuadro sin la ventana).
+                if plano_arriba {
+                    vaciar_tras_cuadro = true;
+                    plano_arriba = false;
+                    plano_en = None;
+                }
             }
         }
         // Si la placa falló, la ventana vuelve a la pantalla en este mismo cuadro.
@@ -137,8 +143,12 @@ fn run() -> i32 {
             }
             app.tras_present();
         }
-        if let Some(n) = soltar.take() {
-            d.soltar_plano(n);
+        if vaciar_tras_cuadro {
+            vaciar_tras_cuadro = false;
+            if let Some(n) = plano {
+                // Transparente y chico, pero encendido.
+                let _ = d.cambiar_tamano_plano(n, 16, 16).and_then(|_| d.mostrar_plano(n, 0, 0, 16, 16));
+            }
         }
         if !dibujo {
             if app.quiere_salir() {

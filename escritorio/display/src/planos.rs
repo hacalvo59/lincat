@@ -127,6 +127,19 @@ pub(crate) struct Tomado {
     buf: Dumb,
     ancho: u32,
     alto: u32,
+    /// El buffer anterior, que se libera recién cuando el nuevo ya se ve (liberar un buffer en
+    /// pantalla apaga el plano).
+    viejo: Option<Dumb>,
+}
+
+/// Deja todo el buffer transparente (opacidad 0): `clear` no toca el byte de arriba.
+fn limpiar_opacidad(s: &mut Surface) {
+    let (w, h, stride) = (s.width() as usize, s.height() as usize, s.stride_px() as usize);
+    let p = s.puntero();
+    for y in 0..h {
+        // SAFETY: la fila y está dentro del buffer del plano.
+        unsafe { core::slice::from_raw_parts_mut(p.add(y * stride), w) }.fill(0);
+    }
 }
 
 /// El índice del CRTC `crtc` entre los de la tarjeta (para el bit de `posibles`).
@@ -162,8 +175,31 @@ impl Display {
         })?;
         let id = elegido.ok_or(DisplayError::SinPlano)?;
         let buf = Self::crear_buffer_con(self.fd, ancho, alto, 32)?;
-        self.planos[hueco] = Some(Tomado { id, buf, ancho, alto });
+        self.planos[hueco] = Some(Tomado { id, buf, ancho, alto, viejo: None });
         Ok(hueco as u8)
+    }
+
+    /// Le da al plano `n` un buffer nuevo de `ancho` × `alto` (transparente) sin apagarlo: se
+    /// ve en la próxima [`mostrar_plano`](Self::mostrar_plano), y recién ahí se libera el
+    /// anterior. Encender y apagar un plano hace que la placa recalcule cuánto lee por cuadro
+    /// (puede parpadear); cambiarle la imagen, no.
+    pub fn cambiar_tamano_plano(&mut self, n: u8, ancho: u32, alto: u32) -> R<()> {
+        let t = self.planos.get(n as usize).copied().flatten().ok_or(DisplayError::SinPlano)?;
+        if let Some(v) = t.viejo {
+            // Uno que nunca llegó a verse: ya no está en pantalla.
+            Self::liberar(self.fd, &v);
+        }
+        let buf = Self::crear_buffer_con(self.fd, ancho, alto, 32)?;
+        self.planos[n as usize] = Some(Tomado { id: t.id, buf, ancho, alto, viejo: Some(t.buf) });
+        if let Some(mut sp) = self.superficie_plano(n) {
+            limpiar_opacidad(&mut sp);
+        }
+        Ok(())
+    }
+
+    /// Tamaño del buffer del plano `n`.
+    pub fn tamano_plano(&self, n: u8) -> Option<(u32, u32)> {
+        self.planos.get(n as usize).copied().flatten().map(|t| (t.ancho, t.alto))
     }
 
     /// El buffer del plano `n` para dibujarlo (ARGB premultiplicado: R=16, G=8, B=0 y la
@@ -192,7 +228,15 @@ impl Display {
             src_h: t.alto << 16,
             src_w: t.ancho << 16,
         };
-        drm(self.fd, SETPLANE, &mut sp, "SETPLANE")
+        drm(self.fd, SETPLANE, &mut sp, "SETPLANE")?;
+        // El buffer nuevo ya se ve: el anterior se puede liberar.
+        if let Some(v) = t.viejo {
+            Self::liberar(self.fd, &v);
+            if let Some(Some(tt)) = self.planos.get_mut(n as usize) {
+                tt.viejo = None;
+            }
+        }
+        Ok(())
     }
 
     /// Saca el plano `n` de la pantalla (sigue tomado).
@@ -208,6 +252,9 @@ impl Display {
             let _ = self.ocultar_plano(n);
             if let Some(t) = self.planos[n as usize].take() {
                 Self::liberar(self.fd, &t.buf);
+                if let Some(v) = t.viejo {
+                    Self::liberar(self.fd, &v);
+                }
             }
         }
     }
