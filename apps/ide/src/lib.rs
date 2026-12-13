@@ -872,6 +872,25 @@ impl App {
         Rect::new(b.x + 24, b.y + 210 + i as i32 * 50, b.w.saturating_sub(48), 46)
     }
 
+    /// La ✕ de la fila `i`: la saca de los recientes.
+    fn quitar_reciente_rect(&self, i: usize) -> Rect {
+        let f = self.fila_reciente(i);
+        Rect::new(f.right() as i32 - 40, f.y + 7, 32, 32)
+    }
+
+    /// Saca el proyecto `i` de los recientes (la carpeta no se toca).
+    pub fn quitar_reciente(&mut self, i: usize) {
+        if i >= MAX_RECIENTES || self.recientes[i].is_none() {
+            return;
+        }
+        for k in i..MAX_RECIENTES - 1 {
+            self.recientes[k] = self.recientes[k + 1].take();
+        }
+        self.recientes[MAX_RECIENTES - 1] = None;
+        self.recientes_cambiados = true;
+        self.avisar("Quitado de los recientes (la carpeta queda en el disco)", false);
+    }
+
     // ── Eventos ─────────────────────────────────────────────────────
 
     pub fn evento(&mut self, ev: &Evento) {
@@ -986,6 +1005,8 @@ impl App {
             self.ejecutar(id::NUEVO_PROYECTO);
         } else if self.boton_bienvenida(1).contains(p) {
             self.ejecutar(id::ABRIR_CARPETA);
+        } else if let Some(i) = (0..MAX_RECIENTES).find(|&i| self.recientes[i].is_some() && self.quitar_reciente_rect(i).contains(p)) {
+            self.quitar_reciente(i);
         } else if let Some(i) = (0..MAX_RECIENTES).find(|&i| self.recientes[i].is_some() && self.fila_reciente(i).contains(p)) {
             if let Some(r) = self.recientes[i].clone() {
                 self.abrir_proyecto(r.como_bytes());
@@ -1157,6 +1178,12 @@ impl App {
             if f.contains(self.raton) {
                 s.fill_rounded_rect(f, 6, p.control_hover());
                 s.fill_rect(Rect::new(f.x, f.y + 4, 3, f.h - 8), p.acento);
+                // La ✕ para sacarlo de la lista (resaltada si el ratón está encima).
+                let x = self.quitar_reciente_rect(i);
+                if x.contains(self.raton) {
+                    s.fill_rounded_rect(x, 6, p.destructivo);
+                }
+                Icono::Cerrar.dibujar(s, x.x, x.y, 32, if x.contains(self.raton) { Rgb::new(255, 255, 255) } else { p.texto_tenue });
             }
             Icono::Carpeta.dibujar(s, f.x + 10, f.y + 14, 18, p.texto);
             dibujar_texto_con(s, f.x + 38, f.y + 4, texto_de(nombre_de(r.como_bytes())), &Fuente::NEGRITA, p.texto);

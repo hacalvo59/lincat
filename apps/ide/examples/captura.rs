@@ -40,6 +40,10 @@ fn main() {
         println!("{ruta}");
     };
     guardar(&mut app, &s, "1_bienvenida.png");
+    // Con el ratón sobre la ✕ de la primera fila de recientes.
+    app.evento(&Evento::MouseMove(Point2D::new(970, 340)));
+    app.frame(&s, 0);
+    rustgraph_png::guardar_surface_png(&format!("{dir}/1b_quitar_reciente.png"), &s).unwrap();
     app.ejecutar(ide::id::ABRIR_CARPETA);
     guardar(&mut app, &s, "2_abrir_carpeta.png");
     app.evento(&Evento::TeclaPresionada(1)); // Esc cierra el diálogo

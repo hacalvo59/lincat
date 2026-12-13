@@ -199,3 +199,24 @@ fn la_terminal_toma_el_tamano_de_su_panel() {
     tecla(&mut a, codigo::ENTER);
     assert_eq!(a.terminal_para_enviar(), b"ls\r");
 }
+
+#[test]
+fn la_x_saca_un_proyecto_de_los_recientes_sin_tocar_la_carpeta() {
+    let t = proyecto("quitar");
+    let mut a = app();
+    a.cargar_recientes(std::format!("/uno\n{}\n/tres\n", t.0).as_bytes());
+    // Clic en la ✕ de la segunda fila.
+    let x = a.quitar_reciente_rect(1);
+    a.evento(&Evento::MouseClick(x.centro()));
+    let mut buf = [0u8; 4096];
+    let n = a.tomar_recientes(&mut buf).unwrap();
+    assert_eq!(core::str::from_utf8(&buf[..n]).unwrap(), "/uno\n/tres\n");
+    assert_eq!(a.pantalla, Pantalla::Bienvenida, "no lo abrió");
+    assert!(std::path::Path::new(&std::format!("{}/Cargo.toml", t.0)).exists(), "la carpeta queda en el disco");
+    // Un clic en la fila (fuera de la ✕) lo abre.
+    let f = a.fila_reciente(0);
+    a.quitar_reciente(0);
+    a.cargar_recientes(t.0.as_bytes());
+    a.evento(&Evento::MouseClick(Point2D::new(f.x + 20, f.y + 20)));
+    assert_eq!(a.pantalla, Pantalla::Trabajo);
+}
