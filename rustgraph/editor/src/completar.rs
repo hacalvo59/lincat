@@ -268,7 +268,7 @@ impl Editor<'_> {
         for i in 0..n {
             let yi = y + 1 + i as i32 * ALTO_LINEA;
             if i == self.completar.elegida {
-                s.fill_rect(Rect::new(x + 1, yi, w as u32 - 2, ALTO_LINEA as u32), p.seleccion());
+                s.fill_rect(Rect::new(x + 1, yi, w as u32 - 2, ALTO_LINEA as u32), p.resaltado_menu());
             }
             let sg = self.completar.sug[i];
             let t = core::str::from_utf8(self.texto_de(sg.palabra)).unwrap_or("?");

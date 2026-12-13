@@ -94,6 +94,9 @@ impl Paleta {
     pub const fn control(&self) -> Rgb { mezclar(self.texto, self.fondo, 26) }
     /// Botón bajo el puntero.
     pub const fn control_hover(&self) -> Rgb { mezclar(self.texto, self.fondo, 38) }
+    /// La opción bajo el puntero o el teclado en menús y desplegables: el acento, suave
+    /// (casi transparente) sobre el fondo.
+    pub const fn resaltado_menu(&self) -> Rgb { mezclar(self.acento, self.fondo, if self.oscura { 72 } else { 56 }) }
     /// Botón presionado / activado.
     pub const fn control_presionado(&self) -> Rgb { mezclar(self.texto, self.fondo, 54) }
     /// Línea separadora y bordes finos.

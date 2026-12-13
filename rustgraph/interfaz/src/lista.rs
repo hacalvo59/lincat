@@ -160,7 +160,7 @@ impl Lista {
             if self.elegida == Some(i) {
                 s.fill_rect(r, if self.foco { p.seleccion() } else { mezclar(p.texto, p.vista, 30) });
             } else if r.contains(self.raton) {
-                s.fill_rect(r, mezclar(p.texto, p.vista, 14));
+                s.fill_rect(r, p.resaltado_menu());
             }
             dibujar_texto_con(s, area.x + 8, y + dy, texto(i), &self.fuente, p.texto);
         }

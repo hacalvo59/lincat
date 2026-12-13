@@ -56,4 +56,11 @@ fn main() {
     }
     app.recibir_terminal(b"\x1b[32m~/lincat\x1b[0m $ cargo build --release -p ide\r\n    Finished `release` profile [optimized]\r\n\x1b[32m~/lincat\x1b[0m $ ");
     guardar(&mut app, &s, "3_trabajo.png");
+    // El menú «Archivo» abierto, con el ratón sobre la segunda opción.
+    app.evento(&Evento::MouseClick(Point2D::new(86, 22)));
+    app.evento(&Evento::MouseSuelto(Point2D::new(86, 22)));
+    app.evento(&Evento::MouseMove(Point2D::new(110, 100)));
+    app.frame(&s, 0);
+    rustgraph_png::guardar_surface_png(&format!("{dir}/4_menu.png"), &s).unwrap();
+    println!("{dir}/4_menu.png");
 }

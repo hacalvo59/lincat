@@ -233,7 +233,7 @@ impl BarraMenu {
             let r = self.rect_titulo(i);
             let activo = self.abierto == Some(i) || (self.abierto.is_none() && r.contains(self.raton));
             if activo {
-                s.fill_rounded_rect(r, 6, p.control_hover());
+                s.fill_rounded_rect(r, 6, p.resaltado_menu());
             }
             let ty = r.y + (r.h as i32 - Fuente::NORMAL.alto as i32) / 2;
             dibujar_texto_con(s, r.x + PAD, ty, m.titulo, &Fuente::NORMAL, p.texto);
@@ -258,7 +258,7 @@ impl BarraMenu {
             }
             let hab = self.habilitado(it.id);
             if self.marcado == Some(k) && hab {
-                s.fill_rounded_rect(r, 6, p.control_hover());
+                s.fill_rounded_rect(r, 6, p.resaltado_menu());
             }
             let color = if hab { p.texto } else { p.texto_tenue };
             let ty = r.y + (ALTO_ITEM - Fuente::NORMAL.alto as i32) / 2;
