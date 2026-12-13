@@ -15,6 +15,7 @@ pub mod archivos;
 pub mod atajos;
 pub mod aviso;
 /// Campo de texto de una línea (UTF-8, con teclas muertas).
+pub mod caja_borde;
 pub mod campo;
 pub mod dialogo;
 pub mod distribucion;
@@ -24,9 +25,11 @@ pub mod lista;
 pub mod menu;
 pub mod menu_contextual;
 pub mod pestanas;
+pub mod puntero;
 
 pub use arbol::{AccionArbol, Arbol, ErrorArbol, Marca, NodoArbol, NODO_VACIO};
 pub use archivos::{DialogoArchivo, Lugar, ModoDialogo, RespuestaDialogo};
+pub use caja_borde::{CajaBorde, OpcionCaja};
 pub use campo::CampoLinea;
 pub use atajos::{Atajos, Combinacion, ErrorAtajo, MAX_ATAJOS};
 pub use aviso::{dibujar_aviso, dibujar_progreso, Reposo, REPOSO_AVISO_NS};
@@ -36,6 +39,7 @@ pub use lanzador::{AccionLanzador, Lanzador};
 pub use lista::{AccionLista, Lista};
 pub use menu::{BarraMenu, ItemMenu, Menu};
 pub use menu_contextual::MenuContextual;
+pub use puntero::dibujar_puntero;
 pub use pestanas::{AccionPestana, Pestanas, ALTO_PESTANAS, MAX_PESTANAS};
 
 /// Cuánto puede pasar entre dos clics para que sean un doble clic.

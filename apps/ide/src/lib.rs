@@ -895,6 +895,15 @@ impl App {
         self.sucio = true;
     }
 
+    /// Lo que necesitan el panel y su caja: si llega una respuesta, el modelo (copiado, con su
+    /// largo) y si la última respuesta trae código.
+    fn estado_ia(&self) -> (bool, ([u8; LARGO_MODELO], usize), bool) {
+        let corriendo = self.ia_corriendo == Some(PedidoIa::Chat) || self.ia_pendiente == Some(PedidoIa::Chat);
+        let mut m = [0u8; LARGO_MODELO];
+        m[..self.n_modelo].copy_from_slice(&self.modelo[..self.n_modelo]);
+        (corriendo, (m, self.n_modelo), self.conversacion.ultimo_codigo().is_some())
+    }
+
     /// ¿Hay un pedido a la IA esperando o corriendo?
     fn ia_ocupada(&self) -> bool {
         self.ia_pendiente.is_some() || self.ia_corriendo.is_some()
@@ -2476,6 +2485,21 @@ impl App {
             });
             en
         };
+        // La caja de las opciones de la IA, abierta: el ratón es suyo (aunque salga del panel).
+        if self.abajo == Abajo::Ia && self.panel_ia.caja.visible() {
+            if let Some(r) = self.dist.rect_de(TERMINAL, area) {
+                let (corriendo, m, hay_codigo) = self.estado_ia();
+                let opciones = self.panel_ia.opciones(corriendo, texto_de(&m.0[..m.1]), hay_codigo);
+                let (usado, elegida) = self.panel_ia.caja.procesar(ev, Self::area_abajo(r), &opciones);
+                self.sucio = true;
+                if usado {
+                    if let Some(i) = elegida {
+                        self.accion_ia(panel_ia::PanelIa::accion_de(i, corriendo));
+                    }
+                    return;
+                }
+            }
+        }
         if let Evento::MouseClick(p) | Evento::MouseAuxClick(p) = *ev {
             self.foco = match panel_en(p) {
                 Some(EXPLORADOR) => Foco::Explorador,
@@ -2593,10 +2617,8 @@ impl App {
         if (a_todos || destino == Some(TERMINAL)) && self.abajo == Abajo::Ia {
             if let Some(r) = r_terminal {
                 let area = Self::area_abajo(r);
-                let corriendo = self.ia_corriendo == Some(PedidoIa::Chat) || self.ia_pendiente == Some(PedidoIa::Chat);
-                let mut m = [0u8; LARGO_MODELO];
-                m[..self.n_modelo].copy_from_slice(&self.modelo[..self.n_modelo]);
-                if let Some(a) = self.panel_ia.procesar(ev, area, &self.teclado, corriendo, texto_de(&m[..self.n_modelo])) {
+                let (corriendo, m, hay_codigo) = self.estado_ia();
+                if let Some(a) = self.panel_ia.procesar(ev, area, &self.teclado, corriendo, texto_de(&m.0[..m.1]), hay_codigo) {
                     self.accion_ia(a);
                 }
             }
@@ -2728,6 +2750,11 @@ impl App {
         if self.dialogo.abierto() {
             let pant = self.pantalla_rect();
             self.dialogo.dibujar(s, &p, pant, ahora);
+        }
+        // La caja de las opciones de la IA, encima de todo (puede salirse del panel).
+        if self.abajo == Abajo::Ia && self.ver_terminal && self.pantalla == Pantalla::Trabajo {
+            let (corriendo, m, hay_codigo) = self.estado_ia();
+            self.panel_ia.dibujar_caja(s, &p, corriendo, texto_de(&m.0[..m.1]), hay_codigo);
         }
         self.barra.dibujar_desplegable(s, &p);
         if self.menu.abierto() {
@@ -2862,15 +2889,13 @@ impl App {
                     }
                     let r = Self::area_abajo(r);
                     if self.abajo == Abajo::Ia {
-                        let mut m = [0u8; LARGO_MODELO];
-                        m[..self.n_modelo].copy_from_slice(&self.modelo[..self.n_modelo]);
                         let estado = if self.ia_error {
                             "La IA local no respondió (Ollama en 127.0.0.1:11434). Mirá abajo el porqué."
                         } else {
                             "La IA corre en esta máquina (Ollama): nada sale de la computadora. Elegí código en el editor y tocá «Explicar» o «Revisar», o preguntá algo."
                         };
                         let corriendo = self.ia_corriendo == Some(PedidoIa::Chat) || self.ia_pendiente == Some(PedidoIa::Chat);
-                        self.panel_ia.dibujar(s, p, r, &self.conversacion, corriendo, texto_de(&m[..self.n_modelo]), estado, foco == Foco::Terminal);
+                        self.panel_ia.dibujar(s, p, r, &self.conversacion, corriendo, estado, foco == Foco::Terminal);
                     } else {
                         s.fill_rect(r, p.vista);
                         self.terminal.foco = foco == Foco::Terminal;
@@ -2955,20 +2980,10 @@ impl App {
     }
 
     fn dibujar_cursor(&self, s: &Surface) {
-        let (x, y) = (self.raton.x, self.raton.y);
-        let (borde, cuerpo) = (Rgb::new(0, 0, 0), Rgb::new(255, 255, 255));
-        for f in 0..17 {
-            let ancho = (f / 2 + 1).min(9) as u32;
-            s.fill_rect(Rect::new(x - 1, y + f - 1, ancho + 2, 1), borde);
-        }
-        for f in 0..15 {
-            let ancho = (f / 2 + 1).min(8) as u32;
-            s.fill_rect(Rect::new(x, y + f, ancho, 1), cuerpo);
-        }
+        rustgraph_interfaz::dibujar_puntero(s, self.raton);
     }
 }
 
-/// Escribe texto con formato en un arreglo fijo (lo que no entra se corta).
 /// ¿Git ignora la ruta `rel` (relativa a la raíz del proyecto)?
 fn es_ignorado(git: &git::Git, rel: &[u8]) -> bool {
     let mut si = false;
@@ -2976,6 +2991,7 @@ fn es_ignorado(git: &git::Git, rel: &[u8]) -> bool {
     si
 }
 
+/// Escribe texto con formato en un arreglo fijo (lo que no entra se corta).
 pub(crate) struct Escritor<'b> {
     pub(crate) b: &'b mut [u8],
     pub(crate) n: usize,

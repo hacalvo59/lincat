@@ -125,4 +125,11 @@ fn main() {
     app.recibir_ia("HTTP/1.0 200 OK\r\n\r\n{\"message\":{\"content\":\"Con un arreglo fijo y un contador:\\n```rust\\nconst MAX: usize = 64;\\nlet mut lecturas = [0i128; MAX];\\nlet mut n = 0;\\n```\\nAl llegar a MAX, se avisa (no se agranda).\"},\"done\":true}\n".as_bytes());
     app.ia_terminada(true);
     guardar(&mut app, &s, "10_ia.png");
+    // Al acercar el ratón al borde derecho aparecen las opciones; se recorren con el resaltado.
+    for p in [Point2D::new(1275, 640), Point2D::new(1150, 581)] {
+        app.evento(&Evento::MouseMove(p));
+    }
+    app.frame(&s, 0);
+    rustgraph_png::guardar_surface_png(&format!("{dir}/11_ia_opciones.png"), &s).unwrap();
+    println!("{dir}/11_ia_opciones.png");
 }

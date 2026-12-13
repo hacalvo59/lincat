@@ -3726,16 +3726,7 @@ impl<'a> App<'a> {
 
     /// Puntero (no hay compositor: lo dibuja la app).
     fn dibujar_cursor(&self, s: &Surface) {
-        let (x, y) = (self.raton.x, self.raton.y);
-        let (borde, cuerpo) = (Rgb::new(0, 0, 0), Rgb::new(255, 255, 255));
-        for f in 0..17 {
-            let ancho = (f / 2 + 1).min(9) as u32;
-            s.fill_rect(Rect::new(x - 1, y + f - 1, ancho + 2, 1), borde);
-        }
-        for f in 0..15 {
-            let ancho = (f / 2 + 1).min(8) as u32;
-            s.fill_rect(Rect::new(x, y + f, ancho, 1), cuerpo);
-        }
+        rustgraph_interfaz::dibujar_puntero(s, self.raton);
     }
 }
 

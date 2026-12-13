@@ -14,6 +14,22 @@ use motor::{Point2D, Rect};
 use rustgraph_render::{Capa, Estilo, Lado, Pintura, Rgb, Surface, NORMAL};
 use rustgraph_texto::{ancho_texto_con, dibujar_texto_con, Fuente};
 
+/// La caja flotante de los menús (sombra, fondo y borde): la usan también otras cajas que se
+/// abren encima (la del borde, la del lanzador…), para que todo se vea igual.
+pub fn pintar_caja(s: &Surface, p: &Paleta, d: Rect) {
+    let negro = Rgb::new(0, 0, 0);
+    let fondo = if p.oscura { mezclar(Rgb::new(255, 255, 255), p.fondo, 14) } else { p.vista };
+    let caja = Estilo::vacio()
+        .con(Capa::Sombra { dx: 0, dy: 3, blur: 12, spread: 0, color: negro, alpha: if p.oscura { 150 } else { 70 } }, NORMAL)
+        .con(Capa::Relleno(Pintura::Solido(fondo)), NORMAL)
+        .con(Capa::Borde { grosor: 1, pintura: Pintura::Solido(p.borde()), lado: Lado::Dentro }, NORMAL);
+    s.pintar_estilo(d, 10, &caja, NORMAL);
+}
+
+/// Alto de cada opción de una caja (menú o caja del borde) y su margen.
+pub const ALTO_OPCION: i32 = ALTO_ITEM;
+pub const MARGEN_OPCION: i32 = PAD;
+
 /// Alto de la barra.
 pub const ALTO_BARRA: u32 = 44;
 /// Alto de cada ítem del desplegable.
@@ -245,13 +261,7 @@ impl BarraMenu {
     pub fn dibujar_desplegable(&self, s: &Surface, p: &Paleta) {
         let Some(d) = self.rect_desplegable() else { return };
         let Some(i) = self.abierto else { return };
-        let negro = Rgb::new(0, 0, 0);
-        let fondo = if p.oscura { mezclar(Rgb::new(255, 255, 255), p.fondo, 14) } else { p.vista };
-        let caja = Estilo::vacio()
-            .con(Capa::Sombra { dx: 0, dy: 3, blur: 12, spread: 0, color: negro, alpha: if p.oscura { 150 } else { 70 } }, NORMAL)
-            .con(Capa::Relleno(Pintura::Solido(fondo)), NORMAL)
-            .con(Capa::Borde { grosor: 1, pintura: Pintura::Solido(p.borde()), lado: Lado::Dentro }, NORMAL);
-        s.pintar_estilo(d, 10, &caja, NORMAL);
+        pintar_caja(s, p, d);
         for (k, it) in self.menus[i].items.iter().enumerate() {
             let r = self.rect_item(k);
             if it.separador {

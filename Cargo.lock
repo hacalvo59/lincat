@@ -26,6 +26,7 @@ dependencies = [
  "rt",
  "rustgraph-aspecto",
  "rustgraph-imagen",
+ "rustgraph-interfaz",
  "rustgraph-png",
  "rustgraph-render",
  "rustgraph-texto",
