@@ -20,6 +20,8 @@ fn memoria() -> Memoria {
         celdas: Vec::leak(vec![CELDA_VACIA; CELDAS_TERMINAL]),
         archivos: std::boxed::Box::leak(std::boxed::Box::new(MaybeUninit::uninit())),
         git: leak(git::BYTES_GIT),
+        indice_entradas: Vec::leak(vec![indice::Entrada::default(); indice::MAX_ENTRADAS]),
+        indice_banco: leak(indice::BYTES_INDICE),
     }
 }
 
@@ -639,4 +641,54 @@ fn confirmar_subir_y_bajar_desde_el_menu() {
     assert!(!a.form_git.abierta && a.clave_tarea().is_empty() && a.tarea.is_none());
     let _ = std::fs::remove_dir_all(&remoto);
     let _ = std::fs::remove_dir_all(&otra);
+}
+
+#[test]
+fn completa_con_lo_del_proyecto_y_avisa_la_norma() {
+    let t = proyecto("indice");
+    std::fs::write(std::format!("{}/src/vidrio.rs", t.0), "/// Mezcla con opacidad.\npub fn velar_todo() {}\n").unwrap();
+    let mut a = app();
+    a.abrir_proyecto(t.0.as_bytes());
+    assert_eq!(a.indice(), (0, false), "se arma después de mirar git");
+    assert!(correr_git(&mut a, 1));
+    assert_eq!(a.indice(), (1, false));
+    let main_rs = std::format!("{}/src/main.rs", t.0);
+    a.abrir_archivo(main_rs.as_bytes());
+    let rn = a.ranura_activa().unwrap();
+    assert_eq!(a.editores[rn].lenguaje().fragmentos.iter().filter(|f| ["fn", "tope", "prueba"].contains(&f.atajo)).count(), 3);
+    let (_, ed) = App::partes_editor(a.dist.rect_de(EDITOR, a.rect_trabajo()).unwrap());
+    a.evento(&Evento::MouseClick(Point2D::new(ed.x + 200, ed.y + 10)));
+    a.evento(&Evento::MouseSuelto(Point2D::new(ed.x + 200, ed.y + 10)));
+    tecla(&mut a, codigo::FIN);
+    tecla(&mut a, codigo::ENTER);
+    let lista = |a: &App| -> Vec<String> {
+        let e = &a.editores[rn];
+        (0..e.n_sugerencias()).map(|i| String::from_utf8(e.sugerencia(i).unwrap().0.to_vec()).unwrap()).collect()
+    };
+    for k in [47, 18, 38] {
+        tecla(&mut a, k); // «vel»
+    }
+    assert_eq!(lista(&a), ["velar_todo"]);
+    assert_eq!(a.editores[rn].detalle_sugerencia(0), "fn · Mezcla con opacidad.");
+    // Lo que la norma no permite: primero y en rojo (es un aviso).
+    tecla(&mut a, codigo::ESC);
+    tecla(&mut a, codigo::ENTER);
+    for k in [33, 7] {
+        tecla(&mut a, k); // «f6»
+    }
+    assert_eq!(lista(&a)[0], "f64");
+    assert!(matches!(a.editores[rn].sugerencia(0).unwrap().1, rustgraph_editor::OrigenSugerencia::Aviso(_)));
+    assert!(a.editores[rn].detalle_sugerencia(0).contains("Q64"));
+    // Dentro de las pruebas no se avisa.
+    tecla(&mut a, codigo::ESC);
+    a.editores[rn].insertar(b"\n#[cfg(test)]\nf6");
+    tecla(&mut a, 7);
+    assert!(!lista(&a).iter().any(|w| w == "f64"), "{:?}", lista(&a));
+    // Guardar un .rs vuelve a armar el índice (después de mirar git).
+    std::fs::write(std::format!("{}/src/vidrio.rs", t.0), "pub fn velar_todo() {}\npub const VELO: u8 = 3;\n").unwrap();
+    a.evento(&Evento::TeclaPresionada(codigo::CTRL_IZQ));
+    tecla(&mut a, 31);
+    a.evento(&Evento::TeclaLiberada(codigo::CTRL_IZQ));
+    assert!(correr_git(&mut a, 2));
+    assert_eq!(a.indice(), (2, false));
 }

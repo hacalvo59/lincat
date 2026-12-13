@@ -1,6 +1,6 @@
 //! Capturas del IDE en PNG (sin la pantalla real):
 //!
-//!     cargo run --release -p ide --example captura -- <carpeta de salida> [proyecto]
+//!     cargo run --release -p ide --example captura_ide -- <carpeta de salida> [proyecto]
 use bus::Evento;
 use core::mem::MaybeUninit;
 use ide::{App, Memoria, BYTES_ARCHIVO, BYTES_NOMBRES, CELDAS_TERMINAL, MAX_ARCHIVOS, MAX_NODOS};
@@ -20,6 +20,8 @@ fn memoria() -> Memoria {
         celdas: Vec::leak(vec![CELDA_VACIA; CELDAS_TERMINAL]),
         archivos: Box::leak(Box::new(MaybeUninit::uninit())),
         git: leak(ide::git::BYTES_GIT),
+        indice_entradas: Vec::leak(vec![ide::indice::Entrada::default(); ide::indice::MAX_ENTRADAS]),
+        indice_banco: leak(ide::indice::BYTES_INDICE),
     }
 }
 
@@ -79,4 +81,13 @@ fn main() {
         app.evento(&Evento::TeclaLiberada(k));
     }
     guardar(&mut app, &s, "5_confirmar.png");
+    // Completar «a la LINCAT»: los avisos de la norma (en rojo) y lo del proyecto.
+    app.evento(&Evento::TeclaPresionada(1)); // Esc cierra el formulario
+    app.evento(&Evento::MouseClick(Point2D::new(700, 300)));
+    app.evento(&Evento::MouseSuelto(Point2D::new(700, 300)));
+    for k in [107, 28, 47, 18] {
+        app.evento(&Evento::TeclaPresionada(k)); // Fin, Enter, «ve»
+        app.evento(&Evento::TeclaLiberada(k));
+    }
+    guardar(&mut app, &s, "6_completar.png");
 }

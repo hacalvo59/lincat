@@ -8,6 +8,10 @@
 //!   escribir dos letras. ↑/↓ eligen, Enter o Tab aceptan, Escape cierra.
 //! - Las palabras del texto se buscan solo en [`LIMITE_PALABRAS`] bytes alrededor del cursor:
 //!   el costo no depende del tamaño del archivo.
+//! - Una **fuente** ([`FuenteCompletar`]) da palabras con su explicación (las del proyecto, con
+//!   la primera línea de su documentación) o avisos (lo que la norma no permite: se ven en
+//!   rojo). La app la presta mientras el editor procesa el evento
+//!   ([`Editor::con_fuente`]); lo que se muestra se copia (no queda nada prestado).
 
 use super::{de_palabra, Editor};
 
@@ -19,6 +23,18 @@ pub const LIMITE_PALABRAS: usize = 32 * 1024;
 const LETRAS_AUTO: usize = 2;
 /// La palabra más larga que se sugiere (bytes).
 const MAX_PALABRA: usize = 64;
+/// La explicación más larga que se muestra (bytes).
+pub const MAX_EXPLICACION: usize = 120;
+/// Lugares para las palabras copiadas de la fuente (una más que la lista: siempre hay uno libre).
+const LUGARES: usize = MAX_SUGERENCIAS + 1;
+
+/// Palabras con su explicación que da la app (por ejemplo, las del proyecto abierto).
+pub trait FuenteCompletar {
+    /// Llama a `f(palabra, explicación, es_aviso)` con cada palabra que podría completar `pre`
+    /// (puede dar de más: el editor elige). `es_aviso`: la palabra es algo que no se debe usar
+    /// y la explicación dice por qué y qué usar.
+    fn recorrer(&self, pre: &[u8], f: &mut dyn FnMut(&str, &str, bool));
+}
 
 /// De dónde sale una sugerencia (se muestra al lado, en tenue).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -32,6 +48,10 @@ pub enum OrigenSugerencia {
     App,
     /// Una palabra que ya está en el texto.
     Texto,
+    /// De la fuente de la app, con su explicación (en el lugar `n` de las copias).
+    Fuente(u8),
+    /// Un aviso de la fuente: algo que no se debe usar (en el lugar `n` de las copias).
+    Aviso(u8),
 }
 
 impl OrigenSugerencia {
@@ -43,6 +63,8 @@ impl OrigenSugerencia {
             OrigenSugerencia::Fragmento(_) => "fragmento",
             OrigenSugerencia::App => "",
             OrigenSugerencia::Texto => "texto",
+            OrigenSugerencia::Fuente(_) => "proyecto",
+            OrigenSugerencia::Aviso(_) => "aviso",
         }
     }
 }
@@ -52,6 +74,8 @@ enum Palabra {
     Fija(&'static str),
     /// Un tramo del texto (vale hasta la próxima edición: la lista se arma de nuevo cada vez).
     DelTexto(usize, usize),
+    /// Copiada de la fuente, en el lugar `n`.
+    Copia(u8),
 }
 
 #[derive(Copy, Clone)]
@@ -68,12 +92,30 @@ pub(crate) struct Completar {
     /// Donde empieza la palabra que se completa.
     pub(crate) desde: usize,
     pub(crate) abierto: bool,
+    /// Las palabras y explicaciones copiadas de la fuente.
+    copias: [[u8; MAX_PALABRA]; LUGARES],
+    n_copia: [u8; LUGARES],
+    explicaciones: [[u8; MAX_EXPLICACION]; LUGARES],
+    n_explicacion: [u8; LUGARES],
+    /// La fuente prestada mientras dura [`Editor::con_fuente`] (nula fuera de eso).
+    pub(crate) fuente: Option<*const (dyn FuenteCompletar + 'static)>,
 }
 
 impl Completar {
     pub(crate) const fn nuevo() -> Self {
         let vacia = Sugerencia { palabra: Palabra::Fija(""), origen: OrigenSugerencia::App, puntaje: 0 };
-        Self { sug: [vacia; MAX_SUGERENCIAS], n: 0, elegida: 0, desde: 0, abierto: false }
+        Self {
+            sug: [vacia; MAX_SUGERENCIAS],
+            n: 0,
+            elegida: 0,
+            desde: 0,
+            abierto: false,
+            copias: [[0; MAX_PALABRA]; LUGARES],
+            n_copia: [0; LUGARES],
+            explicaciones: [[0; MAX_EXPLICACION]; LUGARES],
+            n_explicacion: [0; LUGARES],
+            fuente: None,
+        }
     }
 }
 
@@ -112,6 +154,73 @@ impl Editor<'_> {
         match p {
             Palabra::Fija(s) => s.as_bytes(),
             Palabra::DelTexto(a, b) => &self.buf[a..b],
+            Palabra::Copia(k) => &self.completar.copias[k as usize][..self.completar.n_copia[k as usize] as usize],
+        }
+    }
+
+    /// Presta `fuente` mientras corre `g` (por ejemplo, mientras el editor procesa un evento):
+    /// la lista de completar suma sus palabras. No queda nada prestado al volver.
+    pub fn con_fuente<R>(&mut self, fuente: &dyn FuenteCompletar, g: impl FnOnce(&mut Self) -> R) -> R {
+        // SAFETY: el puntero solo se usa mientras corre `g`, durante el préstamo de `fuente`, y
+        // se borra antes de volver; lo que se muestra se copia.
+        let p: *const (dyn FuenteCompletar + '_) = fuente;
+        self.completar.fuente = Some(unsafe { core::mem::transmute::<*const (dyn FuenteCompletar + '_), *const (dyn FuenteCompletar + 'static)>(p) });
+        let r = g(self);
+        self.completar.fuente = None;
+        r
+    }
+
+    /// Suma una palabra de la fuente: se copia a un lugar libre (si entra en la lista).
+    fn sumar_copia(&mut self, palabra: &str, explicacion: &str, aviso: bool, pre: &[u8]) {
+        let t = palabra.as_bytes();
+        let Some(p) = puntaje(t, pre) else { return };
+        let p = p + if aviso { 3000 } else { 0 };
+        // Lo ya escrito entero no se sugiere, salvo un aviso (justo ahí tiene que verse).
+        if t == pre && !aviso {
+            return;
+        }
+        let c = &self.completar;
+        if c.sug[..c.n].iter().any(|s| self.texto_de(s.palabra) == t && !matches!(s.origen, OrigenSugerencia::Fragmento(_))) {
+            return;
+        }
+        let n = c.n;
+        let lugar = c.sug[..n].iter().position(|s| s.puntaje < p).unwrap_or(n);
+        if lugar >= MAX_SUGERENCIAS {
+            return;
+        }
+        // Un lugar de copia que no use nadie (el último de la lista, si se cae, cuenta como libre).
+        let quedan = n.min(MAX_SUGERENCIAS - 1);
+        let usado = |k: usize| c.sug[..quedan].iter().any(|s| matches!(s.palabra, Palabra::Copia(x) if x as usize == k));
+        let Some(k) = (0..LUGARES).find(|&k| !usado(k)) else { return };
+        let c = &mut self.completar;
+        c.copias[k][..t.len()].copy_from_slice(t);
+        c.n_copia[k] = t.len() as u8;
+        // La explicación, cortada en un límite de carácter.
+        let mut m = explicacion.len().min(MAX_EXPLICACION);
+        while !explicacion.is_char_boundary(m) {
+            m -= 1;
+        }
+        c.explicaciones[k][..m].copy_from_slice(&explicacion.as_bytes()[..m]);
+        c.n_explicacion[k] = m as u8;
+        let origen = if aviso { OrigenSugerencia::Aviso(k as u8) } else { OrigenSugerencia::Fuente(k as u8) };
+        c.sug.copy_within(lugar..quedan, lugar + 1);
+        c.sug[lugar] = Sugerencia { palabra: Palabra::Copia(k as u8), origen, puntaje: p };
+        c.n = (n + 1).min(MAX_SUGERENCIAS);
+    }
+
+    /// Lo que se muestra al lado de la sugerencia `i`: la explicación (de la fuente o del
+    /// fragmento) o de dónde sale.
+    pub fn detalle_sugerencia(&self, i: usize) -> &str {
+        if i >= self.n_sugerencias() {
+            return "";
+        }
+        match self.completar.sug[i].origen {
+            OrigenSugerencia::Fuente(k) | OrigenSugerencia::Aviso(k) => {
+                let k = k as usize;
+                core::str::from_utf8(&self.completar.explicaciones[k][..self.completar.n_explicacion[k] as usize]).unwrap_or("")
+            }
+            OrigenSugerencia::Fragmento(f) => self.lenguaje.fragmentos.get(f as usize).map_or("fragmento", |f| if f.descripcion.is_empty() { "fragmento" } else { f.descripcion }),
+            o => o.nombre(),
         }
     }
 
@@ -152,6 +261,13 @@ impl Editor<'_> {
         let pre = &pre[..largo];
         self.completar.n = 0;
         self.completar.desde = desde;
+        // La fuente primero: si una palabra también es clave o tipo (`f64`), queda con su
+        // explicación o su aviso.
+        if let Some(f) = self.completar.fuente {
+            // SAFETY: solo hay puntero mientras dura el préstamo de `con_fuente`.
+            let f = unsafe { &*f };
+            f.recorrer(pre, &mut |w, e, aviso| self.sumar_copia(w, e, aviso, pre));
+        }
         let l = self.lenguaje;
         for (i, f) in l.fragmentos.iter().enumerate() {
             self.sumar(Palabra::Fija(f.atajo), OrigenSugerencia::Fragmento(i as u16), pre);
@@ -251,8 +367,11 @@ impl Editor<'_> {
         if n == 0 || self.cur_linea < self.primera {
             return;
         }
-        let largo = (0..n).map(|i| self.texto_de(self.completar.sug[i].palabra).len()).max().unwrap_or(0);
-        let cols = largo as u32 + 2 + 10;
+        let largo = (0..n).map(|i| self.texto_de(self.completar.sug[i].palabra).iter().filter(|&&c| c & 0xC0 != 0x80).count()).max().unwrap_or(0);
+        let detalle = (0..n).map(|i| self.detalle_sugerencia(i).chars().count()).max().unwrap_or(0).max(10);
+        // Que entre en el editor (la explicación se corta).
+        let max_cols = (self.area.w as i32 / x_columna(&self.fuente, 1).max(1)).max(20) as u32 - 4;
+        let cols = (largo as u32 + 2 + detalle as u32).min(max_cols);
         let w = x_columna(&self.fuente, cols) + 2 * MARGEN;
         let h = n as i32 * ALTO_LINEA + 2;
         let fila = self.filas_entre(self.primera, self.cur_linea) as i32;
@@ -271,7 +390,9 @@ impl Editor<'_> {
             let t = core::str::from_utf8(self.texto_de(sg.palabra)).unwrap_or("?");
             dibujar_texto_con(s, x + MARGEN, yi + dy, t, &self.fuente, p.texto);
             let xo = x + MARGEN + x_columna(&self.fuente, largo as u32 + 2);
-            dibujar_texto_con(s, xo, yi + dy, sg.origen.nombre(), &self.fuente, p.texto_tenue);
+            let color = if matches!(sg.origen, OrigenSugerencia::Aviso(_)) { p.destructivo } else { p.texto_tenue };
+            let sub = s.con_recorte(Rect::new(xo, yi, (x + w - xo - MARGEN / 2).max(0) as u32, ALTO_LINEA as u32));
+            dibujar_texto_con(&sub, xo, yi + dy, self.detalle_sugerencia(i), &self.fuente, color);
             // El resaltado encima del texto (matriz «Resaltado», z 3): se ve a través.
             if i == self.completar.elegida {
                 p.resaltar(s, Rect::new(x + 1, yi, w as u32 - 2, ALTO_LINEA as u32), 0);
@@ -400,5 +521,70 @@ mod tests {
         e.ir_a(e.texto().len(), false);
         assert!(e.abrir_completar());
         assert_eq!(e.n_sugerencias(), MAX_SUGERENCIAS);
+    }
+
+    struct Prueba;
+    impl FuenteCompletar for Prueba {
+        fn recorrer(&self, _pre: &[u8], f: &mut dyn FnMut(&str, &str, bool)) {
+            f("RESALTADO", "= 4 · Resaltado al pasar o apretar.", false);
+            f("resaltar", "El resaltado de la opción bajo el puntero.", false);
+            f("Vec", "sin alloc: un arreglo fijo con su máximo, o &mut [T] que da main", true);
+            for i in 0..40 {
+                // Muchas: la lista se queda con las mejores y los lugares de copia alcanzan.
+                f(["res_a", "res_b", "res_c", "res_d"][i % 4], "otra", false);
+            }
+        }
+    }
+
+    #[test]
+    fn la_fuente_da_palabras_con_explicacion_y_avisos() {
+        let mut b = vec![0u8; 4096];
+        let mut e = editor(&mut b, "resal");
+        e.poner_lenguaje(&RUST);
+        e.ir_a(5, false);
+        // Sin fuente prestada: nada de la fuente.
+        assert!(!e.abrir_completar() || !lista(&e).contains(&"RESALTADO".into()));
+        assert!(e.con_fuente(&Prueba, |e| e.abrir_completar()));
+        let l = lista(&e);
+        assert!(l.contains(&"RESALTADO".into()) && l.contains(&"resaltar".into()), "{l:?}");
+        let i = l.iter().position(|x| x == "RESALTADO").unwrap();
+        assert_eq!(e.detalle_sugerencia(i), "= 4 · Resaltado al pasar o apretar.");
+        assert!(matches!(e.sugerencia(i).unwrap().1, OrigenSugerencia::Fuente(_)));
+        // Después de volver, la lista sigue mostrando lo copiado (no queda nada prestado).
+        assert!(e.completar.fuente.is_none());
+        let mut px = vec![0u32; 800 * 600];
+        // SAFETY: el buffer mide 800 × 600 y vive mientras se use la vista.
+        let s = unsafe { rustgraph_render::Surface::new(px.as_mut_ptr(), 800, 600, 800, 16, 8, 0) };
+        e.dibujar(&s, &rustgraph_aspecto::Paleta::oscura(), motor::Rect::new(0, 0, 800, 600), 0);
+        // Aceptar la copia escribe la palabra.
+        e.completar.elegida = i;
+        assert!(e.aceptar_sugerencia());
+        assert_eq!(txt(&e), "RESALTADO");
+        // El aviso aparece aunque la palabra esté escrita entera, y primero.
+        let mut b2 = vec![0u8; 4096];
+        let mut e = editor(&mut b2, "Vec");
+        e.poner_lenguaje(&RUST);
+        e.ir_a(3, false);
+        assert!(e.con_fuente(&Prueba, |e| e.abrir_completar()));
+        assert!(matches!(e.sugerencia(0).unwrap().1, OrigenSugerencia::Aviso(_)));
+        assert!(e.detalle_sugerencia(0).starts_with("sin alloc"));
+        // Muchas candidatas: sin repetidas y sin pisar copias.
+        let mut b3 = vec![0u8; 4096];
+        let mut e = editor(&mut b3, "res");
+        e.ir_a(3, false);
+        assert!(e.con_fuente(&Prueba, |e| e.abrir_completar()));
+        let l = lista(&e);
+        let mut sin_rep = l.clone();
+        sin_rep.sort();
+        sin_rep.dedup();
+        assert_eq!(sin_rep.len(), l.len(), "{l:?}");
+        for (i, w) in l.iter().enumerate() {
+            if w == "resaltar" {
+                assert_eq!(e.detalle_sugerencia(i), "El resaltado de la opción bajo el puntero.");
+            }
+            if w.starts_with("res_") {
+                assert_eq!(e.detalle_sugerencia(i), "otra");
+            }
+        }
     }
 }

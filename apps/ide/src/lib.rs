@@ -70,6 +70,9 @@ pub struct Memoria {
     pub archivos: &'static mut MaybeUninit<DialogoArchivo>,
     /// `BYTES_GIT` bytes para la salida de git.
     pub git: &'static mut [u8],
+    /// El índice para completar: `indice::MAX_ENTRADAS` entradas y `indice::BYTES_INDICE` bytes.
+    pub indice_entradas: &'static mut [indice::Entrada],
+    pub indice_banco: &'static mut [u8],
 }
 
 // ── Menús ────────────────────────────────────────────────────────────
@@ -146,7 +149,7 @@ const MENU_EXPLORADOR: &[ItemMenu] = &[
 ];
 
 /// Los lenguajes que el editor reconoce por la extensión.
-const LENGUAJES: &[&lenguaje::Lenguaje] = &[&lenguaje::RUST, &lenguaje::TOML, &lenguaje::GCODE, &lenguaje::CODIGO_W, &lenguaje::TEXTO];
+const LENGUAJES: &[&lenguaje::Lenguaje] = &[&indice::RUST_LINCAT, &lenguaje::TOML, &lenguaje::GCODE, &lenguaje::CODIGO_W, &lenguaje::TEXTO];
 
 // ── Paneles de la ventana de trabajo ────────────────────────────────
 
@@ -232,6 +235,10 @@ pub struct App {
     teclado: Teclado,
     /// El estado de git del proyecto, y la orden que lo trae (la corre `main`).
     git: git::Git,
+    /// Lo público del proyecto, para completar (se arma con el primer estado de git y al
+    /// guardar un `.rs`).
+    indice: indice::Indice,
+    indice_pedido: bool,
     git_pedido: bool,
     git_corriendo: bool,
     /// Lo que llega es de otro proyecto (se cambió mientras corría): no se usa.
@@ -367,6 +374,8 @@ impl App {
             h,
             paleta: paleta(true),
             git: git::Git::nuevo(m.git),
+            indice: indice::Indice::nuevo(m.indice_entradas, m.indice_banco),
+            indice_pedido: false,
             git_pedido: false,
             git_corriendo: false,
             git_descartar: false,
@@ -513,6 +522,26 @@ impl App {
         if self.git.terminado(ok) || !antes {
             self.marcar_git();
         }
+        if core::mem::take(&mut self.indice_pedido) {
+            self.armar_indice();
+        }
+    }
+
+    /// Arma el índice para completar: lo público de cada `.rs` del proyecto, sin lo que git
+    /// ignora (por eso se arma después de mirar git).
+    fn armar_indice(&mut self) {
+        let Some(raiz) = self.proyecto.as_ref() else { return };
+        let git = &self.git;
+        self.indice.anotar_carpeta(raiz.como_bytes(), self.lectura, &mut |rel| {
+            let mut si = false;
+            git.recorrer(|r, e| si |= e == git::EstadoArchivo::Ignorado && r.strip_suffix(b"/").unwrap_or(r) == rel);
+            si
+        });
+    }
+
+    /// Cuántas palabras tiene el índice para completar, y si quedó algo afuera.
+    pub fn indice(&self) -> (usize, bool) {
+        (self.indice.cantidad(), self.indice.cortado)
     }
 
     /// Una orden de git pedida desde el menú, para que `main` la corra en la carpeta del
@@ -599,6 +628,8 @@ impl App {
         self.git.terminado(false);
         self.git_pedido = true;
         self.git_visto = false;
+        self.indice.vaciar();
+        self.indice_pedido = true;
     }
 
     /// Pide mirar git otra vez (después de guardar, crear, renombrar…).
@@ -1026,6 +1057,8 @@ impl App {
         }
         let nombre = texto_de(nombre_de(r.como_bytes()));
         e.poner_lenguaje(lenguaje::por_extension(nombre, LENGUAJES).unwrap_or(&lenguaje::TEXTO));
+        // La lista se abre sola al escribir (con lo del proyecto y los avisos de la norma).
+        e.completar_auto = true;
         e.minimapa = true;
         e.marcar_guardado();
         let Some(_) = self.pestanas.agregar(nombre, ranura as u32) else {
@@ -1073,6 +1106,7 @@ impl App {
                 }
                 self.avisar("Guardado", false);
                 self.pedir_git();
+                self.indice_pedido |= ruta.como_bytes().ends_with(b".rs");
                 true
             }
             Err(_) => {
@@ -1741,7 +1775,15 @@ impl App {
                         if let Some(rn) = self.ranura_activa() {
                             let e = &mut self.editores[rn];
                             e.poner_foco(self.foco == Foco::Editor);
-                            e.procesar(ev, ed);
+                            // Completa con lo del proyecto y avisa lo que la norma no permite
+                            // (salvo en las pruebas y los ejemplos).
+                            let ruta = self.rutas[rn].as_ref().map_or(&b""[..], |r| r.como_bytes());
+                            let de_prueba = [&b"/tests/"[..], b"/examples/", b"/benches/"].iter().any(|d| ruta.windows(d.len()).any(|w| w == *d))
+                                || ruta.ends_with(b"tests.rs")
+                                || e.texto()[..e.seleccion().1].windows(12).any(|w| w == b"#[cfg(test)]");
+                            let rs = ruta.ends_with(b".rs");
+                            let fuente = indice::FuenteLincat { indice: &self.indice, palabras: rs, avisos: rs && !de_prueba };
+                            e.con_fuente(&fuente, |e| e.procesar(ev, ed));
                             let m = e.modificado();
                             if let Some(p) = self.pestanas.activa() {
                                 self.pestanas.marcar_modificada(p, m);
@@ -2027,6 +2069,7 @@ impl core::fmt::Write for Escritor<'_> {
 /// El formulario «Nuevo proyecto».
 pub mod form_git;
 pub mod git;
+pub mod indice;
 pub mod nuevo;
 /// Crear, renombrar, copiar y mandar a la papelera (el explorador).
 pub mod operaciones;

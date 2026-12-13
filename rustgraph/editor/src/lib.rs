@@ -43,7 +43,7 @@ mod plegar;
 
 pub use ayuda::{MAX_AYUDA, REPOSO_NS};
 use ayuda::Ayuda;
-pub use completar::{OrigenSugerencia, LIMITE_PALABRAS, MAX_SUGERENCIAS};
+pub use completar::{FuenteCompletar, OrigenSugerencia, LIMITE_PALABRAS, MAX_EXPLICACION, MAX_SUGERENCIAS};
 use completar::Completar;
 pub use fragmentos::{MAX_FRAGMENTO, MAX_HUECOS};
 use fragmentos::Huecos;

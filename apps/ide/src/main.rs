@@ -26,7 +26,7 @@ fn reservar<T>(n: usize) -> Option<&'static mut [T]> {
     let bytes = n.checked_mul(core::mem::size_of::<T>())?.max(1);
     let p = k::mmap_anon(bytes).ok()?;
     // SAFETY: memoria nueva, alineada a página, válida todo el programa. Los tipos que se piden
-    // en cero (u8, nodos, celdas) aceptan ese valor; las ranuras (`MaybeUninit`) se inicializan
+    // en cero (u8, nodos, celdas, entradas del índice) aceptan ese valor; las ranuras (`MaybeUninit`) se inicializan
     // en `App::nueva`.
     Some(unsafe { core::slice::from_raw_parts_mut(p as *mut T, n) })
 }
@@ -386,6 +386,8 @@ fn run() -> i32 {
             celdas: reservar(CELDAS_TERMINAL)?,
             archivos: &mut reservar::<MaybeUninit<ide::DialogoArchivo>>(1)?[0],
             git: reservar::<u8>(ide::git::BYTES_GIT)?,
+            indice_entradas: reservar::<ide::indice::Entrada>(ide::indice::MAX_ENTRADAS)?,
+            indice_banco: reservar::<u8>(ide::indice::BYTES_INDICE)?,
         })
     })();
     let Some(memoria) = memoria else {
