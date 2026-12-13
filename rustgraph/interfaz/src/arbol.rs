@@ -78,6 +78,9 @@ pub struct Arbol<'a> {
     pub foco: bool,
     pub teclado: Teclado,
     pub fuente: Fuente,
+    /// La app elige el ícono de un nodo por su nombre (por ejemplo, un cangrejo para los `.rs`);
+    /// `None` o una respuesta `None`: carpeta o documento. Los elegidos van con el acento.
+    pub icono_de: Option<fn(nombre: &[u8], carpeta: bool) -> Option<Icono>>,
     raton: Point2D,
     /// Apretado sobre un nodo: (nodo, dónde).
     apretado: Option<(u16, Point2D)>,
@@ -103,6 +106,7 @@ impl<'a> Arbol<'a> {
             foco: false,
             teclado: Teclado::default(),
             fuente: Fuente::NORMAL,
+            icono_de: None,
             raton: Point2D::new(i32::MIN, i32::MIN),
             apretado: None,
             arrastrando: false,
@@ -497,8 +501,9 @@ impl<'a> Arbol<'a> {
                 let icono = if nd.abierto { Icono::TrianguloAbajo } else { Icono::TrianguloDerecha };
                 icono.dibujar(s, xi, y + (ALTO_FILA - 16) / 2, 16, color);
             }
-            let icono = if nd.carpeta { Icono::Carpeta } else { Icono::Documento };
-            icono.dibujar(s, xi + SANGRIA, y + (ALTO_FILA - 16) / 2, 16, if nd.carpeta { p.acento } else { color });
+            let propio = self.icono_de.and_then(|f| f(self.texto(x), nd.carpeta));
+            let icono = propio.unwrap_or(if nd.carpeta { Icono::Carpeta } else { Icono::Documento });
+            icono.dibujar(s, xi + SANGRIA, y + (ALTO_FILA - 16) / 2, 16, if nd.carpeta || propio.is_some() { p.acento } else { color });
             let t = core::str::from_utf8(self.texto(x)).unwrap_or("?");
             dibujar_texto_con(s, xi + SANGRIA + 20, y + dy, t, &self.fuente, p.texto);
         }

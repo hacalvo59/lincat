@@ -205,6 +205,22 @@ fn nombre_de(ruta: &[u8]) -> &[u8] {
     }
 }
 
+/// El ícono de un archivo del explorador: un cangrejo para los de Rust.
+fn icono_archivo(nombre: &[u8], carpeta: bool) -> Option<Icono> {
+    (!carpeta && nombre.ends_with(b".rs")).then_some(Icono::Cangrejo)
+}
+
+/// Ancho del cangrejo a la izquierda de la barra de menús.
+const ANCHO_LOGO: u32 = 48;
+
+/// La paleta del IDE: la de la librería con el acento naranja.
+pub fn paleta(oscura: bool) -> Paleta {
+    let mut p = if oscura { Paleta::oscura() } else { Paleta::clara() };
+    p.acento = if oscura { Rgb::new(245, 130, 30) } else { Rgb::new(224, 108, 0) };
+    p.sobre_acento = Rgb::new(255, 255, 255);
+    p
+}
+
 fn texto_de(b: &[u8]) -> &str {
     core::str::from_utf8(b).unwrap_or("?")
 }
@@ -245,13 +261,17 @@ impl App {
         App {
             w,
             h,
-            paleta: Paleta::oscura(),
+            paleta: paleta(true),
             pantalla: Pantalla::Bienvenida,
             barra: BarraMenu::nueva(MENUS),
             dist,
             ver_explorador: true,
             ver_terminal: true,
-            arbol: Arbol::nuevo(m.nodos, m.nombres),
+            arbol: {
+                let mut a = Arbol::nuevo(m.nodos, m.nombres);
+                a.icono_de = Some(icono_archivo);
+                a
+            },
             editores,
             rutas: [const { None }; MAX_ARCHIVOS],
             pestanas: Pestanas::nuevas(),
@@ -747,7 +767,7 @@ impl App {
                     e.minimapa = si;
                 }
             }
-            id::TEMA => self.paleta = if self.paleta.oscura { Paleta::clara() } else { Paleta::oscura() },
+            id::TEMA => self.paleta = paleta(!self.paleta.oscura),
             id::ATAJOS => self.dialogo.mensaje(
                 "Atajos de teclado",
                 "Ctrl+O abrir carpeta · Ctrl+Mayús+N nuevo proyecto · Ctrl+S guardar · Ctrl+Mayús+S guardar todo · Ctrl+W cerrar pestaña · Ctrl+Tab otra pestaña · Ctrl+B explorador · Ctrl+J terminal (y pasar el foco) · Ctrl+Q salir. En la terminal, Ctrl+Mayús+V pega.",
@@ -810,8 +830,9 @@ impl App {
         Rect::new(0, 0, self.w, self.h)
     }
 
+    /// La barra de menús (a la derecha del cangrejo).
     fn rect_barra(&self) -> Rect {
-        Rect::new(0, 0, self.w, ALTO_BARRA)
+        Rect::new(ANCHO_LOGO as i32, 0, self.w.saturating_sub(ANCHO_LOGO), ALTO_BARRA)
     }
 
     fn rect_estado(&self) -> Rect {
@@ -1089,6 +1110,8 @@ impl App {
         self.dibujar_estado(s, &p);
         let barra = self.rect_barra();
         self.barra.dibujar(s, &p, barra);
+        s.fill_rect(Rect::new(0, 0, ANCHO_LOGO, ALTO_BARRA), p.cabecera);
+        Icono::Cangrejo.dibujar_centrado(s, ANCHO_LOGO as i32 / 2 + 4, ALTO_BARRA as i32 / 2, 30, p.acento);
         if self.archivos_abierto {
             let a = self.rect_archivos();
             s.velar(self.pantalla_rect(), Rgb::new(0, 0, 0), 140);
@@ -1105,9 +1128,9 @@ impl App {
     fn dibujar_bienvenida(&self, s: &Surface, p: &Paleta) {
         let b = self.rect_bienvenida();
         s.fill_rounded_rect(b, 12, p.vista);
-        s.fill_rect(Rect::new(b.x + 24, b.y + 36, 6, 52), p.acento);
-        dibujar_texto_con(s, b.x + 44, b.y + 34, "RustGraph IDE", &Fuente::TITULO, p.texto);
-        dibujar_texto_con(s, b.x + 44, b.y + 70, "Creá un proyecto nuevo o abrí uno existente", &Fuente::NORMAL, p.texto_tenue);
+        Icono::Cangrejo.dibujar(s, b.x + 24, b.y + 28, 64, p.acento);
+        dibujar_texto_con(s, b.x + 100, b.y + 34, "RustGraph IDE", &Fuente::TITULO, p.texto);
+        dibujar_texto_con(s, b.x + 100, b.y + 70, "Creá un proyecto nuevo o abrí uno existente", &Fuente::NORMAL, p.texto_tenue);
         for (i, (texto, icono)) in [("Nuevo proyecto", Icono::Mas), ("Abrir carpeta", Icono::Carpeta)].into_iter().enumerate() {
             let r = self.boton_bienvenida(i);
             let encima = r.contains(self.raton);

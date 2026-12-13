@@ -189,6 +189,16 @@ const fn l(x0: i16, y0: i16, x1: i16, y1: i16) -> Trazo { Trazo::Linea(x0 * M, y
 const fn o(cx: i16, cy: i16, r: i16) -> Trazo { Trazo::Anillo(cx * M, cy * M, r * M) }
 const fn d(cx: i16, cy: i16, r: i16) -> Trazo { Trazo::Disco(cx * M, cy * M, r * M) }
 
+/// El cangrejo: cuerpo ancho, ojos en sus palitos, dos pinzas abiertas y cuatro patas.
+const T_CANGREJO: &[Trazo] = &[
+    d(16, 20, 6), d(11, 21, 4), d(21, 21, 4),
+    l(13, 15, 12, 10), l(19, 15, 20, 10), d(12, 9, 2), d(20, 9, 2),
+    l(8, 18, 5, 13), l(5, 13, 2, 8), l(5, 13, 8, 9),
+    l(24, 18, 27, 13), l(27, 13, 30, 8), l(27, 13, 24, 9),
+    l(8, 23, 3, 26), l(10, 25, 6, 29),
+    l(24, 23, 29, 26), l(22, 25, 26, 29),
+];
+
 const T_CERRAR: &[Trazo] = &[l(10, 10, 22, 22), l(22, 10, 10, 22)];
 const T_MINIMIZAR: &[Trazo] = &[l(10, 21, 22, 21)];
 const T_MAXIMIZAR: &[Trazo] = &[l(10, 10, 22, 10), l(22, 10, 22, 22), l(22, 22, 10, 22), l(10, 22, 10, 10)];
@@ -287,17 +297,19 @@ pub enum Icono {
     TrianguloAbajo,
     /// Triángulo lleno hacia la derecha (una carpeta cerrada).
     TrianguloDerecha,
+    /// Un cangrejo (los archivos y proyectos de Rust).
+    Cangrejo,
 }
 
 impl Icono {
-    pub const TODOS: [Icono; 29] = [
+    pub const TODOS: [Icono; 30] = [
         Icono::Cerrar, Icono::Minimizar, Icono::Maximizar, Icono::Restaurar, Icono::Menu,
         Icono::Buscar, Icono::Atras, Icono::Adelante, Icono::Arriba, Icono::Abajo,
         Icono::Marca, Icono::Mas, Icono::Menos, Icono::Ajustes, Icono::Carpeta,
         Icono::Documento, Icono::Inicio, Icono::Info, Icono::Advertencia, Icono::Malla,
         Icono::Reproducir, Icono::Pausa, Icono::Detener, Icono::Paso, Icono::AlInicio,
         Icono::Guardar, Icono::Exportar,
-        Icono::TrianguloAbajo, Icono::TrianguloDerecha,
+        Icono::TrianguloAbajo, Icono::TrianguloDerecha, Icono::Cangrejo,
     ];
 
     /// Trazos del ícono en la grilla de 16×16.
@@ -315,6 +327,7 @@ impl Icono {
             Icono::Abajo => T_ABAJO,
             Icono::TrianguloAbajo => T_TRIANGULO_ABAJO,
             Icono::TrianguloDerecha => T_TRIANGULO_DERECHA,
+            Icono::Cangrejo => T_CANGREJO,
             Icono::Marca => T_MARCA,
             Icono::Mas => T_MAS,
             Icono::Menos => T_MENOS,
