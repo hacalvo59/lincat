@@ -62,15 +62,191 @@ fn teclado_del_sistema() -> Option<Distribucion> {
     Distribucion::de_xkb(&buf[..n])
 }
 
+/// Quien lanzó el IDE con `sudo`, ya vuelto a ser él: su entorno para los programas que se
+/// lanzan (HOME, USER, LOGNAME y XDG_RUNTIME_DIR suyos; lo demás, como vino).
+struct Usuario {
+    /// Las variables nuevas, una tras otra, terminadas en 0.
+    textos: [u8; 4096],
+    /// Dónde empieza XDG_RUNTIME_DIR en `textos` (su valor) y cuánto mide.
+    xdg: Option<(usize, usize)>,
+    /// La lista de punteros (terminada en nulo): las nuevas y las que vinieron.
+    lista: [*const u8; 512],
+}
+
+impl Usuario {
+    fn entorno(&self) -> *const *const u8 {
+        self.lista.as_ptr()
+    }
+
+    fn xdg(&self) -> Option<&[u8]> {
+        self.xdg.map(|(i, n)| &self.textos[i..i + n])
+    }
+}
+
+/// Con `sudo`: devuelve a quien lo lanzó lo que el IDE hizo suyo como root (su configuración),
+/// y pasa a ser él (con sus grupos). Sin `sudo` (o siendo root de verdad): `None`, nada cambia.
+fn volver_al_usuario() -> Option<&'static Usuario> {
+    if proceso::uid() != 0 {
+        return None;
+    }
+    let numero = |v: &[u8]| ide::usuario::numero(entorno(v)?);
+    let (Some(uid), Some(gid), Some(nombre)) = (numero(b"SUDO_UID"), numero(b"SUDO_GID"), entorno(b"SUDO_USER")) else {
+        eprintln!("ide: corre como root (sin sudo): git, la terminal y los archivos nuevos serán de root");
+        return None;
+    };
+    if uid == 0 {
+        return None;
+    }
+    // Lo que el IDE creó como root en su carpeta (las veces anteriores): vuelve a ser del usuario.
+    if let Some(mut r) = inicio() {
+        for parte in [&b".config"[..], b"rustgraph-ide"] {
+            if r.unir(parte).is_err() {
+                break;
+            }
+        }
+        let _ = k::cambiar_dueno(r.con_cero(), uid, gid);
+        if r.unir(b"recientes").is_ok() {
+            let _ = k::cambiar_dueno(r.con_cero(), uid, gid);
+        }
+    }
+    // Sus grupos.
+    let mut grupos = [0u32; ide::usuario::MAX_GRUPOS];
+    let mut texto = [0u8; 32 * 1024];
+    let n = k::leer_archivo(b"/etc/group\0", &mut texto).unwrap_or(0);
+    let ng = ide::usuario::grupos_de(&texto[..n], nombre, gid, &mut grupos);
+    if let Err(e) = proceso::ser_usuario(uid, gid, &grupos[..ng]) {
+        eprintln!("ide: no se pudo volver al usuario {uid}: {e:?}");
+        proceso::salir(6);
+    }
+
+    // Su entorno.
+    static mut USUARIO: Usuario = Usuario { textos: [0; 4096], xdg: None, lista: [core::ptr::null(); 512] };
+    // SAFETY: se arma una sola vez, acá, antes de prestarlo; vive todo el programa.
+    let u = unsafe { &mut *core::ptr::addr_of_mut!(USUARIO) };
+    let mut n = 0;
+    let mut nuevas = [0usize; 4];
+    let mut k_nuevas = 0;
+    let mut poner = |u: &mut Usuario, partes: &[&[u8]]| -> usize {
+        let ini = n;
+        for p in partes {
+            let l = p.len().min(u.textos.len() - 1 - n);
+            u.textos[n..n + l].copy_from_slice(&p[..l]);
+            n += l;
+        }
+        u.textos[n] = 0;
+        n += 1;
+        ini
+    };
+    let casa = inicio();
+    if let Some(c) = casa.as_ref() {
+        nuevas[k_nuevas] = poner(u, &[b"HOME=", c.como_bytes()]);
+        k_nuevas += 1;
+    }
+    nuevas[k_nuevas] = poner(u, &[b"USER=", nombre]);
+    k_nuevas += 1;
+    nuevas[k_nuevas] = poner(u, &[b"LOGNAME=", nombre]);
+    k_nuevas += 1;
+    // El lugar de la sesión del usuario (sudo lo saca): el del portapapeles compartido.
+    let mut run = [0u8; 32];
+    let mut w = 0;
+    for &c in b"/run/user/" {
+        run[w] = c;
+        w += 1;
+    }
+    let mut d = [0u8; 10];
+    let mut v = uid;
+    let mut nd = 0;
+    loop {
+        d[nd] = b'0' + (v % 10) as u8;
+        nd += 1;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    for i in (0..nd).rev() {
+        run[w] = d[i];
+        w += 1;
+    }
+    run[w] = 0;
+    if k::estado(&run[..=w]).is_ok() {
+        let ini = poner(u, &[b"XDG_RUNTIME_DIR=", &run[..w]]);
+        u.xdg = Some((ini + b"XDG_RUNTIME_DIR=".len(), w));
+        nuevas[k_nuevas] = ini;
+        k_nuevas += 1;
+    }
+    let mut m = 0;
+    for &i in &nuevas[..k_nuevas] {
+        u.lista[m] = u.textos[i..].as_ptr();
+        m += 1;
+    }
+    // Las que vinieron, menos las que se cambiaron.
+    let reemplazadas: &[&[u8]] = &[b"HOME=", b"USER=", b"LOGNAME=", b"XDG_RUNTIME_DIR=", b"MAIL="];
+    let crudo = entorno_crudo();
+    if !crudo.is_null() {
+        let mut i = 0;
+        // SAFETY: la lista del kernel termina en un puntero nulo; cada cadena, en 0.
+        unsafe {
+            while !(*crudo.add(i)).is_null() && m < u.lista.len() - 1 {
+                let p = *crudo.add(i);
+                let mut l = 0;
+                while *p.add(l) != 0 {
+                    l += 1;
+                }
+                let v = core::slice::from_raw_parts(p, l);
+                if !reemplazadas.iter().any(|r| v.starts_with(r)) {
+                    u.lista[m] = p;
+                    m += 1;
+                }
+                i += 1;
+            }
+        }
+    }
+    u.lista[m] = core::ptr::null();
+    eprintln!("ide: la pantalla y el teclado abiertos; sigue como el usuario {} ({uid})", core::str::from_utf8(nombre).unwrap_or("?"));
+    Some(u)
+}
+
+/// Diagnóstico sin pantalla: vuelve al usuario (si vino con sudo) y muestra quién es, su casa y
+/// lo que dice git de `carpeta`, con el mismo entorno que reciben la terminal y git.
+fn probar_usuario(carpeta: &[u8]) -> i32 {
+    let usuario = volver_al_usuario();
+    let entorno = usuario.map_or(entorno_crudo(), |u| u.entorno());
+    let mut c = [0u8; 4097];
+    let n = carpeta.len().min(4096);
+    c[..n].copy_from_slice(&carpeta[..n]);
+    let orden: &[u8] = b"echo \"usuario: $(id)\"; echo \"casa: $HOME  sesion: $XDG_RUNTIME_DIR\"; cd -- \"$1\" && git status --short --branch | head -5\0";
+    let argv = [b"/bin/sh\0".as_ptr(), b"-c\0".as_ptr(), orden.as_ptr(), b"ide\0".as_ptr(), c.as_ptr(), core::ptr::null()];
+    // SAFETY: cadenas terminadas en 0, lista terminada en nulo; el entorno vive todo el programa.
+    let Ok(h) = (unsafe { proceso::Hijo::lanzar(b"/bin/sh\0", &argv, entorno, true) }) else {
+        eprintln!("ide: no se pudo lanzar /bin/sh");
+        return 1;
+    };
+    let mut buf = [0u8; 4096];
+    loop {
+        match h.leer(&mut buf) {
+            Ok(Some(0)) => k::sleep_ns(1_000_000),
+            Ok(Some(n)) => {
+                let _ = k::escribir_todo(1, &buf[..n]);
+            }
+            Ok(None) | Err(_) => break,
+        }
+    }
+    match h.terminar() {
+        Ok(proceso::Fin::Codigo(0)) => 0,
+        _ => 1,
+    }
+}
+
 /// Corre la orden de git ([`ide::git::ORDEN_ESTADO`]) en `carpeta`, sin terminal y sin errores.
-fn lanzar_git(carpeta: &[u8]) -> Option<proceso::Hijo> {
+fn lanzar_git(carpeta: &[u8], entorno: *const *const u8) -> Option<proceso::Hijo> {
     let mut c = [0u8; 4097];
     let n = carpeta.len().min(4096);
     c[..n].copy_from_slice(&carpeta[..n]);
     let argv = [b"/bin/sh\0".as_ptr(), b"-c\0".as_ptr(), ide::git::ORDEN_ESTADO.as_ptr(), b"ide-git\0".as_ptr(), c.as_ptr(), core::ptr::null()];
     // SAFETY: cadenas terminadas en 0, lista terminada en nulo, vivas hasta lanzar; el entorno
-    // es el que dejó el kernel al programa.
-    unsafe { proceso::Hijo::lanzar(b"/bin/sh\0", &argv, entorno_crudo(), false) }.ok()
+    // vive todo el programa.
+    unsafe { proceso::Hijo::lanzar(b"/bin/sh\0", &argv, entorno, false) }.ok()
 }
 
 /// La terminal del IDE: el intérprete de órdenes en su pty.
@@ -82,7 +258,7 @@ struct Interprete {
 
 impl Interprete {
     /// Lanza el intérprete del usuario ($SHELL, o /bin/sh) en `carpeta`.
-    fn lanzar(carpeta: &[u8], columnas: u16, filas: u16) -> Option<Interprete> {
+    fn lanzar(carpeta: &[u8], columnas: u16, filas: u16, entorno: *const *const u8) -> Option<Interprete> {
         let pty = Pty::abrir(filas, columnas).ok()?;
         // sh -c 'cd -- "$1" && exec "${SHELL:-/bin/sh}" -i' ide <carpeta>: la carpeta viaja como
         // argumento, sin armar órdenes con su texto.
@@ -98,8 +274,8 @@ impl Interprete {
             core::ptr::null(),
         ];
         // SAFETY: cadenas terminadas en 0, listas terminadas en nulo, vivas hasta lanzar; el
-        // entorno es el que dejó el kernel al programa.
-        let pid = unsafe { pty.lanzar(b"/bin/sh\0", &argv, entorno_crudo()) }.ok()?;
+        // entorno vive todo el programa.
+        let pid = unsafe { pty.lanzar(b"/bin/sh\0", &argv, entorno) }.ok()?;
         let ep = k::epoll_crear().ok()?;
         k::epoll_agregar(ep, pty.maestro, 0).ok()?;
         Some(Interprete { pty, pid, ep })
@@ -138,10 +314,12 @@ fn run() -> i32 {
                 eprintln!("IDE de RustGraph. Uso: ide [--salida hdmi|dp|interna] [--teclado es|latam|us] [carpeta del proyecto]");
                 eprintln!("Prefiere el HDMI si está conectado; si no, la primera pantalla conectada.");
                 eprintln!("El teclado es el del sistema (/etc/default/keyboard) salvo que se diga otro.");
+                eprintln!("ide --probar-usuario [carpeta]: sin pantalla, muestra quién queda siendo después de sudo y qué dice git.");
                 eprintln!("Se ejecuta desde una consola de texto (Ctrl+Alt+F3), sin escritorio gráfico.");
                 return 0;
             }
             b"--salida" => salida = args.next().map_or(Salida::Hdmi, Salida::de_texto),
+            b"--probar-usuario" => return probar_usuario(args.next().unwrap_or(b".")),
             b"--teclado" => match args.next().and_then(Distribucion::de_nombre) {
                 Some(t) => teclado = Some(t),
                 None => {
@@ -186,9 +364,22 @@ fn run() -> i32 {
     app.fijar_teclado(teclado);
     eprintln!("ide: teclado {:?}", teclado);
 
+    // ── Entrada ──
+    let mut ins = input::abrir_todos(w, h, app.cursor());
+    if ins.iter().all(|i| i.is_none()) {
+        eprintln!("ide: no se pudo abrir ningún /dev/input/event*.");
+        eprintln!("     Agregá tu usuario al grupo 'input' (sudo usermod -aG input $USER) o ejecutalo con sudo.");
+        return 4;
+    }
+
+    // ── Con sudo: lo de root ya está abierto; de acá en adelante, el usuario ──
+    let usuario = volver_al_usuario();
+    let entorno_hijos = usuario.as_ref().map_or(entorno_crudo(), |u| u.entorno());
+
     // El portapapeles compartido con las otras apps de RustGraph.
     static mut PORTAPAPELES: Option<rustgraph_portapapeles::Portapapeles> = None;
-    if let Some(dir) = entorno(b"XDG_RUNTIME_DIR") {
+    let xdg = usuario.as_ref().and_then(|u| u.xdg()).or_else(|| entorno(b"XDG_RUNTIME_DIR"));
+    if let Some(dir) = xdg {
         if let Ok(p) = rustgraph_portapapeles::Portapapeles::en(dir) {
             // SAFETY: se escribe una sola vez, antes de prestarlo; vive todo el programa.
             let p: &'static rustgraph_portapapeles::Portapapeles = unsafe {
@@ -211,13 +402,6 @@ fn run() -> i32 {
         app.abrir_proyecto(c);
     }
 
-    // ── Entrada ──
-    let mut ins = input::abrir_todos(w, h, app.cursor());
-    if ins.iter().all(|i| i.is_none()) {
-        eprintln!("ide: no se pudo abrir ningún /dev/input/event*.");
-        eprintln!("     Agregá tu usuario al grupo 'input' (sudo usermod -aG input $USER) o ejecutalo con sudo.");
-        return 4;
-    }
 
     let mut interprete: Option<Interprete> = None;
     let mut salida = [0u8; 16 * 1024];
@@ -242,7 +426,7 @@ fn run() -> i32 {
                 let n = c.len().min(4096);
                 ruta[..n].copy_from_slice(&c[..n]);
                 let (col, fil) = app.tomar_tamano_terminal().unwrap_or((80, 24));
-                interprete = Interprete::lanzar(&ruta[..n], col, fil);
+                interprete = Interprete::lanzar(&ruta[..n], col, fil, entorno_hijos);
                 if interprete.is_none() {
                     app.recibir_terminal(b"\x1b[31mNo se pudo lanzar el interprete de ordenes.\x1b[0m\r\n");
                 }
@@ -264,7 +448,7 @@ fn run() -> i32 {
                         let mut ruta = [0u8; 4096];
                         let n = c.len().min(4096);
                         ruta[..n].copy_from_slice(&c[..n]);
-                        interprete = Interprete::lanzar(&ruta[..n], 80, 24);
+                        interprete = Interprete::lanzar(&ruta[..n], 80, 24, entorno_hijos);
                     }
                 }
             }
@@ -284,7 +468,7 @@ fn run() -> i32 {
                 ruta[..n].copy_from_slice(&c[..n]);
                 n
             });
-            orden_git = lanzar_git(&ruta[..n]);
+            orden_git = lanzar_git(&ruta[..n], entorno_hijos);
             if orden_git.is_none() {
                 app.git_terminado(false);
             }

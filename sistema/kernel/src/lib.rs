@@ -74,6 +74,7 @@ pub mod nr {
     pub const MKDIRAT: usize = 258;
     pub const UNLINKAT: usize = 263;
     pub const RENAMEAT2: usize = 316;
+    pub const FCHOWNAT: usize = 260;
     pub const STATX: usize = 332;
     pub const SOCKET: usize = 41;
     pub const CONNECT: usize = 42;
@@ -111,6 +112,7 @@ pub mod nr {
     pub const MKDIRAT: usize = 34;
     pub const UNLINKAT: usize = 35;
     pub const RENAMEAT2: usize = 276;
+    pub const FCHOWNAT: usize = 54;
     pub const STATX: usize = 291;
     pub const SOCKET: usize = 198;
     pub const CONNECT: usize = 203;
@@ -140,6 +142,7 @@ pub type Res<T> = Result<T, Errno>;
 
 pub const EINTR: i32 = 4;
 pub const EAGAIN: i32 = 11;
+pub const EPERM: i32 = 1;
 pub const EBUSY: i32 = 16;
 pub const ENOENT: i32 = 2;
 pub const EEXIST: i32 = 17;
@@ -521,6 +524,15 @@ pub fn ftruncate(fd: i32, largo: u64) -> Res<()> {
 /// Posición de lectura/escritura: `desde` 0 = inicio, 1 = actual, 2 = final.
 pub fn lseek(fd: i32, desplazamiento: i64, desde: u32) -> Res<u64> {
     check(unsafe { syscall6(nr::LSEEK, fd as usize, desplazamiento as usize, desde as usize, 0, 0, 0) }).map(|v| v as u64)
+}
+
+/// Cambia el dueño de `ruta` (terminada en 0) al usuario `uid` y el grupo `gid` (hace falta
+/// ser root, salvo para cambiar solo el grupo a uno propio).
+pub fn cambiar_dueno(ruta: &[u8], uid: u32, gid: u32) -> Res<()> {
+    if ruta.last() != Some(&0) {
+        return Err(Errno(ENAMETOOLONG));
+    }
+    check(unsafe { syscall6(nr::FCHOWNAT, AT_FDCWD as usize, ruta.as_ptr() as usize, uid as usize, gid as usize, 0, 0) }).map(|_| ())
 }
 
 /// Renombra (reemplaza el destino si existe: atómico en el mismo disco).

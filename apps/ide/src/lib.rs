@@ -1838,6 +1838,7 @@ pub mod git;
 pub mod nuevo;
 /// Crear, renombrar, copiar y mandar a la papelera (el explorador).
 pub mod operaciones;
+pub mod usuario;
 
 #[cfg(test)]
 mod tests;

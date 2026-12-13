@@ -21,6 +21,10 @@ mod nr {
     pub const DUP3: usize = 292;
     pub const EXIT_GROUP: usize = 231;
     pub const GETPID: usize = 39;
+    pub const GETUID: usize = 102;
+    pub const SETUID: usize = 105;
+    pub const SETGID: usize = 106;
+    pub const SETGROUPS: usize = 116;
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -33,6 +37,10 @@ mod nr {
     pub const DUP3: usize = 24;
     pub const EXIT_GROUP: usize = 94;
     pub const GETPID: usize = 172;
+    pub const GETUID: usize = 174;
+    pub const SETUID: usize = 146;
+    pub const SETGID: usize = 144;
+    pub const SETGROUPS: usize = 159;
 }
 
 /// La señal que avisa al padre cuando el hijo termina.
@@ -73,6 +81,30 @@ pub unsafe fn ejecutar(programa: *const u8, argv: *const *const u8, envp: *const
 pub fn pid() -> i32 {
     // SAFETY: getpid no toca memoria y no falla.
     unsafe { syscall6(nr::GETPID, 0, 0, 0, 0, 0, 0) as i32 }
+}
+
+/// El usuario real de este proceso (0: root).
+pub fn uid() -> u32 {
+    // SAFETY: getuid no toca memoria y no falla.
+    unsafe { syscall6(nr::GETUID, 0, 0, 0, 0, 0, 0) as u32 }
+}
+
+/// Deja de ser root y pasa a ser el usuario `uid`, con su grupo `gid` y sus grupos `grupos`
+/// (en ese orden: los grupos primero, el usuario al final). No hay vuelta atrás. Lo abierto
+/// antes (la pantalla, el teclado) se sigue usando.
+///
+/// Los syscalls cambian solo al hilo que llama: llamarlo con un solo hilo (antes de lanzar
+/// otros).
+pub fn ser_usuario(uid: u32, gid: u32, grupos: &[u32]) -> Res<()> {
+    // SAFETY: setgroups lee `grupos.len()` números de la lista.
+    check(unsafe { syscall6(nr::SETGROUPS, grupos.len(), grupos.as_ptr() as usize, 0, 0, 0, 0) })?;
+    check(unsafe { syscall6(nr::SETGID, gid as usize, 0, 0, 0, 0, 0) })?;
+    check(unsafe { syscall6(nr::SETUID, uid as usize, 0, 0, 0, 0, 0) })?;
+    // Que no se pueda volver: si sigue siendo root, algo falló.
+    if uid != 0 && self::uid() == 0 {
+        return Err(Errno(crate::EPERM));
+    }
+    Ok(())
 }
 
 /// Termina el proceso (en el hijo, si `ejecutar` falló).
