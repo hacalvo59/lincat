@@ -144,20 +144,77 @@ fn cerrar_con_cambios_pregunta() {
 }
 
 #[test]
-fn crear_un_proyecto_nuevo() {
+fn crear_un_proyecto_nuevo_binario_o_libreria() {
     let padre = proyecto("nuevo");
     let mut a = app();
     let p = Ruta::de(padre.0.as_bytes()).unwrap();
-    a.crear_proyecto(&p, "1malo");
-    assert!(a.aviso_error, "no empieza con número");
-    a.crear_proyecto(&p, "fresadora");
+    assert!(!a.crear_proyecto(&p, "1malo", false, false));
+    assert!(!a.form.error.is_empty(), "el motivo queda en el formulario");
+    assert!(a.crear_proyecto(&p, "fresadora", false, false));
     let base = std::format!("{}/fresadora", padre.0);
     assert!(std::fs::read_to_string(std::format!("{base}/Cargo.toml")).unwrap().contains("name = \"fresadora\""));
     assert!(std::fs::read_to_string(std::format!("{base}/src/main.rs")).unwrap().contains("fn main()"));
     assert_eq!(a.proyecto(), Some(base.as_bytes()), "queda abierto");
     assert_eq!(a.pestanas.cantidad(), 1, "con src/main.rs abierto");
-    a.crear_proyecto(&p, "fresadora");
-    assert!(a.aviso_error, "ya existe");
+    assert!(!a.crear_proyecto(&p, "fresadora", false, false), "ya existe");
+    // Una librería: src/lib.rs (con una prueba), sin main.rs.
+    assert!(a.crear_proyecto(&p, "geometria", true, false));
+    let lib = std::format!("{}/geometria/src", padre.0);
+    assert!(std::fs::read_to_string(std::format!("{lib}/lib.rs")).unwrap().contains("#[test]"));
+    assert!(!std::path::Path::new(&std::format!("{lib}/main.rs")).exists());
+}
+
+#[test]
+fn el_formulario_junta_ubicacion_nombre_tipo_y_workspace() {
+    let ws = proyecto("ws");
+    std::fs::write(std::format!("{}/Cargo.toml", ws.0), "[workspace]\nresolver = \"2\"\nmembers = [\n    \"pieza\",\n]\n").unwrap();
+    let mut a = app();
+    a.ejecutar(id::NUEVO_PROYECTO);
+    assert!(a.form.abierta);
+    // Elegir la ubicación: el diálogo de carpetas, y la elegida vuelve al formulario.
+    a.form.fijar_ubicacion(ws.0.as_bytes());
+    assert_eq!(a.form.workspace, Some(true), "la ubicación es un workspace: se ofrece agregarlo");
+    // Escribir el nombre (el campo tiene el foco), elegir librería y crear.
+    a.form.nombre.fijar("");
+    for k in [46, 30, 49] {
+        tecla(&mut a, k); // «can»
+    }
+    let pant = a.pantalla_rect();
+    let lib = {
+        let f = nuevo::FormNuevo::rect_en(pant);
+        Point2D::new(f.x + f.w as i32 * 3 / 4, f.y + 260)
+    };
+    a.evento(&Evento::MouseClick(lib));
+    assert!(a.form.libreria);
+    tecla(&mut a, codigo::ENTER);
+    assert!(!a.form.abierta, "creado");
+    let cargo = std::fs::read_to_string(std::format!("{}/Cargo.toml", ws.0)).unwrap();
+    assert!(cargo.contains("\"pieza\",") && cargo.contains("\"can\""), "agregado a los miembros: {cargo:?}");
+    assert!(std::path::Path::new(&std::format!("{}/can/src/lib.rs", ws.0)).exists());
+    // Esc cierra sin crear.
+    a.ejecutar(id::NUEVO_PROYECTO);
+    tecla(&mut a, codigo::ESC);
+    assert!(!a.form.abierta);
+}
+
+#[test]
+fn agregar_un_miembro_a_cualquier_forma_de_workspace() {
+    let t = proyecto("miembros");
+    let r = Ruta::de(t.0.as_bytes()).unwrap();
+    let cargo = std::format!("{}/Cargo.toml", t.0);
+    for (antes, despues) in [
+        ("[workspace]\nmembers = [\"a\", \"b\"]\n", "[workspace]\nmembers = [\"a\", \"b\", \"nuevo\"]\n"),
+        ("[workspace]\nmembers = [\n    \"a\",\n]\n", "[workspace]\nmembers = [\n    \"a\", \"nuevo\"]\n"),
+        ("[workspace]\nmembers = []\n", "[workspace]\nmembers = [\"nuevo\"]\n"),
+        ("[workspace]\nresolver = \"2\"\n", "[workspace]\nmembers = [\"nuevo\"]\nresolver = \"2\"\n"),
+    ] {
+        std::fs::write(&cargo, antes).unwrap();
+        assert!(nuevo::es_workspace(&r));
+        nuevo::agregar_miembro(&r, "nuevo").unwrap();
+        assert_eq!(std::fs::read_to_string(&cargo).unwrap(), despues, "desde {antes:?}");
+    }
+    std::fs::write(&cargo, "[package]\nname = \"x\"\n").unwrap();
+    assert!(!nuevo::es_workspace(&r), "un paquete no es un workspace");
 }
 
 #[test]

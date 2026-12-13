@@ -133,8 +133,6 @@ pub enum Foco {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Pendiente {
     Nada,
-    /// El nombre del proyecto nuevo (la carpeta donde va, en `padre_nuevo`).
-    NombreProyecto,
     /// Cerrar la pestaña del editor `ranura`, que tiene cambios.
     CerrarCambios(usize),
     /// Antes de salir o de cambiar de proyecto: hay cambios sin guardar.
@@ -176,8 +174,8 @@ pub struct App {
     archivos: &'static mut DialogoArchivo,
     archivos_abierto: bool,
     pedido_carpeta: PedidoCarpeta,
-    /// Dónde crear el proyecto nuevo (mientras se pide el nombre).
-    padre_nuevo: Option<Ruta>,
+    /// El formulario «Nuevo proyecto».
+    form: nuevo::FormNuevo,
     /// El proyecto a abrir después de resolver los cambios sin guardar.
     proyecto_siguiente: Option<Ruta>,
     pub foco: Foco,
@@ -217,7 +215,8 @@ const ANCHO_LOGO: u32 = 48;
 pub fn paleta(oscura: bool) -> Paleta {
     let mut p = if oscura { Paleta::oscura() } else { Paleta::clara() };
     p.acento = if oscura { Rgb::new(245, 130, 30) } else { Rgb::new(224, 108, 0) };
-    p.sobre_acento = Rgb::new(255, 255, 255);
+    // Sobre naranja se lee mejor en negro.
+    p.sobre_acento = Rgb::new(16, 16, 16);
     p
 }
 
@@ -285,7 +284,7 @@ impl App {
             archivos,
             archivos_abierto: false,
             pedido_carpeta: PedidoCarpeta::Abrir,
-            padre_nuevo: None,
+            form: nuevo::FormNuevo::nuevo(),
             proyecto_siguiente: None,
             foco: Foco::Editor,
             teclado: Teclado::default(),
@@ -652,21 +651,27 @@ impl App {
         self.sucio = true;
     }
 
-    /// Crea el proyecto `nombre` en `padre`: su carpeta, `Cargo.toml` y `src/main.rs`.
-    fn crear_proyecto(&mut self, padre: &Ruta, nombre: &str) {
+    /// Crea el proyecto `nombre` en `padre`: su carpeta, `Cargo.toml` y `src/main.rs` (binario)
+    /// o `src/lib.rs` (librería); si `en_workspace`, lo agrega a los miembros del workspace de
+    /// `padre`. Lo abre. `false` (y el motivo en el formulario) si no se pudo.
+    fn crear_proyecto(&mut self, padre: &Ruta, nombre: &str, libreria: bool, en_workspace: bool) -> bool {
         let valido = !nombre.is_empty() && nombre.len() <= 64 && nombre.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') && !nombre.as_bytes()[0].is_ascii_digit();
+        let falla = |a: &mut App, t: &'static str| {
+            a.form.error = t;
+            a.avisar(t, true);
+            false
+        };
         if !valido {
-            self.avisar("Nombre inválido: letras, números, _ o -, sin empezar con número", true);
-            return;
+            return falla(self, "Nombre inválido: letras, números, _ o -, sin empezar con número");
         }
         let mut carpeta = padre.clone();
         if carpeta.unir(nombre.as_bytes()).is_err() {
-            return;
+            return falla(self, "La ruta es demasiado larga");
         }
         if k::estado(carpeta.con_cero()).is_ok() {
-            self.avisar("Ya existe una carpeta con ese nombre", true);
-            return;
+            return falla(self, "Ya existe una carpeta con ese nombre");
         }
+        let fuente = if libreria { &b"lib.rs"[..] } else { b"main.rs" };
         let r = (|| {
             k::crear_carpeta(carpeta.con_cero(), 0o755)?;
             let mut src = carpeta.clone();
@@ -684,20 +689,28 @@ impl App {
             let mut cargo = carpeta.clone();
             cargo.unir(b"Cargo.toml")?;
             escribir(&cargo, &[b"[package]\nname = \"", nombre.as_bytes(), b"\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n"])?;
-            let mut main = src.clone();
-            main.unir(b"main.rs")?;
-            escribir(&main, &[b"fn main() {\n    println!(\"Hola desde ", nombre.as_bytes(), b"\");\n}\n"])
+            let mut principal = src.clone();
+            principal.unir(fuente)?;
+            if libreria {
+                escribir(&principal, &[b"//! ", nombre.as_bytes(), b"\n\npub fn sumar(a: i64, b: i64) -> i64 {\n    a + b\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn suma() {\n        assert_eq!(sumar(2, 2), 4);\n    }\n}\n"])
+            } else {
+                escribir(&principal, &[b"fn main() {\n    println!(\"Hola desde ", nombre.as_bytes(), b"\");\n}\n"])
+            }
         })();
         if r.is_err() {
-            self.avisar("No se pudo crear el proyecto", true);
-            return;
+            return falla(self, "No se pudo crear el proyecto");
         }
+        let agregado = !en_workspace || nuevo::agregar_miembro(padre, nombre).is_ok();
         let c = carpeta.clone();
         self.abrir_proyecto(c.como_bytes());
-        let mut main = carpeta;
-        if main.unir(b"src/main.rs").is_ok() {
-            self.abrir_archivo(main.como_bytes());
+        let mut principal = carpeta;
+        if principal.unir(b"src").is_ok() && principal.unir(fuente).is_ok() {
+            self.abrir_archivo(principal.como_bytes());
         }
+        if !agregado {
+            self.avisar("Proyecto creado, pero no se pudo agregar al workspace", true);
+        }
+        true
     }
 
     // ── Acciones ────────────────────────────────────────────────────
@@ -705,7 +718,11 @@ impl App {
     fn abrir_dialogo_carpeta(&mut self, pedido: PedidoCarpeta) {
         self.pedido_carpeta = pedido;
         self.archivos.titulo = if pedido == PedidoCarpeta::Abrir { "Abrir carpeta de proyecto" } else { "Dónde crear el proyecto" };
-        let desde = self.proyecto.clone().or_else(|| self.inicio.clone()).unwrap_or_else(|| Ruta::de(b"/").unwrap_or(Ruta::vacia()));
+        let desde = if pedido == PedidoCarpeta::DondeCrear && !self.form.ubicacion.como_bytes().is_empty() {
+            self.form.ubicacion.clone()
+        } else {
+            self.proyecto.clone().or_else(|| self.inicio.clone()).unwrap_or_else(|| Ruta::de(b"/").unwrap_or(Ruta::vacia()))
+        };
         let _ = self.archivos.abrir_en(desde.como_bytes());
         self.archivos_abierto = true;
         self.sucio = true;
@@ -714,7 +731,19 @@ impl App {
     pub fn ejecutar(&mut self, accion: u16) {
         self.sucio = true;
         match accion {
-            id::NUEVO_PROYECTO => self.abrir_dialogo_carpeta(PedidoCarpeta::DondeCrear),
+            id::NUEVO_PROYECTO => {
+                // La ubicación de entrada: la carpeta donde está el proyecto abierto, o el inicio.
+                let desde = match self.proyecto.as_ref() {
+                    Some(p) => {
+                        let b = p.como_bytes();
+                        let fin = b.iter().rposition(|&c| c == b'/').filter(|&i| i > 0).unwrap_or(b.len());
+                        Ruta::de(&b[..fin]).ok()
+                    }
+                    None => self.inicio.clone(),
+                };
+                let desde = desde.unwrap_or_else(|| Ruta::de(b"/").unwrap_or(Ruta::vacia()));
+                self.form.abrir(desde.como_bytes());
+            }
             id::ABRIR_CARPETA => self.abrir_dialogo_carpeta(PedidoCarpeta::Abrir),
             id::GUARDAR => {
                 if let Some(r) = self.ranura_activa() {
@@ -785,15 +814,6 @@ impl App {
             Respuesta::Cancelar => None,
         };
         match (p, boton) {
-            (Pendiente::NombreProyecto, Some(0)) => {
-                let mut nombre = [0u8; 64];
-                let t = self.dialogo.texto_escrito().trim();
-                let n = t.len().min(64);
-                nombre[..n].copy_from_slice(&t.as_bytes()[..n]);
-                if let Some(padre) = self.padre_nuevo.take() {
-                    self.crear_proyecto(&padre, texto_de(&nombre[..n]));
-                }
-            }
             (Pendiente::CerrarCambios(ranura), Some(0)) => {
                 if self.guardar(ranura) {
                     self.quitar_ranura(ranura);
@@ -918,14 +938,31 @@ impl App {
                     let elegida = Ruta::de(self.archivos.ruta_elegida()).ok();
                     match (self.pedido_carpeta, elegida) {
                         (PedidoCarpeta::Abrir, Some(c)) => self.abrir_proyecto(c.como_bytes()),
-                        (PedidoCarpeta::DondeCrear, Some(c)) => {
-                            self.padre_nuevo = Some(c);
-                            self.pendiente = Pendiente::NombreProyecto;
-                            self.dialogo.entrada("Nuevo proyecto", "Nombre del proyecto (letras, números, _ o -):", "mi_proyecto");
-                        }
+                        (PedidoCarpeta::DondeCrear, Some(c)) => self.form.fijar_ubicacion(c.como_bytes()),
                         _ => {}
                     }
                 }
+            }
+            return;
+        }
+        if self.form.abierta {
+            let pantalla = self.pantalla_rect();
+            let teclado = self.teclado;
+            match self.form.procesar(ev, pantalla, &teclado) {
+                Some(nuevo::AccionNuevo::Elegir) => self.abrir_dialogo_carpeta(PedidoCarpeta::DondeCrear),
+                Some(nuevo::AccionNuevo::Cancelar) => self.form.abierta = false,
+                Some(nuevo::AccionNuevo::Crear) => {
+                    let padre = self.form.ubicacion.clone();
+                    let mut nombre = [0u8; 64];
+                    let t = self.form.nombre_valido().unwrap_or("");
+                    let n = t.len().min(64);
+                    nombre[..n].copy_from_slice(&t.as_bytes()[..n]);
+                    let (lib, ws) = (self.form.libreria, self.form.workspace == Some(true));
+                    if self.crear_proyecto(&padre, texto_de(&nombre[..n]), lib, ws) {
+                        self.form.abierta = false;
+                    }
+                }
+                None => {}
             }
             return;
         }
@@ -1133,6 +1170,11 @@ impl App {
         self.barra.dibujar(s, &p, barra);
         s.fill_rect(Rect::new(0, 0, ANCHO_LOGO, ALTO_BARRA), p.cabecera);
         Icono::Cangrejo.dibujar_centrado(s, ANCHO_LOGO as i32 / 2 + 4, ALTO_BARRA as i32 / 2, 30, p.acento);
+        if self.form.abierta {
+            s.velar(self.pantalla_rect(), Rgb::new(0, 0, 0), 140);
+            let pant = self.pantalla_rect();
+            self.form.dibujar(s, &p, pant);
+        }
         if self.archivos_abierto {
             let a = self.rect_archivos();
             s.velar(self.pantalla_rect(), Rgb::new(0, 0, 0), 140);
@@ -1304,6 +1346,9 @@ impl core::fmt::Write for Escritor<'_> {
         Ok(())
     }
 }
+
+/// El formulario «Nuevo proyecto».
+pub mod nuevo;
 
 #[cfg(test)]
 mod tests;
