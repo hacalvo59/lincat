@@ -19,6 +19,7 @@ fn memoria() -> Memoria {
         nombres: leak(BYTES_NOMBRES),
         celdas: Vec::leak(vec![CELDA_VACIA; CELDAS_TERMINAL]),
         archivos: Box::leak(Box::new(MaybeUninit::uninit())),
+        git: leak(ide::git::BYTES_GIT),
     }
 }
 
@@ -55,6 +56,13 @@ fn main() {
         app.abrir_archivo(format!("{proyecto}/{f}").as_bytes());
     }
     app.recibir_terminal(b"\x1b[32m~/lincat\x1b[0m $ cargo build --release -p ide\r\n    Finished `release` profile [optimized]\r\n\x1b[32m~/lincat\x1b[0m $ ");
+    // Git, como lo corre `main`.
+    if app.pedido_git(1) {
+        let orden = std::str::from_utf8(&ide::git::ORDEN_ESTADO[..ide::git::ORDEN_ESTADO.len() - 1]).unwrap();
+        let r = std::process::Command::new("/bin/sh").args(["-c", orden, "ide-git", &proyecto]).stderr(std::process::Stdio::null()).output().unwrap();
+        app.recibir_git(&r.stdout);
+        app.git_terminado(r.status.success());
+    }
     guardar(&mut app, &s, "3_trabajo.png");
     // El menú «Archivo» abierto, con el ratón sobre la segunda opción.
     app.evento(&Evento::MouseClick(Point2D::new(86, 22)));

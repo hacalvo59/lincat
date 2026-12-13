@@ -10,7 +10,7 @@ use crate::{doble_clic, UMBRAL_ARRASTRE};
 use bus::Evento;
 use motor::{Point2D, Rect};
 use rustgraph_aspecto::{mezclar, Icono, Paleta};
-use rustgraph_render::Surface;
+use rustgraph_render::{Rgb, Surface};
 use rustgraph_teclado::{codigo, Teclado};
 use rustgraph_texto::{dibujar_texto_con, Fuente};
 
@@ -20,6 +20,20 @@ pub const ALTO_FILA: i32 = 24;
 const SANGRIA: i32 = 16;
 /// Sin nodo.
 const NADA: u16 = u16::MAX;
+
+/// Una marca que la app pone en un nodo (por ejemplo, el estado de git de un archivo): una
+/// letra a la derecha de la fila y el color del nombre. `Marca::NINGUNA`: sin marca.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Marca {
+    /// La letra o el signo (`'\0'` = sin letra).
+    pub letra: char,
+    /// El color del nombre y de la letra (`None`: el normal).
+    pub color: Option<Rgb>,
+}
+
+impl Marca {
+    pub const NINGUNA: Marca = Marca { letra: '\0', color: None };
+}
 
 /// Un nodo del árbol.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -34,10 +48,12 @@ pub struct NodoArbol {
     pub abierto: bool,
     /// Un número de la app (por ejemplo, dónde está el archivo en su lista).
     pub dato: u32,
+    /// La marca de la app.
+    pub marca: Marca,
 }
 
 /// Un nodo vacío, para llenar la memoria.
-pub const NODO_VACIO: NodoArbol = NodoArbol { padre: NADA, primer_hijo: NADA, siguiente: NADA, ini: 0, largo: 0, carpeta: false, abierto: false, dato: 0 };
+pub const NODO_VACIO: NodoArbol = NodoArbol { padre: NADA, primer_hijo: NADA, siguiente: NADA, ini: 0, largo: 0, carpeta: false, abierto: false, dato: 0, marca: Marca::NINGUNA };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ErrorArbol {
@@ -144,7 +160,7 @@ impl<'a> Arbol<'a> {
         }
         self.textos[self.n_texto..self.n_texto + largo].copy_from_slice(&texto[..largo]);
         let id = self.n as u16;
-        self.nodos[self.n] = NodoArbol { padre: padre.unwrap_or(NADA), primer_hijo: NADA, siguiente: NADA, ini: self.n_texto as u32, largo: largo as u16, carpeta, abierto: false, dato };
+        self.nodos[self.n] = NodoArbol { padre: padre.unwrap_or(NADA), primer_hijo: NADA, siguiente: NADA, ini: self.n_texto as u32, largo: largo as u16, carpeta, abierto: false, dato, marca: Marca::NINGUNA };
         self.n += 1;
         self.n_texto += largo;
         // Al final de sus hermanos.
@@ -182,6 +198,25 @@ impl<'a> Arbol<'a> {
     pub fn hijos(&self, id: u16) -> impl Iterator<Item = u16> + '_ {
         let primero = self.nodos.get(id as usize).filter(|_| (id as usize) < self.n).map_or(NADA, |n| n.primer_hijo);
         core::iter::successors(Some(primero).filter(|&h| h != NADA), move |&h| Some(self.nodos[h as usize].siguiente).filter(|&x| x != NADA))
+    }
+
+    /// Pone la marca del nodo `id` (fuera de rango: nada).
+    pub fn marcar(&mut self, id: u16, marca: Marca) {
+        if (id as usize) < self.n {
+            self.nodos[id as usize].marca = marca;
+        }
+    }
+
+    /// Saca las marcas de todos los nodos.
+    pub fn quitar_marcas(&mut self) {
+        for n in self.nodos[..self.n].iter_mut() {
+            n.marca = Marca::NINGUNA;
+        }
+    }
+
+    /// El hijo de `id` que se llama `nombre`.
+    pub fn hijo_llamado(&self, id: u16, nombre: &[u8]) -> Option<u16> {
+        self.hijos(id).find(|&h| self.texto(h) == nombre)
     }
 
     pub fn nodo(&self, id: u16) -> Option<&NodoArbol> {
@@ -522,7 +557,14 @@ impl<'a> Arbol<'a> {
             let icono = propio.unwrap_or(if nd.carpeta { Icono::Carpeta } else { Icono::Documento });
             icono.dibujar(s, xi + SANGRIA, y + (ALTO_FILA - 16) / 2, 16, if nd.carpeta || propio.is_some() { p.acento } else { color });
             let t = core::str::from_utf8(self.texto(x)).unwrap_or("?");
-            dibujar_texto_con(s, xi + SANGRIA + 20, y + dy, t, &self.fuente, p.texto);
+            dibujar_texto_con(s, xi + SANGRIA + 20, y + dy, t, &self.fuente, nd.marca.color.unwrap_or(p.texto));
+            // La letra de la marca, a la derecha (antes de la barra).
+            if nd.marca.letra != '\0' {
+                let mut b = [0u8; 4];
+                let l = nd.marca.letra.encode_utf8(&mut b);
+                let w = rustgraph_texto::ancho_texto_con(l, &self.fuente) as i32;
+                dibujar_texto_con(s, area.right() as i32 - 14 - w, y + dy, l, &self.fuente, nd.marca.color.unwrap_or(p.texto_tenue));
+            }
         }
         // La barra, si no entra todo.
         if total > vis {

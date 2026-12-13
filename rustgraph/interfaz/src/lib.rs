@@ -24,7 +24,7 @@ pub mod menu;
 pub mod menu_contextual;
 pub mod pestanas;
 
-pub use arbol::{AccionArbol, Arbol, ErrorArbol, NodoArbol, NODO_VACIO};
+pub use arbol::{AccionArbol, Arbol, ErrorArbol, Marca, NodoArbol, NODO_VACIO};
 pub use archivos::{DialogoArchivo, Lugar, ModoDialogo, RespuestaDialogo};
 pub use campo::CampoLinea;
 pub use atajos::{Atajos, Combinacion, ErrorAtajo, MAX_ATAJOS};

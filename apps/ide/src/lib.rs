@@ -21,7 +21,7 @@ use rustgraph_aspecto::{Icono, Paleta};
 use rustgraph_editor::{lenguaje, Editor};
 use rustgraph_interfaz::menu::{BarraMenu, ItemMenu, Menu, ALTO_BARRA};
 use rustgraph_interfaz::MenuContextual;
-use rustgraph_interfaz::{AccionArbol, AccionPestana, Arbol, Dialogo, Distribucion, ModoDialogo, NodoArbol, Pestanas, Respuesta, RespuestaDialogo, TipoDialogo, ALTO_PESTANAS};
+use rustgraph_interfaz::{AccionArbol, AccionPestana, Arbol, Dialogo, Distribucion, Marca, ModoDialogo, NodoArbol, Pestanas, Respuesta, RespuestaDialogo, TipoDialogo, ALTO_PESTANAS};
 use rustgraph_render::{Rgb, Surface};
 use rustgraph_teclado::{codigo, Teclado};
 use rustgraph_terminal::{medida_para, Celda, Terminal};
@@ -68,6 +68,8 @@ pub struct Memoria {
     pub celdas: &'static mut [Celda],
     /// Lugar para el diálogo de archivos.
     pub archivos: &'static mut MaybeUninit<DialogoArchivo>,
+    /// `BYTES_GIT` bytes para la salida de git.
+    pub git: &'static mut [u8],
 }
 
 // ── Menús ────────────────────────────────────────────────────────────
@@ -211,6 +213,13 @@ pub struct App {
     proyecto_siguiente: Option<Ruta>,
     pub foco: Foco,
     teclado: Teclado,
+    /// El estado de git del proyecto, y la orden que lo trae (la corre `main`).
+    git: git::Git,
+    git_pedido: bool,
+    git_corriendo: bool,
+    /// Lo que llega es de otro proyecto (se cambió mientras corría): no se usa.
+    git_descartar: bool,
+    git_ultimo: u64,
     raton: Point2D,
     /// Inicio de la carpeta personal (para el diálogo).
     inicio: Option<Ruta>,
@@ -223,6 +232,34 @@ pub struct App {
     pedido_shell: bool,
     tamano_terminal: (u16, u16),
     tamano_cambiado: bool,
+}
+
+/// La marca `m` en todo lo que está dentro de `nodo` (lo ya leído del disco).
+fn marcar_adentro(arbol: &mut Arbol<'static>, nodo: u16, m: Marca) {
+    // Sin recursión: una pila fija (el árbol no pasa de `MAX_NODOS`; lo que no entra, sin marca).
+    let mut pila = [0u16; 256];
+    let mut n = 1;
+    pila[0] = nodo;
+    while n > 0 {
+        n -= 1;
+        let x = pila[n];
+        // Los hijos primero a una lista (marcarlos cambia el árbol).
+        let mut hijos = [0u16; 512];
+        let mut k = 0;
+        for c in arbol.hijos(x) {
+            if k < hijos.len() {
+                hijos[k] = c;
+                k += 1;
+            }
+        }
+        for &c in &hijos[..k] {
+            arbol.marcar(c, m);
+            if n < pila.len() && arbol.nodo(c).is_some_and(|x| x.carpeta) {
+                pila[n] = c;
+                n += 1;
+            }
+        }
+    }
 }
 
 /// El nombre (lo de después de la última `/`).
@@ -297,6 +334,11 @@ impl App {
             w,
             h,
             paleta: paleta(true),
+            git: git::Git::nuevo(m.git),
+            git_pedido: false,
+            git_corriendo: false,
+            git_descartar: false,
+            git_ultimo: 0,
             pantalla: Pantalla::Bienvenida,
             barra: BarraMenu::nueva(MENUS),
             dist,
@@ -391,6 +433,126 @@ impl App {
         self.terminal.compartido = Some(p);
     }
 
+    /// ¿Hay que correr la orden de git ([`git::ORDEN_ESTADO`]) en la carpeta del proyecto? Sí
+    /// si alguien lo pidió (abrir, guardar, crear…) o pasó [`git::PERIODO_GIT_NS`]. Al decir
+    /// que sí, la da por empezada: `main` pasa lo que sale a [`recibir_git`](Self::recibir_git)
+    /// y al terminar llama a [`git_terminado`](Self::git_terminado).
+    pub fn pedido_git(&mut self, ahora_ns: u64) -> bool {
+        if self.proyecto.is_none() || self.git_corriendo {
+            return false;
+        }
+        let toca = self.git_ultimo == 0 || ahora_ns.saturating_sub(self.git_ultimo) >= git::PERIODO_GIT_NS;
+        if !self.git_pedido && !toca {
+            return false;
+        }
+        self.git_pedido = false;
+        self.git_corriendo = true;
+        self.git_ultimo = ahora_ns.max(1);
+        self.git.empezar();
+        true
+    }
+
+    /// Lo que salió de la orden de git.
+    pub fn recibir_git(&mut self, datos: &[u8]) {
+        if !self.git_descartar {
+            self.git.recibir(datos);
+        }
+    }
+
+    /// Terminó la orden de git: `ok` si salió bien (código 0).
+    pub fn git_terminado(&mut self, ok: bool) {
+        self.git_corriendo = false;
+        if core::mem::take(&mut self.git_descartar) {
+            self.git_pedido = true;
+            return;
+        }
+        if self.git.terminado(ok) {
+            self.marcar_git();
+        }
+    }
+
+    /// Al cambiar de proyecto: lo de git era del otro (si la orden sigue corriendo, lo que traiga
+    /// no se usa) y se pide de nuevo.
+    fn olvidar_git(&mut self) {
+        if self.git_corriendo {
+            self.git_descartar = true;
+        }
+        self.git.terminado(false);
+        self.git_pedido = true;
+    }
+
+    /// Pide mirar git otra vez (después de guardar, crear, renombrar…).
+    fn pedir_git(&mut self) {
+        self.git_pedido = true;
+    }
+
+    /// Pone en el explorador el estado de git: cada archivo con su letra y su color, y cada
+    /// carpeta con el color del cambio más pesado que tiene adentro (con un punto). Lo que no
+    /// se leyó todavía del disco marca a la carpeta más honda que sí se leyó.
+    fn marcar_git(&mut self) {
+        self.arbol.quitar_marcas();
+        self.sucio = true;
+        if self.proyecto.is_none() {
+            return;
+        }
+        let (git, arbol, p) = (&self.git, &mut self.arbol, &self.paleta);
+        let color = |e: git::EstadoArchivo| match e {
+            git::EstadoArchivo::Cambiado => Rgb::new(226, 192, 100),
+            git::EstadoArchivo::SinSeguir | git::EstadoArchivo::Agregado | git::EstadoArchivo::Renombrado => Rgb::new(120, 200, 140),
+            git::EstadoArchivo::Borrado | git::EstadoArchivo::Conflicto => p.destructivo,
+            git::EstadoArchivo::Ignorado => p.texto_tenue,
+        };
+        // El peso de la marca que ya tiene una carpeta (por su color).
+        let peso_de = |m: Marca| -> u8 {
+            [git::EstadoArchivo::Conflicto, git::EstadoArchivo::Cambiado, git::EstadoArchivo::Borrado, git::EstadoArchivo::SinSeguir]
+                .into_iter()
+                .find(|&e| m.letra == '•' && m.color == Some(color(e)))
+                .map_or(0, |e| e.peso())
+        };
+        git.recorrer(|ruta, estado| {
+            let carpeta_entera = ruta.ends_with(b"/");
+            let ruta = ruta.strip_suffix(b"/").unwrap_or(ruta);
+            let mut nodo = 0u16;
+            let mut entero = true;
+            let mut camino = [0u16; 64];
+            let mut n = 0;
+            for parte in ruta.split(|&c| c == b'/') {
+                match arbol.hijo_llamado(nodo, parte) {
+                    Some(h) => {
+                        if n < camino.len() {
+                            camino[n] = nodo;
+                            n += 1;
+                        }
+                        nodo = h;
+                    }
+                    None => {
+                        entero = false;
+                        break;
+                    }
+                }
+            }
+            let marca = Marca { letra: estado.letra(), color: Some(color(estado)) };
+            let punto = Marca { letra: '•', color: Some(color(estado)) };
+            if entero {
+                arbol.marcar(nodo, marca);
+                // Una carpeta entera (sin seguir o ignorada): todo lo de adentro igual.
+                if carpeta_entera {
+                    marcar_adentro(arbol, nodo, marca);
+                }
+            } else if estado != git::EstadoArchivo::Ignorado && peso_de(arbol.nodo(nodo).map_or(Marca::NINGUNA, |x| x.marca)) < estado.peso() && nodo != 0 {
+                arbol.marcar(nodo, punto);
+            }
+            // Las carpetas de arriba (menos la raíz), con el más pesado.
+            if estado != git::EstadoArchivo::Ignorado {
+                for &c in camino[..n].iter().filter(|&&c| c != 0) {
+                    if peso_de(arbol.nodo(c).map_or(Marca::NINGUNA, |x| x.marca)) < estado.peso() && arbol.nodo(c).is_some_and(|x| x.marca.letra == '\0' || x.marca.letra == '•') {
+                        arbol.marcar(c, punto);
+                    }
+                }
+            }
+        });
+    }
+
     /// La distribución del teclado (la del sistema la lee `main`): llega a todos los paneles.
     pub fn fijar_teclado(&mut self, d: rustgraph_teclado::Distribucion) {
         self.teclado.distribucion = d;
@@ -467,6 +629,7 @@ impl App {
         }
         self.cerrar_todo();
         self.arbol.vaciar();
+        self.olvidar_git();
         let raiz = self.arbol.agregar(None, nombre_de(r.como_bytes()), true, 0);
         self.proyecto = Some(r.clone());
         if let Ok(raiz) = raiz {
@@ -509,6 +672,7 @@ impl App {
         }
         self.cerrar_todo();
         self.arbol.vaciar();
+        self.olvidar_git();
         self.proyecto = None;
         self.pantalla = Pantalla::Bienvenida;
         self.sucio = true;
@@ -550,6 +714,7 @@ impl App {
         self.arbol.quitar_hijos(nodo);
         self.arbol.poner_dato(nodo, 0);
         self.cargar_carpeta(nodo);
+        self.pedir_git();
         if self.arbol.nodo(nodo).is_some_and(|x| !x.abierto) {
             self.arbol.alternar(nodo);
         }
@@ -693,6 +858,8 @@ impl App {
             }
         }
         self.arbol.poner_dato(nodo, 1);
+        // Lo recién leído toma su estado de git.
+        self.marcar_git();
         if de_mas {
             self.avisar("Hay más archivos de los que entran en el explorador", true);
         }
@@ -784,6 +951,7 @@ impl App {
                     self.pestanas.marcar_modificada(p, false);
                 }
                 self.avisar("Guardado", false);
+                self.pedir_git();
                 true
             }
             Err(_) => {
@@ -970,7 +1138,10 @@ impl App {
                     e.minimapa = si;
                 }
             }
-            id::TEMA => self.paleta = paleta(!self.paleta.oscura),
+            id::TEMA => {
+                self.paleta = paleta(!self.paleta.oscura);
+                self.marcar_git();
+            }
             id::ATAJOS => self.dialogo.mensaje(
                 "Atajos de teclado",
                 "Ctrl+O abrir carpeta · Ctrl+Mayús+N nuevo proyecto · Ctrl+S guardar · Ctrl+Mayús+S guardar todo · Ctrl+W cerrar pestaña · Ctrl+Tab otra pestaña · Ctrl+B explorador · Ctrl+J terminal (y pasar el foco) · Ctrl+Q salir. En la terminal, Ctrl+Mayús+V pega.",
@@ -1599,6 +1770,25 @@ impl App {
         } else if let Some(pr) = self.proyecto.as_ref() {
             dibujar_texto_con(s, r.x + 12, y, texto_de(pr.como_bytes()), &Fuente::PEQUENA, p.texto_tenue);
         }
+        // A la derecha de todo: la rama de git y cuánto falta subir y bajar.
+        let mut derecha = r.right() as i32 - 14;
+        if self.git.es_repo && self.pantalla == Pantalla::Trabajo {
+            let mut b = [0u8; 160];
+            let mut w = Escritor { b: &mut b, n: 0 };
+            let rama = if self.git.rama().is_empty() { "(sin rama)" } else { texto_de(self.git.rama()) };
+            let _ = core::fmt::Write::write_fmt(&mut w, format_args!("rama {rama}"));
+            if self.git.adelante > 0 {
+                let _ = core::fmt::Write::write_fmt(&mut w, format_args!(" · {} por subir", self.git.adelante));
+            }
+            if self.git.atras > 0 {
+                let _ = core::fmt::Write::write_fmt(&mut w, format_args!(" · {} por bajar", self.git.atras));
+            }
+            let n = w.n;
+            let t = texto_de(&b[..n]);
+            let ancho = ancho_texto_con(t, &Fuente::PEQUENA) as i32;
+            dibujar_texto_con(s, derecha - ancho, y, t, &Fuente::PEQUENA, p.acento);
+            derecha -= ancho + 24;
+        }
         if let Some(rn) = self.ranura_activa().filter(|_| self.pantalla == Pantalla::Trabajo) {
             let e = &self.editores[rn];
             let mut b = [0u8; 96];
@@ -1607,7 +1797,7 @@ impl App {
             let n = w.n;
             let t = texto_de(&b[..n]);
             let ancho = ancho_texto_con(t, &Fuente::PEQUENA) as i32;
-            dibujar_texto_con(s, r.right() as i32 - ancho - 14, y, t, &Fuente::PEQUENA, p.texto_tenue);
+            dibujar_texto_con(s, derecha - ancho, y, t, &Fuente::PEQUENA, p.texto_tenue);
         }
     }
 
@@ -1644,6 +1834,7 @@ impl core::fmt::Write for Escritor<'_> {
 }
 
 /// El formulario «Nuevo proyecto».
+pub mod git;
 pub mod nuevo;
 /// Crear, renombrar, copiar y mandar a la papelera (el explorador).
 pub mod operaciones;

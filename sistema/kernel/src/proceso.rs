@@ -6,8 +6,10 @@
 //! - [`Pty::lanzar`] bifurca el proceso y, en el hijo, hace del esclavo su terminal y ejecuta el
 //!   programa. En el hijo, entre bifurcar y ejecutar, solo hay syscalls (nada de memoria ni de
 //!   cerrojos).
+//! - [`Hijo::lanzar`] corre un programa sin terminal: su salida llega por un caño que la app
+//!   lee sin trabarse ([`Hijo::leer`]), como hace el IDE con `git`.
 
-use crate::{check, close, ioctl, open, syscall6, Errno, Res, O_CLOEXEC, O_RDWR};
+use crate::{check, close, epoll_agregar, epoll_crear, epoll_esperar, ioctl, open, pipe2, read, syscall6, EpollEvento, Errno, Res, O_CLOEXEC, O_RDWR};
 
 #[cfg(target_arch = "x86_64")]
 mod nr {
@@ -182,6 +184,99 @@ impl Pty {
     }
 }
 
+/// Un programa lanzado sin terminal: lee de `/dev/null` y su salida (y sus errores, si se
+/// pide) llega por un caño que la app lee de a poco, sin esperar.
+#[derive(Debug)]
+pub struct Hijo {
+    pub pid: i32,
+    salida: i32,
+    ep: i32,
+}
+
+impl Hijo {
+    /// Lanza `programa`. Con `con_errores`, los errores llegan mezclados con la salida; si no,
+    /// van a `/dev/null`.
+    ///
+    /// # Safety
+    /// Como [`Pty::lanzar`]: cadenas terminadas en 0, listas terminadas en un puntero nulo. Ver
+    /// [`bifurcar`].
+    pub unsafe fn lanzar(programa: &[u8], argv: &[*const u8], envp: *const *const u8, con_errores: bool) -> Res<Hijo> {
+        debug_assert!(programa.last() == Some(&0));
+        debug_assert!(argv.last().is_some_and(|p| p.is_null()));
+        let mut cano = [0i32; 2];
+        pipe2(&mut cano, O_CLOEXEC)?;
+        let cerrar_cano = |c: &[i32; 2]| {
+            let _ = close(c[0]);
+            let _ = close(c[1]);
+        };
+        let nulo = match open(b"/dev/null\0", O_RDWR | O_CLOEXEC) {
+            Ok(f) => f,
+            Err(e) => {
+                cerrar_cano(&cano);
+                return Err(e);
+            }
+        };
+        let ep = match epoll_crear().and_then(|ep| epoll_agregar(ep, cano[0], 0).map(|_| ep)) {
+            Ok(ep) => ep,
+            Err(e) => {
+                cerrar_cano(&cano);
+                let _ = close(nulo);
+                return Err(e);
+            }
+        };
+        let pid = match bifurcar() {
+            Ok(p) => p,
+            Err(e) => {
+                cerrar_cano(&cano);
+                let _ = close(nulo);
+                let _ = close(ep);
+                return Err(e);
+            }
+        };
+        if pid == 0 {
+            // El hijo: entrada vacía, salida al caño (dup3 deja las copias abiertas al ejecutar).
+            let _ = duplicar(nulo, 0);
+            let _ = duplicar(cano[1], 1);
+            let _ = duplicar(if con_errores { cano[1] } else { nulo }, 2);
+            ejecutar(programa.as_ptr(), argv.as_ptr(), envp);
+            salir(127);
+        }
+        let _ = close(cano[1]);
+        let _ = close(nulo);
+        Ok(Hijo { pid, salida: cano[0], ep })
+    }
+
+    /// Lo que salió, sin esperar: `Some(n)` (0 si todavía no hay nada) o `None` si el programa
+    /// ya no va a escribir más (terminó).
+    pub fn leer(&self, buf: &mut [u8]) -> Res<Option<usize>> {
+        let mut evs = [EpollEvento::nuevo(); 1];
+        if epoll_esperar(self.ep, &mut evs, 0)? == 0 {
+            return Ok(Some(0));
+        }
+        match read(self.salida, buf)? {
+            0 => Ok(None),
+            n => Ok(Some(n)),
+        }
+    }
+
+    /// Espera a que termine (después de que [`leer`](Self::leer) dio `None`) y suelta el caño.
+    pub fn terminar(self) -> Res<Fin> {
+        let _ = close(self.salida);
+        let _ = close(self.ep);
+        loop {
+            if let Some(f) = esperar(self.pid, false)? {
+                return Ok(f);
+            }
+        }
+    }
+
+    /// Lo corta (SIGKILL), espera y suelta el caño.
+    pub fn cortar(self) {
+        let _ = senal(self.pid, SIGKILL);
+        let _ = self.terminar();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,5 +345,25 @@ mod tests {
         let pid = unsafe { p.lanzar(b"/no/existe\0", &argv, envp.as_ptr()) }.unwrap();
         assert_eq!(esperar(pid, false).unwrap(), Some(Fin::Codigo(127)));
         p.cerrar();
+    }
+
+    #[test]
+    fn un_hijo_sin_terminal_da_su_salida_y_su_codigo() {
+        let argv = [b"/bin/sh\0".as_ptr(), b"-c\0".as_ptr(), b"printf 'hola\\0chau'; echo error >&2; exit 3\0".as_ptr(), core::ptr::null()];
+        let env = [core::ptr::null()];
+        for con_errores in [false, true] {
+            // SAFETY: cadenas terminadas en 0, listas terminadas en nulo.
+            let h = unsafe { Hijo::lanzar(b"/bin/sh\0", &argv, env.as_ptr(), con_errores) }.unwrap();
+            let mut salida = [0u8; 64];
+            let mut n = 0;
+            let t0 = crate::monotonic_ns();
+            while let Some(k) = h.leer(&mut salida[n..]).unwrap() {
+                n += k;
+                assert!(crate::monotonic_ns() - t0 < 5_000_000_000, "no termina");
+            }
+            assert_eq!(h.terminar().unwrap(), Fin::Codigo(3));
+            let esperado: &[u8] = if con_errores { b"hola\0chauerror\n" } else { b"hola\0chau" };
+            assert_eq!(&salida[..n], esperado);
+        }
     }
 }

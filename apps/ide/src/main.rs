@@ -62,6 +62,17 @@ fn teclado_del_sistema() -> Option<Distribucion> {
     Distribucion::de_xkb(&buf[..n])
 }
 
+/// Corre la orden de git ([`ide::git::ORDEN_ESTADO`]) en `carpeta`, sin terminal y sin errores.
+fn lanzar_git(carpeta: &[u8]) -> Option<proceso::Hijo> {
+    let mut c = [0u8; 4097];
+    let n = carpeta.len().min(4096);
+    c[..n].copy_from_slice(&carpeta[..n]);
+    let argv = [b"/bin/sh\0".as_ptr(), b"-c\0".as_ptr(), ide::git::ORDEN_ESTADO.as_ptr(), b"ide-git\0".as_ptr(), c.as_ptr(), core::ptr::null()];
+    // SAFETY: cadenas terminadas en 0, lista terminada en nulo, vivas hasta lanzar; el entorno
+    // es el que dejó el kernel al programa.
+    unsafe { proceso::Hijo::lanzar(b"/bin/sh\0", &argv, entorno_crudo(), false) }.ok()
+}
+
 /// La terminal del IDE: el intérprete de órdenes en su pty.
 struct Interprete {
     pty: Pty,
@@ -160,6 +171,7 @@ fn run() -> i32 {
             nombres: reservar::<u8>(BYTES_NOMBRES)?,
             celdas: reservar(CELDAS_TERMINAL)?,
             archivos: &mut reservar::<MaybeUninit<ide::DialogoArchivo>>(1)?[0],
+            git: reservar::<u8>(ide::git::BYTES_GIT)?,
         })
     })();
     let Some(memoria) = memoria else {
@@ -209,6 +221,7 @@ fn run() -> i32 {
 
     let mut interprete: Option<Interprete> = None;
     let mut salida = [0u8; 16 * 1024];
+    let mut orden_git: Option<proceso::Hijo> = None;
     loop {
         for inp in ins.iter_mut().flatten() {
             inp.fijar_posicion(app.cursor());
@@ -263,6 +276,32 @@ fn run() -> i32 {
                 app.terminal_enviado(n);
             }
         }
+        // Git: la orden del estado, cuando la app la pide; lo que sale, sin esperar.
+        if orden_git.is_none() && app.pedido_git(k::monotonic_ns()) {
+            let mut ruta = [0u8; 4096];
+            let n = app.proyecto().map_or(0, |c| {
+                let n = c.len().min(4096);
+                ruta[..n].copy_from_slice(&c[..n]);
+                n
+            });
+            orden_git = lanzar_git(&ruta[..n]);
+            if orden_git.is_none() {
+                app.git_terminado(false);
+            }
+        }
+        if let Some(h) = orden_git.as_ref() {
+            loop {
+                match h.leer(&mut salida) {
+                    Ok(Some(0)) => break,
+                    Ok(Some(n)) => app.recibir_git(&salida[..n]),
+                    Ok(None) | Err(_) => {
+                        let fin = orden_git.take().map(|h| h.terminar());
+                        app.git_terminado(matches!(fin, Some(Ok(proceso::Fin::Codigo(0)))));
+                        break;
+                    }
+                }
+            }
+        }
         // Los recientes, cuando cambian.
         if let (Some(r), Some(n)) = (recientes.as_ref(), app.tomar_recientes(&mut buf)) {
             if let Ok(fd) = k::crear(r.con_cero(), 0o644) {
@@ -282,6 +321,9 @@ fn run() -> i32 {
     }
     if let Some(i) = interprete.take() {
         i.terminar();
+    }
+    if let Some(h) = orden_git.take() {
+        h.cortar();
     }
     0
 }

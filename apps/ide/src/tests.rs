@@ -19,6 +19,7 @@ fn memoria() -> Memoria {
         nombres: leak(BYTES_NOMBRES),
         celdas: Vec::leak(vec![CELDA_VACIA; CELDAS_TERMINAL]),
         archivos: std::boxed::Box::leak(std::boxed::Box::new(MaybeUninit::uninit())),
+        git: leak(git::BYTES_GIT),
     }
 }
 
@@ -397,4 +398,92 @@ fn abrir_carpeta_arranca_en_el_ultimo_proyecto() {
     b.cargar_recientes(b"/no/existe\n");
     b.ejecutar(id::ABRIR_CARPETA);
     assert_eq!(b.archivos.carpeta(), b"/tmp");
+}
+
+/// Corre la orden de git como `main` (con std: es una prueba) y le pasa lo que sale a la app.
+fn correr_git(a: &mut App, ahora: u64) -> bool {
+    if !a.pedido_git(ahora) {
+        return false;
+    }
+    let carpeta = String::from_utf8(a.proyecto().unwrap().to_vec()).unwrap();
+    let orden = std::str::from_utf8(&git::ORDEN_ESTADO[..git::ORDEN_ESTADO.len() - 1]).unwrap();
+    let r = std::process::Command::new("/bin/sh").args(["-c", orden, "ide-git", &carpeta]).stderr(std::process::Stdio::null()).output().unwrap();
+    a.recibir_git(&r.stdout);
+    a.git_terminado(r.status.success());
+    true
+}
+
+/// La marca del nodo con esa ruta (desde la raíz del proyecto).
+fn marca(a: &App, ruta: &str) -> Marca {
+    let mut n = 0u16;
+    for parte in ruta.split('/') {
+        n = a.arbol.hijo_llamado(n, parte.as_bytes()).unwrap_or_else(|| panic!("no está {ruta}"));
+    }
+    a.arbol.nodo(n).unwrap().marca
+}
+
+#[test]
+fn git_marca_el_explorador_y_dice_la_rama() {
+    let t = proyecto("git");
+    let sh = |orden: &str| {
+        let ok = std::process::Command::new("/bin/sh")
+            .args(["-c", orden])
+            .current_dir(&t.0)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "p").env("GIT_AUTHOR_EMAIL", "p@p").env("GIT_COMMITTER_NAME", "p").env("GIT_COMMITTER_EMAIL", "p@p")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "{orden}");
+    };
+    let mut a = app();
+    // Sin repositorio: nada de git.
+    a.abrir_proyecto(t.0.as_bytes());
+    assert!(correr_git(&mut a, 1));
+    assert!(!a.git.es_repo);
+    assert!(!correr_git(&mut a, 2), "no se vuelve a mirar enseguida");
+    // Con repositorio: un archivo cambiado, uno nuevo, una carpeta ignorada.
+    sh("git init -q -b principal && printf 'target/\\n' > .gitignore && git add -A && git commit -qm uno");
+    std::fs::write(std::format!("{}/src/main.rs", t.0), "fn main() { cambio }\n").unwrap();
+    std::fs::write(std::format!("{}/src/nuevo.rs", t.0), "\n").unwrap();
+    std::fs::create_dir_all(std::format!("{}/target/release", t.0)).unwrap();
+    // El explorador se entera de lo creado afuera al recargar (después, con el vigilante).
+    a.recargar_carpeta(0);
+    a.git_pedido = false;
+    // Al pasar el período se vuelve a mirar solo (lo hecho afuera, en la terminal, también cuenta).
+    assert!(correr_git(&mut a, 2 + git::PERIODO_GIT_NS));
+    assert!(a.git.es_repo);
+    assert_eq!(a.git.rama(), b"principal");
+    // La carpeta «src» no se abrió todavía: lleva el punto con el color del cambio más pesado.
+    let amarillo = Some(Rgb::new(226, 192, 100));
+    let verde = Some(Rgb::new(120, 200, 140));
+    assert_eq!(marca(&a, "src"), Marca { letra: '•', color: amarillo });
+    assert_eq!(marca(&a, "target").color, Some(a.paleta.texto_tenue), "ignorada: apagada");
+    assert_eq!(marca(&a, "Cargo.toml"), Marca::NINGUNA);
+    // Al abrirla, cada archivo con su letra.
+    a.cargar_carpeta(a.arbol.hijo_llamado(0, b"src").unwrap());
+    assert_eq!(marca(&a, "src/main.rs"), Marca { letra: 'M', color: amarillo });
+    assert_eq!(marca(&a, "src/nuevo.rs"), Marca { letra: 'U', color: verde });
+    // Lo de adentro de una carpeta ignorada, también apagado.
+    a.cargar_carpeta(a.arbol.hijo_llamado(0, b"target").unwrap());
+    assert_eq!(marca(&a, "target/release").color, Some(a.paleta.texto_tenue));
+    // Se ve la rama en la barra de estado (sin romper el dibujo).
+    let mut px = vec![0u32; 1280 * 760];
+    // SAFETY: el buffer mide 1280 × 760 y vive mientras se use la vista.
+    let s = unsafe { Surface::new(px.as_mut_ptr(), 1280, 760, 1280, 16, 8, 0) };
+    a.frame(&s, 0);
+    // Guardar pide mirar git otra vez enseguida; con todo commiteado, las marcas se van.
+    sh("git add -A && git commit -qm dos");
+    a.pedir_git();
+    assert!(correr_git(&mut a, 3 + git::PERIODO_GIT_NS));
+    assert_eq!(marca(&a, "src/main.rs"), Marca::NINGUNA);
+    assert_eq!(marca(&a, "src"), Marca::NINGUNA);
+    // Cambiar de proyecto mientras corre: lo que llega se descarta.
+    assert!(a.pedido_git(10 * git::PERIODO_GIT_NS));
+    a.abrir_proyecto(t.0.as_bytes());
+    a.recibir_git(b"basura\n? src/main.rs\0");
+    a.git_terminado(true);
+    assert_eq!(marca(&a, "src"), Marca::NINGUNA);
 }
