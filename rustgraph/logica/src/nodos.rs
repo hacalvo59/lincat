@@ -20,7 +20,7 @@ pub struct Nodo {
 }
 
 /// Los nodos, en el orden del catálogo.
-pub const NODOS: [Nodo; 14] = [Nodo {
+pub const NODOS: [Nodo; 15] = [Nodo {
     numero: logica::CAJA,
     // Primero se mira dónde está el puntero; después lo que hace un clic o una tecla; después
     // aparecer o esconderse con el movimiento; al final lo que se ve (marcar y resaltar).
@@ -154,6 +154,24 @@ Nodo {
         f::MENU_DE_LA_FILA,
         f::CORRER_FILAS_CON_LA_RUEDA,
         f::ELEGIR_FILA_CON_TECLAS,
+        f::NO_CORRER_DE_MAS,
+    ],
+},
+Nodo {
+    numero: logica::ARBOL,
+    // Como la lista: dónde está el puntero y si el suceso es suyo; qué fila marca; soltar
+    // (arrastrar) antes que apretar; el foco antes que tocar; el menú; la rueda; las teclas; y
+    // al final, no correr de más.
+    funciones: &[
+        f::ENCIMA,
+        f::TOMAR_ENCIMA,
+        f::MARCAR_FILA,
+        f::ARRASTRAR_NODO,
+        f::ENFOCAR_CON_CLIC,
+        f::TOCAR_NODO,
+        f::MENU_DE_LA_FILA,
+        f::CORRER_FILAS_CON_LA_RUEDA,
+        f::ELEGIR_NODO_CON_TECLAS,
         f::NO_CORRER_DE_MAS,
     ],
 }];

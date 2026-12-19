@@ -54,6 +54,15 @@ where
 /// cada uno.
 pub trait Renglones {
     fn texto(&self, e: u8, k: usize) -> &str;
+    /// El ícono propio del renglón (el árbol: un cangrejo para los `.rs`); `None`: el de
+    /// siempre (carpeta o documento).
+    fn icono(&self, _e: u8, _k: usize) -> Option<Icono> {
+        None
+    }
+    /// La marca del renglón (el árbol: el estado de git de un archivo).
+    fn marca(&self, _e: u8, _k: usize) -> crate::arbol::Marca {
+        crate::arbol::Marca::NINGUNA
+    }
 }
 
 /// Sin renglones de la app.
@@ -91,6 +100,7 @@ where
         match (d.widget(e), d.tensor(e)) {
             (Some(widget::PESTANAS), _) => dibujar_pestanas(s, p, d, e, renglones),
             (Some(widget::LISTA), _) => dibujar_lista_app(s, p, d, e, renglones),
+            (Some(widget::ARBOL), _) => dibujar_arbol(s, p, d, e, renglones),
             // La desplegable y el menú, sin su lista (va al final).
             (Some(widget::DESPLEGABLE), Some(t)) => dibujar_desplegable_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), true, false),
             (Some(widget::MENU), Some(t)) => dibujar_menu_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), true, false),
@@ -176,6 +186,94 @@ where
         let barra = ((h * v / n) as u32).max(16).min(area.h);
         let y = area.y + ((area.h - barra) as u64 * desde / (n - v)) as i32;
         s.fill_rect(Rect::new(area.x + area.w as i32 - 6, y, 4, barra), mezclar(p.texto, p.vista, 70));
+    }
+}
+
+// ── El árbol ────────────────────────────────────────────────────────────────
+
+/// El árbol de la entidad `e`, leído del tensor (las filas que se ven, con su nivel); los
+/// textos, los íconos propios y las marcas los da la app (`renglones`). Contenido: el fondo;
+/// la fila elegida (del color de la selección con el foco; sin él, tenue); mientras se
+/// arrastra, el contorno de la carpeta de abajo; por cada fila, corrida según su nivel, el
+/// triángulo de la carpeta (abierta o cerrada), su ícono, su texto y la letra de su marca a la
+/// derecha; la barrita si no entran todas; y lo que se arrastra, junto al puntero. Resaltado:
+/// la fila bajo el puntero (si no se arrastra).
+pub fn dibujar_arbol<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, renglones: &dyn Renglones)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    use rustgraph_logica::arbol as ar;
+    use rustgraph_logica::lista as li;
+    let Some(t) = d.tensor(e) else { return };
+    let Some(area) = lugar_visible(t) else { return };
+    let (contenido, resaltado) = (t.encendida(capa::CONTENIDO), t.encendida(capa::RESALTADO));
+    let s = &s.con_recorte(area);
+    if contenido {
+        s.fill_rect(area, p.vista);
+    }
+    let fuente = Fuente::NORMAL;
+    let alto = li::alto_fila(t) as i32;
+    let (n, v, desde) = (li::cuantas(t), li::visibles(t), li::desde(t));
+    let elegida = t.entero(c0::ELEGIDO);
+    let marcada = t.entero(c0::MARCADO);
+    let est = t.bits(c0::ESTADO);
+    let (foco, arrastrando) = (est & estado::FOCO != 0, est & estado::ARRASTRANDO != 0);
+    let sangria = ar::SANGRIA as i32;
+    let dy = (alto - fuente.alto as i32) / 2;
+    let tenue = mezclar(p.texto, p.vista, 170);
+    for i in desde..(desde + v).min(n) {
+        let y = area.y + (i - desde) as i32 * alto;
+        let r = Rect::new(area.x, y, area.w, alto as u32);
+        let nd = ar::fila(t, i);
+        if elegida == i {
+            if contenido {
+                s.fill_rect(r, if foco { p.seleccion() } else { mezclar(p.texto, p.vista, 30) });
+            }
+        } else if arrastrando && marcada == i && nd.carpeta {
+            if contenido {
+                s.stroke_rect(r, 1, p.acento);
+            }
+        } else if resaltado && !arrastrando && marcada == i {
+            s.fill_rect(r, mezclar(p.texto, p.vista, 14));
+        }
+        if !contenido {
+            continue;
+        }
+        let xi = area.x + nd.nivel as i32 * sangria;
+        if nd.carpeta {
+            let tri = if nd.abierta { Icono::TrianguloAbajo } else { Icono::TrianguloDerecha };
+            tri.dibujar(s, xi, y + (alto - 16) / 2, 16, tenue);
+        }
+        let propio = renglones.icono(e, i as usize);
+        let icono = propio.unwrap_or(if nd.carpeta { Icono::Carpeta } else { Icono::Documento });
+        icono.dibujar(s, xi + sangria, y + (alto - 16) / 2, 16, if nd.carpeta || propio.is_some() { p.acento } else { tenue });
+        let marca = renglones.marca(e, i as usize);
+        dibujar_texto_con(s, xi + sangria + 20, y + dy, renglones.texto(e, i as usize), &fuente, marca.color.unwrap_or(p.texto));
+        if marca.letra != '\0' {
+            let mut b = [0u8; 4];
+            let l = marca.letra.encode_utf8(&mut b);
+            let w = ancho_texto_con(l, &fuente) as i32;
+            dibujar_texto_con(s, area.right() as i32 - 14 - w, y + dy, l, &fuente, marca.color.unwrap_or(p.texto_tenue));
+        }
+    }
+    if !contenido {
+        return;
+    }
+    if n > v {
+        let (h, v, n, desde) = (area.h as u64, v as u64, n as u64, desde as u64);
+        let barra = ((h * v / n) as u32).max(16).min(area.h);
+        let y = area.y + ((area.h - barra) as u64 * desde / (n - v)) as i32;
+        s.fill_rect(Rect::new(area.x + area.w as i32 - 6, y, 4, barra), mezclar(p.texto, p.vista, 70));
+    }
+    // Lo que se arrastra, junto al puntero.
+    let apretada = t.entero_cn(cn::APRETADA);
+    if arrastrando && apretada >= 0 {
+        let texto = renglones.texto(e, apretada as usize);
+        let w = ancho_texto_con(texto, &fuente) + 12;
+        let (px, py) = (t.entero_cn(cn::PUNTERO_X) as i32, t.entero_cn(cn::PUNTERO_Y) as i32);
+        let r = Rect::new(px + 12, py + 8, w, alto as u32);
+        s.fill_rect(r, mezclar(p.acento, p.vista, 90));
+        dibujar_texto_con(s, r.x + 6, r.y + dy, texto, &fuente, p.texto);
     }
 }
 
@@ -1959,6 +2057,228 @@ mod tests {
         let app2 = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(100), q(100)] };
         let mut d2 = Director::cargar(&r2, &app2, [TensorWidget::nuevo()]).unwrap();
         assert!(d2.poner_cuantos(0, 3, None).is_err());
+    }
+
+    /// El árbol leído del tensor da los mismos píxeles, y pide lo mismo, que el Arbol de
+    /// siempre, paso a paso: la app es dueña de los nodos (otro Arbol, el modelo) y le da al
+    /// director las filas que se ven después de cada vuelta.
+    #[test]
+    fn el_arbol_del_tensor_es_el_de_siempre() {
+        use crate::arbol::{AccionArbol, Arbol, Marca, ALTO_FILA as ALTO_FILA_ARBOL, NODO_VACIO};
+        use motor::Point2D;
+        use rustgraph_catalogo::aviso;
+        use rustgraph_logica::arbol::FilaArbol;
+        use rustgraph_logica::Suceso;
+        use rustgraph_teclado::codigo;
+        let q = Q64::de_entero;
+        let (ancho, alto) = (400u32, 200u32);
+        let area = Rect::new(10, 10, 200, 6 * ALTO_FILA_ARBOL as u32);
+        let relaciones = |un_clic: bool| {
+            let mut r: Relaciones<1, 0> = Relaciones::nueva();
+            r.agregar(widget::ARBOL, "Proyecto", Lugar::En([q(10), q(10), q(200), q(6 * ALTO_FILA_ARBOL as i64)]), "elegir").unwrap();
+            r.al(aviso::ABRIR, "abrir").unwrap();
+            r.al(aviso::ALTERNAR, "alternar").unwrap();
+            r.al(aviso::MOVIDO, "movido").unwrap();
+            r.al(aviso::AFUERA, "afuera").unwrap();
+            r.al(aviso::MENU, "menu").unwrap();
+            if un_clic {
+                r.un_clic().unwrap();
+            }
+            r
+        };
+        let app = Aplicacion { funciones: &["elegir", "abrir", "alternar", "movido", "afuera", "menu"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(ancho as i64), q(alto as i64)] };
+        let pintar = |p: &Paleta, f: &dyn Fn(&Surface)| {
+            let mut px = std::vec![0u32; (ancho * alto) as usize];
+            // SAFETY: el buffer mide ancho × alto y vive mientras se usa la vista.
+            let s = unsafe { Surface::new(px.as_mut_ptr(), ancho, alto, ancho, 16, 8, 0) };
+            s.fill_rect(Rect::new(0, 0, ancho, alto), p.escritorio);
+            f(&s);
+            px
+        };
+        let rojo = Rgb { r: 0xE0, g: 0x40, b: 0x40 };
+        // proyecto/ (src/ (main.rs, lib.rs, sub/ (x.rs)), docs/ (a.md), Cargo.toml, README.md),
+        // notas 1 … notas 6; proyecto abierto. Las mismas llamadas dan los mismos números.
+        let armar = |a: &mut Arbol| {
+            let p = a.agregar(None, b"proyecto", true, 0).unwrap();
+            let src = a.agregar(Some(p), b"src", true, 0).unwrap();
+            a.agregar(Some(src), b"main.rs", false, 0).unwrap();
+            a.agregar(Some(src), b"lib.rs", false, 0).unwrap();
+            let sub = a.agregar(Some(src), b"sub", true, 0).unwrap();
+            a.agregar(Some(sub), b"x.rs", false, 0).unwrap();
+            let docs = a.agregar(Some(p), b"docs", true, 0).unwrap();
+            a.agregar(Some(docs), b"a.md", false, 0).unwrap();
+            let cargo = a.agregar(Some(p), b"Cargo.toml", false, 0).unwrap();
+            let leeme = a.agregar(Some(p), b"README.md", false, 0).unwrap();
+            for k in 1..=6 {
+                a.agregar(None, std::format!("notas {k}").as_bytes(), false, 0).unwrap();
+            }
+            a.alternar(p);
+            a.marcar(cargo, Marca { letra: 'M', color: Some(rojo) });
+            a.marcar(leeme, Marca { letra: 'A', color: None });
+        };
+        fn icono_de(nombre: &[u8], _carpeta: bool) -> Option<Icono> {
+            nombre.ends_with(b".rs").then_some(Icono::Cangrejo)
+        }
+        // Lo que la app da al dibujar: por fila, el texto, el ícono y la marca de su nodo.
+        struct DelModelo {
+            textos: std::vec::Vec<std::string::String>,
+            iconos: std::vec::Vec<Option<Icono>>,
+            marcas: std::vec::Vec<Marca>,
+        }
+        impl Renglones for DelModelo {
+            fn texto(&self, _e: u8, k: usize) -> &str {
+                self.textos.get(k).map_or("", |x| x.as_str())
+            }
+            fn icono(&self, _e: u8, k: usize) -> Option<Icono> {
+                self.iconos.get(k).copied().flatten()
+            }
+            fn marca(&self, _e: u8, k: usize) -> Marca {
+                self.marcas.get(k).copied().unwrap_or(Marca::NINGUNA)
+            }
+        }
+        // Las filas que se ven del modelo: (los nodos, las filas para el director, lo de dibujar).
+        let leer = |m: &Arbol| {
+            let (mut nodos, mut filas) = (std::vec::Vec::new(), std::vec::Vec::new());
+            m.filas(|_, x, nivel| {
+                let nd = m.nodo(x).unwrap();
+                nodos.push(x);
+                filas.push(FilaArbol::nueva(nivel as u8, nd.carpeta, nd.abierto));
+                true
+            });
+            let r = DelModelo {
+                textos: nodos.iter().map(|&x| std::string::String::from_utf8(m.texto(x).to_vec()).unwrap()).collect(),
+                iconos: nodos.iter().map(|&x| icono_de(m.texto(x), m.nodo(x).unwrap().carpeta)).collect(),
+                marcas: nodos.iter().map(|&x| m.nodo(x).unwrap().marca).collect(),
+            };
+            (nodos, filas, r)
+        };
+        #[derive(Copy, Clone)]
+        enum Paso { Mover(i32, i32), Clic(i32, i32, u64), Suelto(i32, i32), Derecho(i32, i32), Tecla(u32), Rueda(i32) }
+        use Paso::*;
+        const T: u64 = 1_000_000_000;
+        // Fila k: y de 10 + 24·k a 34 + 24·k (el medio, 22 + 24·k). Filas: 0 proyecto, 1 src,
+        // 2 docs, 3 Cargo.toml, 4 README.md, 5 a 10 notas. El triángulo de nivel 1: x de 26 a 42.
+        let casos: &[(&str, bool, &[Paso])] = &[
+            ("quieto", false, &[]),
+            ("puntero sobre src", false, &[Mover(100, 46)]),
+            ("clic en el triángulo de src", false, &[Mover(30, 46), Clic(30, 46, T), Suelto(30, 46)]),
+            ("clic en el nombre de src", false, &[Clic(100, 46, T), Suelto(100, 46)]),
+            ("doble clic en src", false, &[Clic(100, 46, T), Suelto(100, 46), Clic(100, 46, T + 200_000_000), Suelto(100, 46)]),
+            ("doble clic en Cargo.toml", false, &[Clic(100, 94, T), Suelto(100, 94), Clic(100, 94, T + 200_000_000), Suelto(100, 94)]),
+            ("dos clics lentos", false, &[Clic(100, 94, T), Suelto(100, 94), Clic(100, 94, 2 * T), Suelto(100, 94)]),
+            ("flechas hasta x.rs y Enter", false, &[Clic(100, 46, T), Suelto(100, 46), Tecla(codigo::DERECHA), Tecla(codigo::DERECHA), Tecla(codigo::ABAJO), Tecla(codigo::ABAJO), Tecla(codigo::DERECHA), Tecla(codigo::DERECHA), Tecla(codigo::ENTER)]),
+            ("la izquierda sube y cierra", false, &[Clic(100, 46, T), Suelto(100, 46), Tecla(codigo::DERECHA), Tecla(codigo::DERECHA), Tecla(codigo::IZQUIERDA), Tecla(codigo::IZQUIERDA)]),
+            ("Enter en una carpeta", false, &[Clic(100, 70, T), Suelto(100, 70), Tecla(codigo::ENTER)]),
+            ("cerrar con lo elegido adentro", false, &[Clic(100, 46, T), Suelto(100, 46), Tecla(codigo::DERECHA), Tecla(codigo::DERECHA), Clic(30, 46, 2 * T), Suelto(30, 46)]),
+            ("Fin la trae", false, &[Clic(100, 22, T), Suelto(100, 22), Tecla(codigo::FIN)]),
+            ("Fin e Inicio", false, &[Clic(100, 22, T), Suelto(100, 22), Tecla(codigo::FIN), Tecla(codigo::INICIO)]),
+            ("teclas sin foco: nada", false, &[Tecla(codigo::ABAJO)]),
+            ("clic afuera: sin foco", false, &[Clic(100, 46, T), Suelto(100, 46), Clic(300, 46, 2 * T), Suelto(300, 46)]),
+            ("la rueda", false, &[Mover(100, 46), Rueda(-2)]),
+            ("la rueda de más", false, &[Mover(100, 46), Rueda(-9), Rueda(1)]),
+            ("menú en Cargo.toml", false, &[Mover(100, 94), Derecho(100, 94)]),
+            ("arrastrando Cargo.toml sobre docs", false, &[Clic(100, 94, T), Mover(100, 70)]),
+            ("arrastrando sobre un archivo", false, &[Clic(100, 94, T), Mover(100, 118)]),
+            ("soltar Cargo.toml sobre docs", false, &[Clic(100, 94, T), Mover(100, 70), Suelto(100, 70)]),
+            ("proyecto no entra en src", false, &[Clic(100, 22, T), Mover(100, 46), Suelto(100, 46)]),
+            ("soltar afuera", false, &[Clic(100, 94, T), Mover(300, 100), Suelto(300, 100)]),
+            ("sin moverse no se arrastra", false, &[Clic(100, 94, T), Mover(102, 95), Suelto(102, 95)]),
+            ("un clic abre src", true, &[Clic(100, 46, T), Suelto(100, 46)]),
+            ("un clic abre Cargo.toml", true, &[Clic(100, 94, T), Suelto(100, 94)]),
+            ("un clic: abre y cierra src", true, &[Clic(100, 46, T), Suelto(100, 46), Clic(100, 46, T + 100_000_000), Suelto(100, 46)]),
+        ];
+        for p in [Paleta::oscura(), Paleta::clara()] {
+            for (nombre, un_clic, pasos) in casos {
+                // El de siempre (v) y el de la app (el modelo), armados igual.
+                let (mut n1, mut t1) = (std::vec![NODO_VACIO; 32], std::vec![0u8; 512]);
+                let (mut n2, mut t2) = (std::vec![NODO_VACIO; 32], std::vec![0u8; 512]);
+                let mut v = Arbol::nuevo(&mut n1, &mut t1);
+                let mut m = Arbol::nuevo(&mut n2, &mut t2);
+                armar(&mut v);
+                armar(&mut m);
+                v.icono_de = Some(icono_de);
+                v.un_clic = *un_clic;
+                let r = relaciones(*un_clic);
+                let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+                let (mut nodos, filas, _) = leer(&m);
+                d.poner_filas(0, &filas, None).unwrap();
+                let mut ahora = 0u64;
+                let mut puntero = (0i64, 0i64);
+                for &paso in pasos.iter() {
+                    if let Clic(_, _, ns) = paso {
+                        ahora = ns;
+                    }
+                    {
+                        let mut px = std::vec![0u32; (ancho * alto) as usize];
+                        // SAFETY: el buffer mide ancho × alto y vive mientras se usa la vista.
+                        let s = unsafe { Surface::new(px.as_mut_ptr(), ancho, alto, ancho, 16, 8, 0) };
+                        v.dibujar(&s, &p, area, ahora);
+                    }
+                    let pt = |x: i32, y: i32| Point2D::new(x, y);
+                    let (ev, entrada) = match paso {
+                        Mover(x, y) => (Evento::MouseMove(pt(x, y)), Entrada::en(x as i64, y as i64, Suceso::Movio)),
+                        Clic(x, y, _) => (Evento::MouseClick(pt(x, y)), Entrada::en(x as i64, y as i64, Suceso::Clic)),
+                        Suelto(x, y) => (Evento::MouseSuelto(pt(x, y)), Entrada::en(x as i64, y as i64, Suceso::Suelto)),
+                        Derecho(x, y) => (Evento::MouseAuxClick(pt(x, y)), Entrada::en(x as i64, y as i64, Suceso::ClicDerecho)),
+                        Tecla(k) => (Evento::TeclaPresionada(k), Entrada::en(puntero.0, puntero.1, Suceso::Tecla(k))),
+                        Rueda(k) => (Evento::Rueda(k), Entrada::en(puntero.0, puntero.1, Suceso::Rueda(k))),
+                    };
+                    if let Mover(x, y) | Clic(x, y, _) | Suelto(x, y) | Derecho(x, y) = paso {
+                        puntero = (x as i64, y as i64);
+                    }
+                    let antes = v.procesar(&ev, area).1;
+                    let s = d.vuelta(&entrada.en_momento(ahora), 0);
+                    // Lo que pide, con los nodos de las filas de antes.
+                    let de_fila = |k: Option<usize>| nodos[k.expect("una fila")];
+                    let ahora_pide = s.funciones().first().map(|&f| match f {
+                        0 => AccionArbol::Elegir(de_fila(d.elegido(0))),
+                        1 => AccionArbol::Abrir(de_fila(d.elegido(0))),
+                        2 => AccionArbol::Alternar(de_fila(d.pedido(0))),
+                        3 => AccionArbol::Soltar { nodo: de_fila(d.movido_de(0)), sobre: de_fila(d.pedido(0)) },
+                        4 => {
+                            let (x, y) = d.soltado_en(0).unwrap();
+                            AccionArbol::SoltarFuera { nodo: de_fila(d.movido_de(0)), punto: pt(x as i32, y as i32) }
+                        }
+                        _ => AccionArbol::Menu { nodo: d.pedido(0).map(|k| nodos[k]), punto: pt(puntero.0 as i32, puntero.1 as i32) },
+                    });
+                    assert_eq!(antes, ahora_pide, "{nombre}");
+                    assert!(s.funciones().len() <= 1, "{nombre}: un aviso por vuelta");
+                    // La app: lo elegido, abrir o cerrar la carpeta, y otra vez las filas.
+                    if let Some(k) = d.elegido(0) {
+                        m.elegir(nodos[k]);
+                    }
+                    if s.funciones().first() == Some(&2) {
+                        m.alternar(de_fila(d.pedido(0)));
+                    }
+                    let (n, filas, _) = leer(&m);
+                    nodos = n;
+                    d.poner_filas(0, &filas, m.elegido().and_then(|x| m.fila_de(x)).map(|f| f as usize)).unwrap();
+                }
+                let (_, _, renglones) = leer(&m);
+                let a = pintar(&p, &|s| dibujar_todos_con(s, &p, &d, &[], &renglones));
+                let v = core::cell::RefCell::new(v);
+                let b = pintar(&p, &|s| v.borrow_mut().dibujar(s, &p, area, ahora));
+                if a != b {
+                    let difs: std::vec::Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+                    std::eprintln!("{nombre}: {} distintos, primero en ({}, {}): {:x} vs {:x}", difs.len(), difs[0] % ancho as usize, difs[0] / ancho as usize, a[difs[0]], b[difs[0]]);
+                }
+                assert!(a == b, "{nombre}");
+            }
+        }
+        // Lo que no es un árbol no lleva filas; demasiadas o muy hondas, lo dice.
+        let r = relaciones(false);
+        let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+        let muchas = std::vec![FilaArbol::nueva(0, false, false); rustgraph_logica::arbol::MAX_FILAS + 1];
+        let mut b = [0u8; 256];
+        let err = d.poner_filas(0, &muchas, None).unwrap_err();
+        assert!(err.escribir(&mut b).unwrap().starts_with("diste 497 renglones a «Proyecto» y lleva 496"));
+        let err = d.poner_filas(0, &[FilaArbol::nueva(64, false, false)], None).unwrap_err();
+        assert!(err.escribir(&mut b).unwrap().starts_with("una fila de «Proyecto» está 64 carpetas adentro"));
+        let mut r2: Relaciones<1, 0> = Relaciones::nueva();
+        r2.agregar(widget::LISTA, "x", Lugar::En([q(0), q(0), q(50), q(50)]), "").unwrap();
+        let app2 = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(100), q(100)] };
+        let mut d2 = Director::cargar(&r2, &app2, [TensorWidget::nuevo()]).unwrap();
+        assert!(d2.poner_filas(0, &[], None).is_err());
     }
 
     /// Un menú contextual que no entra en su zona lo dice al cargar.

@@ -160,6 +160,8 @@ pub enum TipoError {
     DemasiadosRenglones,
     /// La app dio renglones a un widget que no los lleva.
     NoLlevaRenglones,
+    /// La app dio al árbol una fila más honda de lo que alcanza (63 carpetas adentro).
+    NivelDeMas,
     /// Las relaciones se declararon para una versión de los catálogos más nueva que la de este
     /// RustGraph (usan números que acá todavía no existen).
     OtraVersion,
@@ -235,8 +237,9 @@ impl ErrorCarga {
             TipoError::ListaNoEntra => write!(w, "la lista de «{n}» tiene {t} opciones y entran {e} hasta el pie de la pantalla; subila o sacá {}", t.saturating_sub(e)),
             TipoError::MuyAncha => write!(w, "la lista de «{n}» no entra a lo ancho en su lugar (el panel de la caja, la zona del menú contextual); acortá los textos de sus opciones"),
             TipoError::FaltanTensores => write!(w, "hay {t} widgets y diste lugar para {e}; da más lugar (bytes_memoria)"),
-            TipoError::DemasiadosRenglones => write!(w, "diste {t} renglones a «{n}» y lleva {e}; cerrá algunos antes de abrir otro"),
-            TipoError::NoLlevaRenglones => write!(w, "el widget de la fila {} no lleva renglones de la app (los llevan las pestañas, con poner_renglones, y la lista, con poner_cuantos)", self.entidad),
+            TipoError::DemasiadosRenglones => write!(w, "diste {t} renglones a «{n}» y lleva {e}; cerrá algunos (pestañas, carpetas) antes de abrir otro"),
+            TipoError::NoLlevaRenglones => write!(w, "el widget de la fila {} no lleva renglones de la app (los llevan las pestañas, con poner_renglones, la lista, con poner_cuantos, y el árbol, con poner_filas)", self.entidad),
+            TipoError::NivelDeMas => write!(w, "una fila de «{n}» está {t} carpetas adentro y el árbol llega hasta {e}"),
             TipoError::OtraVersion => write!(w, "las relaciones son de la versión {t} de los catálogos y este RustGraph tiene la {e}; actualizá RustGraph"),
         }
     }
@@ -464,6 +467,17 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             t.poner_entero_cn(cn::PUNTERO_X, tensor::SIN_PUNTERO);
             t.poner_entero_cn(cn::PUNTERO_Y, tensor::SIN_PUNTERO);
             assert!(t.escribir(Dir::c0(c0::ALTO_RENGLON), Q64::de_entero(crate::lista::ALTO_FILA)));
+        }
+        if fila.widget == widget::ARBOL {
+            // Sin filas: como la lista, y nada apretado.
+            t.poner_entero(c0::ELEGIDO, tensor::NINGUNO);
+            for c in [cn::PEDIDO, cn::DE, cn::ULTIMO, cn::APRETADA] {
+                t.poner_entero_cn(c, tensor::NINGUNO);
+            }
+            t.poner_entero_cn(cn::PUNTERO_X, tensor::SIN_PUNTERO);
+            t.poner_entero_cn(cn::PUNTERO_Y, tensor::SIN_PUNTERO);
+            t.poner_entero_cn(cn::UN_CLIC, fila.un_clic as i64);
+            assert!(t.escribir(Dir::c0(c0::ALTO_RENGLON), Q64::de_entero(crate::arbol::ALTO_FILA)));
         }
         if fila.widget == widget::PESTANAS {
             // Sin pestañas: ninguna elegida, ninguna apretada.
@@ -807,6 +821,47 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         }
         crate::lista::ajustar(t);
         Ok(())
+    }
+
+    /// Las filas que se ven del árbol `e` (las de sus carpetas abiertas, en orden: las da la
+    /// app, que es la dueña de los nodos) y cuál va elegida. Se llama al empezar y cada vez que
+    /// la app cambia algo (abrió o cerró una carpeta: aviso «alternar»; movió un nodo). Si la
+    /// elegida ya no está, queda la última. Dice si el widget no es un árbol, si son más de
+    /// [`crate::arbol::MAX_FILAS`] o si alguna está más honda que [`crate::arbol::MAX_NIVEL`]
+    /// (y no cambia nada).
+    pub fn poner_filas(&mut self, e: u8, filas: &[crate::arbol::FilaArbol], elegido: Option<usize>) -> Result<(), ErrorCarga> {
+        use crate::arbol;
+        let fila = *self.rel.fila(e).ok_or(ErrorCarga::nuevo(TipoError::NoLlevaRenglones, e))?;
+        if fila.widget != widget::ARBOL {
+            return Err(ErrorCarga::nuevo(TipoError::NoLlevaRenglones, e));
+        }
+        if filas.len() > arbol::MAX_FILAS {
+            return Err(ErrorCarga { nombre: fila.etiqueta, tiene: filas.len(), entran: arbol::MAX_FILAS, ..ErrorCarga::nuevo(TipoError::DemasiadosRenglones, e) });
+        }
+        if let Some(f) = filas.iter().find(|f| f.nivel > arbol::MAX_NIVEL) {
+            return Err(ErrorCarga { nombre: fila.etiqueta, tiene: f.nivel as usize, entran: arbol::MAX_NIVEL as usize, ..ErrorCarga::nuevo(TipoError::NivelDeMas, e) });
+        }
+        let t = &mut self.tensores.as_mut()[e as usize];
+        let n = filas.len() as i64;
+        t.poner_entero(c0::RENGLONES, n);
+        for (k, f) in filas.iter().enumerate() {
+            arbol::poner_fila(t, k, *f);
+        }
+        let el = match elegido {
+            Some(k) if (k as i64) < n => k as i64,
+            Some(_) => n - 1,
+            None => tensor::NINGUNO,
+        };
+        t.poner_entero(c0::ELEGIDO, el);
+        // Las filas cambiaron debajo del puntero: no correr de más y volver a marcar.
+        crate::lista::no_correr_de_mas(t, &Entrada::en(0, 0, Suceso::Nada));
+        Ok(())
+    }
+
+    /// Dónde soltaron lo que se arrastró afuera (aviso «afuera»), o dónde quedó el puntero.
+    pub fn soltado_en(&self, e: u8) -> Option<(i64, i64)> {
+        let t = self.tensor(e)?;
+        Some((t.entero_cn(cn::PUNTERO_X), t.entero_cn(cn::PUNTERO_Y)))
     }
 
     /// El renglón elegido de una entidad (la pestaña elegida), si hay.

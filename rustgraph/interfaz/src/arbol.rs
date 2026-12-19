@@ -408,7 +408,7 @@ impl<'a> Arbol<'a> {
 
     /// Recorre las filas que se ven (las de las carpetas abiertas), en orden: (fila, nodo,
     /// nivel). Se corta si `f` devuelve `false`.
-    fn filas(&self, mut f: impl FnMut(u32, u16, u32) -> bool) {
+    pub(crate) fn filas(&self, mut f: impl FnMut(u32, u16, u32) -> bool) {
         let (mut x, mut nivel, mut fila) = (self.primero, 0u32, 0u32);
         while x != NADA {
             if !f(fila, x, nivel) {

@@ -2,6 +2,8 @@
 //!
 //! - `tensor`: el tensor del widget, 7 matrices de 8 × 4 casillas Q64 (128 bits + 1 byte de
 //!   control, lo mismo que viaja en el bus). Lleva datos y estado; la lógica no vive ahí.
+//! - `arbol`: las filas y las funciones del árbol (sus nodos los da la app: él guarda solo
+//!   las filas que se ven, con su nivel).
 //! - `entrada`: lo que trajo el bus en la vuelta (el puntero y el suceso).
 //! - `funciones`: las funciones de la interfaz, una por número del catálogo de Funciones
 //!   (`rustgraph-catalogo`), todas con la misma firma.
@@ -14,6 +16,7 @@
 //!   vuelta del ciclo T; devuelve qué funciones de la app hay que correr.
 #![no_std]
 
+pub mod arbol;
 pub mod director;
 pub mod entrada;
 pub mod funciones;

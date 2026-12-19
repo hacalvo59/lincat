@@ -64,6 +64,8 @@ pub struct Relacion {
     pub si: &'static str,
     /// La condición de la app que lo deja alternado ("" = nunca).
     pub activo_si: &'static str,
+    /// Un clic alcanza para abrir (el árbol; `r.un_clic()`).
+    pub un_clic: bool,
     /// Adónde lleva cada aviso que no es «tocado» ni «cambiado» (el índice es el aviso menos
     /// 2: cerrar, movido, menú…; "" si a ninguna). Desde la versión 7.
     pub al: [&'static str; AVISOS_AL],
@@ -296,7 +298,7 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
             Some(DefWidget { valor: Valor::Fijo { min, max } | Valor::Libre { min, max }, .. }) => (Q64::de_entero(min), Q64::de_entero(max)),
             _ => (Q64::CERO, Q64::CERO),
         };
-        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max, filas: 1, columnas: 1, icono: 0, si: "", activo_si: "", al: [""; AVISOS_AL] });
+        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max, filas: 1, columnas: 1, icono: 0, si: "", activo_si: "", un_clic: false, al: [""; AVISOS_AL] });
         self.n += 1;
         Ok((self.n - 1) as u8)
     }
@@ -402,6 +404,19 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
             Err(e) => return Err(e),
         };
         f.al[(aviso - 2) as usize] = destino;
+        self.filas[self.n - 1] = Some(f);
+        Ok(())
+    }
+
+    /// En el último widget declarado (el árbol), un clic alcanza para abrir: la carpeta se
+    /// abre o se cierra y el archivo avisa «abrir», sin doble clic (como en los exploradores
+    /// de proyectos): `declarar(r.un_clic())`.
+    pub const fn un_clic(&mut self) -> Result<(), ErrorRelacion> {
+        let mut f = match self.ultima() {
+            Ok(f) => f,
+            Err(e) => return Err(e),
+        };
+        f.un_clic = true;
         self.filas[self.n - 1] = Some(f);
         Ok(())
     }

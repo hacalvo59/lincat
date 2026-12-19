@@ -70,7 +70,7 @@ const fn bit(n: u8) -> u8 {
 }
 
 /// Los widgets, en el orden del catálogo.
-pub const WIDGETS: [DefWidget; 19] = [
+pub const WIDGETS: [DefWidget; 20] = [
     DefWidget {
         numero: widget::CAJA,
         logica: logica::CAJA,
@@ -318,6 +318,20 @@ pub const WIDGETS: [DefWidget; 19] = [
         enfocable: true,
         valor: Valor::Sin,
         tamano: [200, 5 * crate::lista::ALTO_FILA],
+        contenedor: Contenedor::No,
+    },
+    // El árbol: como la lista (el fondo, las filas y la barra en el Contenido; la fila bajo el
+    // puntero en el Resaltado), con la sangría, el triángulo y el ícono de cada nodo. Las
+    // filas que se ven las da la app; van en la Reserva, que no se dibuja.
+    DefWidget {
+        numero: widget::ARBOL,
+        logica: logica::ARBOL,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::RESALTADO),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: true,
+        valor: Valor::Sin,
+        tamano: [200, 8 * crate::arbol::ALTO_FILA],
         contenedor: Contenedor::No,
     },
 ];

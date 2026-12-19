@@ -24,7 +24,7 @@
 
 /// La versión de todos los catálogos juntos. Sube cuando se agrega un número; nunca se cambia
 /// lo que un número ya significa.
-pub const VERSION: u16 = 8;
+pub const VERSION: u16 = 9;
 
 /// Los catálogos.
 pub mod cat {
@@ -226,9 +226,20 @@ pub mod funcion {
     pub const ELEGIR_FILA_CON_TECLAS: u8 = 42;
     /// Nunca se corre más de lo que hace falta para ver la última fila (desde la versión 8).
     pub const NO_CORRER_DE_MAS: u8 = 43;
+    /// Un clic en un nodo del árbol: en su triángulo abre o cierra la carpeta («alternar»); en
+    /// el resto lo elige y lo deja apretado (por si se arrastra); dos seguidos, o uno solo si
+    /// el árbol es de un clic, abren la carpeta o el archivo (desde la versión 9).
+    pub const TOCAR_NODO: u8 = 44;
+    /// Arrastrar un nodo apretado: soltarlo sobre una carpeta que no sea suya avisa «movido»;
+    /// fuera del árbol, «afuera» (desde la versión 9).
+    pub const ARRASTRAR_NODO: u8 = 45;
+    /// Con el foco: las flechas de arriba y abajo, Inicio y Fin eligen otro nodo; la derecha
+    /// abre la carpeta o baja a su primer hijo; la izquierda la cierra o sube al padre; Enter
+    /// abre (desde la versión 9).
+    pub const ELEGIR_NODO_CON_TECLAS: u8 = 46;
 }
 
-pub const FUNCIONES: [Entrada; 43] = [
+pub const FUNCIONES: [Entrada; 46] = [
     entrada(funcion::ENCIMA, "puntero encima"),
     entrada(funcion::CERCA, "puntero cerca"),
     entrada(funcion::TOMAR, "tomar el suceso"),
@@ -272,6 +283,9 @@ pub const FUNCIONES: [Entrada; 43] = [
     entrada(funcion::CORRER_FILAS_CON_LA_RUEDA, "correr las filas con la rueda"),
     entrada(funcion::ELEGIR_FILA_CON_TECLAS, "elegir la fila con las teclas"),
     entrada(funcion::NO_CORRER_DE_MAS, "no correr de más"),
+    entrada(funcion::TOCAR_NODO, "tocar el nodo"),
+    entrada(funcion::ARRASTRAR_NODO, "arrastrar el nodo"),
+    entrada(funcion::ELEGIR_NODO_CON_TECLAS, "elegir el nodo con las teclas"),
 ];
 
 /// Los bits del aviso de un widget: el número es el bit (se suman con OR sin perder nada).
@@ -291,17 +305,25 @@ pub mod aviso {
     pub const MENU: u8 = 4;
     /// Pidieron abrir el renglón elegido (doble clic o Enter en una lista; desde la versión 8).
     pub const ABRIR: u8 = 5;
+    /// Pidieron abrir o cerrar una carpeta del árbol (desde la versión 9). Cuál, en `PEDIDO`;
+    /// la app la abre o la cierra y vuelve a dar las filas.
+    pub const ALTERNAR: u8 = 6;
+    /// Soltaron un renglón arrastrado fuera del widget (un nodo del árbol; desde la versión 9).
+    /// Cuál, en `DE`; dónde, en `PUNTERO_X` y `PUNTERO_Y`.
+    pub const AFUERA: u8 = 7;
     /// Cuántos hay.
-    pub const N: u8 = 6;
+    pub const N: u8 = 8;
 }
 
-pub const AVISOS: [Entrada; 6] = [
+pub const AVISOS: [Entrada; 8] = [
     entrada(aviso::TOCADO, "tocado"),
     entrada(aviso::CAMBIADO, "cambiado"),
     entrada(aviso::CERRAR, "cerrar"),
     entrada(aviso::MOVIDO, "movido"),
     entrada(aviso::MENU, "menu"),
     entrada(aviso::ABRIR, "abrir"),
+    entrada(aviso::ALTERNAR, "alternar"),
+    entrada(aviso::AFUERA, "afuera"),
 ];
 
 /// Los widgets: cada palabra del dialecto. Lo que cada uno enciende y qué nodo usa está en
@@ -353,9 +375,13 @@ pub mod widget {
     pub const PESTANAS: u8 = 18;
     /// Filas de texto para elegir una y abrirla; las filas las da la app (desde la versión 8).
     pub const LISTA: u8 = 19;
+    /// Nodos en carpetas que se abren y se cierran (un explorador de archivos, las operaciones
+    /// de una pieza): elegir, abrir, arrastrar; las filas que se ven las da la app (desde la
+    /// versión 9).
+    pub const ARBOL: u8 = 20;
 }
 
-pub const WIDGETS: [Entrada; 19] = [
+pub const WIDGETS: [Entrada; 20] = [
     entrada(widget::CAJA, "caja"),
     entrada(widget::BOTON, "boton"),
     entrada(widget::ETIQUETA, "etiqueta"),
@@ -375,6 +401,7 @@ pub const WIDGETS: [Entrada; 19] = [
     entrada(widget::SEPARADOR, "separador"),
     entrada(widget::PESTANAS, "pestanas"),
     entrada(widget::LISTA, "lista"),
+    entrada(widget::ARBOL, "arbol"),
 ];
 
 /// Los íconos: el número va en la casilla `ICONO` de la capa Contenido de un widget, y el
@@ -499,9 +526,12 @@ pub mod logica {
     /// El de la lista: se elige con el clic o las teclas, se abre con doble clic o Enter, se
     /// corre con la rueda (desde la versión 8).
     pub const LISTA: u8 = 14;
+    /// El del árbol: como la lista, más las carpetas que se abren y se cierran (con el clic,
+    /// las flechas de los costados o Enter) y los nodos que se arrastran (desde la versión 9).
+    pub const ARBOL: u8 = 15;
 }
 
-pub const LOGICA: [Entrada; 14] = [
+pub const LOGICA: [Entrada; 15] = [
     entrada(logica::CAJA, "caja"),
     entrada(logica::BOTON, "boton"),
     entrada(logica::ETIQUETA, "etiqueta"),
@@ -516,6 +546,7 @@ pub const LOGICA: [Entrada; 14] = [
     entrada(logica::TITULO, "titulo"),
     entrada(logica::PESTANAS, "pestanas"),
     entrada(logica::LISTA, "lista"),
+    entrada(logica::ARBOL, "arbol"),
 ];
 
 /// Las filas de un catálogo (`None` si el catálogo no existe).

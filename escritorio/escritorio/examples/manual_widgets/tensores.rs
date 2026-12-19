@@ -13,6 +13,8 @@
 use super::*;
 use rustgraph_catalogo::{capa, cat, widget, Clave, CAPAS};
 use rustgraph_interfaz::capas::*;
+use rustgraph_interfaz::arbol::Marca;
+use rustgraph_logica::arbol::FilaArbol;
 use rustgraph_logica::tensor::{c0, cn, estado};
 use rustgraph_logica::{def, Aplicacion, Dir, Director, Entrada, Lugar, Opcion, Relaciones, Salida, Suceso, TensorWidget};
 use rustgraph_teclado::codigo;
@@ -66,9 +68,9 @@ fn nombres_estado(b: u128) -> String {
 /// Los avisos, con sus nombres.
 fn nombres_aviso(b: u128) -> String {
     let mut v = Vec::new();
-    for (bit, n) in [(1u128, "TOCADO"), (2, "CAMBIADO")] {
-        if b & bit != 0 {
-            v.push(n);
+    for a in rustgraph_catalogo::AVISOS.iter() {
+        if b & (1u128 << a.numero) != 0 {
+            v.push(a.nombre.to_uppercase());
         }
     }
     if v.is_empty() { "0".into() } else { v.join(" + ") }
@@ -98,8 +100,9 @@ pub struct Ficha {
     pub archivo: &'static str,
     /// La fila que se explica (casi siempre la 0; en la barra, el primer título).
     pub ent: u8,
-    /// Los renglones de la app (los títulos de las pestañas), para dibujar.
-    pub renglones: &'static [&'static str],
+    /// Los renglones de la app (los títulos de las pestañas, los nombres del árbol), para
+    /// dibujar.
+    pub renglones: &'static (dyn Renglones + Sync),
     /// Cómo se nombra en el título: «La casilla».
     pub nombre: &'static str,
     /// Las funciones de la app (para decir cuál corre).
@@ -131,7 +134,7 @@ pub fn con_su_tensor(dir: &str, p: &Paleta, sufijo: &str, f: &Ficha) {
     titulo(&s, p, 20, 14, &format!("{} y su tensor: cada número es una capa (una matriz del tensor)", f.nombre));
     s.fill_rect(Rect::new(20, 50, 490, 590), p.fondo);
     rotulo(&s, p, 34, 60, "En pantalla:");
-    dibujar_todos_con(&s, p, &d, &[], &f.renglones);
+    dibujar_todos_con(&s, p, &d, &[], f.renglones);
     let t = d.tensor(f.ent).unwrap();
     let lugar = t.rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso() as i32);
     puntos(&s, Rect::new(lugar[0], lugar[1], lugar[2] as u32, lugar[3] as u32));
@@ -175,7 +178,13 @@ fn tabla(s: &Surface, p: &Paleta, x: i32, mut y: i32, d: &D, f: &Ficha) {
             }
             "Capa 0 · Transformación y control".to_string()
         } else {
-            if f.pinta[c as usize].is_empty() {
+            if c == capa::RESERVA && d.widget(f.ent) == Some(widget::ARBOL) {
+                use rustgraph_logica::arbol as ar;
+                lineas.push("no se dibuja: guarda las filas que se ven, un byte cada una".to_string());
+                let filas: Vec<String> = (0..rustgraph_logica::lista::cuantas(t)).map(|k| format!("{:08b}", ar::fila(t, k).byte())).collect();
+                lineas.push(format!("FILAS (casillas 1-31) = {}", filas.join(" ")));
+                lineas.push("(bit 7 = abierta, bit 6 = carpeta, bits 0-5 = el nivel)".to_string());
+            } else if f.pinta[c as usize].is_empty() {
                 lineas.push(format!("{} no la usa", f.nombre.to_lowercase()));
             } else {
                 lineas.push(format!("pinta: {}", f.pinta[c as usize]));
@@ -186,6 +195,11 @@ fn tabla(s: &Surface, p: &Paleta, x: i32, mut y: i32, d: &D, f: &Ficha) {
                     lineas.push(format!("DESDE (9) = {} · PEDIDO (13) = {}", t.entero_cn(cn::DESDE), t.entero_cn(cn::PEDIDO)));
                     lineas.push(format!("ULTIMO (20) = {} · ULTIMO_NS (21) = {} (el último clic, para el doble)", t.entero_cn(cn::ULTIMO), t.entero_cn(cn::ULTIMO_NS)));
                     lineas.push(format!("PUNTERO (22, 23) = {} {} (dónde quedó el puntero)", t.entero_cn(cn::PUNTERO_X), t.entero_cn(cn::PUNTERO_Y)));
+                }
+                if d.widget(f.ent) == Some(widget::ARBOL) {
+                    lineas.push(format!("DESDE (9) = {} · APRETADA (11) = {} · X0 (12) = {} · Y0 (15) = {}", t.entero_cn(cn::DESDE), t.entero_cn(cn::APRETADA), t.entero_cn(cn::X0), t.entero_cn(cn::Y0)));
+                    lineas.push(format!("PEDIDO (13) = {} · DE (14) = {} · UN_CLIC (24) = {}", t.entero_cn(cn::PEDIDO), t.entero_cn(cn::DE), t.entero_cn(cn::UN_CLIC)));
+                    lineas.push(format!("ULTIMO (20) = {} · ULTIMO_NS (21) = {} · PUNTERO (22, 23) = {} {}", t.entero_cn(cn::ULTIMO), t.entero_cn(cn::ULTIMO_NS), t.entero_cn(cn::PUNTERO_X), t.entero_cn(cn::PUNTERO_Y)));
                 }
                 if d.widget(f.ent) == Some(widget::PESTANAS) {
                     use rustgraph_logica::pestanas as ps;
@@ -240,7 +254,7 @@ pub fn capas(dir: &str, p: &Paleta, sufijo: &str, f: &Ficha) {
         for c in 1..7u8 {
             assert!(d.encender(f.ent, c, usa[..i].contains(&c)));
         }
-        dibujar_todos_con(s, p, &d, &[], &f.renglones);
+        dibujar_todos_con(s, p, &d, &[], f.renglones);
         if i == 0 {
             let l = d.tensor(f.ent).unwrap().rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso() as i32);
             puntos(s, Rect::new(l[0], l[1], l[2] as u32, l[3] as u32));
@@ -262,7 +276,7 @@ pub fn vueltas(dir: &str, p: &Paleta, sufijo: &str, f: &Ficha) {
             salida = Some(vuelta(&mut d, x + px, y + py, *su));
         }
         let salida = salida.unwrap();
-        dibujar_todos_con(s, p, &d, &[], &f.renglones);
+        dibujar_todos_con(s, p, &d, &[], f.renglones);
         let (px, py) = f.vueltas[i].1;
         puntero(s, p, x + px, y + py);
         let t = d.tensor(f.ent).unwrap();
@@ -324,7 +338,7 @@ fn armar_etiqueta(x: i64, y: i64) -> D {
 pub const ETIQUETA: Ficha = Ficha {
     archivo: "etiqueta",
     ent: 0,
-    renglones: &[],
+    renglones: &SinRenglones,
     nombre: "La etiqueta",
     funciones: &[],
     armar: armar_etiqueta,
@@ -382,7 +396,7 @@ fn casilla_marcada(x: i64, y: i64) -> D {
 pub const CASILLA: Ficha = Ficha {
     archivo: "casilla",
     ent: 0,
-    renglones: &[],
+    renglones: &SinRenglones,
     nombre: "La casilla",
     funciones: &["rejilla"],
     armar: casilla_marcada,
@@ -450,7 +464,7 @@ fn armar_deslizador(x: i64, y: i64) -> D {
 pub const DESLIZADOR: Ficha = Ficha {
     archivo: "deslizador",
     ent: 0,
-    renglones: &[],
+    renglones: &SinRenglones,
     nombre: "El deslizador",
     funciones: &["zoom"],
     armar: armar_deslizador,
@@ -540,7 +554,7 @@ fn armar_desplegable(x: i64, y: i64) -> D {
 pub const DESPLEGABLE: Ficha = Ficha {
     archivo: "desplegable",
     ent: 0,
-    renglones: &[],
+    renglones: &SinRenglones,
     nombre: "La desplegable",
     funciones: &["material"],
     armar: armar_desplegable,
@@ -628,7 +642,7 @@ fn armar_menu(x: i64, y: i64) -> D {
 pub const MENU: Ficha = Ficha {
     archivo: "menu",
     ent: 0,
-    renglones: &[],
+    renglones: &SinRenglones,
     nombre: "El menú",
     funciones: &["abrir", "guardar", "salir"],
     armar: armar_menu,
@@ -690,7 +704,7 @@ fn armar_panel(x: i64, y: i64) -> D {
 pub const PANEL: Ficha = Ficha {
     archivo: "panel",
     ent: 0,
-    renglones: &[],
+    renglones: &SinRenglones,
     nombre: "El panel",
     funciones: &["aplicar", "rejilla"],
     armar: armar_panel,
@@ -748,7 +762,7 @@ fn armar_ventana(x: i64, y: i64) -> D {
 pub const VENTANA: Ficha = Ficha {
     archivo: "ventana",
     ent: 0,
-    renglones: &[],
+    renglones: &SinRenglones,
     nombre: "La ventana",
     funciones: &["cerrar", "aplicar"],
     armar: armar_ventana,
@@ -803,7 +817,7 @@ fn armar_grilla(x: i64, y: i64) -> D {
 pub const GRILLA: Ficha = Ficha {
     archivo: "grilla",
     ent: 0,
-    renglones: &[],
+    renglones: &SinRenglones,
     nombre: "La grilla",
     funciones: &["a", "b"],
     armar: armar_grilla,
@@ -850,7 +864,7 @@ fn armar_desplazable(x: i64, y: i64) -> D {
 pub const DESPLAZABLE: Ficha = Ficha {
     archivo: "desplazable",
     ent: 0,
-    renglones: &[],
+    renglones: &SinRenglones,
     nombre: "El desplazable",
     funciones: &["corrido"],
     armar: armar_desplazable,
@@ -929,7 +943,7 @@ fn armar_contextual(x: i64, y: i64) -> D {
 pub const CONTEXTUAL: Ficha = Ficha {
     archivo: "contextual",
     ent: 0,
-    renglones: &[],
+    renglones: &SinRenglones,
     nombre: "El menú contextual",
     funciones: ORDENES,
     armar: armar_contextual,
@@ -1038,7 +1052,7 @@ fn armar_barra(x: i64, y: i64) -> D {
 pub const BARRA: Ficha = Ficha {
     archivo: "barra",
     ent: 1,
-    renglones: &[],
+    renglones: &SinRenglones,
     nombre: "La barra de menú",
     funciones: ORDENES_BARRA,
     armar: armar_barra,
@@ -1126,7 +1140,7 @@ fn armar_herramientas(x: i64, y: i64) -> D {
 pub const HERRAMIENTAS: Ficha = Ficha {
     archivo: "herramientas",
     ent: 1,
-    renglones: &[],
+    renglones: &SinRenglones,
     nombre: "La barra de herramientas",
     funciones: ORDENES_HERRAMIENTAS,
     armar: armar_herramientas,
@@ -1206,7 +1220,7 @@ fn armar_pestanas(x: i64, y: i64) -> D {
 pub const PESTANAS: Ficha = Ficha {
     archivo: "pestanas",
     ent: 0,
-    renglones: TITULOS,
+    renglones: &TITULOS,
     nombre: "Las pestañas",
     funciones: ORDENES_PESTANAS,
     armar: armar_pestanas,
@@ -1291,7 +1305,7 @@ fn armar_lista(x: i64, y: i64) -> D {
 pub const LISTA: Ficha = Ficha {
     archivo: "lista",
     ent: 0,
-    renglones: FILAS,
+    renglones: &FILAS,
     nombre: "La lista",
     funciones: ORDENES_LISTA,
     armar: armar_lista,
@@ -1342,6 +1356,140 @@ pub fn lista_casos() -> Vec<Caso> {
     ]
 }
 
+// ── El árbol ────────────────────────────────────────────────────────────────
+
+const ORDENES_ARBOL: &[&str] = &["elegir", "abrir", "alternar", "mover", "afuera", "menu"];
+const NOMBRES_ARBOL: &[&str] = &["proyecto", "src", "main.rs", "lib.rs", "docs", "Cargo.toml", "README.md", "notas", "notas 2"];
+
+/// Las filas que se ven, como las da la app: proyecto y src abiertos, docs cerrada.
+const FILAS_ARBOL: &[FilaArbol] = &[
+    FilaArbol::nueva(0, true, true),
+    FilaArbol::nueva(1, true, true),
+    FilaArbol::nueva(2, false, false),
+    FilaArbol::nueva(2, false, false),
+    FilaArbol::nueva(1, true, false),
+    FilaArbol::nueva(1, false, false),
+    FilaArbol::nueva(1, false, false),
+    FilaArbol::nueva(0, false, false),
+    FilaArbol::nueva(0, false, false),
+];
+
+/// Lo mismo con src cerrada (la app sacó sus dos hijos).
+const FILAS_SRC_CERRADA: &[FilaArbol] = &[
+    FilaArbol::nueva(0, true, true),
+    FilaArbol::nueva(1, true, false),
+    FilaArbol::nueva(1, true, false),
+    FilaArbol::nueva(1, false, false),
+    FilaArbol::nueva(1, false, false),
+    FilaArbol::nueva(0, false, false),
+    FilaArbol::nueva(0, false, false),
+];
+const NOMBRES_SRC_CERRADA: &[&str] = &["proyecto", "src", "docs", "Cargo.toml", "README.md", "notas", "notas 2"];
+
+/// Lo que la app da al dibujar el árbol: el nombre, el ícono (un cangrejo para los `.rs`) y
+/// la marca (el estado de git: «M» cambiado, «A» agregado).
+struct NombresArbol(&'static [&'static str]);
+
+impl Renglones for NombresArbol {
+    fn texto(&self, _e: u8, k: usize) -> &str {
+        self.0.get(k).copied().unwrap_or("")
+    }
+    fn icono(&self, _e: u8, k: usize) -> Option<Icono> {
+        self.texto(0, k).ends_with(".rs").then_some(Icono::Cangrejo)
+    }
+    fn marca(&self, _e: u8, k: usize) -> Marca {
+        match self.texto(0, k) {
+            "lib.rs" | "Cargo.toml" => Marca { letra: 'M', color: Some(Rgb::new(220, 160, 60)) },
+            "README.md" => Marca { letra: 'A', color: Some(Rgb::new(90, 190, 100)) },
+            _ => Marca::NINGUNA,
+        }
+    }
+}
+
+static ARBOL_APP: NombresArbol = NombresArbol(NOMBRES_ARBOL);
+static ARBOL_SRC_CERRADA: NombresArbol = NombresArbol(NOMBRES_SRC_CERRADA);
+
+/// El árbol (entidad 0) en (x, y), de 220 × 168 (siete filas), con esas filas (las da la app)
+/// y la elegida; `un_clic`: un clic alcanza para abrir.
+fn arbol_con(x: i64, y: i64, filas: &[FilaArbol], elegida: Option<usize>, un_clic: bool) -> D {
+    use rustgraph_catalogo::aviso;
+    let mut d = armar_con(ORDENES_ARBOL, &[], |r| {
+        r.agregar(widget::ARBOL, "Proyecto", en(x, y, 220, 168), "elegir").unwrap();
+        r.al(aviso::ABRIR, "abrir").unwrap();
+        r.al(aviso::ALTERNAR, "alternar").unwrap();
+        r.al(aviso::MOVIDO, "mover").unwrap();
+        r.al(aviso::AFUERA, "afuera").unwrap();
+        r.al(aviso::MENU, "menu").unwrap();
+        if un_clic {
+            r.un_clic().unwrap();
+        }
+    });
+    d.poner_filas(0, filas, elegida).unwrap();
+    d
+}
+
+fn armar_arbol(x: i64, y: i64) -> D {
+    arbol_con(x, y, FILAS_ARBOL, None, false)
+}
+
+pub const ARBOL: Ficha = Ficha {
+    archivo: "arbol",
+    ent: 0,
+    renglones: &ARBOL_APP,
+    nombre: "El árbol",
+    funciones: ORDENES_ARBOL,
+    armar: armar_arbol,
+    tam: (250, 190),
+    en: (10, 10),
+    pinta: ["", "el fondo, la elegida y, por fila, triángulo, ícono, texto y marca; la barrita; lo arrastrado", "", "", "la fila bajo el puntero", "", ""],
+    preparar: |d, x, y| {
+        vuelta(d, x + 120, y + 84, Suceso::Clic);
+        vuelta(d, x + 120, y + 84, Suceso::Suelto);
+        vuelta(d, x + 120, y + 132, Suceso::Movio);
+    },
+    marcas: &[((-40, -50), (0, 0), 0), ((290, 10), (24, 36), 1), ((290, 50), (56, 60), 1), ((290, 90), (120, 84), 1), ((290, 130), (205, 84), 1), ((290, 175), (120, 132), 4)],
+    vueltas: &[
+        ("cargado: las filas de la app", (-12, -12), Suceso::Nada),
+        ("el puntero sobre «lib.rs»", (120, 84), Suceso::Movio),
+        ("clic: lo elige y toma el foco", (120, 84), Suceso::Clic),
+        ("soltar", (120, 84), Suceso::Suelto),
+        ("otro clic enseguida: «abrir»", (120, 84), Suceso::Clic),
+        ("soltar", (120, 84), Suceso::Suelto),
+        ("flecha izquierda: sube a «src»", (120, 84), Suceso::Tecla(codigo::IZQUIERDA)),
+        ("clic derecho en «Cargo.toml»: «menú»", (120, 132), Suceso::ClicDerecho),
+        ("clic en el triángulo de «docs»: «alternar»", (24, 108), Suceso::Clic),
+    ],
+};
+
+pub fn arbol_casos() -> Vec<Caso> {
+    let (x, y) = ARBOL.en;
+    let con = move |filas: &'static [FilaArbol], elegida: Option<usize>, pasos: &'static [(i64, i64, Suceso)]| {
+        let mut d = arbol_con(x, y, filas, elegida, false);
+        for &(px, py, su) in pasos {
+            vuelta(&mut d, x + px, y + py, su);
+        }
+        d
+    };
+    const FOCO: &[(i64, i64, Suceso)] = &[(120, 84, Suceso::Clic), (120, 84, Suceso::Suelto)];
+    const ENCIMA: &[(i64, i64, Suceso)] = &[(120, 84, Suceso::Clic), (120, 84, Suceso::Suelto), (120, 132, Suceso::Movio)];
+    const ARRASTRA: &[(i64, i64, Suceso)] = &[(120, 132, Suceso::Clic), (120, 108, Suceso::Movio)];
+    const RUEDA: &[(i64, i64, Suceso)] = &[(120, 84, Suceso::Movio), (120, 84, Suceso::Rueda(-3))];
+    vec![
+        caso("el de siempre: sin foco", move |s, p| dibujar_todos_con(s, p, &con(FILAS_ARBOL, Some(3), &[]), &[], &ARBOL_APP)),
+        caso("un clic: el foco", move |s, p| dibujar_todos_con(s, p, &con(FILAS_ARBOL, None, FOCO), &[], &ARBOL_APP)),
+        caso("el puntero encima", move |s, p| dibujar_todos_con(s, p, &con(FILAS_ARBOL, None, ENCIMA), &[], &ARBOL_APP)),
+        caso("arrastrar «Cargo.toml» a «docs»", move |s, p| dibujar_todos_con(s, p, &con(FILAS_ARBOL, None, ARRASTRA), &[], &ARBOL_APP)),
+        caso("la rueda: corrido al final", move |s, p| dibujar_todos_con(s, p, &con(FILAS_ARBOL, None, RUEDA), &[], &ARBOL_APP)),
+        caso("poner_filas con «src» cerrada", move |s, p| dibujar_todos_con(s, p, &con(FILAS_SRC_CERRADA, Some(1), &[]), &[], &ARBOL_SRC_CERRADA)),
+        caso("ojo RESALTADO apagado (tema CNC)", move |s, p| {
+            let mut d = con(FILAS_ARBOL, None, ENCIMA);
+            assert!(d.encender(0, capa::RESALTADO, false));
+            dibujar_todos_con(s, p, &d, &[], &ARBOL_APP);
+        }),
+        caso("p.acento verde (carpetas, cangrejos)", move |s, p| dibujar_todos_con(s, &verde(p), &con(FILAS_ARBOL, None, ENCIMA), &[], &ARBOL_APP)),
+    ]
+}
+
 /// Todas las fichas.
 pub fn todas_las_fichas(dir: &str, p: &Paleta, sufijo: &str) {
     todas(dir, p, sufijo, &ETIQUETA, &etiqueta_casos());
@@ -1358,4 +1506,5 @@ pub fn todas_las_fichas(dir: &str, p: &Paleta, sufijo: &str) {
     todas(dir, p, sufijo, &HERRAMIENTAS, &herramientas_casos());
     todas(dir, p, sufijo, &PESTANAS, &pestanas_casos());
     todas(dir, p, sufijo, &LISTA, &lista_casos());
+    todas(dir, p, sufijo, &ARBOL, &arbol_casos());
 }

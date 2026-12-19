@@ -94,6 +94,9 @@ pub mod cn {
     pub const X0: u8 = 12;
     pub const PEDIDO: u8 = 13;
     pub const DE: u8 = 14;
+    /// En la capa Contenido del árbol (desde la versión 9): la altura donde se apretó (`X0`
+    /// lleva el ancho), para saber si se arrastra.
+    pub const Y0: u8 = 15;
     /// El ancho de cada pestaña, un byte por pestaña: casillas 16 a 19 (64 pestañas).
     pub const ANCHOS: u8 = 16;
     /// En la capa Contenido de la lista (desde la versión 8; `DESDE` y `PEDIDO` como en las
@@ -104,6 +107,9 @@ pub mod cn {
     /// se vuelve a calcular al final de cada vuelta, por si corrieron las filas debajo de él).
     pub const PUNTERO_X: u8 = 22;
     pub const PUNTERO_Y: u8 = 23;
+    /// En la capa Contenido del árbol (desde la versión 9): 1 si un clic alcanza para abrir
+    /// (`r.un_clic()`), 0 si hace falta el doble clic.
+    pub const UN_CLIC: u8 = 24;
 }
 
 /// Un puntero que todavía no se movió (lejos de todo).
