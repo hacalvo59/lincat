@@ -20,7 +20,7 @@ pub struct Nodo {
 }
 
 /// Los nodos, en el orden del catálogo.
-pub const NODOS: [Nodo; 10] = [Nodo {
+pub const NODOS: [Nodo; 11] = [Nodo {
     numero: logica::CAJA,
     // Primero se mira dónde está el puntero; después lo que hace un clic o una tecla; después
     // aparecer o esconderse con el movimiento; al final lo que se ve (marcar y resaltar).
@@ -87,6 +87,26 @@ Nodo {
     numero: logica::DESPLAZABLE,
     // Un fondo que se corre con las flechas mientras el puntero está encima.
     funciones: &[f::ENCIMA, f::TOMAR_ENCIMA, f::DESPLAZAR],
+},
+Nodo {
+    numero: logica::CONTEXTUAL,
+    // Dónde está el puntero; si el suceso es suyo; elegir (con el clic, o marcar con las
+    // flechas y Enter) antes de esconderse al tocar; esconderse con un clic afuera o Esc;
+    // aparecer con el clic derecho (después de esconderse: un clic derecho en otro lado lo
+    // lleva ahí); al final lo que se ve.
+    funciones: &[
+        f::ENCIMA,
+        f::TOMAR,
+        f::TOCAR,
+        f::MARCAR_CON_FLECHAS,
+        f::TOCAR_MARCADO_CON_ENTER,
+        f::ESCONDER_AL_TOCAR,
+        f::ESCONDER_CLIC_AFUERA,
+        f::ESCONDER_CON_ESC,
+        f::APARECER_EN_EL_PUNTERO,
+        f::MARCAR_RENGLON,
+        f::RESALTAR_MARCADO,
+    ],
 }];
 
 /// El nodo de un número (`None` si no existe: lo dice el director al cargar).

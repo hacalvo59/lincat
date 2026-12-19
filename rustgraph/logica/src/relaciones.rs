@@ -75,6 +75,8 @@ pub struct Opcion {
     /// Otra opción en su lugar, cuando se cumple su condición (en el mismo renglón: «Preguntar»
     /// o, mientras llega la respuesta, «Parar la respuesta»). Habilitada mientras se muestra.
     pub en_lugar: EnLugar,
+    /// Lleva una raya arriba: separa un grupo de renglones del anterior.
+    pub raya: bool,
 }
 
 /// La opción que va en lugar de otra ("" en `texto` = ninguna).
@@ -92,7 +94,7 @@ impl EnLugar {
 impl Opcion {
     /// Una opción con su texto y adónde lleva; lo demás, nada.
     pub const fn nueva(texto: &'static str, destino: &'static str) -> Opcion {
-        Opcion { texto, atajo: "", atajo_de: "", si: "", destino, en_lugar: EnLugar::NINGUNA }
+        Opcion { texto, atajo: "", atajo_de: "", si: "", destino, en_lugar: EnLugar::NINGUNA, raya: false }
     }
 
     pub const fn atajo(mut self, atajo: &'static str) -> Opcion {
@@ -107,6 +109,13 @@ impl Opcion {
 
     pub const fn si(mut self, condicion: &'static str) -> Opcion {
         self.si = condicion;
+        self
+    }
+
+    /// Una raya arriba de esta opción: empieza otro grupo («Seleccionar todo» separado de
+    /// «Cortar, Copiar, Pegar»).
+    pub const fn raya(mut self) -> Opcion {
+        self.raya = true;
         self
     }
 

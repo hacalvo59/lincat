@@ -24,7 +24,7 @@
 
 /// La versión de todos los catálogos juntos. Sube cuando se agrega un número; nunca se cambia
 /// lo que un número ya significa.
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 4;
 
 /// Los catálogos.
 pub mod cat {
@@ -182,9 +182,17 @@ pub mod funcion {
     /// Un clic sobre la zona de la capa Contenido (el botón de cerrar de la ventana) avisa
     /// «tocado» (desde la versión 3).
     pub const TOCAR_EN_ZONA: u8 = 26;
+    /// Un clic derecho en la zona que lo llama: aparece donde está el puntero, sin salirse de
+    /// esa zona (desde la versión 4).
+    pub const APARECER_EN_EL_PUNTERO: u8 = 27;
+    /// A la vista, las flechas de arriba y abajo marcan el renglón habilitado de al lado, y
+    /// dan la vuelta (desde la versión 4).
+    pub const MARCAR_CON_FLECHAS: u8 = 28;
+    /// A la vista, Enter elige el renglón marcado y avisa «tocado» (desde la versión 4).
+    pub const TOCAR_MARCADO_CON_ENTER: u8 = 29;
 }
 
-pub const FUNCIONES: [Entrada; 26] = [
+pub const FUNCIONES: [Entrada; 29] = [
     entrada(funcion::ENCIMA, "puntero encima"),
     entrada(funcion::CERCA, "puntero cerca"),
     entrada(funcion::TOMAR, "tomar el suceso"),
@@ -211,6 +219,9 @@ pub const FUNCIONES: [Entrada; 26] = [
     entrada(funcion::MARCAR_EN_LISTA, "marcar en la lista"),
     entrada(funcion::DESPLAZAR, "desplazar"),
     entrada(funcion::TOCAR_EN_ZONA, "tocar en la zona"),
+    entrada(funcion::APARECER_EN_EL_PUNTERO, "aparecer en el puntero"),
+    entrada(funcion::MARCAR_CON_FLECHAS, "marcar con las flechas"),
+    entrada(funcion::TOCAR_MARCADO_CON_ENTER, "tocar lo marcado con enter"),
 ];
 
 /// Los bits del aviso de un widget: el número es el bit (se suman con OR sin perder nada).
@@ -251,9 +262,12 @@ pub mod widget {
     pub const GRILLA: u8 = 10;
     /// Un fondo con una barra que muestra cuánto se corrió lo de adentro (desde la versión 3).
     pub const DESPLAZABLE: u8 = 11;
+    /// La lista de órdenes que aparece con el clic derecho donde está el puntero (desde la
+    /// versión 4).
+    pub const CONTEXTUAL: u8 = 12;
 }
 
-pub const WIDGETS: [Entrada; 11] = [
+pub const WIDGETS: [Entrada; 12] = [
     entrada(widget::CAJA, "caja"),
     entrada(widget::BOTON, "boton"),
     entrada(widget::ETIQUETA, "etiqueta"),
@@ -265,6 +279,7 @@ pub const WIDGETS: [Entrada; 11] = [
     entrada(widget::VENTANA, "ventana"),
     entrada(widget::GRILLA, "grilla"),
     entrada(widget::DESPLAZABLE, "desplazable"),
+    entrada(widget::CONTEXTUAL, "contextual"),
 ];
 
 /// Las variantes de un widget: qué aspecto toma con el mismo código (la casilla `VARIANTE` de
@@ -307,9 +322,12 @@ pub mod logica {
     pub const VENTANA: u8 = 9;
     /// El del desplazable: un fondo que se corre con las flechas (desde la versión 3).
     pub const DESPLAZABLE: u8 = 10;
+    /// El del menú contextual: aparece con el clic derecho, se recorre con el puntero o las
+    /// flechas, se elige y se esconde (desde la versión 4).
+    pub const CONTEXTUAL: u8 = 11;
 }
 
-pub const LOGICA: [Entrada; 10] = [
+pub const LOGICA: [Entrada; 11] = [
     entrada(logica::CAJA, "caja"),
     entrada(logica::BOTON, "boton"),
     entrada(logica::ETIQUETA, "etiqueta"),
@@ -320,6 +338,7 @@ pub const LOGICA: [Entrada; 10] = [
     entrada(logica::FONDO, "fondo"),
     entrada(logica::VENTANA, "ventana"),
     entrada(logica::DESPLAZABLE, "desplazable"),
+    entrada(logica::CONTEXTUAL, "contextual"),
 ];
 
 /// Las filas de un catálogo (`None` si el catálogo no existe).

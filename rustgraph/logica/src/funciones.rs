@@ -5,7 +5,7 @@
 //! ni quién las llama: el nodo de lógica dice cuáles corren y en qué orden.
 
 use crate::entrada::{Entrada, Suceso};
-use crate::tensor::{c0, cn, estado, Dir, TensorWidget, NINGUNO, VIVO};
+use crate::tensor::{c0, cn, estado, Dir, TensorWidget, ALTO_RAYA, NINGUNO, VIVO};
 use motor::q64::Q64;
 use rustgraph_catalogo::{aviso, capa, funcion as f};
 use rustgraph_teclado::codigo;
@@ -19,7 +19,7 @@ pub fn funcion(numero: u8) -> Option<Funcion> {
 }
 
 /// Número → función, en el orden del catálogo.
-const TABLA: [(u8, Funcion); 26] = [
+const TABLA: [(u8, Funcion); 29] = [
     (f::ENCIMA, encima),
     (f::CERCA, cerca),
     (f::TOMAR, tomar),
@@ -46,6 +46,9 @@ const TABLA: [(u8, Funcion); 26] = [
     (f::MARCAR_EN_LISTA, marcar_en_lista),
     (f::DESPLAZAR, desplazar),
     (f::TOCAR_EN_ZONA, tocar_en_zona),
+    (f::APARECER_EN_EL_PUNTERO, aparecer_en_el_puntero),
+    (f::MARCAR_CON_FLECHAS, marcar_con_flechas),
+    (f::TOCAR_MARCADO_CON_ENTER, tocar_marcado_con_enter),
 ];
 
 // ── Lo que comparten ──
@@ -72,12 +75,24 @@ fn lista(t: &TensorWidget) -> [Q64; 4] {
     t.rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X))
 }
 
-/// El rectángulo del renglón `n`: dentro de su base, con el margen.
+/// Cuántas rayas hay hasta el renglón `n`, contando la suya (las rayas van arriba del renglón
+/// que las lleva).
+fn rayas_hasta(t: &TensorWidget, n: i64) -> i64 {
+    if n < 0 {
+        return 0;
+    }
+    let hasta = if n >= 127 { u128::MAX } else { (1u128 << (n + 1)) - 1 };
+    (t.bits(c0::RAYAS) & hasta).count_ones() as i64
+}
+
+/// El rectángulo del renglón `n`: dentro de su base, con el margen, corrido por las rayas que
+/// tiene arriba.
 fn rect_renglon(t: &TensorWidget, n: i64) -> [Q64; 4] {
     let [x, y, w, _] = base_renglones(t);
     let m = t.leer(Dir::c0(c0::MARGEN));
     let alto = t.leer(Dir::c0(c0::ALTO_RENGLON));
-    [x + m, y + m + Q64(alto.0 * n as i128), w - m - m, alto]
+    let rayas = Q64::de_entero(ALTO_RAYA * rayas_hasta(t, n));
+    [x + m, y + m + Q64(alto.0 * n as i128) + rayas, w - m - m, alto]
 }
 
 /// El renglón bajo (x, y), o [`NINGUNO`]. Una división entera de los crudos: exacta.
@@ -86,6 +101,10 @@ fn renglon_en(t: &TensorWidget, x: Q64, y: Q64) -> i64 {
     let alto = t.leer(Dir::c0(c0::ALTO_RENGLON));
     if n <= 0 || alto <= Q64::CERO {
         return NINGUNO;
+    }
+    if t.bits(c0::RAYAS) != 0 {
+        // Con rayas los renglones no son parejos: se busca de a uno (a lo sumo 128).
+        return (0..n).find(|&k| dentro(x, y, rect_renglon(t, k))).unwrap_or(NINGUNO);
     }
     let primero = rect_renglon(t, 0);
     let todos = [primero[0], primero[1], primero[2], Q64(alto.0 * n as i128)];
@@ -348,6 +367,63 @@ fn tocar_en_zona(t: &mut TensorWidget, e: &Entrada) {
     if t.visible() && e.suceso == Suceso::Clic && dentro(e.x, e.y, lista(t)) {
         t.con_bits(c0::AVISO, 1 << aviso::TOCADO, true);
     }
+}
+
+/// `APARECER_EN_EL_PUNTERO`: un clic derecho en la zona que lo llama (y no sobre él mismo, si
+/// ya está a la vista) lo muestra con la esquina de arriba a la izquierda en el puntero, sin
+/// salirse de esa zona: si no entra a la derecha se corre a la izquierda, y si no entra abajo,
+/// se abre hacia arriba. Toma el clic.
+fn aparecer_en_el_puntero(t: &mut TensorWidget, e: &Entrada) {
+    let zona = t.rect(Dir::c0(c0::LLAMADA_X));
+    if e.suceso != Suceso::ClicDerecho || !dentro(e.x, e.y, zona) || (t.visible() && esta(t, estado::ENCIMA)) {
+        return;
+    }
+    let [_, _, w, h] = lugar(t);
+    let (derecha, pie) = (zona[0] + zona[2], zona[1] + zona[3]);
+    let x = e.x.min(derecha - w).max(zona[0]);
+    let y = if e.y + h > pie { (e.y - h).max(zona[1]) } else { e.y };
+    t.poner_rect(Dir::c0(c0::LUGAR_X), [x, y, w, h]);
+    t.con_bits(c0::ACTIVAS, VIVO, true);
+    t.poner_entero(c0::MARCADO, NINGUNO);
+    let encima = dentro(e.x, e.y, lugar(t));
+    t.con_bits(c0::ESTADO, estado::ENCIMA, encima);
+    t.con_bits(c0::ESTADO, estado::TOMADO, true);
+}
+
+/// `MARCAR_CON_FLECHAS`: a la vista, la flecha de abajo marca el renglón habilitado que sigue y
+/// la de arriba el anterior, dando la vuelta y salteando los apagados. Sin nada marcado (o con
+/// uno apagado), abajo marca el primero y arriba el último. Las toma.
+fn marcar_con_flechas(t: &mut TensorWidget, e: &Entrada) {
+    if !t.visible() {
+        return;
+    }
+    let baja = match e.suceso {
+        Suceso::Tecla(codigo::ABAJO) => true,
+        Suceso::Tecla(codigo::ARRIBA) => false,
+        _ => return,
+    };
+    let n = t.entero(c0::RENGLONES);
+    let m = t.entero(c0::MARCADO);
+    let desde = if t.habilitado(m) { m } else if baja { n - 1 } else { 0 };
+    if n > 0 {
+        let siguiente = (1..=n).map(|d| if baja { (desde + d) % n } else { (desde + 2 * n - d) % n }).find(|&k| t.habilitado(k));
+        t.poner_entero(c0::MARCADO, siguiente.unwrap_or(NINGUNO));
+    }
+    t.con_bits(c0::ESTADO, estado::TOMADO, true);
+}
+
+/// `TOCAR_MARCADO_CON_ENTER`: a la vista, Enter elige el renglón marcado (si está habilitado)
+/// y avisa «tocado». Lo toma.
+fn tocar_marcado_con_enter(t: &mut TensorWidget, e: &Entrada) {
+    if !(t.visible() && matches!(e.suceso, Suceso::Tecla(codigo::ENTER | codigo::KP_ENTER))) {
+        return;
+    }
+    let m = t.entero(c0::MARCADO);
+    if t.habilitado(m) {
+        t.poner_entero(c0::ELEGIDO, m);
+        t.con_bits(c0::AVISO, 1 << aviso::TOCADO, true);
+    }
+    t.con_bits(c0::ESTADO, estado::TOMADO, true);
 }
 
 /// `TOMAR_ENCIMA`: el suceso es para el widget si está a la vista y es del ratón sobre él. Las

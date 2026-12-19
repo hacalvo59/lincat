@@ -162,6 +162,13 @@ fn tabla(s: &Surface, p: &Paleta, x: i32, mut y: i32, d: &D, f: &Ficha) {
             if t.entero(c0::RENGLONES) > 0 {
                 lineas.push(format!("RENGLONES (18) = {} · MARCADO (16) = {} · ELEGIDO (17) = {}", t.entero(c0::RENGLONES), t.entero(c0::MARCADO), t.entero(c0::ELEGIDO)));
             }
+            let llamada = t.rect(Dir::c0(c0::LLAMADA_X));
+            if llamada[2] > Q64::CERO {
+                lineas.push(format!("LLAMADA (22-25) = {} (donde lo llama el clic)", rect_txt(llamada)));
+            }
+            if t.bits(c0::RAYAS) != 0 {
+                lineas.push(format!("RAYAS (27) = {:b} (bit n = raya arriba del renglón n)", t.bits(c0::RAYAS)));
+            }
             "Capa 0 · Transformación y control".to_string()
         } else {
             if f.pinta[c as usize].is_empty() {
@@ -848,6 +855,119 @@ pub fn desplazable_casos() -> Vec<Caso> {
     ]
 }
 
+// ── El menú contextual ──────────────────────────────────────────────────────
+
+/// Un director con lo que declara `f`, con funciones y condiciones de la app.
+fn armar_con(funciones: &'static [&'static str], condiciones: &'static [&'static str], f: impl FnOnce(&mut Rel)) -> D {
+    let mut r = Rel::nueva();
+    f(&mut r);
+    let r: &'static Rel = Box::leak(Box::new(r));
+    let app = Aplicacion { funciones, condiciones, textos: &[], paneles: &[], pantalla: [q(PANTALLA.0), q(PANTALLA.1)] };
+    Director::cargar(r, &app, core::array::from_fn(|_| TensorWidget::nuevo())).expect("carga")
+}
+
+const ORDENES: &[&str] = &["cortar", "copiar", "pegar", "todo"];
+
+/// El menú contextual con su zona (donde lo llama el clic derecho) en (x, y), de 280 × 180.
+/// `raya`: «Seleccionar todo» separada; `si`: «Copiar» solo con la condición «hay_copia».
+fn contextual_con(x: i64, y: i64, raya: bool, si: bool) -> D {
+    let condiciones: &'static [&'static str] = if si { &["hay_copia"] } else { &[] };
+    armar_con(ORDENES, condiciones, |r| {
+        r.agregar(widget::CONTEXTUAL, "Editor", en(x, y, 280, 180), "").unwrap();
+        r.opcion(Opcion::nueva("Cortar", "cortar").atajo("Ctrl+X")).unwrap();
+        let copiar = Opcion::nueva("Copiar", "copiar").atajo("Ctrl+C");
+        r.opcion(if si { copiar.si("hay_copia") } else { copiar }).unwrap();
+        r.opcion(Opcion::nueva("Pegar", "pegar").atajo("Ctrl+V")).unwrap();
+        let todo = Opcion::nueva("Seleccionar todo", "todo").atajo("Ctrl+A");
+        r.opcion(if raya { todo.raya() } else { todo }).unwrap();
+    })
+}
+
+fn armar_contextual(x: i64, y: i64) -> D {
+    contextual_con(x, y, true, false)
+}
+
+pub const CONTEXTUAL: Ficha = Ficha {
+    archivo: "contextual",
+    nombre: "El menú contextual",
+    funciones: ORDENES,
+    armar: armar_contextual,
+    tam: (300, 200),
+    en: (10, 10),
+    pinta: ["", "el fondo, las órdenes con su atajo y la raya entre grupos", "la sombra corrida", "el contorno", "la orden bajo el puntero", "", ""],
+    preparar: |d, x, y| {
+        vuelta(d, x + 40, y + 20, Suceso::ClicDerecho);
+        vuelta(d, x + 70, y + 20 + 4 + 26 + 10, Suceso::Movio);
+    },
+    marcas: &[((-40, -50), (40, 20), 0), ((330, 40), (200, 37), 1), ((150, 200), (150, 143), 2), ((330, 120), (234, 120), 3), ((-40, 63), (46, 63), 4)],
+    vueltas: &[
+        ("cargado: escondido", (-12, -12), Suceso::Nada),
+        ("clic derecho: aparece ahí", (40, 20), Suceso::ClicDerecho),
+        ("el puntero sobre «Pegar»", (70, 86), Suceso::Movio),
+        ("flecha abajo: «Seleccionar todo»", (70, 86), Suceso::Tecla(codigo::ABAJO)),
+        ("Enter: corre «todo» y se esconde", (70, 86), Suceso::Tecla(codigo::ENTER)),
+        ("clic derecho en la esquina: se corre", (262, 170), Suceso::ClicDerecho),
+        ("un clic afuera: de la app", (-12, -12), Suceso::Clic),
+    ],
+};
+
+pub fn contextual_casos() -> Vec<Caso> {
+    let (x, y) = CONTEXTUAL.en;
+    let abierto = move |raya: bool, si: bool, cond: u128, cx: i64, cy: i64, sobre: Option<i64>| {
+        let mut d = contextual_con(x, y, raya, si);
+        d.vuelta(&Entrada::en(x + cx, y + cy, Suceso::ClicDerecho), cond);
+        if let Some(k) = sobre {
+            let l = d.tensor(0).unwrap().rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso());
+            let rayas = if raya && k >= 3 { 9 } else { 0 };
+            d.vuelta(&Entrada::en(l[0] + 30, l[1] + 4 + k * 26 + rayas + 10, Suceso::Movio), cond);
+        }
+        d
+    };
+    let zona = move |s: &Surface| puntos(s, Rect::new(x as i32, y as i32, 280, 180));
+    vec![
+        caso("escondido: espera el clic derecho", move |s, p| {
+            let d = abierto(true, false, 0, -1000, -1000, None);
+            zona(s);
+            dibujar_todos(s, p, &d, &[]);
+            chico(s, 20, 90, "(la zona que lo llama, de puntos)", p.texto_tenue);
+        }),
+        caso("clic derecho: aparece en el puntero", move |s, p| {
+            zona(s);
+            dibujar_todos(s, p, &abierto(true, false, 0, 40, 20, None), &[]);
+        }),
+        caso("contra el borde: se corre y sube", move |s, p| {
+            zona(s);
+            dibujar_todos(s, p, &abierto(true, false, 0, 262, 170, None), &[]);
+        }),
+        caso(".si(\"hay_copia\"): «Copiar» apagada", move |s, p| {
+            zona(s);
+            dibujar_todos(s, p, &abierto(true, true, 0, 40, 20, Some(1)), &[]);
+        }),
+        caso("ojos SOMBRA y BORDE apagados (CNC)", move |s, p| {
+            let mut d = abierto(true, false, 0, 40, 20, Some(2));
+            assert!(d.encender(0, capa::SOMBRA, false) && d.encender(0, capa::BORDE, false));
+            zona(s);
+            dibujar_todos(s, p, &d, &[]);
+        }),
+        caso("ojo RESALTADO apagado", move |s, p| {
+            let mut d = abierto(true, false, 0, 40, 20, None);
+            assert!(d.encender(0, capa::RESALTADO, false));
+            vuelta(&mut d, x + 70, y + 20 + 4 + 52 + 10, Suceso::Movio);
+            zona(s);
+            dibujar_todos(s, p, &d, &[]);
+        }),
+        caso("p.fondo = p.cabecera (la paleta)", move |s, p| {
+            let pal = Paleta { fondo: p.cabecera, ..*p };
+            zona(s);
+            dibujar_todos(s, &pal, &abierto(true, false, 0, 40, 20, Some(0)), &[]);
+        }),
+        caso("sin .raya(): todo parejo", move |s, p| {
+            zona(s);
+            dibujar_todos(s, p, &abierto(false, false, 0, 40, 20, Some(3)), &[]);
+        }),
+    ]
+}
+
 /// Todas las fichas.
 pub fn todas_las_fichas(dir: &str, p: &Paleta, sufijo: &str) {
     todas(dir, p, sufijo, &ETIQUETA, &etiqueta_casos());
@@ -859,4 +979,5 @@ pub fn todas_las_fichas(dir: &str, p: &Paleta, sufijo: &str) {
     todas(dir, p, sufijo, &VENTANA, &ventana_casos());
     todas(dir, p, sufijo, &GRILLA, &grilla_casos());
     todas(dir, p, sufijo, &DESPLAZABLE, &desplazable_casos());
+    todas(dir, p, sufijo, &CONTEXTUAL, &contextual_casos());
 }

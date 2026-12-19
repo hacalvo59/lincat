@@ -10,7 +10,7 @@ use rustgraph_aspecto::{mezclar, Icono, Paleta};
 use rustgraph_catalogo::{capa, variante, widget};
 use rustgraph_logica::director::medida;
 use rustgraph_texto::{dibujar_texto, i64_a_dec};
-use rustgraph_logica::tensor::{c0, cn, estado};
+use rustgraph_logica::tensor::{c0, cn, estado, ALTO_RAYA};
 use rustgraph_logica::{Dir, Director, TensorWidget};
 use rustgraph_render::{Capa, Estilo, Lado, Pintura, Rgb, Surface, FOCO, HOVER, NORMAL, PRESIONADO};
 use rustgraph_texto::{alto_texto, ancho_texto_con, dibujar_texto_con, Fuente};
@@ -39,12 +39,13 @@ where
         Some(widget::GRILLA) => dibujar_fondo_con(s, d, e, RADIO_BOTON, &estilo_panel(p)),
         Some(widget::DESPLAZABLE) => dibujar_desplazable_con(s, p, d, e, &estilo_panel(p)),
         Some(widget::VENTANA) => dibujar_ventana_con(s, p, d, e, &estilo_ventana(p)),
+        Some(widget::CONTEXTUAL) => dibujar_contextual(s, p, d, e, textos),
         _ => {}
     }
 }
 
 /// Dibuja todos los widgets en el orden de la tabla (lo de afuera antes que lo de adentro) y
-/// al final las listas abiertas, que van encima de todo.
+/// al final las listas abiertas y los menús contextuales, que van encima de todo.
 pub fn dibujar_todos<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, textos: &[&str])
 where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
@@ -54,6 +55,7 @@ where
             // La desplegable y el menú, sin su lista (va al final).
             (Some(widget::DESPLEGABLE), Some(t)) => dibujar_desplegable_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), true, false),
             (Some(widget::MENU), Some(t)) => dibujar_menu_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), true, false),
+            (Some(widget::CONTEXTUAL), _) => {}
             _ => dibujar(s, p, d, e, textos),
         }
     }
@@ -63,6 +65,73 @@ where
             (Some(widget::MENU), Some(t)) => dibujar_menu_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), false, true),
             _ => {}
         }
+    }
+    for e in 0..d.len() as u8 {
+        if d.widget(e) == Some(widget::CONTEXTUAL) {
+            dibujar_contextual(s, p, d, e, textos);
+        }
+    }
+}
+
+/// El renglón `k` dentro de `caja`, leído del tensor: el margen, el alto de renglón y las
+/// rayas que tiene arriba (la misma cuenta que hacen sus funciones).
+fn rect_renglon(t: &TensorWidget, caja: Rect, k: usize) -> Rect {
+    let m = t.leer(Dir::c0(c0::MARGEN)).piso() as i32;
+    let alto = t.leer(Dir::c0(c0::ALTO_RENGLON)).piso() as i32;
+    let hasta = if k >= 127 { u128::MAX } else { (1u128 << (k + 1)) - 1 };
+    let rayas = (t.bits(c0::RAYAS) & hasta).count_ones() as i32;
+    Rect::new(caja.x + m, caja.y + m + k as i32 * alto + rayas * ALTO_RAYA as i32, caja.w.saturating_sub(2 * m as u32), alto as u32)
+}
+
+/// La raya fina arriba del renglón `r` si la lleva (separa dos grupos), al medio del hueco.
+fn raya_de(s: &Surface, p: &Paleta, t: &TensorWidget, caja: Rect, r: Rect, k: usize) {
+    if k < 128 && t.bits(c0::RAYAS) & (1 << k) != 0 {
+        s.fill_rect(Rect::new(caja.x + 8, r.y - (ALTO_RAYA as i32 + 1) / 2, caja.w.saturating_sub(16), 1), p.borde());
+    }
+}
+
+// ── El menú contextual ──────────────────────────────────────────────────────
+
+/// El radio de las esquinas del menú contextual.
+pub const RADIO_CONTEXTUAL: u32 = 6;
+
+/// El menú contextual de la entidad `e`, si está a la vista: una sombra corrida (Sombra), el
+/// fondo (Contenido) y el contorno (Borde); las órdenes con su atajo a la derecha (las
+/// apagadas, tenues) y las rayas entre grupos (Contenido); el renglón bajo el puntero
+/// (Resaltado). `textos`: los valores de los textos de la app (los atajos que cambian).
+pub fn dibujar_contextual<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, textos: &[&str])
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    let Some(t) = d.tensor(e) else { return };
+    let Some(caja) = lugar_visible(t) else { return };
+    let rad = RADIO_CONTEXTUAL;
+    if t.encendida(capa::SOMBRA) {
+        s.fill_rounded_rect(Rect::new(caja.x + 2, caja.y + 3, caja.w, caja.h), rad, mezclar(Rgb::new(0, 0, 0), p.fondo, 90));
+    }
+    let contenido = t.encendida(capa::CONTENIDO);
+    if contenido {
+        s.fill_rounded_rect(caja, rad, p.fondo);
+    }
+    if t.encendida(capa::BORDE) {
+        s.stroke_rounded_rect(caja, rad, 1, p.borde());
+    }
+    if contenido {
+        let f = &Fuente::NORMAL;
+        let dy = (t.leer(Dir::c0(c0::ALTO_RENGLON)).piso() as i32 - f.alto as i32) / 2;
+        let relleno = medida::RELLENO_CONTEXTUAL as i32;
+        for k in 0..t.entero(c0::RENGLONES).max(0) as usize {
+            let Some(g) = d.renglon(e, k, textos) else { break };
+            let r = rect_renglon(t, caja, k);
+            raya_de(s, p, t, caja, r, k);
+            dibujar_texto_con(s, r.x + relleno, r.y + dy, g.texto, f, if g.habilitado { p.texto } else { p.texto_tenue });
+            let wa = ancho_texto_con(g.atajo, f) as i32;
+            dibujar_texto_con(s, r.x + r.w as i32 - relleno - wa, r.y + dy, g.atajo, f, p.texto_tenue);
+        }
+    }
+    let zona = rect_de(t.rect(Dir::nueva(capa::RESALTADO, cn::ZONA_X)));
+    if t.encendida(capa::RESALTADO) && zona.w > 0 {
+        p.resaltar(s, zona, 4);
     }
 }
 
@@ -339,12 +408,13 @@ where
     let caja = rect_de(t.rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X)));
     s.pintar_estilo(caja, RADIO_LISTA, &solo_encendidas(estilo, t), NORMAL);
     if t.encendida(capa::CONTENIDO) {
-        let (m, alto) = (medida::MARGEN as i32, medida::ALTO_OPCION as i32);
+        let alto = medida::ALTO_OPCION as i32;
         let ht = alto_texto() as i32;
         for k in 0..t.entero(c0::RENGLONES).max(0) as usize {
             let Some(g) = d.renglon(e, k, &[]) else { break };
-            let fy = caja.y + m + k as i32 * alto;
-            let celda = Rect::new(caja.x + m, fy, caja.w.saturating_sub(2 * m as u32), alto as u32);
+            let celda = rect_renglon(t, caja, k);
+            let fy = celda.y;
+            raya_de(s, p, t, caja, celda, k);
             if marcado == Some(k) {
                 s.fill_rounded_rect(celda, 6, p.seleccion());
                 Icono::Marca.dibujar(s, celda.x + celda.w as i32 - 24, fy + (alto - 16) / 2, 16, p.texto);
@@ -545,11 +615,12 @@ where
     // Cada capa, con su «ojo»: la sombra (capa 2), el fondo (capa 1, Contenido) y el borde
     // (capa 3). Los textos son contenido; el resaltado, su capa (4).
     pintar_caja_por_capas(s, p, caja, t.encendida(capa::SOMBRA), t.encendida(capa::CONTENIDO), t.encendida(capa::BORDE));
-    let (m, alto) = (medida::MARGEN as i32, medida::ALTO_OPCION as i32);
+    let alto = medida::ALTO_OPCION as i32;
     let renglones = if t.encendida(capa::CONTENIDO) { t.entero(c0::RENGLONES).max(0) as usize } else { 0 };
     for k in 0..renglones {
         let Some(g) = d.renglon(e, k, textos) else { break };
-        let r = Rect::new(caja.x + m, caja.y + m + k as i32 * alto, caja.w.saturating_sub(2 * m as u32), alto as u32);
+        let r = rect_renglon(t, caja, k);
+        raya_de(s, p, t, caja, r, k);
         let color = if g.habilitado { p.texto } else { p.texto_tenue };
         dibujar_texto_con(s, r.x + MARGEN_OPCION - 4, r.y + (alto - Fuente::NORMAL.alto as i32) / 2, g.texto, &Fuente::NORMAL, color);
         if !g.atajo.is_empty() {
@@ -881,6 +952,188 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// El menú contextual del tensor da los mismos píxeles que el `MenuContextual` de antes:
+    /// abierto en el medio, contra el borde de la derecha y de abajo (se corre y se abre hacia
+    /// arriba), con una orden apagada, con una raya y con el puntero encima de una orden.
+    #[test]
+    fn el_contextual_del_tensor_es_el_de_siempre() {
+        use crate::menu::ItemMenu;
+        use crate::menu_contextual::MenuContextual;
+        use rustgraph_logica::Suceso;
+        const ITEMS: &[ItemMenu] = &[
+            ItemMenu::nuevo("Cortar", "Ctrl+X", 1),
+            ItemMenu::nuevo("Copiar", "Ctrl+C", 2),
+            ItemMenu::nuevo("Pegar", "Ctrl+V", 3),
+            ItemMenu::nuevo("Seleccionar todo", "Ctrl+A", 4).con_separador(),
+        ];
+        let q = Q64::de_entero;
+        let (ancho, alto) = (400, 300);
+        let pantalla = Rect::new(0, 0, ancho, alto);
+        let mut r: Relaciones<1, 4> = Relaciones::nueva();
+        r.agregar(widget::CONTEXTUAL, "", Lugar::En([q(0), q(0), q(ancho as i64), q(alto as i64)]), "").unwrap();
+        r.opcion(Opcion::nueva("Cortar", "x").atajo("Ctrl+X")).unwrap();
+        r.opcion(Opcion::nueva("Copiar", "x").atajo("Ctrl+C").si("hay_copia")).unwrap();
+        r.opcion(Opcion::nueva("Pegar", "x").atajo("Ctrl+V")).unwrap();
+        r.opcion(Opcion::nueva("Seleccionar todo", "x").atajo("Ctrl+A").raya()).unwrap();
+        let app = Aplicacion { funciones: &["x"], condiciones: &["hay_copia"], textos: &[], paneles: &[], pantalla: [q(ancho as i64), q(alto as i64)] };
+        let pintar = |p: &Paleta, f: &dyn Fn(&Surface)| {
+            let mut px = std::vec![0u32; (ancho * alto) as usize];
+            // SAFETY: el buffer mide ancho × alto y vive mientras se usa la vista.
+            let s = unsafe { Surface::new(px.as_mut_ptr(), ancho, alto, ancho, 16, 8, 0) };
+            s.fill_rect(pantalla, p.vista);
+            f(&s);
+            px
+        };
+        for p in [Paleta::oscura(), Paleta::clara()] {
+            for (x, y) in [(100, 100), (390, 290), (5, 280), (300, 10)] {
+                for apagada in [false, true] {
+                    // Encima de ninguna, de la primera, de la apagada y de la que lleva la raya.
+                    for sobre in [None, Some(0), Some(1), Some(3)] {
+                        let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+                        let cond = if apagada { 0 } else { 1 };
+                        d.vuelta(&Entrada::en(x, y, Suceso::ClicDerecho), cond);
+                        let mut m = MenuContextual::nuevo();
+                        assert!(m.abrir(ITEMS, motor::Point2D::new(x as i32, y as i32)));
+                        if apagada {
+                            m.apagar(2, true);
+                        }
+                        if let Some(k) = sobre {
+                            let caja = rect_de(d.tensor(0).unwrap().rect(Dir::c0(c0::LUGAR_X)));
+                            let rr = rect_renglon(d.tensor(0).unwrap(), caja, k);
+                            let (px, py) = (rr.x + 20, rr.y + 10);
+                            d.vuelta(&Entrada::en(px as i64, py as i64, Suceso::Movio), cond);
+                            m.procesar(&Evento::MouseMove(motor::Point2D::new(px, py)), pantalla);
+                        }
+                        let a = pintar(&p, &|s| dibujar_todos(s, &p, &d, &[]));
+                        let b = pintar(&p, &|s| m.dibujar(s, &p, pantalla));
+                        assert!(a == b, "en ({x}, {y}), apagada {apagada}, encima de {sobre:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// El menú contextual aparece con el clic derecho y toma ese clic; se elige con el clic
+    /// (corre la función de la orden y se esconde) o con las flechas (salteando la apagada y
+    /// dando la vuelta) y Enter; el clic en la raya no elige nada; Esc lo esconde; un clic
+    /// afuera lo esconde y es de la app; otro clic derecho lo lleva a otro lado.
+    #[test]
+    fn el_contextual_aparece_elige_y_se_esconde() {
+        use rustgraph_logica::Suceso;
+        use rustgraph_teclado::codigo;
+        let q = Q64::de_entero;
+        let mut r: Relaciones<1, 4> = Relaciones::nueva();
+        r.agregar(widget::CONTEXTUAL, "", Lugar::En([q(0), q(0), q(400), q(300)]), "").unwrap();
+        r.opcion(Opcion::nueva("Cortar", "cortar")).unwrap();
+        r.opcion(Opcion::nueva("Copiar", "copiar").si("hay_copia")).unwrap();
+        r.opcion(Opcion::nueva("Pegar", "pegar")).unwrap();
+        r.opcion(Opcion::nueva("Todo", "todo").raya()).unwrap();
+        let app = Aplicacion { funciones: &["cortar", "copiar", "pegar", "todo"], condiciones: &["hay_copia"], textos: &[], paneles: &[], pantalla: [q(400), q(300)] };
+        let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+        fn t<'d>(d: &'d Director<'_, [TensorWidget; 1], 1, 4>) -> &'d TensorWidget {
+            d.tensor(0).unwrap()
+        }
+        assert!(!t(&d).visible(), "nace escondido");
+        // Un clic izquierdo no lo abre.
+        let s = d.vuelta(&Entrada::en(100, 100, Suceso::Clic), 1);
+        assert!(!t(&d).visible() && !s.tomado);
+        // El clic derecho lo abre ahí y es suyo.
+        let s = d.vuelta(&Entrada::en(100, 100, Suceso::ClicDerecho), 1);
+        assert!(t(&d).visible() && s.tomado);
+        let lugar = t(&d).rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso());
+        assert_eq!((lugar[0], lugar[1]), (100, 100));
+        let caja = rect_de(t(&d).rect(Dir::c0(c0::LUGAR_X)));
+        let renglon = |d: &Director<[TensorWidget; 1], 1, 4>, k: usize| rect_renglon(t(d), caja, k);
+        // Un clic en «Pegar»: corre «pegar» y se esconde.
+        let rp = renglon(&d, 2);
+        let s = d.vuelta(&Entrada::en(rp.x as i64 + 5, rp.y as i64 + 5, Suceso::Clic), 1);
+        assert_eq!(s.funciones(), &[2]);
+        assert!(!t(&d).visible());
+        // Con «Copiar» apagada, las flechas la saltean: abajo, abajo → «Pegar»; Enter la elige.
+        d.vuelta(&Entrada::en(100, 100, Suceso::ClicDerecho), 0);
+        for _ in 0..2 {
+            assert!(d.vuelta(&Entrada::en(100, 100, Suceso::Tecla(codigo::ABAJO)), 0).tomado);
+        }
+        assert_eq!(t(&d).entero(c0::MARCADO), 2);
+        // Arriba dos veces: «Cortar» y da la vuelta hasta «Todo».
+        d.vuelta(&Entrada::en(100, 100, Suceso::Tecla(codigo::ARRIBA)), 0);
+        d.vuelta(&Entrada::en(100, 100, Suceso::Tecla(codigo::ARRIBA)), 0);
+        assert_eq!(t(&d).entero(c0::MARCADO), 3);
+        let s = d.vuelta(&Entrada::en(100, 100, Suceso::Tecla(codigo::ENTER)), 0);
+        assert_eq!(s.funciones(), &[3]);
+        assert!(!t(&d).visible());
+        // El hueco de la raya no es de nadie: no elige, sigue abierto.
+        d.vuelta(&Entrada::en(100, 100, Suceso::ClicDerecho), 1);
+        let rt = renglon(&d, 3);
+        let s = d.vuelta(&Entrada::en(rt.x as i64 + 5, rt.y as i64 - 4, Suceso::Clic), 1);
+        assert!(s.funciones().is_empty() && t(&d).visible() && s.tomado);
+        // Un clic en una apagada tampoco.
+        let rc = renglon(&d, 1);
+        let s = d.vuelta(&Entrada::en(rc.x as i64 + 5, rc.y as i64 + 5, Suceso::Clic), 0);
+        assert!(s.funciones().is_empty() && t(&d).visible());
+        // Otro clic derecho, en otro lado: lo lleva ahí.
+        d.vuelta(&Entrada::en(300, 250, Suceso::ClicDerecho), 1);
+        let l = t(&d).rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso());
+        assert!(t(&d).visible() && l[0] + l[2] <= 400 && l[1] + l[3] <= 300 && l[1] < 250, "se corre y se abre hacia arriba: {l:?}");
+        // Esc lo esconde y es suyo.
+        let s = d.vuelta(&Entrada::en(0, 0, Suceso::Tecla(codigo::ESC)), 1);
+        assert!(!t(&d).visible() && s.tomado);
+        // Un clic afuera lo esconde y el clic es de la app.
+        d.vuelta(&Entrada::en(100, 100, Suceso::ClicDerecho), 1);
+        let s = d.vuelta(&Entrada::en(380, 20, Suceso::Clic), 1);
+        assert!(!t(&d).visible() && !s.tomado);
+        // Escondido, las flechas y Enter son de la app.
+        assert!(!d.vuelta(&Entrada::en(0, 0, Suceso::Tecla(codigo::ABAJO)), 1).tomado);
+        assert!(!d.vuelta(&Entrada::en(0, 0, Suceso::Tecla(codigo::ENTER)), 1).tomado);
+    }
+
+    /// La raya sirve en cualquier lista: en la desplegable la lista crece lo que ocupa la raya
+    /// y el clic debajo de ella elige la orden que corresponde.
+    #[test]
+    fn la_raya_corre_los_renglones_de_cualquier_lista() {
+        use rustgraph_logica::Suceso;
+        let q = Q64::de_entero;
+        let cargar = |raya: bool| {
+            let mut r: Relaciones<1, 3> = Relaciones::nueva();
+            r.agregar(widget::DESPLEGABLE, "M", Lugar::En([q(0), q(0), q(150), q(30)]), "m").unwrap();
+            r.opcion(Opcion::nueva("Pino", "")).unwrap();
+            r.opcion(Opcion::nueva("Roble", "")).unwrap();
+            let o = Opcion::nueva("Cedro", "");
+            r.opcion(if raya { o.raya() } else { o }).unwrap();
+            r
+        };
+        let (sin, con) = (cargar(false), cargar(true));
+        let app = Aplicacion { funciones: &["m"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(400), q(300)] };
+        let mut a = Director::cargar(&sin, &app, [TensorWidget::nuevo()]).unwrap();
+        let mut b = Director::cargar(&con, &app, [TensorWidget::nuevo()]).unwrap();
+        let alto = |d: &Director<[TensorWidget; 1], 1, 3>| d.tensor(0).unwrap().rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X))[3].piso();
+        assert_eq!(alto(&b), alto(&a) + ALTO_RAYA);
+        // Abiertas; el clic en el lugar de «Cedro» de la que tiene raya.
+        a.vuelta(&Entrada::en(20, 10, Suceso::Clic), 0);
+        b.vuelta(&Entrada::en(20, 10, Suceso::Clic), 0);
+        let t = b.tensor(0).unwrap();
+        let caja = rect_de(t.rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X)));
+        let cedro = rect_renglon(t, caja, 2);
+        b.vuelta(&Entrada::en(cedro.x as i64 + 5, cedro.y as i64 + 5, Suceso::Clic), 0);
+        assert_eq!(b.valor(0), Some(q(2)));
+    }
+
+    /// Un menú contextual que no entra en su zona lo dice al cargar.
+    #[test]
+    fn el_contextual_que_no_entra_lo_dice() {
+        let q = Q64::de_entero;
+        let mut r: Relaciones<1, 4> = Relaciones::nueva();
+        r.agregar(widget::CONTEXTUAL, "Editor", Lugar::En([q(0), q(0), q(400), q(60)]), "").unwrap();
+        for o in ["Uno", "Dos", "Tres"] {
+            r.opcion(Opcion::nueva(o, "x")).unwrap();
+        }
+        let app = Aplicacion { funciones: &["x"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(400), q(300)] };
+        let err = Director::cargar(&r, &app, [TensorWidget::nuevo()]).err().expect("no entra");
+        let mut b = [0u8; 256];
+        let m = err.escribir(&mut b).unwrap();
+        assert!(m.starts_with("la lista de «Editor» tiene 3 opciones y entran 2"), "{m}");
     }
 
     /// La desplegable se abre con el clic, elige con el clic en la lista (y su valor cambia y

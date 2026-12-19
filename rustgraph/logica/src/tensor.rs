@@ -59,8 +59,11 @@ pub mod c0 {
     /// Los renglones que muestran la opción que va en su lugar: bit n = el renglón n (lo pone
     /// el director según las condiciones de la app; lo lee el dibujo).
     pub const ALTERNAS: u8 = 26;
-    /// Casillas 27 a 31: libres.
-    pub const LIBRE: u8 = 27;
+    /// Los renglones que llevan una raya arriba (separan grupos): bit n = el renglón n. Cada
+    /// raya corre hacia abajo [`super::ALTO_RAYA`] píxeles lo que sigue.
+    pub const RAYAS: u8 = 27;
+    /// Casillas 28 a 31: libres.
+    pub const LIBRE: u8 = 28;
 }
 
 /// Las casillas de las matrices 1 a 6 (las capas de apariencia).
@@ -96,6 +99,9 @@ pub mod estado {
     /// Su lista está abierta (la desplegable, el menú).
     pub const ABIERTO: u128 = 1 << 5;
 }
+
+/// Lo que ocupa a lo alto la raya que separa dos grupos de renglones, en píxeles.
+pub const ALTO_RAYA: i64 = 9;
 
 /// Ningún renglón.
 pub const NINGUNO: i64 = -1;

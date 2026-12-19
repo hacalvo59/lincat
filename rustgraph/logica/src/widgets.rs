@@ -64,7 +64,7 @@ const fn bit(n: u8) -> u8 {
 }
 
 /// Los widgets, en el orden del catálogo.
-pub const WIDGETS: [DefWidget; 11] = [
+pub const WIDGETS: [DefWidget; 12] = [
     DefWidget {
         numero: widget::CAJA,
         logica: logica::CAJA,
@@ -203,6 +203,20 @@ pub const WIDGETS: [DefWidget; 11] = [
         enfocable: false,
         valor: Valor::Libre { min: 0, max: 0 },
         tamano: [200, 100],
+        contenedor: Contenedor::No,
+    },
+    // El menú contextual: la caja de los menús (Sombra, Contenido, Borde) y el renglón bajo el
+    // puntero (Resaltado). Nace escondido: aparece con el clic derecho. Su tamaño lo calcula el
+    // director con sus opciones.
+    DefWidget {
+        numero: widget::CONTEXTUAL,
+        logica: logica::CONTEXTUAL,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::SOMBRA) | bit(capa::BORDE) | bit(capa::RESALTADO),
+        max_opciones: MAX_RENGLONES,
+        nace_vivo: false,
+        enfocable: false,
+        valor: Valor::Sin,
+        tamano: [0, 0],
         contenedor: Contenedor::No,
     },
 ];

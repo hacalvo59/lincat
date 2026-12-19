@@ -23,7 +23,7 @@ use crate::entrada::{Entrada, Suceso};
 use crate::funciones::{funcion, Funcion};
 use crate::nodos::{nodo, MAX_FUNCIONES};
 use crate::relaciones::{Lugar, Relacion, Relaciones, MAX_ENTIDADES};
-use crate::tensor::{c0, estado, Dir, TensorWidget, CAMBIO, CASILLAS, MATRICES, VIVO};
+use crate::tensor::{c0, estado, Dir, TensorWidget, ALTO_RAYA, CAMBIO, CASILLAS, MATRICES, VIVO};
 use crate::widgets::{def, Contenedor, Valor, ALTO_CABECERA, RELLENO};
 use core::fmt::Write;
 use motor::q64::Q64;
@@ -70,6 +70,12 @@ pub mod medida {
     /// El diámetro del botón de cerrar de la ventana (centrado a lo alto en la cabecera y a esa
     /// misma distancia del borde derecho).
     pub const CERRAR: i64 = 24;
+    /// El menú contextual: el alto de cada orden, entre el borde y las órdenes, el relleno del
+    /// texto (a los dos lados y entre el texto y el atajo) y lo que suma al ancho.
+    pub const ALTO_CONTEXTUAL: i64 = 26;
+    pub const MARGEN_CONTEXTUAL: i64 = 4;
+    pub const RELLENO_CONTEXTUAL: i64 = 12;
+    pub const EXTRA_CONTEXTUAL: i64 = 16;
 }
 
 /// El riel de un deslizador en `lugar`: a la izquierda, con lugar a la derecha para su nombre
@@ -208,10 +214,10 @@ impl ErrorCarga {
             TipoError::DemasiadosTextos => write!(w, "la app tiene {t} textos y se guardan {e}; nombrá solo los que se muestran"),
             TipoError::DemasiadasCondiciones => write!(w, "la app tiene {t} condiciones y entran {e}; juntá las que van siempre juntas"),
             TipoError::DemasiadosPaneles => write!(w, "la app tiene {t} paneles y se guardan {e}; nombrá solo los que llevan cajas"),
-            TipoError::NoEntra => write!(w, "la caja del panel «{n}» tiene {t} opciones y entran {e}; agrandá el panel o sacá {}", t.saturating_sub(e)),
+            TipoError::NoEntra => write!(w, "la lista de «{n}» tiene {t} opciones y entran {e} en su lugar (el panel de la caja, la zona del menú contextual); agrandalo o sacá {}", t.saturating_sub(e)),
             TipoError::NoEntraAdentro => write!(w, "«{n}» no entra adentro de su contenedor: se pasa {t} píxeles; agrandá el contenedor o achicá lo de adentro"),
             TipoError::ListaNoEntra => write!(w, "la lista de «{n}» tiene {t} opciones y entran {e} hasta el pie de la pantalla; subila o sacá {}", t.saturating_sub(e)),
-            TipoError::MuyAncha => write!(w, "la caja del panel «{n}» no entra a lo ancho; acortá los textos de sus opciones"),
+            TipoError::MuyAncha => write!(w, "la lista de «{n}» no entra a lo ancho en su lugar (el panel de la caja, la zona del menú contextual); acortá los textos de sus opciones"),
             TipoError::FaltanTensores => write!(w, "hay {t} widgets y diste lugar para {e}; da más lugar (bytes_memoria)"),
             TipoError::OtraVersion => write!(w, "las relaciones son de la versión {t} de los catálogos y este RustGraph tiene la {e}; actualizá RustGraph"),
         }
@@ -299,6 +305,8 @@ pub struct Director<'a, S, const R: usize, const O: usize> {
     op_atajo_de: [u16; O],
     /// El ancho de cada texto de la app (lo que hace falta para colocar).
     ancho_texto: [i64; MAX_TEXTOS],
+    /// Lo mismo, en la fuente normal (los atajos del menú contextual).
+    ancho_texto_normal: [i64; MAX_TEXTOS],
     paneles: [(&'static str, [Q64; 4]); MAX_PANELES],
     n_paneles: usize,
     pantalla: [Q64; 2],
@@ -343,6 +351,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             op_alt_destino: [NINGUNO; O],
             op_atajo_de: [NINGUNO; O],
             ancho_texto: [0; MAX_TEXTOS],
+            ancho_texto_normal: [0; MAX_TEXTOS],
             paneles: [("", [Q64::CERO; 4]); MAX_PANELES],
             n_paneles: app.paneles.len(),
             pantalla: app.pantalla,
@@ -406,8 +415,16 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             t.poner_entero(c0::ELEGIDO, fila.valor.piso());
         }
         t.poner_entero(c0::RENGLONES, fila.opciones as i64);
-        assert!(t.escribir(Dir::c0(c0::ALTO_RENGLON), Q64::de_entero(medida::ALTO_OPCION)));
-        assert!(t.escribir(Dir::c0(c0::MARGEN), Q64::de_entero(medida::MARGEN)));
+        let (alto, margen) = if fila.widget == widget::CONTEXTUAL { (medida::ALTO_CONTEXTUAL, medida::MARGEN_CONTEXTUAL) } else { (medida::ALTO_OPCION, medida::MARGEN) };
+        assert!(t.escribir(Dir::c0(c0::ALTO_RENGLON), Q64::de_entero(alto)));
+        assert!(t.escribir(Dir::c0(c0::MARGEN), Q64::de_entero(margen)));
+        let mut rayas = 0u128;
+        for (k, o) in self.rel.opciones_de(e).enumerate() {
+            if o.raya {
+                rayas |= 1 << k;
+            }
+        }
+        t.poner_bits(c0::RAYAS, rayas);
         Ok(())
     }
 
@@ -479,7 +496,11 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         match fila.lugar {
             Lugar::En(_) | Lugar::Dentro { .. } | Lugar::Celda { .. } => {
                 let r = self.rect_de_lugar(e, &fila)?;
+                if fila.widget == widget::CONTEXTUAL {
+                    return self.colocar_contextual(e, &fila, r);
+                }
                 let pie = self.pantalla[1].piso();
+                let rayas = self.rayas(e);
                 let t = &mut self.tensores.as_mut()[e as usize];
                 t.poner_rect(Dir::c0(c0::LUGAR_X), r);
                 if fila.widget == widget::VENTANA {
@@ -498,7 +519,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                     let [x, y, w, h] = r.map(|v| v.piso());
                     let arriba = y + h + medida::SEPARACION_LISTA;
                     let n = fila.opciones as i64;
-                    let alto = n * medida::ALTO_OPCION + 2 * medida::MARGEN;
+                    let alto = n * medida::ALTO_OPCION + 2 * medida::MARGEN + ALTO_RAYA * rayas;
                     if arriba + alto > pie {
                         let entran = ((pie - arriba - 2 * medida::MARGEN).max(0) / medida::ALTO_OPCION) as usize;
                         return Err(ErrorCarga { nombre: fila.etiqueta, tiene: n as usize, entran, ..ErrorCarga::nuevo(TipoError::ListaNoEntra, e) });
@@ -527,7 +548,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                     cuantas += 1;
                 }
                 let ancho = ancho + 2 * medida::RELLENO + 2 * medida::MARGEN;
-                let alto = cuantas * medida::ALTO_OPCION + 2 * medida::MARGEN;
+                let alto = cuantas * medida::ALTO_OPCION + 2 * medida::MARGEN + ALTO_RAYA * self.rayas(e);
                 let x = derecha - medida::SEPARACION - ancho;
                 let y = (pie - medida::SEPARACION - alto).min(py + medida::SEPARACION);
                 // Tiene que entrar en la pantalla: arriba, hasta el borde de arriba.
@@ -545,6 +566,45 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                 t.poner_rect(Dir::c0(c0::LLAMADA_X), [q(derecha - medida::FRANJA), q(py), q(medida::FRANJA), q(ph)]);
             }
         }
+        Ok(())
+    }
+
+    /// Cuántas de las opciones de `e` llevan una raya arriba.
+    fn rayas(&self, e: u8) -> i64 {
+        self.rel.opciones_de(e).filter(|o| o.raya).count() as i64
+    }
+
+    /// El menú contextual: `zona` es donde lo llama el clic derecho. Su tamaño sale de sus
+    /// opciones (el texto más ancho, el atajo más ancho, los rellenos; las órdenes y las rayas a
+    /// lo alto) y tiene que entrar en la zona. Escondido, espera en la esquina de la zona; a la
+    /// vista, queda donde está (sin salirse).
+    fn colocar_contextual(&mut self, e: u8, fila: &Relacion, zona: [Q64; 4]) -> Result<(), ErrorCarga> {
+        let q = Q64::de_entero;
+        let (mut texto, mut atajo, mut cuantas) = (0, 0, 0);
+        for (k, o) in self.rel.opciones_de(e).enumerate() {
+            texto = texto.max(ancho_texto_con(o.texto, &Fuente::NORMAL) as i64).max(ancho_texto_con(o.en_lugar.texto, &Fuente::NORMAL) as i64);
+            let a = match self.op_atajo_de[fila.primera as usize + k] {
+                NINGUNO => ancho_texto_con(o.atajo, &Fuente::NORMAL) as i64,
+                i => self.ancho_texto_normal[i as usize],
+            };
+            atajo = atajo.max(a);
+            cuantas += 1;
+        }
+        let ancho = texto + atajo + 3 * medida::RELLENO_CONTEXTUAL + medida::EXTRA_CONTEXTUAL;
+        let alto = cuantas * medida::ALTO_CONTEXTUAL + ALTO_RAYA * self.rayas(e) + 2 * medida::MARGEN_CONTEXTUAL;
+        let [zx, zy, zw, zh] = zona.map(|v| v.piso());
+        if alto > zh {
+            let entran = ((zh - 2 * medida::MARGEN_CONTEXTUAL).max(0) / medida::ALTO_CONTEXTUAL) as usize;
+            return Err(ErrorCarga { nombre: fila.etiqueta, tiene: cuantas as usize, entran, ..ErrorCarga::nuevo(TipoError::NoEntra, e) });
+        }
+        if ancho > zw {
+            return Err(ErrorCarga { nombre: fila.etiqueta, ..ErrorCarga::nuevo(TipoError::MuyAncha, e) });
+        }
+        let t = &mut self.tensores.as_mut()[e as usize];
+        let [x, y, _, _] = t.rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso());
+        let (x, y) = if t.visible() { (x.min(zx + zw - ancho).max(zx), y.min(zy + zh - alto).max(zy)) } else { (zx, zy) };
+        t.poner_rect(Dir::c0(c0::LLAMADA_X), zona);
+        t.poner_rect(Dir::c0(c0::LUGAR_X), [q(x), q(y), q(ancho), q(alto)]);
         Ok(())
     }
 
@@ -576,8 +636,10 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         let mut cambio = false;
         for (i, v) in valores.iter().take(MAX_TEXTOS).enumerate() {
             let a = ancho_texto_con(v, &Fuente::PEQUENA) as i64;
-            cambio |= self.ancho_texto[i] != a;
+            let b = ancho_texto_con(v, &Fuente::NORMAL) as i64;
+            cambio |= self.ancho_texto[i] != a || self.ancho_texto_normal[i] != b;
             self.ancho_texto[i] = a;
+            self.ancho_texto_normal[i] = b;
         }
         if cambio {
             self.colocar_todos()?;
@@ -980,7 +1042,7 @@ mod tests {
         let err = Director::cargar(&r, &app(), &mut ts).err().unwrap();
         // Hasta el pie del panel (1000 - 8) menos los márgenes, de a 30: 32 opciones.
         assert_eq!((err.tipo, err.tiene, err.entran), (TipoError::NoEntra, 40, 32));
-        assert_eq!(texto(err), "la caja del panel «IA» tiene 40 opciones y entran 32; agrandá el panel o sacá 8");
+        assert_eq!(texto(err), "la lista de «IA» tiene 40 opciones y entran 32 en su lugar (el panel de la caja, la zona del menú contextual); agrandalo o sacá 8");
     }
 
     #[test]

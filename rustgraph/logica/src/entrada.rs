@@ -17,6 +17,8 @@ pub enum Suceso {
     Clic,
     /// Se soltó el botón del ratón.
     Suelto,
+    /// Se apretó el botón derecho del ratón.
+    ClicDerecho,
     /// Una tecla (su código, `rustgraph_teclado::codigo`).
     Tecla(u32),
 }
@@ -24,7 +26,7 @@ pub enum Suceso {
 impl Suceso {
     /// ¿Es del ratón?
     pub const fn de_raton(self) -> bool {
-        matches!(self, Suceso::Movio | Suceso::Clic | Suceso::Suelto)
+        matches!(self, Suceso::Movio | Suceso::Clic | Suceso::Suelto | Suceso::ClicDerecho)
     }
 }
 
@@ -49,6 +51,7 @@ impl Entrada {
             Evento::MouseMove(p) => (p, Suceso::Movio),
             Evento::MouseClick(p) => (p, Suceso::Clic),
             Evento::MouseSuelto(p) => (p, Suceso::Suelto),
+            Evento::MouseAuxClick(p) => (p, Suceso::ClicDerecho),
             Evento::TeclaPresionada(k) => (puntero, Suceso::Tecla(k)),
             _ => (puntero, Suceso::Nada),
         };
