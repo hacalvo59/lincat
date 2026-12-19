@@ -8,3 +8,4 @@ license.workspace = true
 motor = { path = "../../modulos/motor" }
 rustgraph-catalogo = { path = "../catalogo" }
 rustgraph-teclado = { path = "../teclado" }
+rustgraph-texto = { path = "../texto" }

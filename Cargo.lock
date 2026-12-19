@@ -292,6 +292,7 @@ dependencies = [
  "motor",
  "rustgraph-catalogo",
  "rustgraph-teclado",
+ "rustgraph-texto",
 ]
 
 [[package]]

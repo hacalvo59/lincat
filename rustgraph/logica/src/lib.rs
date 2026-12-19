@@ -8,11 +8,11 @@
 //! - `nodos`: los nodos de lógica: qué funciones corren y en qué orden.
 //! - `widgets`: la carcasa de cada widget: qué enciende, qué nodo usa, cuántas opciones lleva.
 //! - `relaciones`: lo que escribe el programador: una fila por widget usado (la entidad).
-//!
-//! Falta el director que une todo al cargar y corre el plan en cada vuelta del ciclo T (paso 4
-//! de «Cómo se construye»).
+//! - `director`: une las tablas al cargar (plan fijo, errores al leer) y corre el plan en cada
+//!   vuelta del ciclo T; devuelve qué funciones de la app hay que correr.
 #![no_std]
 
+pub mod director;
 pub mod entrada;
 pub mod funciones;
 pub mod nodos;
@@ -20,6 +20,7 @@ pub mod relaciones;
 pub mod tensor;
 pub mod widgets;
 
+pub use director::{bytes_memoria, Aplicacion, Director, ErrorCarga, Salida, TipoError};
 pub use entrada::{Entrada, Suceso};
 pub use funciones::{funcion, Funcion};
 pub use nodos::{nodo, Nodo};
