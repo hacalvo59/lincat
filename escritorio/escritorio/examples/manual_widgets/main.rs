@@ -4,6 +4,9 @@
 //!
 //!     cargo run --release -p escritorio --example manual_widgets -- rustgraph/docs/manual/img
 //!
+//! `tensores.rs`: cada widget del catálogo con su tensor (punto por punto, capa por capa, vuelta
+//! por vuelta y qué se puede tocar).
+//!
 //! Cada imagen sale en dos versiones: `nombre.png` (tema oscuro) y `nombre-claro.png`.
 
 use bus::Evento;
@@ -13,6 +16,8 @@ use rustgraph_aspecto::{Icono, Paleta};
 use rustgraph_render::{Capa, Estilo, Lado, Pintura, Rgb, Surface, FOCO, HOVER, NORMAL, PRESIONADO};
 use rustgraph_texto::{dibujar_texto_con, Fuente};
 use rustgraph_widgets::*;
+
+mod tensores;
 
 const SIEMPRE: u8 = NORMAL | HOVER | PRESIONADO | FOCO;
 
@@ -1348,6 +1353,7 @@ fn main() {
         boton_del_tensor::capas(&dir, &p, sufijo);
         boton_del_tensor::vueltas(&dir, &p, sufijo);
         boton_del_tensor::que_tocar(&dir, &p, sufijo);
+        tensores::todas_las_fichas(&dir, &p, sufijo);
     }
     // El mismo botón con un tema clásico: su estilo tiene más capas (sombra, degradado, bisel…).
     boton_pasos(&dir, &Theme::por_defecto(), "boton-pasos-clasico", Variante::Normal, true, true);

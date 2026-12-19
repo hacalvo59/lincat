@@ -1,0 +1,860 @@
+//! Cada widget del catálogo con su tensor, como el botón: cuatro imágenes por widget.
+//!
+//! 1. `<widget>-tensor`: el widget en pantalla con un número en cada capa, y al lado su tensor
+//!    leído de verdad (lo que guarda; el dibujo solo lo lee).
+//! 2. `<widget>-capas`: los ojos de sus capas, encendidos de a uno.
+//! 3. `<widget>-vueltas`: lo que pasa en el tensor en cada vuelta del ciclo T.
+//! 4. `<widget>-que-tocar`: el mismo widget cambiando una cosa por vez (el rótulo es lo que se
+//!    escribe).
+//!
+//! Todo se dibuja con `rustgraph_interfaz::capas` leyendo el tensor que llenó el director: es el
+//! mismo código que usan las apps.
+
+use super::*;
+use rustgraph_catalogo::{capa, cat, widget, Clave, CAPAS};
+use rustgraph_interfaz::capas::*;
+use rustgraph_logica::tensor::{c0, cn, estado};
+use rustgraph_logica::{def, Aplicacion, Dir, Director, Entrada, Lugar, Opcion, Relaciones, Salida, Suceso, TensorWidget};
+use rustgraph_teclado::codigo;
+
+pub type D = Director<'static, [TensorWidget; 8], 8, 8>;
+pub type Rel = Relaciones<8, 8>;
+
+/// El ancho y el alto de la pantalla de los directores de estas imágenes (la lista de la
+/// desplegable tiene que entrar).
+const PANTALLA: (i64, i64) = (1200, 900);
+
+fn q(v: i64) -> Q64 {
+    Q64::de_entero(v)
+}
+
+/// Un lugar fijo.
+pub fn en(x: i64, y: i64, w: i64, h: i64) -> Lugar {
+    Lugar::En([q(x), q(y), q(w), q(h)])
+}
+
+/// Adentro de la entidad `de`, con el tamaño de siempre.
+pub fn dentro(de: u8) -> Lugar {
+    Lugar::Dentro { de, ancho: Q64::CERO, alto: Q64::CERO }
+}
+
+/// Un director con lo que declara `f`; la app tiene las funciones `funciones`.
+pub fn armar(funciones: &'static [&'static str], f: impl FnOnce(&mut Rel)) -> D {
+    let mut r = Rel::nueva();
+    f(&mut r);
+    let r: &'static Rel = Box::leak(Box::new(r));
+    let app = Aplicacion { funciones, condiciones: &[], textos: &[], paneles: &[], pantalla: [q(PANTALLA.0), q(PANTALLA.1)] };
+    Director::cargar(r, &app, core::array::from_fn(|_| TensorWidget::nuevo())).expect("carga")
+}
+
+/// Una vuelta con el puntero en (x, y) y ese suceso.
+pub fn vuelta(d: &mut D, x: i64, y: i64, s: Suceso) -> Salida {
+    d.vuelta(&Entrada::en(x, y, s), 0)
+}
+
+/// Los bits del estado, con sus nombres.
+fn nombres_estado(b: u128) -> String {
+    let mut v = Vec::new();
+    for (bit, n) in [(estado::ENCIMA, "ENCIMA"), (estado::TOMADO, "TOMADO"), (estado::PRESIONADO, "PRESIONADO"), (estado::FOCO, "FOCO"), (estado::ABIERTO, "ABIERTO")] {
+        if b & bit != 0 {
+            v.push(n);
+        }
+    }
+    if v.is_empty() { "0 (nada)".into() } else { v.join(" + ") }
+}
+
+/// Los avisos, con sus nombres.
+fn nombres_aviso(b: u128) -> String {
+    let mut v = Vec::new();
+    for (bit, n) in [(1u128, "TOCADO"), (2, "CAMBIADO")] {
+        if b & bit != 0 {
+            v.push(n);
+        }
+    }
+    if v.is_empty() { "0".into() } else { v.join(" + ") }
+}
+
+fn chico(s: &Surface, x: i32, y: i32, t: &str, c: Rgb) {
+    dibujar_texto_con(s, x, y, t, &Fuente::PEQUENA, c);
+}
+
+/// El puntero: una flecha chica.
+fn puntero(s: &Surface, p: &Paleta, x: i64, y: i64) {
+    let (x, y) = (x as i32, y as i32);
+    for k in 0..12 {
+        s.fill_rect(Rect::new(x, y + k, (k / 2 + 1) as u32, 1), p.texto);
+    }
+}
+
+/// Un rectángulo en el formato del tensor, en píxeles.
+fn rect_txt(r: [Q64; 4]) -> String {
+    let r = r.map(|v| v.piso());
+    format!("{} {} {} {}", r[0], r[1], r[2], r[3])
+}
+
+/// Lo que hace falta para las imágenes de un widget.
+pub struct Ficha {
+    /// El nombre del archivo: `casilla` da `casilla-tensor.png`…
+    pub archivo: &'static str,
+    /// Cómo se nombra en el título: «La casilla».
+    pub nombre: &'static str,
+    /// Las funciones de la app (para decir cuál corre).
+    pub funciones: &'static [&'static str],
+    /// Arma el director con el widget en (x, y) (la entidad 0 es el widget que se explica).
+    pub armar: fn(i64, i64) -> D,
+    /// El tamaño de una celda de las tiras, y dónde va el widget en ella.
+    pub tam: (u32, u32),
+    pub en: (i64, i64),
+    /// Qué pinta cada capa ("" si no la usa).
+    pub pinta: [&'static str; 7],
+    /// Cómo se deja para la imagen del tensor y la de las capas (el puntero, el foco…), con el
+    /// widget en (x, y).
+    pub preparar: fn(&mut D, i64, i64),
+    /// Los números sobre el widget: (círculo, punta, capa), relativos a su esquina.
+    pub marcas: &'static [((i32, i32), (i32, i32), u32)],
+    /// Las vueltas: (rótulo, puntero relativo a su esquina, suceso).
+    pub vueltas: &'static [(&'static str, (i64, i64), Suceso)],
+}
+
+/// 1. El widget y su tensor, punto por punto.
+pub fn con_su_tensor(dir: &str, p: &Paleta, sufijo: &str, f: &Ficha) {
+    let (w, h) = (1180u32, 660u32);
+    let (ox, oy) = (70i64, 130i64);
+    let mut d = (f.armar)(ox, oy);
+    (f.preparar)(&mut d, ox, oy);
+    let mut l = Lienzo::nuevo(w, h, p.escritorio);
+    let s = l.s();
+    titulo(&s, p, 20, 14, &format!("{} y su tensor: cada número es una capa (una matriz del tensor)", f.nombre));
+    s.fill_rect(Rect::new(20, 50, 490, 590), p.fondo);
+    rotulo(&s, p, 34, 60, "En pantalla:");
+    dibujar_todos(&s, p, &d, &[]);
+    let t = d.tensor(0).unwrap();
+    let lugar = t.rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso() as i32);
+    puntos(&s, Rect::new(lugar[0], lugar[1], lugar[2] as u32, lugar[3] as u32));
+    for &((cx, cy), (px, py), n) in f.marcas {
+        marca(&s, p, (cx + ox as i32, cy + oy as i32), (px + ox as i32, py + oy as i32), n);
+    }
+    let apagadas: Vec<String> = (1..7).filter(|&c| f.pinta[c].is_empty()).map(|c| c.to_string()).collect();
+    if !apagadas.is_empty() {
+        rotulo(&s, p, 34, 600, &format!("Las capas {} no las usa: están en el tensor, apagadas y sin costo.", apagadas.join(", ")));
+    }
+    tabla(&s, p, 540, 56, &d, f);
+    l.guardar(dir, &format!("{}-tensor{sufijo}", f.archivo));
+}
+
+/// El tensor de la entidad 0, leído de verdad, capa por capa.
+fn tabla(s: &Surface, p: &Paleta, x: i32, mut y: i32, d: &D, f: &Ficha) {
+    let t = d.tensor(0).unwrap();
+    let w = def(d.widget(0).unwrap()).unwrap();
+    let logica = Clave::de_bits(t.bits(c0::LOGICA) as u16);
+    let nodo = rustgraph_catalogo::nombre(logica).unwrap_or("?");
+    let palabra = rustgraph_catalogo::nombre(Clave::nueva(cat::WIDGETS, w.numero)).unwrap_or("?");
+    rotulo(s, p, x, y, &format!("El tensor de «{palabra}» (lo que guarda; el dibujo solo lo lee):"));
+    y += 24;
+    let si = |c: u8| if t.encendida(c) { "encendida" } else { "apagada" };
+    for c in 0..7u8 {
+        let mut lineas: Vec<String> = Vec::new();
+        let cab = if c == 0 {
+            lineas.push(format!("LUGAR (casillas 8-11) = {}", rect_txt(t.rect(Dir::c0(c0::LUGAR_X)))));
+            lineas.push(format!("ACTIVAS (12) = {:08b}  (bit 7 = VIVO; bits 0-6 = los ojos)", t.bits(c0::ACTIVAS) as u8));
+            lineas.push(format!("LOGICA (13) = catálogo {} · nodo {} ({nodo})", logica.catalogo(), logica.numero()));
+            lineas.push(format!("ESTADO (15) = {}", nombres_estado(t.bits(c0::ESTADO))));
+            if t.entero(c0::RENGLONES) > 0 {
+                lineas.push(format!("RENGLONES (18) = {} · MARCADO (16) = {} · ELEGIDO (17) = {}", t.entero(c0::RENGLONES), t.entero(c0::MARCADO), t.entero(c0::ELEGIDO)));
+            }
+            "Capa 0 · Transformación y control".to_string()
+        } else {
+            if f.pinta[c as usize].is_empty() {
+                lineas.push(format!("{} no la usa", f.nombre.to_lowercase()));
+            } else {
+                lineas.push(format!("pinta: {}", f.pinta[c as usize]));
+            }
+            if c == capa::CONTENIDO {
+                lineas.push(format!("VARIANTE (casilla 0) = {}", t.variante(capa::CONTENIDO)));
+                if d.valor(0).is_some() {
+                    let (min, max) = t.rango();
+                    lineas.push(format!("VALOR (5) = {} · MIN (6) = {} · MAX (7) = {}", t.valor().piso(), min.piso(), max.piso()));
+                }
+            }
+            let zona = t.rect(Dir::nueva(c, cn::ZONA_X));
+            if zona[2] > Q64::CERO {
+                lineas.push(format!("ZONA (casillas 1-4) = {}", rect_txt(zona)));
+            }
+            format!("Capa {c} · {} ({})", CAPAS[c as usize].nombre, si(c))
+        };
+        let tenue = c > 0 && f.pinta[c as usize].is_empty();
+        if !tenue {
+            marca(s, p, (x + 10, y + 9), (x + 10, y + 9), c as u32);
+        }
+        dibujar_texto_con(s, x + 30, y, &cab, &Fuente::NORMAL.negrita(), if tenue { p.texto_tenue } else { p.texto });
+        y += 22;
+        for li in &lineas {
+            chico(s, x + 30, y, li, p.texto_tenue);
+            y += 17;
+        }
+        y += 7;
+    }
+}
+
+/// 2. Las capas de a una: se encienden los ojos que usa, de a uno.
+pub fn capas(dir: &str, p: &Paleta, sufijo: &str, f: &Ficha) {
+    let usa: Vec<u8> = (1..7u8).filter(|&c| !f.pinta[c as usize].is_empty()).collect();
+    let mut nombres = vec!["todas apagadas: el lugar".to_string()];
+    for &c in &usa {
+        nombres.push(format!("+ capa {c}, {}", CAPAS[c as usize].nombre));
+    }
+    let (cw, ch) = (f.tam.0, f.tam.1 + 24);
+    tira(dir, &format!("{}-capas{sufijo}", f.archivo), p, p.escritorio, p.fondo, &format!("{}, capa por capa: se encienden los ojos de a uno (ACTIVAS, casilla 12)", f.nombre), (cw, ch), 3, &nombres, false, &|s, i| {
+        let (x, y) = f.en;
+        let mut d = (f.armar)(x, y);
+        (f.preparar)(&mut d, x, y);
+        // Las del widget que se explica, de a una; lo de adentro queda entero.
+        for c in 1..7u8 {
+            assert!(d.encender(0, c, usa[..i].contains(&c)));
+        }
+        dibujar_todos(s, p, &d, &[]);
+        if i == 0 {
+            let l = d.tensor(0).unwrap().rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso() as i32);
+            puntos(s, Rect::new(l[0], l[1], l[2] as u32, l[3] as u32));
+        }
+        let a = d.tensor(0).unwrap().bits(c0::ACTIVAS) as u8;
+        chico(s, 10, ch as i32 - 20, &format!("ACTIVAS = {a:08b}"), p.texto_tenue);
+    });
+}
+
+/// 3. Vuelta por vuelta: lo que queda en el tensor y lo que corre la app.
+pub fn vueltas(dir: &str, p: &Paleta, sufijo: &str, f: &Ficha) {
+    let (cw, ch) = (f.tam.0, f.tam.1 + 92);
+    let nombres: Vec<String> = f.vueltas.iter().map(|v| v.0.to_string()).collect();
+    tira(dir, &format!("{}-vueltas{sufijo}", f.archivo), p, p.escritorio, p.fondo, &format!("{}, vuelta por vuelta: cada celda es una vuelta del ciclo T (lo de antes queda en el tensor)", f.nombre), (cw, ch), 4, &nombres, false, &|s, i| {
+        let (x, y) = f.en;
+        let mut d = (f.armar)(x, y);
+        let mut salida = None;
+        for (_, (px, py), su) in &f.vueltas[..=i] {
+            salida = Some(vuelta(&mut d, x + px, y + py, *su));
+        }
+        let salida = salida.unwrap();
+        dibujar_todos(s, p, &d, &[]);
+        let (px, py) = f.vueltas[i].1;
+        puntero(s, p, x + px, y + py);
+        let t = d.tensor(0).unwrap();
+        let mut ty = f.tam.1 as i32 + 2;
+        chico(s, 10, ty, &format!("ESTADO = {}", nombres_estado(t.bits(c0::ESTADO))), p.texto);
+        ty += 18;
+        let aviso = nombres_aviso(t.bits(c0::AVISO));
+        chico(s, 10, ty, &format!("AVISO = {aviso}"), if aviso == "0" { p.texto_tenue } else { p.acento });
+        ty += 18;
+        if let Some(v) = d.valor(0) {
+            chico(s, 10, ty, &format!("VALOR = {}", v.piso()), p.texto);
+            ty += 18;
+        }
+        let corre: Vec<String> = salida.funciones().iter().map(|&k| format!("«{}»", f.funciones[k as usize])).collect();
+        let corre = if corre.is_empty() { "nada".to_string() } else { corre.join(", ") };
+        chico(s, 10, ty, &format!("la app corre: {corre}"), if salida.funciones().is_empty() { p.texto_tenue } else { p.acento });
+        ty += 18;
+        chico(s, 10, ty, &format!("el suceso es de un widget: {}", if salida.tomado { "sí" } else { "no" }), p.texto_tenue);
+    });
+}
+
+/// Un caso de «qué se puede tocar»: su rótulo (lo que se escribe) y cómo se dibuja.
+pub type Caso = (String, Box<dyn Fn(&Surface, &Paleta)>);
+
+/// 4. Qué se puede tocar: una cosa por vez.
+pub fn que_tocar(dir: &str, p: &Paleta, sufijo: &str, f: &Ficha, casos: &[Caso]) {
+    let nombres: Vec<String> = casos.iter().map(|c| c.0.clone()).collect();
+    tira(dir, &format!("{}-que-tocar{sufijo}", f.archivo), p, p.escritorio, p.fondo, &format!("Qué se puede tocar en {}: cambiando una cosa por vez (el rótulo es lo que se escribe)", f.nombre.to_lowercase()), f.tam, 4, &nombres, false, &|s, i| (casos[i].1)(s, p));
+}
+
+/// Las cuatro imágenes de un widget.
+pub fn todas(dir: &str, p: &Paleta, sufijo: &str, f: &Ficha, casos: &[Caso]) {
+    con_su_tensor(dir, p, sufijo, f);
+    capas(dir, p, sufijo, f);
+    vueltas(dir, p, sufijo, f);
+    que_tocar(dir, p, sufijo, f, casos);
+}
+
+/// Un caso con su rótulo.
+fn caso(rotulo: &str, f: impl Fn(&Surface, &Paleta) + 'static) -> Caso {
+    (rotulo.to_string(), Box::new(f))
+}
+
+/// La paleta con el acento verde.
+fn verde(p: &Paleta) -> Paleta {
+    Paleta { acento: Rgb::new(40, 170, 90), ..*p }
+}
+
+const NEGRO: Rgb = Rgb::new(0, 0, 0);
+
+// ── La etiqueta ─────────────────────────────────────────────────────────────
+
+fn armar_etiqueta(x: i64, y: i64) -> D {
+    armar(&[], |r| {
+        r.agregar(widget::ETIQUETA, "Velocidad de avance", en(x, y, 220, 20), "").unwrap();
+    })
+}
+
+pub const ETIQUETA: Ficha = Ficha {
+    archivo: "etiqueta",
+    nombre: "La etiqueta",
+    funciones: &[],
+    armar: armar_etiqueta,
+    tam: (260, 70),
+    en: (20, 24),
+    pinta: ["", "el texto (la etiqueta de su fila)", "", "", "", "", ""],
+    preparar: |_, _, _| {},
+    marcas: &[((-40, -50), (0, 0), 0), ((120, 60), (60, 10), 1)],
+    vueltas: &[
+        ("cargada: nace a la vista", (-15, -15), Suceso::Nada),
+        ("el puntero llega: Movio", (40, 8), Suceso::Movio),
+        ("un clic encima: Clic", (40, 8), Suceso::Clic),
+        ("el puntero se va", (-15, -15), Suceso::Movio),
+    ],
+};
+
+pub fn etiqueta_casos() -> Vec<Caso> {
+    vec![
+        caso("la de siempre", |s, p| dibujar_todos(s, p, &armar_etiqueta(20, 24), &[])),
+        caso("p.texto = otro color (la paleta)", |s, p| {
+            let pal = Paleta { texto: p.acento, ..*p };
+            dibujar_todos(s, &pal, &armar_etiqueta(20, 24), &[]);
+        }),
+        caso("d.encender(e, CONTENIDO, false)", |s, p| {
+            let mut d = armar_etiqueta(20, 24);
+            assert!(d.encender(0, capa::CONTENIDO, false));
+            dibujar_todos(s, p, &d, &[]);
+            chico(s, 20, 30, "(no se ve: su única capa, apagada)", p.texto_tenue);
+        }),
+        caso("dibujo propio leyendo el tensor", |s, p| {
+            // Otro dibujo con el mismo tensor: en negrita y con una raya debajo.
+            let d = armar_etiqueta(20, 24);
+            let r = d.tensor(0).unwrap().rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso() as i32);
+            negrita(s, r[0], r[1], d.etiqueta(0).unwrap(), p.texto);
+            s.fill_rect(Rect::new(r[0], r[1] + 20, ancho_negrita(d.etiqueta(0).unwrap()) as u32, 2), p.acento);
+        }),
+    ]
+}
+
+// ── La casilla ──────────────────────────────────────────────────────────────
+
+fn armar_casilla(x: i64, y: i64) -> D {
+    armar(&["rejilla"], |r| {
+        r.agregar(widget::CASILLA, "Mostrar la rejilla", en(x, y, 200, 28), "rejilla").unwrap();
+    })
+}
+
+fn casilla_marcada(x: i64, y: i64) -> D {
+    armar(&["rejilla"], |r| {
+        r.agregar(widget::CASILLA, "Mostrar la rejilla", en(x, y, 200, 28), "rejilla").unwrap();
+        r.valor(Q64::UNO).unwrap();
+    })
+}
+
+pub const CASILLA: Ficha = Ficha {
+    archivo: "casilla",
+    nombre: "La casilla",
+    funciones: &["rejilla"],
+    armar: casilla_marcada,
+    tam: (240, 70),
+    en: (20, 22),
+    pinta: ["", "el relleno del cuadrito, la tilde y el texto", "", "el contorno del cuadrito y el anillo del foco", "", "", ""],
+    preparar: |d, _, _| assert!(d.enfocar(0)),
+    marcas: &[((-40, -50), (0, 0), 0), ((40, 70), (10, 18), 1), ((240, 70), (196, 14), 1), ((-40, 50), (-2, 20), 3)],
+    vueltas: &[
+        ("cargada: valor 1 (marcada)", (-15, -15), Suceso::Nada),
+        ("el puntero llega: Movio", (10, 14), Suceso::Movio),
+        ("un clic: se desmarca", (10, 14), Suceso::Clic),
+        ("otro clic: se marca", (10, 14), Suceso::Clic),
+        ("Tab: el foco", (-15, -15), Suceso::Tecla(codigo::TAB)),
+        ("Espacio, con el foco", (-15, -15), Suceso::Tecla(codigo::ESPACIO)),
+        ("Enter: no es suyo", (-15, -15), Suceso::Tecla(codigo::ENTER)),
+    ],
+};
+
+pub fn casilla_casos() -> Vec<Caso> {
+    let con = |marcada: bool, encima: bool, foco: bool, apagar: &'static [u8], pal: fn(&Paleta) -> Paleta| {
+        move |s: &Surface, p: &Paleta| {
+            let mut d = if marcada { casilla_marcada(20, 22) } else { armar_casilla(20, 22) };
+            vuelta(&mut d, if encima { 30 } else { 1 }, if encima { 36 } else { 1 }, Suceso::Movio);
+            if foco {
+                assert!(d.enfocar(0));
+            }
+            for &c in apagar {
+                assert!(d.encender(0, c, false));
+            }
+            dibujar_todos(s, &pal(p), &d, &[]);
+        }
+    };
+    let igual = |p: &Paleta| *p;
+    vec![
+        caso("sin marcar: valor 0 (el de siempre)", con(false, false, false, &[], igual)),
+        caso("r.valor(Q64::UNO): marcada", con(true, false, false, &[], igual)),
+        caso("puntero encima, sin marcar", con(false, true, false, &[], igual)),
+        caso("puntero encima, marcada", con(true, true, false, &[], igual)),
+        caso("d.enfocar(e): el anillo", con(false, false, true, &[], igual)),
+        caso("foco, ojo BORDE apagado", con(true, false, true, &[capa::BORDE], igual)),
+        caso("p.acento = verde (la paleta)", con(true, false, true, &[], verde)),
+        caso("pila propia: redonda y con sombra", |s, p| {
+            let d = casilla_marcada(20, 22);
+            let redonda = |c: Rgb| Estilo::vacio()
+                .con(Capa::Sombra { dx: 0, dy: 2, blur: 4, spread: 0, color: NEGRO, alpha: 150 }, SIEMPRE)
+                .con(Capa::Relleno(Pintura::Solido(c)), SIEMPRE);
+            dibujar_casilla_con(s, p, &d, 0, &redonda(p.control()), &redonda(p.acento));
+        }),
+    ]
+}
+
+// ── El deslizador ───────────────────────────────────────────────────────────
+
+fn armar_deslizador(x: i64, y: i64) -> D {
+    armar(&["zoom"], |r| {
+        r.agregar(widget::DESLIZADOR, "Zoom", en(x, y, 320, 30), "zoom").unwrap();
+        r.rango(q(0), q(250)).unwrap();
+        r.valor(q(90)).unwrap();
+    })
+}
+
+pub const DESLIZADOR: Ficha = Ficha {
+    archivo: "deslizador",
+    nombre: "El deslizador",
+    funciones: &["zoom"],
+    armar: armar_deslizador,
+    tam: (360, 70),
+    en: (20, 22),
+    pinta: ["", "el riel, el tramo recorrido, el relleno del pomo, el nombre y el número", "la sombra del pomo", "el contorno del pomo y el anillo del foco", "", "", ""],
+    preparar: |d, x, y| {
+        vuelta(d, x + 90, y + 15, Suceso::Movio);
+        assert!(d.enfocar(0));
+    },
+    marcas: &[((-40, -50), (0, 0), 0), ((40, 80), (30, 16), 1), ((200, 80), (220, 16), 1), ((100, -40), (88, 13), 3), ((150, 80), (90, 25), 2)],
+    vueltas: &[
+        ("cargado: valor 90", (-15, -15), Suceso::Nada),
+        ("el puntero pasa: no cambia", (150, 15), Suceso::Movio),
+        ("un clic en el riel", (150, 15), Suceso::Clic),
+        ("arrastrando: Movio", (190, 15), Suceso::Movio),
+        ("arrastrando afuera", (330, 60), Suceso::Movio),
+        ("se suelta", (330, 60), Suceso::Suelto),
+        ("Tab: el foco", (-15, -15), Suceso::Tecla(codigo::TAB)),
+        ("flecha izquierda: un décimo", (-15, -15), Suceso::Tecla(codigo::IZQUIERDA)),
+    ],
+};
+
+pub fn deslizador_casos() -> Vec<Caso> {
+    let con = |valor: i64, encima: bool, foco: bool, apagar: &'static [u8], pal: fn(&Paleta) -> Paleta| {
+        move |s: &Surface, p: &Paleta| {
+            let mut d = armar_deslizador(20, 22);
+            assert!(d.poner_valor(0, q(valor)));
+            vuelta(&mut d, if encima { 120 } else { 1 }, if encima { 37 } else { 1 }, Suceso::Movio);
+            if foco {
+                assert!(d.enfocar(0));
+            }
+            for &c in apagar {
+                assert!(d.encender(0, c, false));
+            }
+            dibujar_todos(s, &pal(p), &d, &[]);
+        }
+    };
+    let igual = |p: &Paleta| *p;
+    vec![
+        caso("d.poner_valor(e, 0): el mínimo", con(0, false, false, &[], igual)),
+        caso("d.poner_valor(e, 90)", con(90, false, false, &[], igual)),
+        caso("d.poner_valor(e, 250): el máximo", con(250, false, false, &[], igual)),
+        caso("r.rango(0, 9999): el riel se acorta", |s, p| {
+            let d = armar(&["zoom"], |r| {
+                r.agregar(widget::DESLIZADOR, "Zoom", en(20, 22, 320, 30), "zoom").unwrap();
+                r.rango(q(0), q(9999)).unwrap();
+                r.valor(q(5000)).unwrap();
+            });
+            dibujar_todos(s, p, &d, &[]);
+        }),
+        caso("d.enfocar(e): el anillo del pomo", con(90, false, true, &[], igual)),
+        caso("foco, ojo BORDE apagado", con(90, false, true, &[capa::BORDE], igual)),
+        caso("ojo SOMBRA apagado", con(90, false, false, &[capa::SOMBRA], igual)),
+        caso("p.acento = verde (la paleta)", con(90, false, false, &[], verde)),
+        caso("pila propia: pomo cuadrado y acento", |s, p| {
+            let d = armar_deslizador(20, 22);
+            let pomo = Estilo::vacio()
+                .con(Capa::Sombra { dx: 0, dy: 2, blur: 4, spread: 0, color: NEGRO, alpha: 160 }, SIEMPRE)
+                .con(Capa::Relleno(Pintura::Solido(p.acento)), SIEMPRE)
+                .con(Capa::Borde { grosor: 2, pintura: Pintura::Solido(p.texto), lado: Lado::Dentro }, SIEMPRE);
+            // El radio sale de la pila: sin redondeo propio el pomo es el mismo círculo; con un
+            // borde grueso y otro color cambia de carácter.
+            dibujar_deslizador_con(s, p, &d, 0, &estilo_riel(p), &pomo);
+        }),
+        caso("pila propia: riel acento con borde", |s, p| {
+            let d = armar_deslizador(20, 22);
+            let riel = Estilo::vacio().con(Capa::Relleno(Pintura::Solido(p.vista)), SIEMPRE).con(Capa::Borde { grosor: 1, pintura: Pintura::Solido(p.acento), lado: Lado::Fuera }, SIEMPRE);
+            dibujar_deslizador_con(s, p, &d, 0, &riel, &estilo_pomo(p));
+        }),
+        caso("CNC: solo Contenido", con(90, false, true, &[capa::SOMBRA, capa::BORDE], igual)),
+    ]
+}
+
+// ── La desplegable y el menú ────────────────────────────────────────────────
+
+fn armar_desplegable(x: i64, y: i64) -> D {
+    armar(&["material"], |r| {
+        r.agregar(widget::DESPLEGABLE, "Material", en(x, y, 180, 30), "material").unwrap();
+        for o in ["Pino", "Roble", "Cedro", "Nogal"] {
+            r.opcion(Opcion::nueva(o, "")).unwrap();
+        }
+        r.valor(q(1)).unwrap();
+    })
+}
+
+pub const DESPLEGABLE: Ficha = Ficha {
+    archivo: "desplegable",
+    nombre: "La desplegable",
+    funciones: &["material"],
+    armar: armar_desplegable,
+    tam: (250, 200),
+    en: (20, 16),
+    pinta: ["", "la cabeza (como un botón), la elegida, la flecha, la lista y sus renglones", "la sombra de la lista", "el contorno de la lista y el anillo del foco", "el renglón bajo el puntero", "", ""],
+    preparar: |d, x, y| {
+        vuelta(d, x + 20, y + 10, Suceso::Clic);
+        vuelta(d, x + 40, y + 34 + 6 + 2 * 30 + 15, Suceso::Movio);
+    },
+    marcas: &[((-40, -50), (0, 0), 0), ((-40, 10), (12, 15), 1), ((230, 120), (150, 90), 1), ((-40, 140), (5, 115), 4), ((100, 220), (90, 166), 2), ((230, 40), (179, 60), 3)],
+    vueltas: &[
+        ("cargada: valor 1 (Roble)", (-12, -12), Suceso::Nada),
+        ("un clic: se abre", (20, 12), Suceso::Clic),
+        ("el puntero sobre «Cedro»", (40, 115), Suceso::Movio),
+        ("un clic: elige y se cierra", (40, 115), Suceso::Clic),
+        ("Tab: el foco", (-12, -12), Suceso::Tecla(codigo::TAB)),
+        ("flecha abajo: Nogal", (-12, -12), Suceso::Tecla(codigo::ABAJO)),
+        ("Enter: se abre", (-12, -12), Suceso::Tecla(codigo::ENTER)),
+        ("Esc: se cierra", (-12, -12), Suceso::Tecla(codigo::ESC)),
+    ],
+};
+
+/// La desplegable abierta, con el puntero sobre el renglón `sobre` (o ninguno).
+fn desplegable_abierta(sobre: Option<i64>) -> D {
+    let mut d = armar_desplegable(20, 16);
+    vuelta(&mut d, 40, 26, Suceso::Clic);
+    if let Some(k) = sobre {
+        vuelta(&mut d, 60, 16 + 34 + 6 + k * 30 + 15, Suceso::Movio);
+    }
+    d
+}
+
+pub fn desplegable_casos() -> Vec<Caso> {
+    vec![
+        caso("cerrada (la de siempre)", |s, p| dibujar_todos(s, p, &armar_desplegable(20, 16), &[])),
+        caso("abierta: d.vuelta(Clic encima)", |s, p| dibujar_todos(s, p, &desplegable_abierta(None), &[])),
+        caso("abierta, el puntero sobre un renglón", |s, p| dibujar_todos(s, p, &desplegable_abierta(Some(3)), &[])),
+        caso("ojo RESALTADO apagado (tema CNC)", |s, p| {
+            let mut d = desplegable_abierta(None);
+            assert!(d.encender(0, capa::RESALTADO, false));
+            vuelta(&mut d, 60, 16 + 34 + 6 + 3 * 30 + 15, Suceso::Movio);
+            dibujar_todos(s, p, &d, &[]);
+        }),
+        caso("ojos SOMBRA y BORDE apagados", |s, p| {
+            let mut d = desplegable_abierta(Some(2));
+            assert!(d.encender(0, capa::SOMBRA, false) && d.encender(0, capa::BORDE, false));
+            dibujar_todos(s, p, &d, &[]);
+        }),
+        caso("Opcion::nueva(..).si(..): apagada", |s, p| {
+            let r: &'static Rel = Box::leak(Box::new({
+                let mut r = Rel::nueva();
+                r.agregar(widget::DESPLEGABLE, "Material", en(20, 16, 180, 30), "").unwrap();
+                r.opcion(Opcion::nueva("Pino", "")).unwrap();
+                r.opcion(Opcion::nueva("Roble (sin stock)", "").si("hay_roble")).unwrap();
+                r.opcion(Opcion::nueva("Cedro", "")).unwrap();
+                r
+            }));
+            let app = Aplicacion { funciones: &[], condiciones: &["hay_roble"], textos: &[], paneles: &[], pantalla: [q(PANTALLA.0), q(PANTALLA.1)] };
+            let mut d: D = Director::cargar(r, &app, core::array::from_fn(|_| TensorWidget::nuevo())).unwrap();
+            vuelta(&mut d, 40, 26, Suceso::Clic);
+            vuelta(&mut d, 60, 16 + 34 + 6 + 30 + 15, Suceso::Movio);
+            dibujar_todos(s, p, &d, &[]);
+        }),
+        caso("p.acento = verde (la paleta)", |s, p| dibujar_todos(s, &verde(p), &desplegable_abierta(Some(0)), &[])),
+        caso("pila propia: lista sin sombra, con borde", |s, p| {
+            let d = desplegable_abierta(Some(1));
+            let lista = Estilo::vacio()
+                .con(Capa::Relleno(Pintura::Solido(p.fondo)), SIEMPRE)
+                .con(Capa::Borde { grosor: 2, pintura: Pintura::Solido(p.acento), lado: Lado::Dentro }, SIEMPRE);
+            dibujar_desplegable_con(s, p, &d, 0, &estilo_boton(p, rustgraph_catalogo::variante::NORMAL), &lista);
+        }),
+    ]
+}
+
+fn armar_menu(x: i64, y: i64) -> D {
+    armar(&["abrir", "guardar", "salir"], |r| {
+        r.agregar(widget::MENU, "Archivo", en(x, y, 120, 30), "").unwrap();
+        r.opcion(Opcion::nueva("Abrir", "abrir")).unwrap();
+        r.opcion(Opcion::nueva("Guardar", "guardar")).unwrap();
+        r.opcion(Opcion::nueva("Salir", "salir")).unwrap();
+    })
+}
+
+pub const MENU: Ficha = Ficha {
+    archivo: "menu",
+    nombre: "El menú",
+    funciones: &["abrir", "guardar", "salir"],
+    armar: armar_menu,
+    tam: (230, 170),
+    en: (20, 16),
+    pinta: ["", "el ícono, el título, la cabeza con el puntero, la lista y sus renglones", "la sombra de la lista", "el contorno de la lista y el anillo del foco", "el renglón bajo el puntero", "", ""],
+    preparar: |d, x, y| {
+        vuelta(d, x + 20, y + 10, Suceso::Clic);
+        vuelta(d, x + 40, y + 34 + 6 + 30 + 15, Suceso::Movio);
+    },
+    marcas: &[((-40, -50), (0, 0), 0), ((-40, 10), (14, 15), 1), ((210, 100), (120, 115), 1), ((-40, 90), (5, 85), 4), ((100, 170), (90, 136), 2), ((210, 40), (159, 60), 3)],
+    vueltas: &[
+        ("cargado", (-12, -12), Suceso::Nada),
+        ("un clic: se abre", (20, 12), Suceso::Clic),
+        ("el puntero sobre «Guardar»", (40, 85), Suceso::Movio),
+        ("un clic: corre su función", (40, 85), Suceso::Clic),
+        ("un clic: se abre otra vez", (20, 12), Suceso::Clic),
+        ("un clic afuera: se cierra", (200, 150), Suceso::Clic),
+    ],
+};
+
+pub fn menu_casos() -> Vec<Caso> {
+    let abierto = |sobre: Option<i64>| {
+        let mut d = armar_menu(20, 16);
+        vuelta(&mut d, 40, 26, Suceso::Clic);
+        if let Some(k) = sobre {
+            vuelta(&mut d, 60, 16 + 34 + 6 + k * 30 + 15, Suceso::Movio);
+        }
+        d
+    };
+    vec![
+        caso("cerrado: sin fondo en reposo", |s, p| dibujar_todos(s, p, &armar_menu(20, 16), &[])),
+        caso("el puntero encima", |s, p| {
+            let mut d = armar_menu(20, 16);
+            vuelta(&mut d, 40, 26, Suceso::Movio);
+            dibujar_todos(s, p, &d, &[]);
+        }),
+        caso("abierto, el puntero sobre «Salir»", move |s, p| dibujar_todos(s, p, &abierto(Some(2)), &[])),
+        caso("ojos SOMBRA y RESALTADO apagados", move |s, p| {
+            let mut d = abierto(None);
+            assert!(d.encender(0, capa::SOMBRA, false) && d.encender(0, capa::RESALTADO, false));
+            vuelta(&mut d, 60, 16 + 34 + 6 + 15, Suceso::Movio);
+            dibujar_todos(s, p, &d, &[]);
+        }),
+    ]
+}
+
+// ── Los fondos ──────────────────────────────────────────────────────────────
+
+fn armar_panel(x: i64, y: i64) -> D {
+    armar(&["aplicar", "rejilla"], |r| {
+        r.agregar(widget::PANEL, "", en(x, y, 300, 190), "").unwrap();
+        r.agregar(widget::ETIQUETA, "Medidas en mm", dentro(0), "").unwrap();
+        r.agregar(widget::CASILLA, "Rejilla", dentro(0), "rejilla").unwrap();
+        r.agregar(widget::BOTON, "Aplicar", dentro(0), "aplicar").unwrap();
+    })
+}
+
+pub const PANEL: Ficha = Ficha {
+    archivo: "panel",
+    nombre: "El panel",
+    funciones: &["aplicar", "rejilla"],
+    armar: armar_panel,
+    tam: (340, 230),
+    en: (20, 20),
+    pinta: ["", "el fondo", "la sombra corta", "el contorno fino", "", "", ""],
+    preparar: |_, _, _| {},
+    marcas: &[((-40, -50), (0, 0), 0), ((360, 150), (290, 150), 1), ((150, 230), (150, 191), 2), ((360, 40), (299, 40), 3)],
+    vueltas: &[
+        ("cargado: lo de adentro, apilado", (-12, -12), Suceso::Nada),
+        ("un clic en el fondo: es suyo", (220, 160), Suceso::Clic),
+        ("un clic en la casilla: de ella", (18, 76), Suceso::Clic),
+        ("un clic afuera: de la app", (320, 210), Suceso::Clic),
+    ],
+};
+
+pub fn panel_casos() -> Vec<Caso> {
+    vec![
+        caso("el de siempre", |s, p| dibujar_todos(s, p, &armar_panel(20, 20), &[])),
+        caso("Lugar::Dentro con su tamaño", |s, p| {
+            let d = armar(&[], |r| {
+                r.agregar(widget::PANEL, "", en(20, 20, 300, 190), "").unwrap();
+                r.agregar(widget::BOTON, "Ancho", Lugar::Dentro { de: 0, ancho: q(280), alto: q(50) }, "").unwrap();
+                r.agregar(widget::BOTON, "Chico", Lugar::Dentro { de: 0, ancho: q(80), alto: q(30) }, "").unwrap();
+            });
+            dibujar_todos(s, p, &d, &[]);
+        }),
+        caso("ojos SOMBRA y BORDE apagados", |s, p| {
+            let mut d = armar_panel(20, 20);
+            assert!(d.encender(0, capa::SOMBRA, false) && d.encender(0, capa::BORDE, false));
+            dibujar_todos(s, p, &d, &[]);
+        }),
+        caso("pila propia: degradado y borde", |s, p| {
+            let d = armar_panel(20, 20);
+            let pila = Estilo::vacio()
+                .con(Capa::Sombra { dx: 0, dy: 4, blur: 12, spread: 0, color: NEGRO, alpha: 160 }, SIEMPRE)
+                .con(Capa::Relleno(Pintura::Vertical(p.vista, p.fondo)), SIEMPRE)
+                .con(Capa::Borde { grosor: 2, pintura: Pintura::Solido(p.acento), lado: Lado::Dentro }, SIEMPRE);
+            dibujar_fondo_con(s, &d, 0, RADIO_PANEL, &pila);
+            for e in 1..d.len() as u8 {
+                dibujar(s, p, &d, e, &[]);
+            }
+        }),
+    ]
+}
+
+fn armar_ventana(x: i64, y: i64) -> D {
+    armar(&["cerrar", "aplicar"], |r| {
+        r.agregar(widget::VENTANA, "Ajustes", en(x, y, 320, 200), "cerrar").unwrap();
+        r.agregar(widget::ETIQUETA, "Las medidas van en mm", dentro(0), "").unwrap();
+        r.agregar(widget::BOTON, "Aplicar", dentro(0), "aplicar").unwrap();
+    })
+}
+
+pub const VENTANA: Ficha = Ficha {
+    archivo: "ventana",
+    nombre: "La ventana",
+    funciones: &["cerrar", "aplicar"],
+    armar: armar_ventana,
+    tam: (360, 250),
+    en: (20, 20),
+    pinta: ["", "la cabecera, el cuerpo, el título y el botón de cerrar", "la sombra larga", "el contorno fino y la raya bajo la cabecera", "", "", ""],
+    preparar: |_, _, _| {},
+    marcas: &[((-40, -50), (0, 0), 0), ((250, -40), (192, 22), 1), ((360, -10), (296, 22), 1), ((360, 150), (300, 150), 1), ((160, 240), (160, 201), 2), ((-40, 60), (1, 45), 3)],
+    vueltas: &[
+        ("cargada: lo de adentro, debajo de la cabecera", (-12, -12), Suceso::Nada),
+        ("un clic en el cuerpo: es suyo", (220, 160), Suceso::Clic),
+        ("un clic en cerrar: «cerrar»", (296, 22), Suceso::Clic),
+    ],
+};
+
+pub fn ventana_casos() -> Vec<Caso> {
+    vec![
+        caso("la de siempre", |s, p| dibujar_todos(s, p, &armar_ventana(20, 20), &[])),
+        caso("ojo SOMBRA apagado", |s, p| {
+            let mut d = armar_ventana(20, 20);
+            assert!(d.encender(0, capa::SOMBRA, false));
+            dibujar_todos(s, p, &d, &[]);
+        }),
+        caso("p.cabecera = acento (la paleta)", |s, p| {
+            let pal = Paleta { cabecera: p.acento, ..*p };
+            dibujar_todos(s, &pal, &armar_ventana(20, 20), &[]);
+        }),
+        caso("pila propia: sombra dura", |s, p| {
+            let d = armar_ventana(20, 20);
+            let pila = Estilo::vacio()
+                .con(Capa::Sombra { dx: 8, dy: 8, blur: 0, spread: 0, color: NEGRO, alpha: 200 }, SIEMPRE)
+                .con(Capa::Relleno(Pintura::Solido(p.cabecera)), SIEMPRE)
+                .con(Capa::Borde { grosor: 2, pintura: Pintura::Solido(p.texto), lado: Lado::Dentro }, SIEMPRE);
+            dibujar_ventana_con(s, p, &d, 0, &pila);
+            for e in 1..d.len() as u8 {
+                dibujar(s, p, &d, e, &[]);
+            }
+        }),
+    ]
+}
+
+fn armar_grilla(x: i64, y: i64) -> D {
+    armar(&["a", "b"], |r| {
+        r.agregar(widget::GRILLA, "", en(x, y, 330, 140), "").unwrap();
+        r.celdas(2, 3).unwrap();
+        r.agregar(widget::BOTON, "Uno", Lugar::Celda { de: 0, fila: 0, columna: 0 }, "a").unwrap();
+        r.agregar(widget::BOTON, "Dos", Lugar::Celda { de: 0, fila: 0, columna: 2 }, "b").unwrap();
+        r.agregar(widget::CASILLA, "Tres", Lugar::Celda { de: 0, fila: 1, columna: 1 }, "").unwrap();
+    })
+}
+
+pub const GRILLA: Ficha = Ficha {
+    archivo: "grilla",
+    nombre: "La grilla",
+    funciones: &["a", "b"],
+    armar: armar_grilla,
+    tam: (370, 180),
+    en: (20, 20),
+    pinta: ["", "el fondo", "la sombra corta", "el contorno fino", "", "", ""],
+    preparar: |_, _, _| {},
+    marcas: &[((-40, -50), (0, 0), 0), ((360, 130), (320, 120), 1), ((160, 170), (160, 141), 2), ((360, 30), (329, 30), 3)],
+    vueltas: &[
+        ("cargada: cada uno en su celda", (-12, -12), Suceso::Nada),
+        ("un clic entre celdas: es suyo", (110, 70), Suceso::Clic),
+        ("un clic en «Uno»: del botón", (40, 30), Suceso::Clic),
+    ],
+};
+
+pub fn grilla_casos() -> Vec<Caso> {
+    vec![
+        caso("r.celdas(2, 3)", |s, p| dibujar_todos(s, p, &armar_grilla(20, 20), &[])),
+        caso("r.celdas(3, 2): las mismas filas declaradas", |s, p| {
+            let d = armar(&[], |r| {
+                r.agregar(widget::GRILLA, "", en(20, 20, 330, 140), "").unwrap();
+                r.celdas(3, 2).unwrap();
+                r.agregar(widget::BOTON, "Uno", Lugar::Celda { de: 0, fila: 0, columna: 0 }, "").unwrap();
+                r.agregar(widget::BOTON, "Dos", Lugar::Celda { de: 0, fila: 2, columna: 1 }, "").unwrap();
+                r.agregar(widget::CASILLA, "Tres", Lugar::Celda { de: 0, fila: 1, columna: 1 }, "").unwrap();
+            });
+            dibujar_todos(s, p, &d, &[]);
+        }),
+        caso("ojos SOMBRA, CONTENIDO y BORDE de la grilla apagados", |s, p| {
+            let mut d = armar_grilla(20, 20);
+            assert!(d.encender(0, capa::SOMBRA, false) && d.encender(0, capa::CONTENIDO, false) && d.encender(0, capa::BORDE, false));
+            dibujar_todos(s, p, &d, &[]);
+        }),
+    ]
+}
+
+fn armar_desplazable(x: i64, y: i64) -> D {
+    armar(&["corrido"], |r| {
+        r.agregar(widget::DESPLAZABLE, "", en(x, y, 220, 150), "corrido").unwrap();
+        r.rango(q(0), q(300)).unwrap();
+    })
+}
+
+pub const DESPLAZABLE: Ficha = Ficha {
+    archivo: "desplazable",
+    nombre: "El desplazable",
+    funciones: &["corrido"],
+    armar: armar_desplazable,
+    tam: (260, 190),
+    en: (20, 20),
+    pinta: ["", "el fondo y la barra", "la sombra corta", "el contorno fino", "", "", ""],
+    preparar: |d, x, y| {
+        vuelta(d, x + 100, y + 60, Suceso::Movio);
+        vuelta(d, x + 100, y + 60, Suceso::Tecla(codigo::ABAJO));
+        vuelta(d, x + 100, y + 60, Suceso::Tecla(codigo::ABAJO));
+    },
+    marcas: &[((-40, -50), (0, 0), 0), ((-40, 100), (2, 100), 1), ((260, 40), (215, 30), 1), ((110, 180), (110, 151), 2), ((260, 120), (219, 120), 3)],
+    vueltas: &[
+        ("cargado: arriba (valor 0)", (100, 60), Suceso::Nada),
+        ("el puntero llega", (100, 60), Suceso::Movio),
+        ("flecha abajo: 20 píxeles", (100, 60), Suceso::Tecla(codigo::ABAJO)),
+        ("flecha abajo otra vez", (100, 60), Suceso::Tecla(codigo::ABAJO)),
+        ("flecha arriba", (100, 60), Suceso::Tecla(codigo::ARRIBA)),
+        ("el puntero se va", (240, 170), Suceso::Movio),
+        ("flecha abajo: de la app", (240, 170), Suceso::Tecla(codigo::ABAJO)),
+    ],
+};
+
+pub fn desplazable_casos() -> Vec<Caso> {
+    let con = |recorrido: i64, valor: i64| {
+        move |s: &Surface, p: &Paleta| {
+            let d = armar(&[], |r| {
+                r.agregar(widget::DESPLAZABLE, "", en(20, 20, 220, 150), "").unwrap();
+                r.rango(q(0), q(recorrido)).unwrap();
+                r.valor(q(valor)).unwrap();
+            });
+            dibujar_todos(s, p, &d, &[]);
+        }
+    };
+    vec![
+        caso("r.rango(0, 0): nada que correr", con(0, 0)),
+        caso("r.rango(0, 300), arriba", con(300, 0)),
+        caso("r.valor(150): por la mitad", con(300, 150)),
+        caso("r.valor(300): al fondo", con(300, 300)),
+        caso("r.rango(0, 6000): barra corta", con(6000, 2000)),
+    ]
+}
+
+/// Todas las fichas.
+pub fn todas_las_fichas(dir: &str, p: &Paleta, sufijo: &str) {
+    todas(dir, p, sufijo, &ETIQUETA, &etiqueta_casos());
+    todas(dir, p, sufijo, &CASILLA, &casilla_casos());
+    todas(dir, p, sufijo, &DESLIZADOR, &deslizador_casos());
+    todas(dir, p, sufijo, &DESPLEGABLE, &desplegable_casos());
+    todas(dir, p, sufijo, &MENU, &menu_casos());
+    todas(dir, p, sufijo, &PANEL, &panel_casos());
+    todas(dir, p, sufijo, &VENTANA, &ventana_casos());
+    todas(dir, p, sufijo, &GRILLA, &grilla_casos());
+    todas(dir, p, sufijo, &DESPLAZABLE, &desplazable_casos());
+}
