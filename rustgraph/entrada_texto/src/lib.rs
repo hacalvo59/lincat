@@ -4,7 +4,7 @@
 //! ASCII imprimible, cursor y anclaje de selección en índices de byte (que por
 //! la invariante ASCII son también índices de carácter), desplazamiento
 //! horizontal en píxeles (scroll) y modo contraseña. Lee teclas crudas de
-//! evdev (`procesar_tecla`) y dibuja una caja estilo Adwaita sobre una
+//! evdev (`procesar_tecla`) y dibuja una caja con relleno, borde y brillo de foco sobre una
 //! `Surface` con la paleta de `rustgraph-aspecto`.
 //!
 //! El foco lo decide el contenedor con `poner_foco`; la tecla MAYÚS la reporta

@@ -84,11 +84,19 @@ impl Reloj {
         #[cfg(target_arch = "x86_64")]
         {
             // Cada punta se toma entre dos lecturas del contador (la llamada al sistema en medio).
+            // Si el sistema interrumpe justo ahí, las dos lecturas se separan y la punta queda
+            // corrida: de 16 intentos se queda con la más ajustada.
             let punta = || {
-                let a = contador();
-                let ns = crate::monotonic_ns();
-                let b = contador();
-                (a / 2 + b / 2, ns)
+                let mut mejor = (u64::MAX, 0, 0);
+                for _ in 0..16 {
+                    let a = contador();
+                    let ns = crate::monotonic_ns();
+                    let b = contador();
+                    if b.wrapping_sub(a) < mejor.0 {
+                        mejor = (b.wrapping_sub(a), a / 2 + b / 2, ns);
+                    }
+                }
+                (mejor.1, mejor.2)
             };
             let (c0, n0) = punta();
             crate::dormir_hasta_ns(n0 + ms.max(1) * 1_000_000);

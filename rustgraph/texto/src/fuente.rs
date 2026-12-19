@@ -38,8 +38,12 @@ static CACHE_OCUPADO: AtomicBool = AtomicBool::new(false);
 /// conviene). Se da una sola vez: `false` si ya tenía una o si `casillas` está vacía. Sin caché
 /// las letras se dibujan igual, solo más despacio.
 pub fn dar_cache(casillas: &'static mut [Casilla]) -> bool {
-    if casillas.is_empty() || CACHE_OCUPADO.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+    if casillas.is_empty() {
         return false;
+    }
+    // Si otro hilo está dibujando con el caché, espera a que lo suelte (se da una vez, al arrancar).
+    while CACHE_OCUPADO.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        core::hint::spin_loop();
     }
     let dada = if CACHE.load(Ordering::Relaxed).is_null() {
         for c in casillas.iter_mut() {
@@ -241,7 +245,8 @@ mod tests {
         let sb = unsafe { Surface::new(b.as_mut_ptr(), w, h, w, 16, 8, 0) };
         // La memoria del caché la da quien llama (aquí la prueba; en las apps, main).
         let casillas = std::vec::Vec::leak((0..CASILLAS).map(|_| CASILLA_VACIA).collect());
-        assert!(dar_cache(casillas) || !CACHE.load(Ordering::Relaxed).is_null());
+        dar_cache(casillas);
+        assert!(!CACHE.load(Ordering::Relaxed).is_null());
         assert!(!dar_cache(std::vec::Vec::leak(std::vec![CASILLA_VACIA])), "se da una sola vez");
         dibujar(&sa, 3, 4, texto, &Fuente::NORMAL, Rgb::new(255, 255, 255)); // llena el caché
         dibujar(&sb, 3, 4, texto, &Fuente::NORMAL, Rgb::new(255, 255, 255)); // lee del caché

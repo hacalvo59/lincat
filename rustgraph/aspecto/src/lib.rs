@@ -45,7 +45,7 @@ pub struct Paleta {
     pub texto: Rgb,
     /// Texto secundario / íconos deshabilitados.
     pub texto_tenue: Rgb,
-    /// Color de acento (selección, foco, acción sugerida).
+    /// Color de acento (selección, foco, acción sugerida): el naranja de LINCAT.
     pub acento: Rgb,
     /// Texto sobre el acento.
     pub sobre_acento: Rgb,
@@ -66,8 +66,9 @@ impl Paleta {
             cabecera_inactiva: Rgb::new(246, 246, 247),
             texto: Rgb::new(36, 36, 40),
             texto_tenue: Rgb::new(118, 118, 126),
-            acento: Rgb::new(44, 122, 224),
-            sobre_acento: Rgb::new(255, 255, 255),
+            acento: Rgb::new(224, 108, 0),
+            // Sobre naranja se lee mejor en negro.
+            sobre_acento: Rgb::new(16, 16, 16),
             destructivo: Rgb::new(212, 38, 52),
             escritorio: Rgb::new(214, 218, 224),
             oscura: false,
@@ -82,8 +83,8 @@ impl Paleta {
             cabecera_inactiva: Rgb::new(38, 38, 41),
             texto: Rgb::new(242, 242, 245),
             texto_tenue: Rgb::new(154, 154, 162),
-            acento: Rgb::new(78, 146, 240),
-            sobre_acento: Rgb::new(255, 255, 255),
+            acento: Rgb::new(245, 130, 30),
+            sobre_acento: Rgb::new(16, 16, 16),
             destructivo: Rgb::new(232, 74, 86),
             escritorio: Rgb::new(20, 20, 23),
             oscura: true,

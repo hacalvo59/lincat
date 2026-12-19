@@ -1,4 +1,4 @@
-//! Barra de menú con menús desplegables (estilo Adwaita).
+//! Barra de menú con menús desplegables.
 //!
 //! Los menús son tablas estáticas (`&'static [ItemMenu]`): sin alloc. Cada ítem
 //! tiene un id que la barra devuelve al elegirlo. Los ítems se habilitan o no

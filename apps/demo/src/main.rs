@@ -30,7 +30,7 @@ fn motivo(e: display::DisplayError) -> &'static str {
 }
 
 fn run() -> i32 {
-    let mut d = match Display::open(b"/dev/dri/card1\0") {
+    let mut d = match Display::abrir_primera(display::Salida::Cualquiera) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("rustgraph: no se pudo abrir la pantalla: {e}");

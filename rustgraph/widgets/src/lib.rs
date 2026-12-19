@@ -33,7 +33,7 @@ impl Demasiadas {
 pub use rustgraph_aspecto::{Icono, Paleta, mezclar};
 
 // ══════════════════════════════════════════════════════════════════════════════
-// 1. TEMA PERSONALIZABLE (con esquinas redondeadas al estilo Adwaita)
+// 1. TEMA PERSONALIZABLE (con esquinas redondeadas)
 // ══════════════════════════════════════════════════════════════════════════════
 
 /// Colores y estilo visual de la interfaz.
@@ -375,7 +375,7 @@ impl Theme {
         }
     }
 
-    /// Tema con esquinas afiladas (estilo clásico/windows 95)
+    /// Tema con esquinas afiladas (cajas rectas, sin redondeo)
     pub const fn esquinas_afiladas() -> Self {
         let mut t = Self::por_defecto();
         t.corner_radius = 0;

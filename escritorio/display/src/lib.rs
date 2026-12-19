@@ -353,6 +353,25 @@ impl Display {
         Display::open_salida(path, Salida::Cualquiera)
     }
 
+    /// Placas que prueba [`Display::abrir_primera`]: `/dev/dri/card0` a `card3`.
+    pub const PLACAS: u8 = 4;
+
+    /// La primera placa de `/dev/dri/card0` a `card3` que abre una pantalla (según la máquina,
+    /// la de la salida de video no siempre es la 0), prefiriendo la salida `salida`. Si ninguna
+    /// abre, el error de la última.
+    pub fn abrir_primera(salida: Salida) -> R<Display> {
+        let mut ruta = *b"/dev/dri/card0\0";
+        let mut ultimo = None;
+        for i in 0..Self::PLACAS {
+            ruta[13] = b'0' + i;
+            match Display::open_salida(&ruta, salida) {
+                Ok(d) => return Ok(d),
+                Err(e) => ultimo = Some(e),
+            }
+        }
+        Err(ultimo.expect("PLACAS es más de cero"))
+    }
+
     /// Como [`Display::open`], prefiriendo la salida `salida` si está conectada.
     pub fn open_salida(path: &[u8], salida: Salida) -> R<Display> {
         let fd = sys(k::open(path, k::O_RDWR | k::O_CLOEXEC), "open")?;

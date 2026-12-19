@@ -31,7 +31,7 @@ mod ayuda;
 mod ayudas;
 mod completar;
 mod transformar;
-mod vim;
+mod modal;
 mod etiquetas;
 mod fragmentos;
 mod imprimir;
@@ -58,8 +58,8 @@ pub use navegar::DOBLE_CLIC_NS;
 pub use plegar::MAX_PLIEGUES;
 use plegar::Pliegues;
 use arrastrar::Arrastre;
-pub use vim::{ModoVim, MAX_ORDEN};
-use vim::Vim;
+pub use modal::{ModoModal, MAX_ORDEN};
+use modal::Modal;
 use navegar::{Ampliar, Bloque, Clic};
 use marcas::Marcas;
 
@@ -286,10 +286,10 @@ pub struct Editor<'a> {
     pliegues: Pliegues,
     /// El arrastre de texto (llevar la selección con el ratón).
     arrastre: Arrastre,
-    /// El modo vim encendido.
-    pub vim: bool,
-    estado_vim: Vim,
-    /// En el visual de vim: dónde está el cursor (la selección termina después).
+    /// El modo modal encendido.
+    pub modal: bool,
+    estado_modal: Modal,
+    /// En el visual de modal: dónde está el cursor (la selección termina después).
     vista_visual: Option<usize>,
 }
 
@@ -371,8 +371,8 @@ impl<'a> Editor<'a> {
             ampliar: Ampliar::nuevo(),
             pliegues: Pliegues::nuevos(),
             arrastre: Arrastre::Nada,
-            vim: false,
-            estado_vim: Vim::nuevo(),
+            modal: false,
+            estado_modal: Modal::nuevo(),
             vista_visual: None,
         })
     }
@@ -1358,8 +1358,8 @@ impl<'a> Editor<'a> {
     fn tecla(&mut self, k: u32) -> bool {
         use codigo::*;
         let (ctrl, alt, mayus) = (self.teclado.ctrl, self.teclado.alt, self.teclado.mayus);
-        if self.vim {
-            if let Some(r) = self.tecla_vim(k) {
+        if self.modal {
+            if let Some(r) = self.tecla_modal(k) {
                 return r;
             }
         }
@@ -1748,12 +1748,12 @@ impl<'a> Editor<'a> {
                 }
             }
 
-            // Cursor: una raya; en vim (fuera de insertar), un recuadro de una letra, sin parpadear.
-            let vim_bloque = self.vim && self.estado_vim.modo != ModoVim::Insertar;
+            // Cursor: una raya; en modal (fuera de insertar), un recuadro de una letra, sin parpadear.
+            let modal_bloque = self.modal && self.estado_modal.modo != ModoModal::Insertar;
             let cpos = self.cursor_visual();
-            if self.foco && (parpadeo || vim_bloque) && cpos >= off && cpos <= fin {
+            if self.foco && (parpadeo || modal_bloque) && cpos >= off && cpos <= fin {
                 let xc = x_texto - self.desp_x + x_columna(&self.fuente, self.columna_de(cpos));
-                if vim_bloque {
+                if modal_bloque {
                     let celda = x_columna(&self.fuente, 1).max(2);
                     st.stroke_rect(Rect::new(xc, y + 1, celda as u32, (ALTO_LINEA - 2) as u32), 1, p.texto);
                 } else if linea == self.cur_linea {
@@ -1814,22 +1814,22 @@ impl<'a> Editor<'a> {
             s.fill_rect(Rect::new(riel.x + 2, y, (BARRA - 4) as u32, alto), mezclar(p.texto, p.vista, 70));
         }
 
-        // El modo vim, abajo a la derecha (con la orden que se escribe).
-        if self.vim {
+        // El modo modal, abajo a la derecha (con la orden que se escribe).
+        if self.modal {
             let mut t = [0u8; MAX_ORDEN + 12];
-            let n = match self.linea_orden_vim() {
+            let n = match self.linea_orden_modal() {
                 Some((tipo, o)) => {
                     t[0] = tipo;
                     t[1..1 + o.len()].copy_from_slice(o);
                     1 + o.len()
                 }
                 None => {
-                    let nombre: &[u8] = match self.estado_vim.modo {
-                        ModoVim::Normal => b"NORMAL",
-                        ModoVim::Insertar => b"INSERTAR",
-                        ModoVim::Visual => b"VISUAL",
-                        ModoVim::VisualLineas => b"VISUAL LINEAS",
-                        ModoVim::Orden => b":",
+                    let nombre: &[u8] = match self.estado_modal.modo {
+                        ModoModal::Normal => b"NORMAL",
+                        ModoModal::Insertar => b"INSERTAR",
+                        ModoModal::Visual => b"VISUAL",
+                        ModoModal::VisualLineas => b"VISUAL LINEAS",
+                        ModoModal::Orden => b":",
                     };
                     t[..nombre.len()].copy_from_slice(nombre);
                     nombre.len()

@@ -1,5 +1,5 @@
-//! **El modo vim** (se enciende con [`vim`](Editor::vim)): editar con el teclado sin soltarlo,
-//! como en vi.
+//! **El modo modal** (se enciende con [`modal`](Editor::modal)): editar con el teclado sin soltarlo,
+//! con modos (normal, insertar, visual y órdenes).
 //!
 //! - **Normal:** `h j k l` (y las flechas), `w b e`, `0 ^ $`, `gg G` (con número, a esa línea),
 //!   `x X`, `dd yy cc`, `d c y` + movimiento, `D C`, `p P`, `u` y Ctrl+R, `i a I A o O`, `v V`,
@@ -8,7 +8,7 @@
 //! - **Insertar:** escribir normal; Escape vuelve a normal.
 //! - **Visual** (`v`, de caracteres; `V`, de líneas): los movimientos extienden; `d x y c > < ~`.
 //! - **Órdenes** (`:`): `:N` va a la línea N, `:%s/a/b/g` reemplaza todo, `:s/a/b/` en la línea;
-//!   las demás (`:w`, `:q`…) quedan para la app ([`orden_vim`](Editor::orden_vim)).
+//!   las demás (`:w`, `:q`…) quedan para la app ([`orden_modal`](Editor::orden_modal)).
 
 use super::{de_palabra, Editor, OpcionesBusqueda, BYTES_PORTAPAPELES};
 
@@ -17,7 +17,7 @@ pub const MAX_ORDEN: usize = 128;
 
 /// En qué modo está.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum ModoVim {
+pub enum ModoModal {
     Normal,
     Insertar,
     Visual,
@@ -26,8 +26,8 @@ pub enum ModoVim {
     Orden,
 }
 
-pub(crate) struct Vim {
-    pub(crate) modo: ModoVim,
+pub(crate) struct Modal {
+    pub(crate) modo: ModoModal,
     cuenta: u32,
     /// Un operador esperando su movimiento (`d`, `c`, `y`, `>`, `<`).
     operador: Option<u8>,
@@ -48,10 +48,10 @@ pub(crate) struct Vim {
     lineas: bool,
 }
 
-impl Vim {
+impl Modal {
     pub(crate) const fn nuevo() -> Self {
         Self {
-            modo: ModoVim::Normal,
+            modo: ModoModal::Normal,
             cuenta: 0,
             operador: None,
             previo: None,
@@ -68,44 +68,44 @@ impl Vim {
 }
 
 impl Editor<'_> {
-    /// El modo vim actual (si está encendido).
-    pub fn modo_vim(&self) -> Option<ModoVim> {
-        self.vim.then_some(self.estado_vim.modo)
+    /// El modo modal actual (si está encendido).
+    pub fn modo_modal(&self) -> Option<ModoModal> {
+        self.modal.then_some(self.estado_modal.modo)
     }
 
     /// Una orden `:` que la app tiene que hacer (`w`, `q`, `wq`…), sin los dos puntos. Se lee una
     /// vez.
-    pub fn orden_vim(&mut self) -> Option<&[u8]> {
-        if !core::mem::take(&mut self.estado_vim.para_app) {
+    pub fn orden_modal(&mut self) -> Option<&[u8]> {
+        if !core::mem::take(&mut self.estado_modal.para_app) {
             return None;
         }
-        Some(&self.estado_vim.orden[..self.estado_vim.n_orden])
+        Some(&self.estado_modal.orden[..self.estado_modal.n_orden])
     }
 
     /// Lo que se escribe en la línea de órdenes (con su `:` o `/`), para mostrarla.
-    pub fn linea_orden_vim(&self) -> Option<(u8, &[u8])> {
-        let v = &self.estado_vim;
-        (self.vim && v.modo == ModoVim::Orden).then(|| (v.tipo_orden, &v.orden[..v.n_orden]))
+    pub fn linea_orden_modal(&self) -> Option<(u8, &[u8])> {
+        let v = &self.estado_modal;
+        (self.modal && v.modo == ModoModal::Orden).then(|| (v.tipo_orden, &v.orden[..v.n_orden]))
     }
 
     /// Vuelve a normal, sin nada pendiente ni selección visual.
-    pub fn reiniciar_vim(&mut self) {
-        self.poner_modo(ModoVim::Normal);
+    pub fn reiniciar_modal(&mut self) {
+        self.poner_modo(ModoModal::Normal);
         self.vista_visual = None;
         self.anc = self.cur;
     }
 
-    fn poner_modo(&mut self, m: ModoVim) {
-        self.estado_vim.modo = m;
-        self.estado_vim.operador = None;
-        self.estado_vim.previo = None;
-        self.estado_vim.cuenta = 0;
+    fn poner_modo(&mut self, m: ModoModal) {
+        self.estado_modal.modo = m;
+        self.estado_modal.operador = None;
+        self.estado_modal.previo = None;
+        self.estado_modal.cuenta = 0;
     }
 
     // ── Movimientos ──────────────────────────────────────────────────
 
     /// El comienzo de la palabra siguiente (`w`).
-    fn vim_w(&self, p: usize) -> usize {
+    fn modal_w(&self, p: usize) -> usize {
         let mut i = p;
         let palabra = i < self.n && de_palabra(self.buf[i]);
         while i < self.n && !self.buf[i].is_ascii_whitespace() && de_palabra(self.buf[i]) == palabra {
@@ -118,7 +118,7 @@ impl Editor<'_> {
     }
 
     /// El final de la palabra (`e`): el último carácter de la palabra de adelante.
-    fn vim_e(&self, p: usize) -> usize {
+    fn modal_e(&self, p: usize) -> usize {
         let mut i = (p + 1).min(self.n);
         while i < self.n && self.buf[i].is_ascii_whitespace() {
             i += 1;
@@ -131,7 +131,7 @@ impl Editor<'_> {
     }
 
     /// El comienzo de la palabra anterior (`b`).
-    fn vim_b(&self, p: usize) -> usize {
+    fn modal_b(&self, p: usize) -> usize {
         let mut i = p;
         while i > 0 && self.buf[i - 1].is_ascii_whitespace() {
             i -= 1;
@@ -178,9 +178,9 @@ impl Editor<'_> {
                         q
                     }
                 }
-                b'w' => self.vim_w(q),
-                b'b' => self.vim_b(q),
-                b'e' => self.vim_e(q),
+                b'w' => self.modal_w(q),
+                b'b' => self.modal_b(q),
+                b'e' => self.modal_e(q),
                 b'0' => self.inicio_linea(q),
                 b'^' => self.primer_no_blanco(q),
                 b'$' => self.fin_linea(q),
@@ -200,19 +200,19 @@ impl Editor<'_> {
 
     /// Copia [a, b) al portapapeles (`lineas`: son líneas enteras).
     /// Si no entra en el portapapeles, no copia y lo dice (`error_portapapeles`).
-    fn vim_copiar(&mut self, a: usize, b: usize, lineas: bool) {
+    fn modal_copiar(&mut self, a: usize, b: usize, lineas: bool) {
         if b - a > BYTES_PORTAPAPELES {
             self.error_portapapeles = Some(rustgraph_portapapeles::NO_ENTRA);
             return;
         }
         self.porta[..b - a].copy_from_slice(&self.buf[a..b]);
         self.n_porta = b - a;
-        self.estado_vim.lineas = lineas;
+        self.estado_modal.lineas = lineas;
         self.publicar_porta();
     }
 
     /// Borra [a, b) (un paso de deshacer).
-    fn vim_borrar(&mut self, a: usize, b: usize) {
+    fn modal_borrar(&mut self, a: usize, b: usize) {
         if a < b {
             self.ir_a(a, false);
             self.ir_a(b, true);
@@ -238,10 +238,10 @@ impl Editor<'_> {
         let (a, b) = (a.min(b), a.max(b));
         match op {
             b'd' => {
-                self.vim_copiar(a, b, lineas);
+                self.modal_copiar(a, b, lineas);
                 // Borrando líneas enteras al final del texto: también el salto de antes.
                 let a2 = if lineas && b == self.n && a > 0 && self.buf[b - 1] != b'\n' { a - 1 } else { a };
-                self.vim_borrar(a2, b);
+                self.modal_borrar(a2, b);
                 if lineas {
                     let p = self.primer_no_blanco(self.cur.min(self.n));
                     self.ir_a(p, false);
@@ -250,12 +250,12 @@ impl Editor<'_> {
             b'c' => {
                 // En líneas, se deja la línea vacía (sin borrar su salto).
                 let b2 = if lineas && b > a && self.buf[b - 1] == b'\n' { b - 1 } else { b };
-                self.vim_copiar(a, b2, false);
-                self.vim_borrar(a, b2);
-                self.poner_modo(ModoVim::Insertar);
+                self.modal_copiar(a, b2, false);
+                self.modal_borrar(a, b2);
+                self.poner_modo(ModoModal::Insertar);
             }
             b'y' => {
-                self.vim_copiar(a, b, lineas);
+                self.modal_copiar(a, b, lineas);
                 self.ir_a(a, false);
             }
             b'>' | b'<' => {
@@ -282,15 +282,15 @@ impl Editor<'_> {
     }
 
     /// Pega el portapapeles después del cursor (`p`) o antes (`P`).
-    fn vim_pegar(&mut self, despues: bool) {
+    fn modal_pegar(&mut self, despues: bool) {
         if !self.traer_porta() || self.n_porta == 0 {
             return;
         }
         if self.compartido.is_some() {
             // Lo pudo copiar otra app: son líneas si termina en un salto.
-            self.estado_vim.lineas = self.porta[self.n_porta - 1] == b'\n';
+            self.estado_modal.lineas = self.porta[self.n_porta - 1] == b'\n';
         }
-        if self.estado_vim.lineas {
+        if self.estado_modal.lineas {
             // Líneas: debajo o encima de la del cursor.
             let destino = if despues { (self.fin_linea(self.cur) + 1).min(self.n) } else { self.inicio_linea(self.cur) };
             let falta_salto = destino == self.n && self.n > 0 && self.buf[self.n - 1] != b'\n';
@@ -323,7 +323,7 @@ impl Editor<'_> {
     }
 
     /// Junta la línea del cursor con la siguiente (`J`), con un blanco entre las dos.
-    fn vim_juntar(&mut self) {
+    fn modal_juntar(&mut self) {
         let fin = self.fin_linea(self.cur);
         if fin >= self.n {
             return;
@@ -340,13 +340,13 @@ impl Editor<'_> {
     }
 
     /// Busca hacia adelante (o atrás) la última búsqueda.
-    fn vim_buscar(&mut self, atras: bool) -> bool {
-        let n = self.estado_vim.n_buscado;
+    fn modal_buscar(&mut self, atras: bool) -> bool {
+        let n = self.estado_modal.n_buscado;
         if n == 0 {
             return false;
         }
         let mut pat = [0u8; MAX_ORDEN];
-        pat[..n].copy_from_slice(&self.estado_vim.buscado[..n]);
+        pat[..n].copy_from_slice(&self.estado_modal.buscado[..n]);
         // Desde el carácter siguiente al cursor (o el anterior).
         let p = self.cur;
         self.ir_a(if atras { p } else { self.siguiente(p) }, false);
@@ -359,17 +359,17 @@ impl Editor<'_> {
 
     /// Termina una orden `:` o `/`.
     fn ejecutar_orden(&mut self) {
-        let v = &self.estado_vim;
+        let v = &self.estado_modal;
         let n = v.n_orden;
         let mut t = [0u8; MAX_ORDEN];
         t[..n].copy_from_slice(&v.orden[..n]);
         let t = &t[..n];
         let tipo = v.tipo_orden;
-        self.poner_modo(ModoVim::Normal);
+        self.poner_modo(ModoModal::Normal);
         if tipo == b'/' {
-            self.estado_vim.buscado[..n].copy_from_slice(t);
-            self.estado_vim.n_buscado = n;
-            self.vim_buscar(false);
+            self.estado_modal.buscado[..n].copy_from_slice(t);
+            self.estado_modal.n_buscado = n;
+            self.modal_buscar(false);
             return;
         }
         // :N
@@ -406,21 +406,21 @@ impl Editor<'_> {
             }
         }
         // Lo demás es de la app.
-        self.estado_vim.orden[..n].copy_from_slice(t);
-        self.estado_vim.n_orden = n;
-        self.estado_vim.para_app = true;
+        self.estado_modal.orden[..n].copy_from_slice(t);
+        self.estado_modal.n_orden = n;
+        self.estado_modal.para_app = true;
     }
 
     // ── Las teclas ───────────────────────────────────────────────────
 
-    /// Una tecla en modo vim. `None`: la tecla sigue su camino normal (escribir en Insertar).
-    pub(crate) fn tecla_vim(&mut self, k: u32) -> Option<bool> {
+    /// Una tecla en modo modal. `None`: la tecla sigue su camino normal (escribir en Insertar).
+    pub(crate) fn tecla_modal(&mut self, k: u32) -> Option<bool> {
         use rustgraph_teclado::codigo::*;
         let t = self.teclado;
-        let modo = self.estado_vim.modo;
-        if modo == ModoVim::Insertar {
+        let modo = self.estado_modal.modo;
+        if modo == ModoModal::Insertar {
             if k == ESC {
-                self.poner_modo(ModoVim::Normal);
+                self.poner_modo(ModoModal::Normal);
                 if self.cur > self.inicio_linea(self.cur) {
                     let p = self.anterior(self.cur);
                     self.ir_a(p, false);
@@ -429,22 +429,22 @@ impl Editor<'_> {
             }
             return None;
         }
-        if modo == ModoVim::Orden {
+        if modo == ModoModal::Orden {
             match k {
-                ESC => self.poner_modo(ModoVim::Normal),
+                ESC => self.poner_modo(ModoModal::Normal),
                 ENTER | KP_ENTER => self.ejecutar_orden(),
                 RETROCESO => {
-                    if self.estado_vim.n_orden == 0 {
-                        self.poner_modo(ModoVim::Normal);
+                    if self.estado_modal.n_orden == 0 {
+                        self.poner_modo(ModoModal::Normal);
                     } else {
-                        self.estado_vim.n_orden -= 1;
+                        self.estado_modal.n_orden -= 1;
                     }
                 }
                 _ => {
                     if let Some(c) = t.caracter(k) {
                         let mut b = [0u8; 4];
                         let s = c.encode_utf8(&mut b).as_bytes();
-                        let v = &mut self.estado_vim;
+                        let v = &mut self.estado_modal;
                         if v.n_orden + s.len() <= MAX_ORDEN {
                             v.orden[v.n_orden..v.n_orden + s.len()].copy_from_slice(s);
                             v.n_orden += s.len();
@@ -467,12 +467,12 @@ impl Editor<'_> {
             ARRIBA => b'k',
             ABAJO => b'j',
             ESC => {
-                if matches!(modo, ModoVim::Visual | ModoVim::VisualLineas) {
+                if matches!(modo, ModoModal::Visual | ModoModal::VisualLineas) {
                     let p = self.cur;
-                    self.poner_modo(ModoVim::Normal);
+                    self.poner_modo(ModoModal::Normal);
                     self.ir_a(p, false);
                 } else {
-                    self.poner_modo(ModoVim::Normal);
+                    self.poner_modo(ModoModal::Normal);
                 }
                 return Some(true);
             }
@@ -486,8 +486,8 @@ impl Editor<'_> {
     }
 
     pub(crate) fn normal_o_visual(&mut self, c: u8) -> bool {
-        let modo = self.estado_vim.modo;
-        let visual = matches!(modo, ModoVim::Visual | ModoVim::VisualLineas);
+        let modo = self.estado_modal.modo;
+        let visual = matches!(modo, ModoModal::Visual | ModoModal::VisualLineas);
         if visual {
             // Los movimientos salen del cursor visual (la selección termina después de él).
             let vc = self.cursor_visual();
@@ -495,7 +495,7 @@ impl Editor<'_> {
             self.mover_cursor(vc);
         }
         // Lo que espera un carácter: r{c}; y la segunda g.
-        if let Some(prev) = self.estado_vim.previo.take() {
+        if let Some(prev) = self.estado_modal.previo.take() {
             match prev {
                 b'r' => {
                     if self.cur < self.fin_linea(self.cur) {
@@ -505,57 +505,57 @@ impl Editor<'_> {
                         self.insertar(&[c]);
                         self.ir_a(p, false);
                     }
-                    self.estado_vim.cuenta = 0;
+                    self.estado_modal.cuenta = 0;
                     return true;
                 }
                 b'g' if c == b'g' => {
-                    let l = self.estado_vim.cuenta.max(1);
-                    self.estado_vim.cuenta = 0;
+                    let l = self.estado_modal.cuenta.max(1);
+                    self.estado_modal.cuenta = 0;
                     return self.ir_y_operar(self.offset_de_linea(l - 1), true, true);
                 }
                 _ => {}
             }
         }
         // La cuenta (un 0 al comienzo es «inicio de línea»).
-        if c.is_ascii_digit() && (c != b'0' || self.estado_vim.cuenta > 0) {
-            self.estado_vim.cuenta = self.estado_vim.cuenta.saturating_mul(10).saturating_add((c - b'0') as u32).min(1_000_000);
+        if c.is_ascii_digit() && (c != b'0' || self.estado_modal.cuenta > 0) {
+            self.estado_modal.cuenta = self.estado_modal.cuenta.saturating_mul(10).saturating_add((c - b'0') as u32).min(1_000_000);
             return true;
         }
-        let n = self.estado_vim.cuenta;
+        let n = self.estado_modal.cuenta;
         // Los movimientos (con el operador pendiente, si lo hay).
         if c == b'G' {
             let l = if n == 0 { self.total_lineas } else { n };
-            self.estado_vim.cuenta = 0;
+            self.estado_modal.cuenta = 0;
             return self.ir_y_operar(self.offset_de_linea(l - 1), true, true);
         }
         if let Some((q, lineas)) = self.movimiento(c, self.cur, n) {
-            self.estado_vim.cuenta = 0;
+            self.estado_modal.cuenta = 0;
             // `cw` cambia hasta el final de la palabra (no se come el blanco).
-            let q = if self.estado_vim.operador == Some(b'c') && c == b'w' { self.vim_e(self.cur) + 1 } else { q };
+            let q = if self.estado_modal.operador == Some(b'c') && c == b'w' { self.modal_e(self.cur) + 1 } else { q };
             // `de`, `ce`: incluyen el último carácter.
-            let q = if self.estado_vim.operador.is_some() && c == b'e' { (q + 1).min(self.n) } else { q };
+            let q = if self.estado_modal.operador.is_some() && c == b'e' { (q + 1).min(self.n) } else { q };
             return self.ir_y_operar(q, lineas, false);
         }
         if visual {
             return self.tecla_visual(c);
         }
-        let op = self.estado_vim.operador;
-        self.estado_vim.cuenta = 0;
+        let op = self.estado_modal.operador;
+        self.estado_modal.cuenta = 0;
         match (op, c) {
             // dd, yy, cc, >>, <<: líneas enteras.
             (Some(o), _) if o == c => {
-                self.estado_vim.operador = None;
+                self.estado_modal.operador = None;
                 let (a, b) = self.lineas_desde(self.cur, n);
                 self.operar(o, a, b, true);
             }
-            (Some(_), _) => self.estado_vim.operador = None,
+            (Some(_), _) => self.estado_modal.operador = None,
             (None, b'd' | b'c' | b'y' | b'>' | b'<') => {
-                self.estado_vim.operador = Some(c);
-                self.estado_vim.cuenta = n;
+                self.estado_modal.operador = Some(c);
+                self.estado_modal.cuenta = n;
             }
             (None, b'g' | b'r') => {
-                self.estado_vim.previo = Some(c);
-                self.estado_vim.cuenta = n;
+                self.estado_modal.previo = Some(c);
+                self.estado_modal.cuenta = n;
             }
             (None, b'x') => {
                 let (a, fin) = (self.cur, self.fin_linea(self.cur));
@@ -579,40 +579,40 @@ impl Editor<'_> {
             }
             (None, b'D') => self.operar(b'd', self.cur, self.fin_linea(self.cur), false),
             (None, b'C') => self.operar(b'c', self.cur, self.fin_linea(self.cur), false),
-            (None, b'p') => self.vim_pegar(true),
-            (None, b'P') => self.vim_pegar(false),
+            (None, b'p') => self.modal_pegar(true),
+            (None, b'P') => self.modal_pegar(false),
             (None, b'u') => {
                 for _ in 0..n.max(1) {
                     self.deshacer();
                 }
             }
-            (None, b'J') => self.vim_juntar(),
+            (None, b'J') => self.modal_juntar(),
             (None, b'~') => {
                 let b = if self.cur < self.fin_linea(self.cur) { self.siguiente(self.cur) } else { self.cur };
                 let a = self.cur;
                 self.operar(b'~', a, b, false);
                 self.ir_a(b.min(self.fin_linea(b)), false);
             }
-            (None, b'i') => self.poner_modo(ModoVim::Insertar),
+            (None, b'i') => self.poner_modo(ModoModal::Insertar),
             (None, b'a') => {
                 if self.cur < self.fin_linea(self.cur) {
                     self.ir_a(self.siguiente(self.cur), false);
                 }
-                self.poner_modo(ModoVim::Insertar);
+                self.poner_modo(ModoModal::Insertar);
             }
             (None, b'I') => {
                 let p = self.primer_no_blanco(self.cur);
                 self.ir_a(p, false);
-                self.poner_modo(ModoVim::Insertar);
+                self.poner_modo(ModoModal::Insertar);
             }
             (None, b'A') => {
                 self.ir_a(self.fin_linea(self.cur), false);
-                self.poner_modo(ModoVim::Insertar);
+                self.poner_modo(ModoModal::Insertar);
             }
             (None, b'o') => {
                 self.ir_a(self.fin_linea(self.cur), false);
                 self.nueva_linea();
-                self.poner_modo(ModoVim::Insertar);
+                self.poner_modo(ModoModal::Insertar);
             }
             (None, b'O') => {
                 let ini = self.inicio_linea(self.cur);
@@ -620,28 +620,28 @@ impl Editor<'_> {
                 self.nueva_linea();
                 let p = self.anterior(self.cur);
                 self.ir_a(p.min(ini), false);
-                self.poner_modo(ModoVim::Insertar);
+                self.poner_modo(ModoModal::Insertar);
             }
             (None, b'v') => {
-                self.estado_vim.ancla = self.cur;
-                self.poner_modo(ModoVim::Visual);
+                self.estado_modal.ancla = self.cur;
+                self.poner_modo(ModoModal::Visual);
                 self.marcar_visual();
             }
             (None, b'V') => {
-                self.estado_vim.ancla = self.cur;
-                self.poner_modo(ModoVim::VisualLineas);
+                self.estado_modal.ancla = self.cur;
+                self.poner_modo(ModoModal::VisualLineas);
                 self.marcar_visual();
             }
             (None, b':') | (None, b'/') => {
-                self.poner_modo(ModoVim::Orden);
-                self.estado_vim.tipo_orden = c;
-                self.estado_vim.n_orden = 0;
+                self.poner_modo(ModoModal::Orden);
+                self.estado_modal.tipo_orden = c;
+                self.estado_modal.n_orden = 0;
             }
             (None, b'n') => {
-                self.vim_buscar(false);
+                self.modal_buscar(false);
             }
             (None, b'N') => {
-                self.vim_buscar(true);
+                self.modal_buscar(true);
             }
             _ => return false,
         }
@@ -650,7 +650,7 @@ impl Editor<'_> {
 
     /// Lleva el cursor a `q` o, con un operador pendiente, lo aplica de aquí a `q`.
     fn ir_y_operar(&mut self, q: usize, lineas: bool, linea_destino: bool) -> bool {
-        if let Some(op) = self.estado_vim.operador.take() {
+        if let Some(op) = self.estado_modal.operador.take() {
             if lineas {
                 let (a1, b1) = self.lineas_desde(self.cur.min(q), 1);
                 let (_, b2) = self.lineas_desde(self.cur.max(q), 1);
@@ -661,7 +661,7 @@ impl Editor<'_> {
             return true;
         }
         let q = if linea_destino { self.primer_no_blanco(q) } else { q };
-        let visual = matches!(self.estado_vim.modo, ModoVim::Visual | ModoVim::VisualLineas);
+        let visual = matches!(self.estado_modal.modo, ModoModal::Visual | ModoModal::VisualLineas);
         self.col_deseada = None;
         self.ir_a(q, false);
         if visual {
@@ -672,8 +672,8 @@ impl Editor<'_> {
 
     /// La selección visual: del ancla al cursor (incluido), o sus líneas enteras.
     fn marcar_visual(&mut self) {
-        let (a, c) = (self.estado_vim.ancla, self.cur);
-        if self.estado_vim.modo == ModoVim::VisualLineas {
+        let (a, c) = (self.estado_modal.ancla, self.cur);
+        if self.estado_modal.modo == ModoModal::VisualLineas {
             let (ini, _) = self.lineas_desde(a.min(c), 1);
             let (_, fin) = self.lineas_desde(a.max(c), 1);
             // El cursor queda donde estaba; la selección cubre las líneas.
@@ -693,7 +693,7 @@ impl Editor<'_> {
     fn tecla_visual(&mut self, c: u8) -> bool {
         self.marcar_visual();
         let (a, b) = self.seleccion();
-        let lineas = self.estado_vim.modo == ModoVim::VisualLineas;
+        let lineas = self.estado_modal.modo == ModoModal::VisualLineas;
         let op = match c {
             b'd' | b'x' => b'd',
             b'y' => b'y',
@@ -703,27 +703,27 @@ impl Editor<'_> {
             b'~' => b'~',
             b'o' => {
                 // Al otro extremo.
-                let otro = self.estado_vim.ancla;
-                self.estado_vim.ancla = self.vista_visual.unwrap_or(self.cur);
+                let otro = self.estado_modal.ancla;
+                self.estado_modal.ancla = self.vista_visual.unwrap_or(self.cur);
                 self.ir_a(otro, false);
                 self.marcar_visual();
                 return true;
             }
             _ => return false,
         };
-        self.poner_modo(ModoVim::Normal);
+        self.poner_modo(ModoModal::Normal);
         self.vista_visual = None;
         self.operar(op, a, b, lineas);
         if op != b'c' {
-            self.poner_modo(ModoVim::Normal);
+            self.poner_modo(ModoModal::Normal);
         }
         true
     }
 
     /// El cursor de verdad en visual (la selección termina después de él).
     pub(crate) fn cursor_visual(&self) -> usize {
-        match (self.vim, self.vista_visual) {
-            (true, Some(c)) if matches!(self.estado_vim.modo, ModoVim::Visual | ModoVim::VisualLineas) => c,
+        match (self.modal, self.vista_visual) {
+            (true, Some(c)) if matches!(self.estado_modal.modo, ModoModal::Visual | ModoModal::VisualLineas) => c,
             _ => self.cur,
         }
     }
@@ -749,8 +749,8 @@ mod tests {
         panic!("no hay tecla para {c:?}");
     }
 
-    /// Escribe una secuencia de teclas de vim («<esc>» y «<cr>» son Escape y Enter).
-    fn vim(e: &mut Editor, s: &str) {
+    /// Escribe una secuencia de teclas de modal («<esc>» y «<cr>» son Escape y Enter).
+    fn modal(e: &mut Editor, s: &str) {
         let mut resto = s;
         while !resto.is_empty() {
             if let Some(r) = resto.strip_prefix("<esc>") {
@@ -772,9 +772,9 @@ mod tests {
         }
     }
 
-    fn con_vim<'b>(b: &'b mut [u8], t: &str) -> Editor<'b> {
+    fn con_modal<'b>(b: &'b mut [u8], t: &str) -> Editor<'b> {
         let mut e = editor(b, t);
-        e.vim = true;
+        e.modal = true;
         e.ir_a(0, false);
         e
     }
@@ -782,30 +782,30 @@ mod tests {
     #[test]
     fn moverse() {
         let mut b = vec![0u8; crate::bytes_memoria(1024)];
-        let mut e = con_vim(&mut b, "G1 X10 Y20\n  M3 S1000\nM30");
-        vim(&mut e, "w");
+        let mut e = con_modal(&mut b, "G1 X10 Y20\n  M3 S1000\nM30");
+        modal(&mut e, "w");
         assert_eq!(e.cur, 3);
-        vim(&mut e, "2w");
+        modal(&mut e, "2w");
         assert_eq!(e.cur, 11 + 2); // «M3» de la línea 2
-        vim(&mut e, "b");
+        modal(&mut e, "b");
         assert_eq!(e.cur, 7);
-        vim(&mut e, "e");
+        modal(&mut e, "e");
         assert_eq!(e.cur, 9);
-        vim(&mut e, "$");
+        modal(&mut e, "$");
         assert_eq!(e.cur, 10);
-        vim(&mut e, "j^");
+        modal(&mut e, "j^");
         assert_eq!(e.cur, 13);
-        vim(&mut e, "0");
+        modal(&mut e, "0");
         assert_eq!(e.cur, 11);
-        vim(&mut e, "G");
+        modal(&mut e, "G");
         assert_eq!(e.linea_cursor(), 3);
-        vim(&mut e, "gg");
+        modal(&mut e, "gg");
         assert_eq!(e.cur, 0);
-        vim(&mut e, "2G");
+        modal(&mut e, "2G");
         assert_eq!(e.cur, 13);
-        vim(&mut e, "lll");
+        modal(&mut e, "lll");
         assert_eq!(e.cur, 16);
-        vim(&mut e, "kh");
+        modal(&mut e, "kh");
         assert_eq!(e.linea_cursor(), 1);
         // En normal, las letras no se escriben.
         assert_eq!(txt(&e), "G1 X10 Y20\n  M3 S1000\nM30");
@@ -814,100 +814,100 @@ mod tests {
     #[test]
     fn borrar_copiar_y_pegar() {
         let mut b = vec![0u8; crate::bytes_memoria(1024)];
-        let mut e = con_vim(&mut b, "uno\ndos\ntres\ncuatro");
-        vim(&mut e, "dd");
+        let mut e = con_modal(&mut b, "uno\ndos\ntres\ncuatro");
+        modal(&mut e, "dd");
         assert_eq!(txt(&e), "dos\ntres\ncuatro");
-        vim(&mut e, "p");
+        modal(&mut e, "p");
         assert_eq!(txt(&e), "dos\nuno\ntres\ncuatro");
-        vim(&mut e, "2yyGp");
+        modal(&mut e, "2yyGp");
         assert_eq!(txt(&e), "dos\nuno\ntres\ncuatro\nuno\ntres");
-        vim(&mut e, "u");
+        modal(&mut e, "u");
         assert_eq!(txt(&e), "dos\nuno\ntres\ncuatro");
-        vim(&mut e, "ggxx");
+        modal(&mut e, "ggxx");
         assert_eq!(txt(&e), "s\nuno\ntres\ncuatro");
-        vim(&mut e, "u");
-        vim(&mut e, "u");
+        modal(&mut e, "u");
+        modal(&mut e, "u");
         assert_eq!(txt(&e), "dos\nuno\ntres\ncuatro");
         // dw, D, y Ctrl+R rehace.
         let mut b2 = vec![0u8; crate::bytes_memoria(1024)];
-        let mut e = con_vim(&mut b2, "G1 X10 Y20");
-        vim(&mut e, "wdw");
+        let mut e = con_modal(&mut b2, "G1 X10 Y20");
+        modal(&mut e, "wdw");
         assert_eq!(txt(&e), "G1 Y20");
-        vim(&mut e, "D");
+        modal(&mut e, "D");
         assert_eq!(txt(&e), "G1 ");
-        vim(&mut e, "u");
+        modal(&mut e, "u");
         e.teclado.ctrl = true;
         tecla(&mut e, 19); // Ctrl+R
         e.teclado.ctrl = false;
         assert_eq!(txt(&e), "G1 ");
         // dd en la última línea se lleva también el salto de antes.
         let mut b3 = vec![0u8; crate::bytes_memoria(1024)];
-        let mut e = con_vim(&mut b3, "a\nb");
-        vim(&mut e, "jdd");
+        let mut e = con_modal(&mut b3, "a\nb");
+        modal(&mut e, "jdd");
         assert_eq!(txt(&e), "a");
     }
 
     #[test]
     fn insertar_cambiar_y_juntar() {
         let mut b = vec![0u8; crate::bytes_memoria(1024)];
-        let mut e = con_vim(&mut b, "G1 X10\nG0 Z5");
-        vim(&mut e, "A F600<esc>");
+        let mut e = con_modal(&mut b, "G1 X10\nG0 Z5");
+        modal(&mut e, "A F600<esc>");
         assert_eq!(txt(&e), "G1 X10 F600\nG0 Z5");
-        assert_eq!(e.modo_vim(), Some(ModoVim::Normal));
-        vim(&mut e, "0wcwX20<esc>");
+        assert_eq!(e.modo_modal(), Some(ModoModal::Normal));
+        modal(&mut e, "0wcwX20<esc>");
         assert_eq!(txt(&e), "G1 X20 F600\nG0 Z5");
-        vim(&mut e, "oM5<esc>");
+        modal(&mut e, "oM5<esc>");
         assert_eq!(txt(&e), "G1 X20 F600\nM5\nG0 Z5");
-        vim(&mut e, "ggJ");
+        modal(&mut e, "ggJ");
         assert_eq!(txt(&e), "G1 X20 F600 M5\nG0 Z5");
-        vim(&mut e, "0rgw~");
+        modal(&mut e, "0rgw~");
         assert_eq!(txt(&e), "g1 x20 F600 M5\nG0 Z5");
-        vim(&mut e, "jcc(fin)<esc>");
+        modal(&mut e, "jcc(fin)<esc>");
         assert_eq!(txt(&e), "g1 x20 F600 M5\n(fin)");
-        vim(&mut e, "gg>>");
+        modal(&mut e, "gg>>");
         assert_eq!(txt(&e), "\tg1 x20 F600 M5\n(fin)");
     }
 
     #[test]
     fn visual() {
         let mut b = vec![0u8; crate::bytes_memoria(1024)];
-        let mut e = con_vim(&mut b, "uno dos tres\ncuatro\ncinco");
-        vim(&mut e, "wvey");
+        let mut e = con_modal(&mut b, "uno dos tres\ncuatro\ncinco");
+        modal(&mut e, "wvey");
         assert_eq!(&e.porta[..e.n_porta], b"dos");
-        assert_eq!(e.modo_vim(), Some(ModoVim::Normal));
-        vim(&mut e, "Vjd");
+        assert_eq!(e.modo_modal(), Some(ModoModal::Normal));
+        modal(&mut e, "Vjd");
         assert_eq!(txt(&e), "cinco");
-        vim(&mut e, "u");
+        modal(&mut e, "u");
         assert_eq!(txt(&e), "uno dos tres\ncuatro\ncinco");
-        vim(&mut e, "gg0vl~");
+        modal(&mut e, "gg0vl~");
         assert_eq!(txt(&e), "UNo dos tres\ncuatro\ncinco");
     }
 
     #[test]
     fn ordenes_y_busqueda() {
         let mut b = vec![0u8; crate::bytes_memoria(1024)];
-        let mut e = con_vim(&mut b, "G1 X1\nG1 X2\nG1 X3");
-        vim(&mut e, ":3<cr>");
+        let mut e = con_modal(&mut b, "G1 X1\nG1 X2\nG1 X3");
+        modal(&mut e, ":3<cr>");
         assert_eq!(e.linea_cursor(), 3);
-        vim(&mut e, ":%s/X/Y/g<cr>");
+        modal(&mut e, ":%s/X/Y/g<cr>");
         assert_eq!(txt(&e), "G1 Y1\nG1 Y2\nG1 Y3");
-        vim(&mut e, "gg:s/G1/G0/<cr>");
+        modal(&mut e, "gg:s/G1/G0/<cr>");
         assert_eq!(txt(&e), "G0 Y1\nG1 Y2\nG1 Y3");
-        vim(&mut e, "/Y3<cr>");
+        modal(&mut e, "/Y3<cr>");
         assert_eq!(e.cur, 15);
-        vim(&mut e, "N");
+        modal(&mut e, "N");
         assert_eq!(e.cur, 15);
-        vim(&mut e, "/Y<cr>");
+        modal(&mut e, "/Y<cr>");
         assert_eq!(e.cur, 3);
-        vim(&mut e, "n");
+        modal(&mut e, "n");
         assert_eq!(e.cur, 9);
         // Lo que no es del editor, para la app.
-        vim(&mut e, ":w<cr>");
-        assert_eq!(e.orden_vim(), Some(&b"w"[..]));
-        assert_eq!(e.orden_vim(), None);
+        modal(&mut e, ":w<cr>");
+        assert_eq!(e.orden_modal(), Some(&b"w"[..]));
+        assert_eq!(e.orden_modal(), None);
         // Escape cancela la orden.
-        vim(&mut e, ":wq<esc>");
-        assert_eq!(e.orden_vim(), None);
-        assert_eq!(e.modo_vim(), Some(ModoVim::Normal));
+        modal(&mut e, ":wq<esc>");
+        assert_eq!(e.orden_modal(), None);
+        assert_eq!(e.modo_modal(), Some(ModoModal::Normal));
     }
 }

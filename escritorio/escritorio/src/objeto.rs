@@ -64,7 +64,8 @@ pub enum BotonCabecera {
 pub struct Transformacion {
     pub centro_x: Q64,
     pub centro_y: Q64,
-    /// Profundidad de la escena (reservado: hoy el orden lo da el registro).
+    /// Profundidad de la escena: el de z más alta se dibuja encima (a igual z, el activo
+    /// encima y después el orden del registro). Ver [`RegistroObjetos::iter`].
     pub z: Q64,
     pub rotacion: Cuaternion,
     /// Escala uniforme (1 = tamaño base).
@@ -146,7 +147,7 @@ pub struct ObjetoUniversal {
 }
 
 impl ObjetoUniversal {
-    /// Alto de la cabecera del marco (estilo Adwaita: barra generosa, la
+    /// Alto de la cabecera del marco (barra generosa, la
     /// ventana es lo principal).
     pub const ALTO_CABECERA: u32 = 46;
     /// Radio de esquina del marco.
@@ -265,6 +266,14 @@ impl ObjetoUniversal {
         self.transformacion.centro_x = self.transformacion.centro_x + Q64::de_entero(dx as i64);
         self.transformacion.centro_y = self.transformacion.centro_y + Q64::de_entero(dy as i64);
         self.marcar(CAPA_TRANSFORMACION);
+    }
+
+    /// La profundidad en la escena: el de z más alta se dibuja encima de los demás.
+    pub fn poner_z(&mut self, z: Q64) {
+        if z != self.transformacion.z {
+            self.transformacion.z = z;
+            self.marcar(CAPA_TRANSFORMACION);
+        }
     }
 
     /// Rota `angulo` (radianes) alrededor del eje Z de la pantalla.
@@ -1115,8 +1124,9 @@ impl Partes {
 
 pub const MAX_OBJETOS: usize = 16;
 
-/// Registro fijo. El orden del array es el orden de dibujo (z de escena):
-/// primero los inactivos, el activo siempre encima.
+/// Registro fijo. El orden de dibujo es la z de escena de cada objeto
+/// (`Transformacion::z`); a igual z, primero los inactivos y el activo encima, y
+/// entre ellos el orden en que se agregaron.
 pub struct RegistroObjetos {
     objetos: [Option<ObjetoUniversal>; MAX_OBJETOS],
     n: usize,
@@ -1153,8 +1163,32 @@ impl RegistroObjetos {
         self.n == 0
     }
 
+    /// Los objetos en orden de dibujo: de z más baja a más alta; a igual z, los
+    /// inactivos antes que el activo, y entre ellos el orden del registro.
     pub fn iter(&self) -> impl Iterator<Item = &ObjetoUniversal> {
-        self.objetos[..self.n].iter().flatten()
+        let (orden, n) = self.orden();
+        orden.into_iter().take(n).filter_map(move |i| self.objetos[i as usize].as_ref())
+    }
+
+    /// Los índices del registro en orden de dibujo (ver [`Self::iter`]).
+    fn orden(&self) -> ([u8; MAX_OBJETOS], usize) {
+        let clave = |i: u8| self.objetos[i as usize].as_ref().map(|o| (o.transformacion.z, o.tiene(ACTIVO)));
+        let mut orden = [0u8; MAX_OBJETOS];
+        let mut n = 0;
+        for i in 0..self.n as u8 {
+            if clave(i).is_none() {
+                continue;
+            }
+            // Inserción estable: un objeto pasa a los que tienen clave mayor que la suya.
+            let mut j = n;
+            while j > 0 && clave(orden[j - 1]) > clave(i) {
+                orden[j] = orden[j - 1];
+                j -= 1;
+            }
+            orden[j] = i;
+            n += 1;
+        }
+        (orden, n)
     }
 
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut ObjetoUniversal> {
@@ -1163,18 +1197,13 @@ impl RegistroObjetos {
 
     /// Objeto bajo el punto, respetando el orden de dibujo (el de arriba gana).
     pub fn en_punto(&self, x: i32, y: i32) -> Option<u8> {
-        if let Some(a) = self.iter().find(|o| o.tiene(ACTIVO) && o.contiene(x, y)) {
-            return Some(a.id);
-        }
-        self.objetos[..self.n].iter().rev().flatten().find(|o| o.contiene(x, y)).map(|o| o.id)
+        let (orden, n) = self.orden();
+        orden[..n].iter().rev().filter_map(|&i| self.objetos[i as usize].as_ref()).find(|o| o.contiene(x, y)).map(|o| o.id)
     }
 
-    /// Dibuja todos: inactivos en orden, el activo encima.
+    /// Dibuja todos en orden de dibujo (ver [`Self::iter`]).
     pub fn dibujar(&self, s: &Surface, p: &Paleta, c: &Contenido) {
-        for o in self.iter().filter(|o| !o.tiene(ACTIVO)) {
-            o.dibujar(s, p, c);
-        }
-        for o in self.iter().filter(|o| o.tiene(ACTIVO)) {
+        for o in self.iter() {
             o.dibujar(s, p, c);
         }
     }
@@ -1745,6 +1774,14 @@ mod tests {
         assert_eq!(reg.en_punto(75, 75), Some(2));
         // Si la 1 está activa, va encima.
         reg.buscar_mut(1).unwrap().poner_estado(ACTIVO, true);
+        assert_eq!(reg.en_punto(75, 75), Some(1));
+        let ids = |r: &RegistroObjetos| r.iter().map(|o| o.id).collect::<std::vec::Vec<_>>();
+        assert_eq!(ids(&reg), [2, 1], "el activo se dibuja al final");
+        // La z de escena manda sobre el activo: la 2 más alta queda encima.
+        reg.buscar_mut(2).unwrap().poner_z(Q64::UNO);
+        assert_eq!(reg.en_punto(75, 75), Some(2));
+        assert_eq!(ids(&reg), [1, 2]);
+        reg.buscar_mut(2).unwrap().poner_z(Q64::CERO);
         assert_eq!(reg.en_punto(75, 75), Some(1));
         reg.buscar_mut(1).unwrap().cerrar();
         assert_eq!(reg.en_punto(10, 10), None);

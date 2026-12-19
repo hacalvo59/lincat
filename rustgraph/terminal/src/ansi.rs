@@ -524,8 +524,8 @@ mod tests {
         // La pantalla alternativa: se borra al entrar y al salir vuelve todo.
         t.recibir(b"\x1b[?1049h");
         assert!((0..4).all(|y| fila(&t, y).is_empty()));
-        t.recibir(b"\x1b[1;1Hvim");
-        assert_eq!(fila(&t, 0), "vim");
+        t.recibir(b"\x1b[1;1Hed");
+        assert_eq!(fila(&t, 0), "ed");
         t.recibir(b"\x1b[?1049l");
         assert_eq!(fila(&t, 0), "a");
         assert_eq!(fila(&t, 2), "X");

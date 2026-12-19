@@ -1112,7 +1112,7 @@ fn dibujar_nodo(s: &Surface, t: &Theme, n: &mut Nodo, estado: u8, momento_ns: u6
                 .con(Capa::Borde { grosor: 1, pintura: Pintura::Solido(p.borde()), lado: Lado::Dentro }, NORMAL), NORMAL);
         }
         Tipo::Campo => {
-            // La caja Adwaita (glow de foco, borde, relleno, texto,
+            // La caja (brillo de foco, borde, relleno, texto,
             // selección y cursor parpadeante) la dibuja el propio campo.
             // El `texto` del nodo es el marcador (placeholder).
             n.campo.dibujar(s, p, r, momento_ns, n.texto.como_str());

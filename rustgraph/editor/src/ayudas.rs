@@ -670,15 +670,15 @@ mod tests {
                 }
                 match azar(20) {
                     19 => {
-                        // Unas teclas de vim al azar (incluido visual y operadores a medias).
-                        e.vim = true;
+                        // Unas teclas de modal al azar (incluido visual y operadores a medias).
+                        e.modal = true;
                         let teclas = b"hjklwbe0^$xXdDcyYpPuJ~r>vVoGg2";
                         for _ in 0..1 + azar(4) {
                             let c = teclas[azar(teclas.len() as u64) as usize];
                             e.normal_o_visual(c);
                         }
-                        e.vim = false;
-                        e.reiniciar_vim();
+                        e.modal = false;
+                        e.reiniciar_modal();
                     }
                     18 => {
                         let destino = azar(e.texto().len() as u64 + 1) as usize;

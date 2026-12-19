@@ -430,7 +430,7 @@ fn run() -> i32 {
     }
 
     // ── Pantalla: la salida preferida (el HDMI, si está conectado), en la primera placa que ande ──
-    let Some(mut d) = (0..4u8).find_map(|i| Display::open_salida(&[b'/', b'd', b'e', b'v', b'/', b'd', b'r', b'i', b'/', b'c', b'a', b'r', b'd', b'0' + i, 0], salida).ok()) else {
+    let Ok(mut d) = Display::abrir_primera(salida) else {
         eprintln!("ide: no se pudo abrir la pantalla. Ejecutalo desde una consola de texto (Ctrl+Alt+F3).");
         return 1;
     };

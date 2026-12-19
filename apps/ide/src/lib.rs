@@ -407,11 +407,8 @@ const ANCHO_LOGO: u32 = 48;
 
 /// La paleta del IDE: la de la librería con el acento naranja.
 pub fn paleta(oscura: bool) -> Paleta {
-    let mut p = if oscura { Paleta::oscura() } else { Paleta::clara() };
-    p.acento = if oscura { Rgb::new(245, 130, 30) } else { Rgb::new(224, 108, 0) };
-    // Sobre naranja se lee mejor en negro.
-    p.sobre_acento = Rgb::new(16, 16, 16);
-    p
+    // El naranja de LINCAT ya es el acento de las dos paletas.
+    if oscura { Paleta::oscura() } else { Paleta::clara() }
 }
 
 /// Un nombre de archivo o carpeta aceptable: no vacío, sin «/» ni ceros, y no «.» ni «..».
