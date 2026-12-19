@@ -75,9 +75,11 @@ impl Bus {
         }
     }
 
-    /// Publica un evento (lado productor). Si está lleno, se descarta.
-    pub fn publicar(&self, ev: Evento) {
-        let _ = self.anillo.push(ev);
+    /// Publica un evento (lado productor). `false` si el bus está lleno: el
+    /// evento no entra y quien publica decide qué hacer.
+    #[must_use = "devuelve false si el bus está lleno"]
+    pub fn publicar(&self, ev: Evento) -> bool {
+        self.anillo.push(ev)
     }
 
     /// Lee un evento pendiente (lado consumidor). `None` si no hay.
@@ -85,9 +87,10 @@ impl Bus {
         self.anillo.pop()
     }
 
-    /// Publica un registro fijo en el bus.
-    pub fn publicar_registro(&self, r: evento_registro::Evento) {
-        let _ = self.anillo.push(r.into());
+    /// Publica un registro fijo en el bus. `false` si está lleno.
+    #[must_use = "devuelve false si el bus está lleno"]
+    pub fn publicar_registro(&self, r: evento_registro::Evento) -> bool {
+        self.anillo.push(r.into())
     }
 
     /// Lee un registro pendiente, o `None` si el próximo evento no es un
@@ -101,8 +104,10 @@ impl Bus {
 
     /// Publica el aviso "la capa `capa` del objeto `id` cambió". El bus no lleva
     /// la matriz, solo el aviso (como el pulso de sincronismo de un TV).
-    pub fn publicar_cambio_capa(&self, id: u8, capa: u8) {
-        self.publicar_registro(evento_registro::Evento::cambio_capa(id, capa));
+    /// `false` si el bus está lleno.
+    #[must_use = "devuelve false si el bus está lleno"]
+    pub fn publicar_cambio_capa(&self, id: u8, capa: u8) -> bool {
+        self.publicar_registro(evento_registro::Evento::cambio_capa(id, capa))
     }
 
     /// Publica un Q64.64 para la matriz `matriz` del objeto `entidad`, entero
@@ -168,7 +173,7 @@ mod tests {
     fn con_el_bus_lleno_el_q64_no_entra_y_se_cuenta() {
         let bus = Bus::nuevo();
         for _ in 0..64 {
-            bus.publicar(Evento::Rueda(1));
+            assert!(bus.publicar(Evento::Rueda(1)));
         }
         assert!(!bus.publicar_q64(1, 2, Q64::UNO));
         assert_eq!(bus.perdidos(), 1);
@@ -177,8 +182,8 @@ mod tests {
     #[test]
     fn recibir_q64_no_se_lleva_otros_eventos() {
         let bus = Bus::nuevo();
-        bus.publicar(Evento::Rueda(1));
-        bus.publicar_cambio_capa(3, 1);
+        assert!(bus.publicar(Evento::Rueda(1)));
+        assert!(bus.publicar_cambio_capa(3, 1));
         assert!(bus.publicar_q64(4, 5, Q64::de_entero(7)));
         assert_eq!(bus.recibir_q64(), None, "primero hay una rueda");
         assert_eq!(bus.recibir(), Some(Evento::Rueda(1)));
@@ -191,9 +196,9 @@ mod tests {
     #[test]
     fn recibir_registro_no_pierde_otros_eventos() {
         let bus = Bus::nuevo();
-        bus.publicar(Evento::MouseClick(Point2D::new(3, 4)));
+        assert!(bus.publicar(Evento::MouseClick(Point2D::new(3, 4))));
         let r = evento_registro::Evento::request(1, 2, 42);
-        bus.publicar_registro(r);
+        assert!(bus.publicar_registro(r));
         // El clic va primero: recibir_registro no lo toca.
         assert_eq!(bus.recibir_registro(), None);
         assert_eq!(bus.recibir(), Some(Evento::MouseClick(Point2D::new(3, 4))));
@@ -204,7 +209,7 @@ mod tests {
     #[test]
     fn cambio_de_capa_viaja_como_registro() {
         let bus = Bus::nuevo();
-        bus.publicar_cambio_capa(12, 3);
+        assert!(bus.publicar_cambio_capa(12, 3));
         let ev = bus.recibir_registro().unwrap();
         assert!(ev.es_cambio_capa());
         assert!(!ev.es_request());
@@ -214,8 +219,8 @@ mod tests {
     #[test]
     fn bus_lleno_cuenta_perdidos() {
         let bus = Bus::nuevo();
-        for _ in 0..70 {
-            bus.publicar(Evento::Nulo);
+        for i in 0..70 {
+            assert_eq!(bus.publicar(Evento::Nulo), i < 64, "el 65 ya no entra y lo dice");
         }
         assert_eq!(bus.perdidos(), 6);
     }

@@ -983,36 +983,50 @@ pub struct CapaEstado {
     pub cuando: u8,
 }
 
-/// Estilo: hasta 8 capas (sin Vec, const-construible). Cada capa con su bitmask `cuando`.
+/// Capas que lleva a lo sumo un [`Estilo`].
+pub const MAX_CAPAS_ESTILO: usize = 8;
+
+/// Estilo: hasta [`MAX_CAPAS_ESTILO`] capas (sin Vec, const-construible). Cada capa con su
+/// bitmask `cuando`.
 #[derive(Copy, Clone, Debug)]
 pub struct Estilo {
-    pub capas: [Option<CapaEstado>; 8],
+    pub capas: [Option<CapaEstado>; MAX_CAPAS_ESTILO],
 }
 
 impl Estilo {
     /// Estilo vacío (nada se dibuja).
     pub const fn vacio() -> Self {
-        Self { capas: [None; 8] }
+        Self { capas: [None; MAX_CAPAS_ESTILO] }
     }
 
-    /// Encadena una capa sobre el estilo. Consume self, retorna otro (const-friendy).
-    pub const fn con(mut self, capa: Capa, cuando: u8) -> Self {
+    /// Encadena una capa sobre el estilo. Consume self, retorna otro (se puede usar en una
+    /// constante). Una capa de más que [`MAX_CAPAS_ESTILO`] no se tira callada: en una constante
+    /// no compila y al correr se detiene con el mensaje. Para preguntar antes, [`Self::intentar_con`].
+    pub const fn con(self, capa: Capa, cuando: u8) -> Self {
+        match self.intentar_con(capa, cuando) {
+            Some(e) => e,
+            None => panic!("el estilo ya tiene 8 capas (MAX_CAPAS_ESTILO): sacar una o juntar dos"),
+        }
+    }
+
+    /// Como [`Self::con`], pero `None` si ya tiene [`MAX_CAPAS_ESTILO`] capas.
+    pub const fn intentar_con(mut self, capa: Capa, cuando: u8) -> Option<Self> {
         let mut i = 0;
-        while i < 8 {
+        while i < MAX_CAPAS_ESTILO {
             if self.capas[i].is_none() {
                 self.capas[i] = Some(CapaEstado { capa, cuando });
-                return self;
+                return Some(self);
             }
             i += 1;
         }
-        self
+        None
     }
 
     /// Recorre los índices y elimina `None` (hay que usar `Self::comprimir` después).
     pub const fn comprimir(mut self) -> Self {
         let mut n = 0;
         let mut i = 0;
-        while i < 8 {
+        while i < MAX_CAPAS_ESTILO {
             if let Some(_) = self.capas[i] {
                 let tmp = self.capas[i];
                 self.capas[i] = None;
@@ -1271,6 +1285,18 @@ mod tests {
         s.blend_pixel(0, 0, Rgb::new(100, 100, 100), 128);
         // Mezcla 128 (50%) de color 100 con negro: ~50.
         assert_eq!(b[0], 0x323232);
+    }
+
+    #[test]
+    fn el_estilo_dice_cuando_no_entra_otra_capa() {
+        let capa = Capa::Ruido { alpha: 1 };
+        let mut e = Estilo::vacio();
+        for _ in 0..MAX_CAPAS_ESTILO {
+            e = e.intentar_con(capa, NORMAL).expect("entra");
+        }
+        assert!(e.intentar_con(capa, NORMAL).is_none(), "la novena no entra y lo dice");
+        let r = std::panic::catch_unwind(|| e.con(capa, NORMAL));
+        assert!(r.is_err(), "con() no la tira callada");
     }
 
     #[test]

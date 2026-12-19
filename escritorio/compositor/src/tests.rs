@@ -283,14 +283,14 @@ fn el_bus_ordena_por_jerarquia_y_ciclo() {
     let dibujadas = c.capas_dibujadas;
     let buscar = |i: u8| if i == 7 { Some(&q) } else { None };
     // Transformación: solo daño, sin dibujar nada.
-    bus.publicar_cambio_capa(7, id::TRANSFORMACION);
+    assert!(bus.publicar_cambio_capa(7, id::TRANSFORMACION));
     let mut zonas = Vec::new();
     c.atender(&bus, 1, &paleta(), buscar, |r| zonas.push(r)).unwrap();
     assert_eq!(zonas.len(), 2);
     assert_eq!(c.capas_dibujadas, dibujadas);
     // Brillo (ciclo 4) y contenido (ciclo 1) en la vuelta 1: el brillo espera.
-    bus.publicar_cambio_capa(7, id::BRILLO);
-    bus.publicar_cambio_capa(7, id::CONTENIDO);
+    assert!(bus.publicar_cambio_capa(7, id::BRILLO));
+    assert!(bus.publicar_cambio_capa(7, id::CONTENIDO));
     c.atender(&bus, 1, &paleta(), buscar, |_| {}).unwrap();
     assert_eq!(c.capas_dibujadas, dibujadas + 1, "solo el contenido");
     assert_eq!(c.pendientes(7), 1 << id::BRILLO, "el brillo no se perdió");
@@ -360,7 +360,7 @@ fn ventanas_reales_rotadas_por_zonas_igual_que_todo() {
             let bits = o.tomar_cambios();
             for m in 0..N_MATRICES as u8 {
                 if bits & (1 << m) != 0 {
-                    bus.publicar_cambio_capa(o.id, m);
+                    assert!(bus.publicar_cambio_capa(o.id, m));
                 }
             }
         }

@@ -2989,8 +2989,10 @@ impl<'a> Diseno<'a> {
     }
 
     /// Publica en el bus que cambió la capa `capa` del objeto `objeto`.
+    /// Si el bus está lleno no se pierde: lo cuenta en `perdidos()` y
+    /// `atender_cambios` rearma todo.
     fn avisar_cambio(&self, objeto: u8, capa: u8) {
-        self.cambios.publicar_cambio_capa(objeto, capa);
+        let _ = self.cambios.publicar_cambio_capa(objeto, capa);
     }
 
     /// Atiende los avisos pendientes: si cambió la geometría (o se perdieron

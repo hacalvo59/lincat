@@ -94,7 +94,7 @@ fn main() {
             let mut disp = Vec::new();
             let mut dib = Vec::new();
             for f in 0..300 {
-                ui.fijar_texto(1, if f % 2 == 0 { "Panel de control" } else { "Panel de control " });
+                assert!(ui.fijar_texto(1, if f % 2 == 0 { "Panel de control" } else { "Panel de control " }));
                 let t0 = Instant::now();
                 ui.disponer();
                 let t1 = Instant::now();

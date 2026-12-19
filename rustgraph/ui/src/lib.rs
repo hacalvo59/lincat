@@ -30,7 +30,7 @@
 use rustgraph_aspecto::mezclar;
 pub use rustgraph_aspecto::Icono;
 use bus::Evento;
-pub use rustgraph_entrada_texto::{ALTO_LINEA, Campo, PARPADEO_NS};
+pub use rustgraph_entrada_texto::{cabe, ALTO_LINEA, Campo, NoCabe, PARPADEO_NS};
 use motor::{Point2D, Rect};
 use rustgraph_render::{Capa, Estilo, Lado, Pintura, Rgb, Surface, FOCO, HOVER, NORMAL, PRESIONADO};
 use rustgraph_texto::{alto_texto, ancho_texto, ancho_texto_con, dibujar_texto, dibujar_texto_con, Fuente};
@@ -69,7 +69,8 @@ pub mod tecla {
     pub const MAYUS_DER: u32 = 54;
 }
 
-/// Texto de largo fijo (registro fijo): se trunca en un límite de carácter.
+/// Texto de largo fijo (registro fijo): a lo sumo [`TEXTO_MAX`] bytes; uno más largo no entra y
+/// se dice (no se corta callado).
 #[derive(Copy, Clone)]
 pub struct Texto {
     b: [u8; TEXTO_MAX],
@@ -79,12 +80,14 @@ pub struct Texto {
 impl Texto {
     pub const VACIO: Texto = Texto { b: [0; TEXTO_MAX], n: 0 };
 
-    pub fn de(s: &str) -> Self {
-        let mut n = s.len().min(TEXTO_MAX);
-        while n > 0 && !s.is_char_boundary(n) { n -= 1; }
+    /// El texto, o `None` si pasa de [`TEXTO_MAX`] bytes.
+    pub fn de(s: &str) -> Option<Self> {
+        if s.len() > TEXTO_MAX {
+            return None;
+        }
         let mut b = [0u8; TEXTO_MAX];
-        b[..n].copy_from_slice(&s.as_bytes()[..n]);
-        Texto { b, n: n as u8 }
+        b[..s.len()].copy_from_slice(s.as_bytes());
+        Some(Texto { b, n: s.len() as u8 })
     }
 
     pub fn como_str(&self) -> &str {
@@ -305,17 +308,19 @@ impl<const N: usize> Arbol<N> {
     // ── Construcción ─────────────────────────────────────────────────────────
 
     /// Agrega un nodo como último hijo de `padre`. Devuelve `NINGUNO` si el
-    /// registro está lleno o el padre no es un contenedor.
+    /// registro está lleno, el padre no es un contenedor o el texto pasa de
+    /// [`TEXTO_MAX`] bytes.
     pub fn agregar(&mut self, padre: Id, tipo: Tipo, texto: &str) -> Id {
         let p = padre as usize;
         if self.n >= N || p >= self.n || !self.nodos[p].tipo.es_contenedor() {
             return NINGUNO;
         }
+        let Some(texto) = Texto::de(texto) else { return NINGUNO };
         let id = self.n as Id;
         let mut nodo = Nodo::VACIO;
         nodo.tipo = tipo;
         nodo.padre = padre;
-        nodo.texto = Texto::de(texto);
+        nodo.texto = texto;
         let padre_es_fila = matches!(self.nodos[p].tipo, Tipo::Fila);
         match tipo {
             Tipo::Columna | Tipo::Grilla { .. } => { nodo.espacio = 8; }
@@ -381,10 +386,14 @@ impl<const N: usize> Arbol<N> {
         id
     }
     /// Campo de texto editable de una línea, con texto inicial.
+    /// [`NINGUNO`] si el árbol está lleno o el texto no entra en un campo
+    /// (ver [`cabe`]).
     pub fn campo(&mut self, padre: Id, texto_inicial: &str) -> Id {
+        if cabe(texto_inicial, false).is_err() { return NINGUNO; }
         let id = self.agregar(padre, Tipo::Campo, "");
         if id != NINGUNO {
-            self.nodos[id as usize].campo.con_texto(texto_inicial);
+            let entro = self.nodos[id as usize].campo.con_texto(texto_inicial);
+            debug_assert!(entro.is_ok());
         }
         id
     }
@@ -399,12 +408,15 @@ impl<const N: usize> Arbol<N> {
     /// Campo multilínea (área de texto): acepta saltos con ENTER, envuelve
     /// las líneas al ancho de la caja y hace scroll vertical. Mide
     /// `LINEAS_AREA` líneas de alto por defecto.
+    /// [`NINGUNO`] si el árbol está lleno o el texto no entra.
     pub fn area(&mut self, padre: Id, texto_inicial: &str) -> Id {
+        if cabe(texto_inicial, true).is_err() { return NINGUNO; }
         let id = self.agregar(padre, Tipo::Campo, "");
         if id != NINGUNO {
             let n = &mut self.nodos[id as usize];
             n.campo.poner_multilinea(true);
-            n.campo.con_texto(texto_inicial);
+            let entro = n.campo.con_texto(texto_inicial);
+            debug_assert!(entro.is_ok());
         }
         id
     }
@@ -451,19 +463,26 @@ impl<const N: usize> Arbol<N> {
         }
     }
 
-    pub fn fijar_texto(&mut self, id: Id, t: &str) {
+    /// Cambia el texto de un nodo. `false` si el nodo no existe o el texto no entra (en un
+    /// campo, su tope; en los demás, [`TEXTO_MAX`] bytes).
+    #[must_use = "devuelve false si el texto no entra"]
+    pub fn fijar_texto(&mut self, id: Id, t: &str) -> bool {
         if let Some(n) = self.nodos[..self.n].get_mut(id as usize) {
             if matches!(n.tipo, Tipo::Campo) {
                 // En un campo el texto vive en su propio estado (el `texto`
                 // del nodo es el marcador); el cursor va al final.
-                let cambio = n.campo.con_texto(t);
-                if cambio { self.sucio = true; }
-                return;
+                return match n.campo.con_texto(t) {
+                    Ok(cambio) => { if cambio { self.sucio = true; } true }
+                    Err(_) => false,
+                };
             }
-            n.texto = Texto::de(t);
+            let Some(texto) = Texto::de(t) else { return false };
+            n.texto = texto;
             self.disposicion_sucia = true;
             self.sucio = true;
+            return true;
         }
+        false
     }
 
     /// Texto actual de un nodo Campo (`""` si el id no es un campo). Se puede
@@ -479,16 +498,34 @@ impl<const N: usize> Arbol<N> {
     pub fn campo_es_contrasena(&self, id: Id) -> bool {
         self.nodo(id).map(|n| n.campo.es_contrasena()).unwrap_or(false)
     }
-    /// Reemplaza el texto de un nodo Campo (el cursor va al final).
-    /// Devuelve si cambió algo; marca el árbol para redibujar.
-    pub fn fijar_texto_campo(&mut self, id: Id, t: &str) -> bool {
+    /// Marcador (placeholder) de un nodo Campo: se ve con la caja vacía y
+    /// sin foco. Vive en `Nodo::texto`, que en un campo está libre. `false` si
+    /// el nodo no es un campo (no toca la etiqueta de otro) o si el marcador
+    /// pasa de [`TEXTO_MAX`] bytes.
+    #[must_use = "devuelve false si no es un campo o el marcador no entra"]
+    pub fn marcador(&mut self, id: Id, s: &str) -> bool {
         match self.nodos[..self.n].get_mut(id as usize) {
             Some(n) if matches!(n.tipo, Tipo::Campo) => {
-                let cambio = n.campo.con_texto(t);
-                if cambio { self.sucio = true; }
-                cambio
+                let Some(t) = Texto::de(s) else { return false };
+                n.texto = t;
+                self.sucio = true;
+                true
             }
             _ => false,
+        }
+    }
+    /// Reemplaza el texto de un nodo Campo (el cursor va al final).
+    /// `Ok` dice si cambió algo (marca el árbol para redibujar); `Ok(false)`
+    /// también si el id no es un campo. Si el texto no entra lo dice y no
+    /// cambia nada.
+    pub fn fijar_texto_campo(&mut self, id: Id, t: &str) -> Result<bool, NoCabe> {
+        match self.nodos[..self.n].get_mut(id as usize) {
+            Some(n) if matches!(n.tipo, Tipo::Campo) => {
+                let cambio = n.campo.con_texto(t)?;
+                if cambio { self.sucio = true; }
+                Ok(cambio)
+            }
+            _ => Ok(false),
         }
     }
 
@@ -911,15 +948,6 @@ impl Conf<'_> {
     pub fn espacio(self, e: u8) -> Self { self.nodo.espacio = e; self }
     pub fn alinear(self, a: Alinear) -> Self { self.nodo.alinear = a; self }
     pub fn tenue(self) -> Self { self.nodo.banderas |= bandera::TENUE; self }
-    /// Marcador (placeholder) de un nodo Campo: se ve con la caja vacía y
-    /// sin foco. Vive en `Nodo::texto`, que en un campo está libre. En otro
-    /// tipo de nodo no hace nada (no toca la etiqueta).
-    pub fn marcador(self, s: &str) -> Self {
-        if matches!(self.nodo.tipo, Tipo::Campo) {
-            self.nodo.texto = Texto::de(s);
-        }
-        self
-    }
     /// Modo contraseña de un nodo Campo (dibuja asteriscos; el texto queda real).
     pub fn contrasena(self, on: bool) -> Self {
         if matches!(self.nodo.tipo, Tipo::Campo) {
@@ -1109,11 +1137,18 @@ mod tests {
     }
 
     #[test]
-    fn texto_fijo_trunca_en_limite_de_caracter() {
+    fn texto_fijo_dice_cuando_no_entra() {
         let largo = "ñ".repeat(40); // 80 bytes
-        let t = Texto::de(&largo);
-        assert!(t.como_str().len() <= TEXTO_MAX);
-        assert!(t.como_str().chars().all(|c| c == 'ñ'));
+        assert!(Texto::de(&largo).is_none(), "pasa de TEXTO_MAX: lo dice");
+        let justo = "ñ".repeat(TEXTO_MAX / 2);
+        assert_eq!(Texto::de(&justo).unwrap().como_str(), justo);
+        // Un nodo con texto largo no se crea; el árbol sigue igual.
+        let mut a = ui();
+        assert_eq!(a.boton(RAIZ, &largo), NINGUNO);
+        assert_eq!(a.campo(RAIZ, "espa\u{f1}a"), NINGUNO, "el campo solo lleva ASCII");
+        let b = a.boton(RAIZ, "corto");
+        assert!(!a.fijar_texto(b, &largo));
+        assert_eq!(a.texto(b), "corto");
     }
 
     #[test]
@@ -1440,13 +1475,14 @@ mod tests {
         a.dibujar(&s, &Theme::plano_oscuro(), 0);
         let _ = buf;
         assert!(!a.necesita_dibujar());
-        assert!(a.fijar_texto_campo(c, "dos"));
+        assert_eq!(a.fijar_texto_campo(c, "dos"), Ok(true));
         assert!(a.necesita_dibujar());
         assert_eq!(a.texto_campo(c), "dos");
-        assert!(!a.fijar_texto_campo(c, "dos"), "el mismo texto no cambia nada");
-        assert!(!a.fijar_texto_campo(NINGUNO, "x"), "id inválido: silencio");
+        assert_eq!(a.fijar_texto_campo(c, "dos"), Ok(false), "el mismo texto no cambia nada");
+        assert_eq!(a.fijar_texto_campo(c, "d\u{f3}s"), Err(NoCabe::Caracter { posicion: 1 }));
+        assert_eq!(a.fijar_texto_campo(NINGUNO, "x"), Ok(false), "id inválido: no es un campo");
         let b = a.boton(RAIZ, "B");
-        assert!(!a.fijar_texto_campo(b, "x"), "un botón no es campo");
+        assert_eq!(a.fijar_texto_campo(b, "x"), Ok(false), "un botón no es campo");
     }
 
     #[test]
@@ -1510,7 +1546,7 @@ mod tests {
     fn el_marcador_se_ve_vacio_y_sin_foco() {
         let mut a = ui();
         let c = a.campo(RAIZ, "");
-        a.con(c).marcador("Escribe aquí…");
+        assert!(a.marcador(c, "Escribe aquí…"));
         // El marcador vive en `Nodo::texto`; el texto real sigue vacío.
         assert_eq!(a.texto(c), "Escribe aquí…");
         assert_eq!(a.texto_campo(c), "");
@@ -1544,7 +1580,7 @@ mod tests {
         a.dibujar(&s2, &tema, PARPADEO_NS);
         assert!(!hay_tinta(&buf2), "con foco no hay marcador");
         // Con texto: solo el texto (tinta), el marcador se retira.
-        a.fijar_texto_campo(c, "hola");
+        assert_eq!(a.fijar_texto_campo(c, "hola"), Ok(true));
         a.procesar(&Evento::TeclaPresionada(tecla::ESC)); // suelta el foco
         let (buf3, s3) = lienzo();
         a.dibujar(&s3, &tema, 0);
@@ -1556,12 +1592,12 @@ mod tests {
     fn marcador_en_otro_nodo_no_toca_la_etiqueta() {
         let mut a = ui();
         let e = a.etiqueta(RAIZ, "Panel de control");
-        a.con(e).marcador("otra cosa");
+        assert!(!a.marcador(e, "otra cosa"));
         assert_eq!(a.texto(e), "Panel de control", "marcador ignora no-campos");
         // fijar_texto en un campo escribe el texto real, no el marcador.
         let c = a.campo(RAIZ, "");
-        a.con(c).marcador("Escribe aquí…");
-        a.fijar_texto(c, "nuevo");
+        assert!(a.marcador(c, "Escribe aquí…"));
+        assert!(a.fijar_texto(c, "nuevo"));
         assert_eq!(a.texto_campo(c), "nuevo");
         assert_eq!(a.texto(c), "Escribe aquí…");
     }
@@ -1621,7 +1657,7 @@ mod tests {
         assert_eq!(r.h, ALTO_LINEA as u32 * LINEAS_AREA);
         assert_eq!(a.texto_campo(ar), "primera\nsegunda");
         // El marcador vive en Nodo::texto igual que en el campo de una línea.
-        a.con(ar).marcador("Escribe aquí…");
+        assert!(a.marcador(ar, "Escribe aquí…"));
         assert_eq!(a.texto_campo(ar), "primera\nsegunda");
         // El campo de una línea no cambia su alto.
         let c = a.campo(RAIZ, "");

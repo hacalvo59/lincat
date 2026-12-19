@@ -92,6 +92,8 @@ impl Memoria {
 pub enum ErrorApp {
     Capas(ErrorCapas),
     Contenido(ErrorContenido),
+    /// La ventana del muestrario no tiene lugar para todos sus widgets (8 de cada tipo).
+    Widgets,
 }
 
 impl From<ErrorCapas> for ErrorApp {
@@ -282,27 +284,32 @@ impl App {
         let mut win = Ventana::nuevo("win", Rect::new(wx0, wy0, wpanel, hpanel), "RustGraph · estilos");
         let wyc: i32 = wy0 + tema_oscuro.alto_cabecera as i32 - 24;
 
-        win.agregar_boton(Button::nuevo("Tema", Rect::new(wx0 + 12, wyc + 36, 120, 40)));
-        win.agregar_boton(Button::nuevo("Malla", Rect::new(wx0 + 144, wyc + 36, 120, 40)));
-        win.agregar_boton(Button::nuevo("Salir", Rect::new(wx0 + 12, wyc + 88, 120, 40)));
+        let mut entran = true;
+        entran &= win.agregar_boton(Button::nuevo("Tema", Rect::new(wx0 + 12, wyc + 36, 120, 40)));
+        entran &= win.agregar_boton(Button::nuevo("Malla", Rect::new(wx0 + 144, wyc + 36, 120, 40)));
+        entran &= win.agregar_boton(Button::nuevo("Salir", Rect::new(wx0 + 12, wyc + 88, 120, 40)));
         // El pintado directo de los botones lo reemplaza el blit del sprite.
         for bi in 0..NBOT {
             if let Some(b) = win.panel.botones[bi].as_mut() {
                 b.obj.estilo.visible = false;
             }
         }
-        win.agregar_label(Label::nuevo("ayuda1", Rect::new(wx0 + 144, wyc + 94, 155, 16), "Tab mueve el foco"));
-        win.agregar_label(Label::nuevo("ayuda2", Rect::new(wx0 + 144, wyc + 112, 155, 16), "Esp/Ent activan"));
-        win.agregar_label(Label::nuevo("ayuda3", Rect::new(wx0 + 144, wyc + 130, 155, 16), "Arrastrá la malla"));
+        entran &= win.agregar_label(Label::nuevo("ayuda1", Rect::new(wx0 + 144, wyc + 94, 155, 16), "Tab mueve el foco"));
+        entran &= win.agregar_label(Label::nuevo("ayuda2", Rect::new(wx0 + 144, wyc + 112, 155, 16), "Esp/Ent activan"));
+        entran &= win.agregar_label(Label::nuevo("ayuda3", Rect::new(wx0 + 144, wyc + 130, 155, 16), "Arrastrá la malla"));
         let mut chk = Checkbox::nuevo("Mostrar malla", Rect::new(wx0 + 12, wyc + 144, 20, 20));
         chk.marcado = true;
-        win.agregar_checkbox(chk);
+        entran &= win.agregar_checkbox(chk);
         let mut paso = Slider::nuevo("Paso", Rect::new(wx0 + 12, wyc + 184, 190, 24), 16, 120);
         paso.valor = 40;
-        win.agregar_slider(paso);
-        win.agregar_label(Label::nuevo("ayuda4", Rect::new(wx0 + 12, wyc + 224, 190, 16), "Rueda: zoom también"));
-        win.agregar_label(Label::nuevo("ayuda5", Rect::new(wx0 + 12, wyc + 244, 220, 16), "Clic corto: punto · C limpia"));
-        win.agregar_label(Label::nuevo("ayuda6", Rect::new(wx0 + 12, wyc + 264, 260, 16), "Botones: 1 rasterización, luego blit"));
+        entran &= win.agregar_slider(paso);
+        entran &= win.agregar_label(Label::nuevo("ayuda4", Rect::new(wx0 + 12, wyc + 224, 190, 16), "Rueda: zoom también"));
+        entran &= win.agregar_label(Label::nuevo("ayuda5", Rect::new(wx0 + 12, wyc + 244, 220, 16), "Clic corto: punto · C limpia"));
+        entran &= win.agregar_label(Label::nuevo("ayuda6", Rect::new(wx0 + 12, wyc + 264, 260, 16), "Botones: 1 rasterización, luego blit"));
+
+        if !entran {
+            return Err(ErrorApp::Widgets);
+        }
 
         // ── Escritorio: un solo registro de ObjetoUniversal ──
         let mut escritorio = Escritorio::nuevo(Contenido::nuevo(mem.contenido));
@@ -506,7 +513,8 @@ impl App {
                 let slot = slot_de(b.presionado, b.hover, b.focus) as u8;
                 if slot != self.prev_slot[bi] {
                     self.prev_slot[bi] = slot;
-                    self.bus_capas.publicar_cambio_capa(ID_BOTON_BASE + bi as u8, slot + 1);
+                    // Lleno: el bus lo cuenta en perdidos() y la vuelta repinta todo.
+                    let _ = self.bus_capas.publicar_cambio_capa(ID_BOTON_BASE + bi as u8, slot + 1);
                 }
             }
         }
@@ -705,7 +713,10 @@ impl App {
                 _ => COMPUTO_LINEA | COMPUTO_ARCO | COMPUTO_CERRADO,
             };
             let req = EventoRegistro::request_con_flags(bi as u8, 0, flags, 100);
-            self.escritorio.bus.publicar_registro(req);
+            if !self.escritorio.bus.publicar_registro(req) {
+                b.presionado = true; // Bus lleno: el pedido queda para la vuelta siguiente.
+                continue;
+            }
             if let Some(res) = self.escritorio.procesar_un_evento() {
                 self.ultimo_resultado = res;
             }

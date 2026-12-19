@@ -25,6 +25,40 @@ use rustgraph_texto::{alto_texto, ancho_texto, dibujar_texto};
 /// multilínea).
 pub const CAP_MAX: usize = 256;
 
+/// Por qué un texto no entra en el campo ([`Campo::con_texto`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoCabe {
+    /// Tiene más de [`CAP_MAX`] bytes.
+    Largo { tiene: usize },
+    /// El byte de esa posición no es ASCII imprimible (o es un salto en un
+    /// campo de una línea).
+    Caracter { posicion: usize },
+}
+
+/// ¿Entra `s` en un campo (multilínea o no)? Lo mismo que revisa
+/// [`Campo::con_texto`], para preguntarlo antes de crear el campo.
+pub fn cabe(s: &str, multilinea: bool) -> Result<(), NoCabe> {
+    if s.len() > CAP_MAX {
+        return Err(NoCabe::Largo { tiene: s.len() });
+    }
+    for (i, &c) in s.as_bytes().iter().enumerate() {
+        if !((32..=126).contains(&c) || (multilinea && c == b'\n')) {
+            return Err(NoCabe::Caracter { posicion: i });
+        }
+    }
+    Ok(())
+}
+
+impl NoCabe {
+    /// El error en castellano, para mostrarlo.
+    pub const fn mensaje(&self) -> &'static str {
+        match self {
+            NoCabe::Largo { .. } => "el texto pasa los 256 bytes del campo: acortarlo",
+            NoCabe::Caracter { .. } => "el campo solo lleva ASCII imprimible (y saltos si es multilínea)",
+        }
+    }
+}
+
 /// Alto de una línea de texto en el modo multilínea (interlineado incluido).
 pub const ALTO_LINEA: i32 = (alto_texto() + 2) as i32;
 
@@ -108,24 +142,20 @@ impl Campo {
         }
     }
 
-    /// Reemplaza todo el texto (solo los bytes ASCII imprimibles quedan; los
-    /// saltos `\n` solo entran en modo multilínea).
-    /// El cursor y el anclaje van al final.
-    pub fn con_texto(&mut self, s: &str) -> bool {
+    /// Reemplaza todo el texto; el cursor y el anclaje van al final.
+    /// Entran los bytes ASCII imprimibles (y `\n` en modo multilínea), hasta
+    /// [`CAP_MAX`]. Si algo no entra lo dice ([`NoCabe`]) y no cambia nada:
+    /// nunca recorta callado. `Ok` dice si el texto cambió.
+    pub fn con_texto(&mut self, s: &str) -> Result<bool, NoCabe> {
+        cabe(s, self.multi)?;
         let cambia = self.texto() != s;
-        self.n = 0;
-        for &c in s.as_bytes() {
-            let pasa = (32..=126).contains(&c) || (self.multi && c == b'\n');
-            if pasa && self.n < CAP_MAX {
-                self.b[self.n] = c;
-                self.n += 1;
-            }
-        }
+        self.b[..s.len()].copy_from_slice(s.as_bytes());
+        self.n = s.len();
         self.cur = self.n;
         self.anc = self.n;
         self.desp = 0;
         self.despv = 0;
-        cambia
+        Ok(cambia)
     }
 
     /// Borra todo. La selección y el cursor vuelven al inicio.
@@ -871,7 +901,7 @@ mod tests {
 
     fn campo(s: &str) -> Campo {
         let mut c = Campo::nuevo();
-        c.con_texto(s);
+        c.con_texto(s).unwrap();
         c
     }
 
@@ -917,9 +947,16 @@ mod tests {
         assert_eq!(c.texto(), "hola");
         assert_eq!(c.cur, 4);
 
-        // con_texto filtra lo no imprimible y vacía la selección al final.
+        // con_texto dice lo que no entra y no cambia nada; lo que entra
+        // vacía la selección y deja el cursor al final.
         let mut c = campo("abc");
-        c.con_texto("espa\u{e7}a"); // 'ç' no es ASCII: queda "espaa"
+        assert_eq!(c.con_texto("espa\u{e7}a"), Err(NoCabe::Caracter { posicion: 4 }));
+        assert_eq!(c.texto(), "abc");
+        let largo = [b'x'; CAP_MAX + 1];
+        let largo = core::str::from_utf8(&largo).unwrap();
+        assert_eq!(c.con_texto(largo), Err(NoCabe::Largo { tiene: CAP_MAX + 1 }));
+        assert_eq!(c.texto(), "abc");
+        assert_eq!(c.con_texto("espaa"), Ok(true));
         assert_eq!(c.texto(), "espaa");
         assert!(!c.hay_seleccion());
         assert!(c.ir_a(0, false));
@@ -979,7 +1016,7 @@ mod tests {
         c.seleccionar_todo();
         assert!(c.retroceso());
         assert_eq!(c.texto(), "");
-        c.con_texto("abcdef");
+        c.con_texto("abcdef").unwrap();
         c.ir_a(1, false);
         c.mover(2, true); // selecciona "bc"
         assert!(c.suprimir());
@@ -1033,7 +1070,7 @@ mod tests {
         assert!(c.caracter(b'x'));
         assert_eq!(c.texto(), "x");
         assert!(!c.hay_seleccion());
-        c.con_texto("pepe");
+        c.con_texto("pepe").unwrap();
         c.ir_a(0, false);
         c.mover(2, true); // "pe"
         assert!(c.caracter(b'P'));
@@ -1443,20 +1480,20 @@ mod tests {
     fn multilinea(s: &str) -> Campo {
         let mut c = Campo::nuevo();
         c.poner_multilinea(true);
-        c.con_texto(s);
+        c.con_texto(s).unwrap();
         c
     }
 
     #[test]
     fn los_saltos_solo_entran_en_multilinea() {
-        // Sin multi: los saltos se filtran.
+        // Sin multi: un salto no entra y lo dice.
         let mut c = Campo::nuevo();
-        c.con_texto("a\nb");
-        assert_eq!(c.texto(), "ab");
+        assert_eq!(c.con_texto("a\nb"), Err(NoCabe::Caracter { posicion: 1 }));
+        assert_eq!(c.texto(), "");
         // Con multi: se guardan.
         let mut m = Campo::nuevo();
         m.poner_multilinea(true);
-        assert!(m.con_texto("a\nb"));
+        assert_eq!(m.con_texto("a\nb"), Ok(true));
         assert_eq!(m.texto(), "a\nb");
         // Al salir del modo multi se compactan.
         assert!(m.poner_multilinea(false));

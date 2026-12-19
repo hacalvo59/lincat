@@ -14,6 +14,22 @@ use rustgraph_render::{Surface, Rgb, Estilo, Capa, Pintura, Lado, NORMAL, HOVER,
 use rustgraph_dialecto::{Objeto, Caracteristicas, Transform};
 use bus::Evento;
 use rustgraph_texto::{dibujar_texto, ancho_texto, alto_texto, u32_a_dec, dibujar_texto_con, ancho_texto_con, Fuente};
+
+/// Cuántos widgets de cada tipo lleva un panel (y opciones un combo o un menú).
+pub const MAX_POR_TIPO: usize = 8;
+
+/// Se pidieron más de [`MAX_POR_TIPO`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Demasiadas {
+    pub pedidas: usize,
+}
+
+impl Demasiadas {
+    /// Qué pasó y cómo arreglarlo.
+    pub const fn mensaje(&self) -> &'static str {
+        "se pidieron más de 8; repartilas en dos o usá una lista"
+    }
+}
 pub use rustgraph_aspecto::{Icono, Paleta, mezclar};
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -765,49 +781,65 @@ impl Panel {
         y
     }
 
-    pub fn agregar_boton_auto(&mut self, b: Button) {
-        if self.n_botones < 8 {
-            let y = self.next_y(40);
-            let mut btn = b;
-            btn.obj.rect = Rect::new(self.obj.rect.x + self.padding as i32, y, 100, 40);
-            self.botones[self.n_botones] = Some(btn);
-            self.n_botones += 1;
+    #[must_use = "devuelve false si ya hay 8: no entró"]
+    pub fn agregar_boton_auto(&mut self, b: Button) -> bool {
+        if self.n_botones >= MAX_POR_TIPO {
+            return false;
         }
+        let y = self.next_y(40);
+        let mut btn = b;
+        btn.obj.rect = Rect::new(self.obj.rect.x + self.padding as i32, y, 100, 40);
+        self.botones[self.n_botones] = Some(btn);
+        self.n_botones += 1;
+        true
     }
-    pub fn agregar_boton(&mut self, b: Button) { if self.n_botones < 8 { self.botones[self.n_botones] = Some(b); self.n_botones += 1; } }
+    #[must_use = "devuelve false si ya hay 8: no entró"]
+    pub fn agregar_boton(&mut self, b: Button) -> bool { if self.n_botones < MAX_POR_TIPO { self.botones[self.n_botones] = Some(b); self.n_botones += 1; true } else { false } }
 
-    pub fn agregar_label_auto(&mut self, l: Label) {
-        if self.n_labels < 8 {
-            let y = self.next_y(16);
-            let mut lbl = l;
-            lbl.obj.rect = Rect::new(self.obj.rect.x + self.padding as i32, y, 200, 16);
-            self.labels[self.n_labels] = Some(lbl);
-            self.n_labels += 1;
+    #[must_use = "devuelve false si ya hay 8: no entró"]
+    pub fn agregar_label_auto(&mut self, l: Label) -> bool {
+        if self.n_labels >= MAX_POR_TIPO {
+            return false;
         }
+        let y = self.next_y(16);
+        let mut lbl = l;
+        lbl.obj.rect = Rect::new(self.obj.rect.x + self.padding as i32, y, 200, 16);
+        self.labels[self.n_labels] = Some(lbl);
+        self.n_labels += 1;
+        true
     }
-    pub fn agregar_label(&mut self, l: Label) { if self.n_labels < 8 { self.labels[self.n_labels] = Some(l); self.n_labels += 1; } }
+    #[must_use = "devuelve false si ya hay 8: no entró"]
+    pub fn agregar_label(&mut self, l: Label) -> bool { if self.n_labels < MAX_POR_TIPO { self.labels[self.n_labels] = Some(l); self.n_labels += 1; true } else { false } }
 
-    pub fn agregar_checkbox_auto(&mut self, c: Checkbox) {
-        if self.n_checkboxes < 8 {
-            let y = self.next_y(20);
-            let mut chk = c;
-            chk.obj.rect = Rect::new(self.obj.rect.x + self.padding as i32, y, 20, 20);
-            self.checkboxes[self.n_checkboxes] = Some(chk);
-            self.n_checkboxes += 1;
+    #[must_use = "devuelve false si ya hay 8: no entró"]
+    pub fn agregar_checkbox_auto(&mut self, c: Checkbox) -> bool {
+        if self.n_checkboxes >= MAX_POR_TIPO {
+            return false;
         }
+        let y = self.next_y(20);
+        let mut chk = c;
+        chk.obj.rect = Rect::new(self.obj.rect.x + self.padding as i32, y, 20, 20);
+        self.checkboxes[self.n_checkboxes] = Some(chk);
+        self.n_checkboxes += 1;
+        true
     }
-    pub fn agregar_checkbox(&mut self, c: Checkbox) { if self.n_checkboxes < 8 { self.checkboxes[self.n_checkboxes] = Some(c); self.n_checkboxes += 1; } }
+    #[must_use = "devuelve false si ya hay 8: no entró"]
+    pub fn agregar_checkbox(&mut self, c: Checkbox) -> bool { if self.n_checkboxes < MAX_POR_TIPO { self.checkboxes[self.n_checkboxes] = Some(c); self.n_checkboxes += 1; true } else { false } }
 
-    pub fn agregar_slider_auto(&mut self, sl: Slider) {
-        if self.n_sliders < 8 {
-            let y = self.next_y(24);
-            let mut sld = sl;
-            sld.obj.rect = Rect::new(self.obj.rect.x + self.padding as i32, y, 150, 24);
-            self.sliders[self.n_sliders] = Some(sld);
-            self.n_sliders += 1;
+    #[must_use = "devuelve false si ya hay 8: no entró"]
+    pub fn agregar_slider_auto(&mut self, sl: Slider) -> bool {
+        if self.n_sliders >= MAX_POR_TIPO {
+            return false;
         }
+        let y = self.next_y(24);
+        let mut sld = sl;
+        sld.obj.rect = Rect::new(self.obj.rect.x + self.padding as i32, y, 150, 24);
+        self.sliders[self.n_sliders] = Some(sld);
+        self.n_sliders += 1;
+        true
     }
-    pub fn agregar_slider(&mut self, sl: Slider) { if self.n_sliders < 8 { self.sliders[self.n_sliders] = Some(sl); self.n_sliders += 1; } }
+    #[must_use = "devuelve false si ya hay 8: no entró"]
+    pub fn agregar_slider(&mut self, sl: Slider) -> bool { if self.n_sliders < MAX_POR_TIPO { self.sliders[self.n_sliders] = Some(sl); self.n_sliders += 1; true } else { false } }
 
     fn next_x(&mut self, ancho: u32) -> i32 {
         let x = self.obj.rect.x + (self.columna_actual as i32 * (ancho as i32 + self.padding as i32)) + self.padding as i32;
@@ -815,41 +847,53 @@ impl Panel {
         x
     }
 
-    pub fn agregar_boton_horizontal(&mut self, b: Button) {
-        if self.n_botones < 8 {
-            let x = self.next_x(100);
-            let mut btn = b;
-            btn.obj.rect = Rect::new(x, self.obj.rect.y + self.padding as i32, 100, 40);
-            self.botones[self.n_botones] = Some(btn);
-            self.n_botones += 1;
+    #[must_use = "devuelve false si ya hay 8: no entró"]
+    pub fn agregar_boton_horizontal(&mut self, b: Button) -> bool {
+        if self.n_botones >= MAX_POR_TIPO {
+            return false;
         }
+        let x = self.next_x(100);
+        let mut btn = b;
+        btn.obj.rect = Rect::new(x, self.obj.rect.y + self.padding as i32, 100, 40);
+        self.botones[self.n_botones] = Some(btn);
+        self.n_botones += 1;
+        true
     }
-    pub fn agregar_label_horizontal(&mut self, l: Label) {
-        if self.n_labels < 8 {
-            let x = self.next_x(200);
-            let mut lbl = l;
-            lbl.obj.rect = Rect::new(x, self.obj.rect.y + self.padding as i32, 200, 16);
-            self.labels[self.n_labels] = Some(lbl);
-            self.n_labels += 1;
+    #[must_use = "devuelve false si ya hay 8: no entró"]
+    pub fn agregar_label_horizontal(&mut self, l: Label) -> bool {
+        if self.n_labels >= MAX_POR_TIPO {
+            return false;
         }
+        let x = self.next_x(200);
+        let mut lbl = l;
+        lbl.obj.rect = Rect::new(x, self.obj.rect.y + self.padding as i32, 200, 16);
+        self.labels[self.n_labels] = Some(lbl);
+        self.n_labels += 1;
+        true
     }
-    pub fn agregar_checkbox_horizontal(&mut self, c: Checkbox) {
-        if self.n_checkboxes < 8 {
-            let x = self.next_x(20);
-            let mut chk = c;
-            chk.obj.rect = Rect::new(x, self.obj.rect.y + self.padding as i32, 20, 20);
-            self.checkboxes[self.n_checkboxes] = Some(chk);
-            self.n_checkboxes += 1;
+    #[must_use = "devuelve false si ya hay 8: no entró"]
+    pub fn agregar_checkbox_horizontal(&mut self, c: Checkbox) -> bool {
+        if self.n_checkboxes >= MAX_POR_TIPO {
+            return false;
         }
+        let x = self.next_x(20);
+        let mut chk = c;
+        chk.obj.rect = Rect::new(x, self.obj.rect.y + self.padding as i32, 20, 20);
+        self.checkboxes[self.n_checkboxes] = Some(chk);
+        self.n_checkboxes += 1;
+        true
     }
-    pub fn agregar_slider_horizontal(&mut self, sl: Slider) {
-        if self.n_sliders < 8 {
-            let x = self.next_x(150);
-            let mut sld = sl;
-            sld.obj.rect = Rect::new(x, self.obj.rect.y + self.padding as i32, 150, 24);
-            self.sliders[self.n_sliders] = Some(sld);
-            self.n_sliders += 1;
+    #[must_use = "devuelve false si ya hay 8: no entró"]
+    pub fn agregar_slider_horizontal(&mut self, sl: Slider) -> bool {
+        if self.n_sliders >= MAX_POR_TIPO {
+            return false;
         }
+        let x = self.next_x(150);
+        let mut sld = sl;
+        sld.obj.rect = Rect::new(x, self.obj.rect.y + self.padding as i32, 150, 24);
+        self.sliders[self.n_sliders] = Some(sld);
+        self.n_sliders += 1;
+        true
     }
 
     pub fn enfocar_siguiente(&mut self) {
@@ -939,52 +983,64 @@ impl Grid {
         }
     }
 
-    pub fn poner_boton(&mut self, fila: u32, col: u32, b: Button) {
-        if fila < 8 && col < 8 {
-            let mut btn = b;
-            btn.obj.rect = Rect::new(
-                self.obj.rect.x + (col as i32 * (self.ancho_col as i32 + self.padding as i32)) + self.padding as i32,
-                self.obj.rect.y + (fila as i32 * (self.alto_fila as i32 + self.padding as i32)) + self.padding as i32,
-                self.ancho_col, self.alto_fila,
-            );
-            self.celdas[fila as usize][col as usize] = Some(Celda::Boton(btn));
+    #[must_use = "devuelve false si la celda no existe (8 × 8)"]
+    pub fn poner_boton(&mut self, fila: u32, col: u32, b: Button) -> bool {
+        if fila >= 8 || col >= 8 {
+            return false;
         }
+        let mut btn = b;
+        btn.obj.rect = Rect::new(
+            self.obj.rect.x + (col as i32 * (self.ancho_col as i32 + self.padding as i32)) + self.padding as i32,
+            self.obj.rect.y + (fila as i32 * (self.alto_fila as i32 + self.padding as i32)) + self.padding as i32,
+            self.ancho_col, self.alto_fila,
+        );
+        self.celdas[fila as usize][col as usize] = Some(Celda::Boton(btn));
+        true
     }
 
-    pub fn poner_label(&mut self, fila: u32, col: u32, l: Label) {
-        if fila < 8 && col < 8 {
-            let mut lbl = l;
-            lbl.obj.rect = Rect::new(
-                self.obj.rect.x + (col as i32 * (self.ancho_col as i32 + self.padding as i32)) + self.padding as i32,
-                self.obj.rect.y + (fila as i32 * (self.alto_fila as i32 + self.padding as i32)) + self.padding as i32,
-                self.ancho_col, self.alto_fila,
-            );
-            self.celdas[fila as usize][col as usize] = Some(Celda::Label(lbl));
+    #[must_use = "devuelve false si la celda no existe (8 × 8)"]
+    pub fn poner_label(&mut self, fila: u32, col: u32, l: Label) -> bool {
+        if fila >= 8 || col >= 8 {
+            return false;
         }
+        let mut lbl = l;
+        lbl.obj.rect = Rect::new(
+            self.obj.rect.x + (col as i32 * (self.ancho_col as i32 + self.padding as i32)) + self.padding as i32,
+            self.obj.rect.y + (fila as i32 * (self.alto_fila as i32 + self.padding as i32)) + self.padding as i32,
+            self.ancho_col, self.alto_fila,
+        );
+        self.celdas[fila as usize][col as usize] = Some(Celda::Label(lbl));
+        true
     }
 
-    pub fn poner_checkbox(&mut self, fila: u32, col: u32, c: Checkbox) {
-        if fila < 8 && col < 8 {
-            let mut chk = c;
-            chk.obj.rect = Rect::new(
-                self.obj.rect.x + (col as i32 * (self.ancho_col as i32 + self.padding as i32)) + self.padding as i32,
-                self.obj.rect.y + (fila as i32 * (self.alto_fila as i32 + self.padding as i32)) + self.padding as i32,
-                self.ancho_col, self.alto_fila,
-            );
-            self.celdas[fila as usize][col as usize] = Some(Celda::Checkbox(chk));
+    #[must_use = "devuelve false si la celda no existe (8 × 8)"]
+    pub fn poner_checkbox(&mut self, fila: u32, col: u32, c: Checkbox) -> bool {
+        if fila >= 8 || col >= 8 {
+            return false;
         }
+        let mut chk = c;
+        chk.obj.rect = Rect::new(
+            self.obj.rect.x + (col as i32 * (self.ancho_col as i32 + self.padding as i32)) + self.padding as i32,
+            self.obj.rect.y + (fila as i32 * (self.alto_fila as i32 + self.padding as i32)) + self.padding as i32,
+            self.ancho_col, self.alto_fila,
+        );
+        self.celdas[fila as usize][col as usize] = Some(Celda::Checkbox(chk));
+        true
     }
 
-    pub fn poner_slider(&mut self, fila: u32, col: u32, sl: Slider) {
-        if fila < 8 && col < 8 {
-            let mut sld = sl;
-            sld.obj.rect = Rect::new(
-                self.obj.rect.x + (col as i32 * (self.ancho_col as i32 + self.padding as i32)) + self.padding as i32,
-                self.obj.rect.y + (fila as i32 * (self.alto_fila as i32 + self.padding as i32)) + self.padding as i32,
-                self.ancho_col, self.alto_fila,
-            );
-            self.celdas[fila as usize][col as usize] = Some(Celda::Slider(sld));
+    #[must_use = "devuelve false si la celda no existe (8 × 8)"]
+    pub fn poner_slider(&mut self, fila: u32, col: u32, sl: Slider) -> bool {
+        if fila >= 8 || col >= 8 {
+            return false;
         }
+        let mut sld = sl;
+        sld.obj.rect = Rect::new(
+            self.obj.rect.x + (col as i32 * (self.ancho_col as i32 + self.padding as i32)) + self.padding as i32,
+            self.obj.rect.y + (fila as i32 * (self.alto_fila as i32 + self.padding as i32)) + self.padding as i32,
+            self.ancho_col, self.alto_fila,
+        );
+        self.celdas[fila as usize][col as usize] = Some(Celda::Slider(sld));
+        true
     }
 
     pub fn enfocar_siguiente(&mut self) {
@@ -1079,18 +1135,30 @@ impl Ventana {
     pub fn nuevo(nombre: &'static str, r: Rect, titulo: &'static str) -> Self {
         Self { panel: Panel::nuevo(nombre, r), titulo }
     }
-    pub fn agregar_boton(&mut self, b: Button) { self.panel.agregar_boton(b); }
-    pub fn agregar_boton_auto(&mut self, b: Button) { self.panel.agregar_boton_auto(b); }
-    pub fn agregar_boton_horizontal(&mut self, b: Button) { self.panel.agregar_boton_horizontal(b); }
-    pub fn agregar_label(&mut self, l: Label) { self.panel.agregar_label(l); }
-    pub fn agregar_label_auto(&mut self, l: Label) { self.panel.agregar_label_auto(l); }
-    pub fn agregar_label_horizontal(&mut self, l: Label) { self.panel.agregar_label_horizontal(l); }
-    pub fn agregar_checkbox(&mut self, c: Checkbox) { self.panel.agregar_checkbox(c); }
-    pub fn agregar_checkbox_auto(&mut self, c: Checkbox) { self.panel.agregar_checkbox_auto(c); }
-    pub fn agregar_checkbox_horizontal(&mut self, c: Checkbox) { self.panel.agregar_checkbox_horizontal(c); }
-    pub fn agregar_slider(&mut self, sl: Slider) { self.panel.agregar_slider(sl); }
-    pub fn agregar_slider_auto(&mut self, sl: Slider) { self.panel.agregar_slider_auto(sl); }
-    pub fn agregar_slider_horizontal(&mut self, sl: Slider) { self.panel.agregar_slider_horizontal(sl); }
+    #[must_use = "devuelve false si ya hay 8: no entró"]
+    pub fn agregar_boton(&mut self, b: Button) -> bool { self.panel.agregar_boton(b) }
+    #[must_use = "devuelve false si ya hay 8: no entró"]
+    pub fn agregar_boton_auto(&mut self, b: Button) -> bool { self.panel.agregar_boton_auto(b) }
+    #[must_use = "devuelve false si ya hay 8: no entró"]
+    pub fn agregar_boton_horizontal(&mut self, b: Button) -> bool { self.panel.agregar_boton_horizontal(b) }
+    #[must_use = "devuelve false si ya hay 8: no entró"]
+    pub fn agregar_label(&mut self, l: Label) -> bool { self.panel.agregar_label(l) }
+    #[must_use = "devuelve false si ya hay 8: no entró"]
+    pub fn agregar_label_auto(&mut self, l: Label) -> bool { self.panel.agregar_label_auto(l) }
+    #[must_use = "devuelve false si ya hay 8: no entró"]
+    pub fn agregar_label_horizontal(&mut self, l: Label) -> bool { self.panel.agregar_label_horizontal(l) }
+    #[must_use = "devuelve false si ya hay 8: no entró"]
+    pub fn agregar_checkbox(&mut self, c: Checkbox) -> bool { self.panel.agregar_checkbox(c) }
+    #[must_use = "devuelve false si ya hay 8: no entró"]
+    pub fn agregar_checkbox_auto(&mut self, c: Checkbox) -> bool { self.panel.agregar_checkbox_auto(c) }
+    #[must_use = "devuelve false si ya hay 8: no entró"]
+    pub fn agregar_checkbox_horizontal(&mut self, c: Checkbox) -> bool { self.panel.agregar_checkbox_horizontal(c) }
+    #[must_use = "devuelve false si ya hay 8: no entró"]
+    pub fn agregar_slider(&mut self, sl: Slider) -> bool { self.panel.agregar_slider(sl) }
+    #[must_use = "devuelve false si ya hay 8: no entró"]
+    pub fn agregar_slider_auto(&mut self, sl: Slider) -> bool { self.panel.agregar_slider_auto(sl) }
+    #[must_use = "devuelve false si ya hay 8: no entró"]
+    pub fn agregar_slider_horizontal(&mut self, sl: Slider) -> bool { self.panel.agregar_slider_horizontal(sl) }
     pub fn enfocar_siguiente(&mut self) { self.panel.enfocar_siguiente(); }
     pub fn actualizar_hover(&mut self, p: Point2D) { self.panel.actualizar_hover(p); }
 
@@ -1252,13 +1320,14 @@ pub struct ComboBox {
 }
 
 impl ComboBox {
-    pub fn nuevo(nombre: &'static str, r: Rect, opciones: &[&'static str]) -> Self {
-        let mut opts = [""; 8];
-        let mut n = 0;
-        for (i, &o) in opciones.iter().enumerate() {
-            if i < 8 { opts[i] = o; n += 1; }
+    /// Con sus opciones; si son más de [`MAX_POR_TIPO`], lo dice (`Err` con cuántas eran).
+    pub fn nuevo(nombre: &'static str, r: Rect, opciones: &[&'static str]) -> Result<Self, Demasiadas> {
+        if opciones.len() > MAX_POR_TIPO {
+            return Err(Demasiadas { pedidas: opciones.len() });
         }
-        Self { obj: Objeto::nuevo(nombre, r), opciones: opts, n_opciones: n, seleccionada: 0, abierta: false, hover: false, focus: false }
+        let mut opts = [""; MAX_POR_TIPO];
+        opts[..opciones.len()].copy_from_slice(opciones);
+        Ok(Self { obj: Objeto::nuevo(nombre, r), opciones: opts, n_opciones: opciones.len(), seleccionada: 0, abierta: false, hover: false, focus: false })
     }
 
     pub const fn con_transform(mut self, t: Transform) -> Self { self.obj.transform = t; self }
@@ -1375,13 +1444,14 @@ pub struct Menu {
 }
 
 impl Menu {
-    pub fn nuevo(nombre: &'static str, r: Rect, titulo: &'static str, items: &[&'static str]) -> Self {
-        let mut its = [""; 8];
-        let mut n = 0;
-        for (i, &it) in items.iter().enumerate() {
-            if i < 8 { its[i] = it; n += 1; }
+    /// Con sus ítems; si son más de [`MAX_POR_TIPO`], lo dice (`Err` con cuántos eran).
+    pub fn nuevo(nombre: &'static str, r: Rect, titulo: &'static str, items: &[&'static str]) -> Result<Self, Demasiadas> {
+        if items.len() > MAX_POR_TIPO {
+            return Err(Demasiadas { pedidas: items.len() });
         }
-        Self { obj: Objeto::nuevo(nombre, r), titulo, items: its, n_items: n, abierta: false, hover: false, focus: false, seleccionado: None }
+        let mut its = [""; MAX_POR_TIPO];
+        its[..items.len()].copy_from_slice(items);
+        Ok(Self { obj: Objeto::nuevo(nombre, r), titulo, items: its, n_items: items.len(), abierta: false, hover: false, focus: false, seleccionado: None })
     }
 
     pub const fn con_transform(mut self, t: Transform) -> Self { self.obj.transform = t; self }

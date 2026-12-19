@@ -24,22 +24,22 @@ fn escena(s: &Surface, t: &Theme, ox: i32) {
     let y = 30;
     let mut win = Ventana::nuevo("w", Rect::new(x, y, 460, 420), "RustGraph");
     let yc = y + t.alto_cabecera as i32 + 16;
-    win.agregar_boton(Button::nuevo("Abrir", Rect::new(x + 20, yc, 100, 34)).con_icono(Icono::Carpeta));
-    win.agregar_boton(Button::nuevo("Guardar", Rect::new(x + 130, yc, 100, 34)).con_variante(Variante::Sugerido));
-    win.agregar_boton(Button::nuevo("Borrar", Rect::new(x + 240, yc, 90, 34)).con_variante(Variante::Destructivo));
-    win.agregar_boton(Button::nuevo("#buscar", Rect::new(x + 340, yc, 34, 34)).con_icono(Icono::Buscar));
+    assert!(win.agregar_boton(Button::nuevo("Abrir", Rect::new(x + 20, yc, 100, 34)).con_icono(Icono::Carpeta)), "la ventana lleva a lo sumo 8 de cada tipo");
+    assert!(win.agregar_boton(Button::nuevo("Guardar", Rect::new(x + 130, yc, 100, 34)).con_variante(Variante::Sugerido)), "la ventana lleva a lo sumo 8 de cada tipo");
+    assert!(win.agregar_boton(Button::nuevo("Borrar", Rect::new(x + 240, yc, 90, 34)).con_variante(Variante::Destructivo)), "la ventana lleva a lo sumo 8 de cada tipo");
+    assert!(win.agregar_boton(Button::nuevo("#buscar", Rect::new(x + 340, yc, 34, 34)).con_icono(Icono::Buscar)), "la ventana lleva a lo sumo 8 de cada tipo");
     let mut b_hover = Button::nuevo("#ajustes", Rect::new(x + 384, yc, 34, 34)).con_icono(Icono::Ajustes);
     b_hover.hover = true;
-    win.agregar_boton(b_hover);
+    assert!(win.agregar_boton(b_hover), "la ventana lleva a lo sumo 8 de cada tipo");
     let mut c1 = Checkbox::nuevo("Mostrar malla", Rect::new(x + 20, yc + 56, 20, 20));
     c1.marcado = true;
-    win.agregar_checkbox(c1);
-    win.agregar_checkbox(Checkbox::nuevo("Ajustar a la grilla", Rect::new(x + 20, yc + 88, 20, 20)));
+    assert!(win.agregar_checkbox(c1), "la ventana lleva a lo sumo 8 de cada tipo");
+    assert!(win.agregar_checkbox(Checkbox::nuevo("Ajustar a la grilla", Rect::new(x + 20, yc + 88, 20, 20))), "la ventana lleva a lo sumo 8 de cada tipo");
     let mut sl = Slider::nuevo("Paso", Rect::new(x + 20, yc + 124, 240, 28), 16, 120);
     sl.valor = 48;
     sl.focus = true;
-    win.agregar_slider(sl);
-    win.agregar_label(Label::nuevo("l", Rect::new(x + 20, yc + 170, 300, 16), "Tab mueve el foco - Esc sale"));
+    assert!(win.agregar_slider(sl), "la ventana lleva a lo sumo 8 de cada tipo");
+    assert!(win.agregar_label(Label::nuevo("l", Rect::new(x + 20, yc + 170, 300, 16), "Tab mueve el foco - Esc sale")), "la ventana lleva a lo sumo 8 de cada tipo");
     win.draw(s, t);
 
     // Tarjeta (panel) con íconos
@@ -52,7 +52,7 @@ fn escena(s: &Surface, t: &Theme, ox: i32) {
     }
 
     // Combo abierto
-    let mut combo = ComboBox::nuevo("c", Rect::new(x + 280, yc + 52, 160, 34), &["Milímetros", "Pulgadas", "Puntos"]);
+    let mut combo = ComboBox::nuevo("c", Rect::new(x + 280, yc + 52, 160, 34), &["Milímetros", "Pulgadas", "Puntos"]).expect("3 opciones entran");
     combo.update(&Evento::MouseClick(Point2D::new(x + 290, yc + 60)));
     combo.seleccionada = 0;
     combo.draw(s, t);

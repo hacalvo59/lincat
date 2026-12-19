@@ -875,6 +875,15 @@ impl App {
         self.sucio = true;
     }
 
+    /// Después de abrir un diálogo: si no entró (texto o botones de más), lo dice abajo y no
+    /// deja nada pendiente.
+    fn si_no_abrio(&mut self, abierto: bool) {
+        if !abierto {
+            self.pendiente = Pendiente::Nada;
+            self.avisar("El diálogo no entra (texto demasiado largo): no se abrió", true);
+        }
+    }
+
     /// Como [`avisar`](Self::avisar), pero conserva el detalle ya escrito (va después de «: »).
     fn avisar_con_detalle(&mut self, texto: &'static str, error: bool) {
         let n = self.n_detalle;
@@ -1210,7 +1219,8 @@ impl App {
         if self.hay_cambios() {
             self.proyecto_siguiente = Some(r);
             self.pendiente = Pendiente::CambiarProyecto;
-            self.dialogo.abrir(TipoDialogo::Pregunta, "Cambios sin guardar", "Hay archivos con cambios sin guardar.", &["Guardar todo", "Descartar", "Cancelar"]);
+            let abierto = self.dialogo.abrir(TipoDialogo::Pregunta, "Cambios sin guardar", "Hay archivos con cambios sin guardar.", &["Guardar todo", "Descartar", "Cancelar"]);
+            self.si_no_abrio(abierto);
             return;
         }
         self.cerrar_todo();
@@ -1254,7 +1264,8 @@ impl App {
     fn cerrar_proyecto(&mut self) {
         if self.hay_cambios() {
             self.pendiente = Pendiente::CerrarProyecto;
-            self.dialogo.abrir(TipoDialogo::Pregunta, "Cambios sin guardar", "Hay archivos con cambios sin guardar.", &["Guardar todo", "Descartar", "Cancelar"]);
+            let abierto = self.dialogo.abrir(TipoDialogo::Pregunta, "Cambios sin guardar", "Hay archivos con cambios sin guardar.", &["Guardar todo", "Descartar", "Cancelar"]);
+            self.si_no_abrio(abierto);
             return;
         }
         self.cerrar_todo();
@@ -1348,11 +1359,13 @@ impl App {
         match accion {
             id::NUEVO_ARCHIVO => {
                 self.pendiente = Pendiente::NuevoArchivo(carpeta);
-                self.dialogo.entrada("Nuevo archivo", "Nombre del archivo:", "nuevo.rs");
+                let abierto = self.dialogo.entrada("Nuevo archivo", "Nombre del archivo:", "nuevo.rs");
+                self.si_no_abrio(abierto);
             }
             id::NUEVA_CARPETA => {
                 self.pendiente = Pendiente::NuevaCarpeta(carpeta);
-                self.dialogo.entrada("Nueva carpeta", "Nombre de la carpeta:", "nueva");
+                let abierto = self.dialogo.entrada("Nueva carpeta", "Nombre de la carpeta:", "nueva");
+                self.si_no_abrio(abierto);
             }
             id::RENOMBRAR if !raiz => {
                 let n = nodo.unwrap_or(0);
@@ -1361,7 +1374,8 @@ impl App {
                 let l = t.len().min(255);
                 actual[..l].copy_from_slice(&t[..l]);
                 self.pendiente = Pendiente::Renombrar(n);
-                self.dialogo.entrada("Renombrar", "Nombre nuevo:", texto_de(&actual[..l]));
+                let abierto = self.dialogo.entrada("Renombrar", "Nombre nuevo:", texto_de(&actual[..l]));
+                self.si_no_abrio(abierto);
             }
             id::ELIMINAR if !raiz => {
                 let n = nodo.unwrap_or(0);
@@ -1371,7 +1385,8 @@ impl App {
                 } else {
                     "¿Mandar el archivo a la papelera? Se puede recuperar desde ahí."
                 };
-                self.dialogo.abrir(TipoDialogo::Pregunta, "Eliminar", texto, &["A la papelera", "Cancelar"]);
+                let abierto = self.dialogo.abrir(TipoDialogo::Pregunta, "Eliminar", texto, &["A la papelera", "Cancelar"]);
+                self.si_no_abrio(abierto);
             }
             id::COPIAR if !raiz => {
                 self.copiado = nodo.and_then(|n| self.ruta_de(n));
@@ -1702,7 +1717,8 @@ impl App {
         let Some(ranura) = self.pestanas.dato(p).map(|d| d as usize) else { return };
         if self.editores[ranura].modificado() {
             self.pendiente = Pendiente::CerrarCambios(ranura);
-            self.dialogo.abrir(TipoDialogo::Pregunta, "Cambios sin guardar", "El archivo tiene cambios sin guardar.", &["Guardar", "No guardar", "Cancelar"]);
+            let abierto = self.dialogo.abrir(TipoDialogo::Pregunta, "Cambios sin guardar", "El archivo tiene cambios sin guardar.", &["Guardar", "No guardar", "Cancelar"]);
+            self.si_no_abrio(abierto);
             return;
         }
         self.quitar_ranura(ranura);
@@ -1848,7 +1864,8 @@ impl App {
             id::SALIR => {
                 if self.hay_cambios() {
                     self.pendiente = Pendiente::SalirCambios;
-                    self.dialogo.abrir(TipoDialogo::Pregunta, "Salir", "Hay archivos con cambios sin guardar.", &["Guardar todo", "Salir sin guardar", "Cancelar"]);
+                    let abierto = self.dialogo.abrir(TipoDialogo::Pregunta, "Salir", "Hay archivos con cambios sin guardar.", &["Guardar todo", "Salir sin guardar", "Cancelar"]);
+                    self.si_no_abrio(abierto);
                 } else {
                     self.salir = true;
                 }
@@ -1917,11 +1934,17 @@ impl App {
                 self.paleta = paleta(!self.paleta.oscura);
                 self.marcar_git();
             }
-            id::ATAJOS => self.dialogo.mensaje(
+            id::ATAJOS => {
+                let abierto = self.dialogo.mensaje(
                 "Atajos de teclado",
                 "Ctrl+O abrir carpeta · Ctrl+Mayús+N nuevo proyecto · Ctrl+S guardar · Ctrl+Mayús+S guardar todo · Ctrl+W cerrar pestaña · Ctrl+Tab otra pestaña · Ctrl+B explorador · Ctrl+J terminal (y pasar el foco) · Ctrl+Q salir. En la terminal, Ctrl+Mayús+V pega.",
-            ),
-            id::ACERCA => self.dialogo.mensaje("IDE de RustGraph", "Hecho entero con RustGraph: sin escritorio gráfico, sin memoria dinámica y sin libc. Software libre (GPLv3)."),
+                );
+                self.si_no_abrio(abierto);
+            }
+            id::ACERCA => {
+                let abierto = self.dialogo.mensaje("IDE de RustGraph", "Hecho entero con RustGraph: sin escritorio gráfico, sin memoria dinámica y sin libc. Software libre (GPLv3).");
+                self.si_no_abrio(abierto);
+            }
             _ => {}
         }
     }
@@ -2070,7 +2093,8 @@ impl App {
                 );
                 let n = w.n;
                 self.pendiente = Pendiente::ReemplazarProyecto;
-                self.dialogo.abrir(TipoDialogo::Pregunta, "Reemplazar en el proyecto", texto_de(&t[..n]), &["Reemplazar", "Cancelar"]);
+                let abierto = self.dialogo.abrir(TipoDialogo::Pregunta, "Reemplazar en el proyecto", texto_de(&t[..n]), &["Reemplazar", "Cancelar"]);
+                self.si_no_abrio(abierto);
             }
         }
     }
@@ -2176,7 +2200,7 @@ impl App {
     #[cfg(test)]
     fn responder_con_texto(&mut self, texto: &str) {
         let p = self.pendiente;
-        self.dialogo.entrada("", "", texto);
+        assert!(self.dialogo.entrada("", "", texto), "la respuesta de la prueba entra");
         self.pendiente = p;
         self.responder(Respuesta::Boton(0));
     }

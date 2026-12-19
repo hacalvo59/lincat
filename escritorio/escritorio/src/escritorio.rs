@@ -142,17 +142,23 @@ impl<'a> Escritorio<'a> {
     // ── Cambios → flags del bus ──────────────────────────────────────
 
     /// Publica en `bus` un flag por cada capa cambiada de cada objeto y limpia
-    /// los bits. Devuelve cuántos flags publicó.
+    /// los bits. Devuelve cuántos flags publicó. Si el bus se llena, lo que no
+    /// entró queda marcado en su objeto para la vuelta siguiente: no se pierde.
     pub fn publicar_cambios(&mut self, bus: &Bus) -> u32 {
         let mut n = 0;
         for o in self.objetos.iter_mut() {
             let bits = o.tomar_cambios();
+            let mut quedan = 0u8;
             for capa in 0..crate::tabla_ids::N_MATRICES as u8 {
                 if bits & (1 << capa) != 0 {
-                    bus.publicar_cambio_capa(o.id, capa);
-                    n += 1;
+                    if quedan == 0 && bus.publicar_cambio_capa(o.id, capa) {
+                        n += 1;
+                    } else {
+                        quedan |= 1 << capa;
+                    }
                 }
             }
+            o.devolver_cambios(quedan);
         }
         n
     }
@@ -181,7 +187,9 @@ impl<'a> Escritorio<'a> {
             return None;
         }
         let resultado = ejecutar_logica(flags, dato_util)?;
-        self.bus.publicar_registro(Evento::responder(evento, resultado as u128));
+        // Si el bus está lleno la respuesta no viaja: el bus lo cuenta en
+        // `perdidos()` y quien pidió lo ve; el resultado se devuelve igual.
+        let _viajo = self.bus.publicar_registro(Evento::responder(evento, resultado as u128));
         Some(resultado)
     }
 
@@ -233,7 +241,7 @@ mod tests {
         let mut esc = Escritorio::sin_contenido();
         esc.registrar(ObjetoUniversal::calculo(5));
         let raw_req = armar_request(5, 2, COMPUTO_LINEA | COMPUTO_ARCO, 100);
-        esc.bus.publicar_registro(raw_req);
+        assert!(esc.bus.publicar_registro(raw_req));
 
         let resultado = esc.procesar_un_evento();
         assert_eq!(resultado, Some(130)); // 100 + 10 + 20
@@ -252,8 +260,8 @@ mod tests {
         esc.registrar(ObjetoUniversal::calculo(10));
         esc.registrar(ObjetoUniversal::calculo(20));
 
-        esc.bus.publicar_registro(armar_request(10, 0, COMPUTO_LINEA, 100));
-        esc.bus.publicar_registro(armar_request(20, 1, COMPUTO_LINEA | COMPUTO_ARCO, 100));
+        assert!(esc.bus.publicar_registro(armar_request(10, 0, COMPUTO_LINEA, 100)));
+        assert!(esc.bus.publicar_registro(armar_request(20, 1, COMPUTO_LINEA | COMPUTO_ARCO, 100)));
 
         let r1 = esc.procesar_un_evento();
         let r2 = esc.procesar_un_evento();

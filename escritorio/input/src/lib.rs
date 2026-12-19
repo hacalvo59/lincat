@@ -110,10 +110,11 @@ pub struct Input {
     pend_hi: usize,
     /// Índice de lectura del lote cargado.
     pend_lo: usize,
+    /// El evento que no entró en el bus (estaba lleno): sale primero la vez siguiente.
+    sin_publicar: Option<Evento>,
 }
 
 impl Input {
-    /// Abre un dispositivo evdev. `path` debe terminar en 0, ej. `b"/dev/input/event0\0"`.
     /// ¿Es un teclado (tiene la tecla A)? Los botones de encendido, la tapa o las teclas de
     /// brillo no cuentan.
     pub fn es_teclado(&self) -> bool {
@@ -132,6 +133,7 @@ impl Input {
         k::ioctl(self.fd, EVIOCGRAB, 1).map(|_| ())
     }
 
+    /// Abre un dispositivo evdev. `path` debe terminar en 0, ej. `b"/dev/input/event0\0"`.
     pub fn open(path: &[u8]) -> Result<Self, k::Errno> {
         let fd = k::open(path, k::O_RDONLY | k::O_NONBLOCK)?;
         Ok(Self {
@@ -145,6 +147,7 @@ impl Input {
             pend: [None; 16],
             pend_hi: 0,
             pend_lo: 0,
+            sin_publicar: None,
         })
     }
 
@@ -200,11 +203,22 @@ impl Input {
     }
 
     /// Lee todos los eventos pendientes y los publica en el `bus`.
-    /// Devuelve cuántos se publicaron.
+    /// Devuelve cuántos se publicaron. Si el bus se llena, el evento que no
+    /// entró queda guardado aquí y se publica primero en la llamada siguiente.
     pub fn leer_y_publicar(&mut self, bus: &Bus) -> usize {
         let mut cont = 0;
+        if let Some(ev) = self.sin_publicar.take() {
+            if !bus.publicar(ev) {
+                self.sin_publicar = Some(ev);
+                return 0;
+            }
+            cont += 1;
+        }
         while let Some(ev) = self.leer_evento() {
-            bus.publicar(ev);
+            if !bus.publicar(ev) {
+                self.sin_publicar = Some(ev);
+                break;
+            }
             cont += 1;
         }
         cont
@@ -391,7 +405,7 @@ mod tests {
     fn dispositivo() -> Input {
         // fd inválido: estos tests solo prueban la traducción, no leen nada.
         Input { fd: -1, mouse_x: 0, mouse_y: 0, lim_w: 0, lim_h: 0, abs_x: None, abs_y: None,
-                pend: [None; 16], pend_hi: 0, pend_lo: 0 }
+                pend: [None; 16], pend_hi: 0, pend_lo: 0, sin_publicar: None }
     }
 
     fn ev(type_: u16, code: u16, value: i32) -> InputEvent {

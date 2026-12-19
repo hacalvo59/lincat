@@ -19,8 +19,10 @@ const RELLENO: i32 = 18;
 const ALTO_BOTON: i32 = 32;
 const ALTO_RENGLON: i32 = 22;
 /// Caracteres por renglón del texto.
-const COLS: usize = 52;
-const RENGLONES: usize = 10;
+/// Caracteres por renglón del texto.
+pub const COLS: usize = 52;
+/// Renglones del texto: lo que no entra no se abre.
+pub const RENGLONES: usize = 10;
 
 /// Qué pinta tiene (el ícono).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -64,12 +66,37 @@ impl Default for Dialogo {
 }
 
 fn copiar(destino: &mut [u8], t: &str) -> usize {
-    let mut n = t.len().min(destino.len());
-    while !t.is_char_boundary(n) {
-        n -= 1;
+    destino[..t.len()].copy_from_slice(t.as_bytes());
+    t.len()
+}
+
+/// Parte `t` en renglones de a lo sumo [`COLS`] caracteres (corta en el último blanco) y
+/// llama a `f` con cada uno; devuelve cuántos son.
+fn partir(t: &str, mut f: impl FnMut(usize, &str)) -> usize {
+    let mut k = 0;
+    for parrafo in t.split('\n') {
+        let mut resto = parrafo;
+        loop {
+            let mut corte = resto.len();
+            let mut blanco = None;
+            for (n, (i, c)) in resto.char_indices().enumerate() {
+                if n == COLS {
+                    corte = blanco.unwrap_or(i);
+                    break;
+                }
+                if c == ' ' {
+                    blanco = Some(i);
+                }
+            }
+            f(k, &resto[..corte]);
+            k += 1;
+            resto = resto[corte..].trim_start_matches(' ');
+            if resto.is_empty() {
+                break;
+            }
+        }
     }
-    destino[..n].copy_from_slice(&t.as_bytes()[..n]);
-    n
+    k
 }
 
 impl Dialogo {
@@ -99,9 +126,16 @@ impl Dialogo {
         self.abierto = false;
     }
 
-    /// Abre un diálogo con `botones` (de 1 a [`MAX_BOTONES`]; el primero queda marcado). Los textos
-    /// largos se cortan.
-    pub fn abrir(&mut self, tipo: TipoDialogo, titulo: &str, texto: &str, botones: &[&'static str]) {
+    /// Abre un diálogo con `botones` (de 1 a [`MAX_BOTONES`]; el primero queda marcado). Sin
+    /// botones lleva «Aceptar». `false` (y no abre) si el título pasa de [`MAX_TITULO_DIALOGO`]
+    /// bytes, el texto de [`MAX_TEXTO_DIALOGO`] o de [`RENGLONES`] renglones, o hay más de
+    /// [`MAX_BOTONES`] botones: no se corta nada callado.
+    #[must_use = "devuelve false si algo no entra y el diálogo no se abre"]
+    pub fn abrir(&mut self, tipo: TipoDialogo, titulo: &str, texto: &str, botones: &[&'static str]) -> bool {
+        let largo = texto.len() > MAX_TEXTO_DIALOGO || partir(texto, |_, _| ()) > RENGLONES;
+        if titulo.len() > MAX_TITULO_DIALOGO || largo || botones.len() > MAX_BOTONES {
+            return false;
+        }
         self.tipo = tipo;
         self.n_titulo = copiar(&mut self.titulo, titulo);
         self.n_texto = copiar(&mut self.texto, texto);
@@ -115,24 +149,35 @@ impl Dialogo {
         self.marcado = 0;
         self.abierto = true;
         self.campo.poner_foco(tipo == TipoDialogo::Entrada);
+        true
     }
 
     /// Un mensaje con «Aceptar».
-    pub fn mensaje(&mut self, titulo: &str, texto: &str) {
-        self.abrir(TipoDialogo::Informacion, titulo, texto, &["Aceptar"]);
+    #[must_use = "devuelve false si algo no entra"]
+    pub fn mensaje(&mut self, titulo: &str, texto: &str) -> bool {
+        self.abrir(TipoDialogo::Informacion, titulo, texto, &["Aceptar"])
     }
 
     /// Una pregunta con «Sí» y «No».
-    pub fn confirmar(&mut self, titulo: &str, texto: &str) {
-        self.abrir(TipoDialogo::Pregunta, titulo, texto, &["Sí", "No"]);
+    #[must_use = "devuelve false si algo no entra"]
+    pub fn confirmar(&mut self, titulo: &str, texto: &str) -> bool {
+        self.abrir(TipoDialogo::Pregunta, titulo, texto, &["Sí", "No"])
     }
 
-    /// Pide un texto (con `inicial` ya escrito y seleccionado).
-    pub fn entrada(&mut self, titulo: &str, texto: &str, inicial: &str) {
-        self.abrir(TipoDialogo::Entrada, titulo, texto, &["Aceptar", "Cancelar"]);
+    /// Pide un texto (con `inicial` ya escrito y seleccionado). `false` (y no abre) si algo no
+    /// entra, también `inicial` en el campo.
+    #[must_use = "devuelve false si algo no entra"]
+    pub fn entrada(&mut self, titulo: &str, texto: &str, inicial: &str) -> bool {
+        if rustgraph_entrada_texto::cabe(inicial, false).is_err() {
+            return false;
+        }
+        if !self.abrir(TipoDialogo::Entrada, titulo, texto, &["Aceptar", "Cancelar"]) {
+            return false;
+        }
         self.campo.vaciar();
-        self.campo.con_texto(inicial);
+        let entro = self.campo.con_texto(inicial);
         self.campo.seleccionar_todo();
+        entro.is_ok()
     }
 
     /// Lo escrito en el campo (en un diálogo de entrada).
@@ -143,34 +188,9 @@ impl Dialogo {
     // ── Lugares ──────────────────────────────────────────────────────
 
     /// Los renglones del texto (cortando en blancos y en los saltos).
-    fn renglones(&self, mut f: impl FnMut(usize, &str)) {
+    fn renglones(&self, f: impl FnMut(usize, &str)) {
         let t = core::str::from_utf8(&self.texto[..self.n_texto]).unwrap_or("");
-        let mut k = 0;
-        for parrafo in t.split('\n') {
-            let mut resto = parrafo;
-            loop {
-                if k == RENGLONES {
-                    return;
-                }
-                let mut corte = resto.len();
-                let mut blanco = None;
-                for (n, (i, c)) in resto.char_indices().enumerate() {
-                    if n == COLS {
-                        corte = blanco.unwrap_or(i);
-                        break;
-                    }
-                    if c == ' ' {
-                        blanco = Some(i);
-                    }
-                }
-                f(k, &resto[..corte]);
-                k += 1;
-                resto = resto[corte..].trim_start_matches(' ');
-                if resto.is_empty() {
-                    break;
-                }
-            }
-        }
+        partir(t, f);
     }
 
     fn n_renglones(&self) -> i32 {
@@ -336,23 +356,23 @@ mod tests {
     #[test]
     fn mensaje_y_pregunta() {
         let mut d = Dialogo::nuevo();
-        d.mensaje("Listo", "El programa se guardó.");
+        assert!(d.mensaje("Listo", "El programa se guardó."));
         assert!(d.abierto());
         assert_eq!(d.procesar(&Evento::TeclaPresionada(codigo::ENTER), PANTALLA).1, Some(Respuesta::Boton(0)));
         assert!(!d.abierto());
         // Pregunta de tres botones: Tab marca el siguiente; un clic en «Cancelar».
-        d.abrir(TipoDialogo::Advertencia, "Cambios sin guardar", "¿Guardar «pieza.nc» antes de cerrar?", &["Guardar", "No guardar", "Cancelar"]);
+        assert!(d.abrir(TipoDialogo::Advertencia, "Cambios sin guardar", "¿Guardar «pieza.nc» antes de cerrar?", &["Guardar", "No guardar", "Cancelar"]));
         d.procesar(&Evento::TeclaPresionada(codigo::TAB), PANTALLA);
         assert_eq!(d.procesar(&Evento::TeclaPresionada(codigo::ENTER), PANTALLA).1, Some(Respuesta::Boton(1)));
-        d.confirmar("Borrar", "¿Seguro?");
+        assert!(d.confirmar("Borrar", "¿Seguro?"));
         let caja = d.caja(PANTALLA);
         let b = d.rect_boton(caja, 1);
         let p = Point2D::new(b.x + 5, b.y + 5);
         assert_eq!(d.procesar(&Evento::MouseClick(p), PANTALLA).1, Some(Respuesta::Boton(1)));
         // Escape y la «×».
-        d.confirmar("Borrar", "¿Seguro?");
+        assert!(d.confirmar("Borrar", "¿Seguro?"));
         assert_eq!(d.procesar(&Evento::TeclaPresionada(codigo::ESC), PANTALLA).1, Some(Respuesta::Cancelar));
-        d.confirmar("Borrar", "¿Seguro?");
+        assert!(d.confirmar("Borrar", "¿Seguro?"));
         let c = Dialogo::rect_cerrar(d.caja(PANTALLA));
         assert_eq!(d.procesar(&Evento::MouseClick(Point2D::new(c.x + 3, c.y + 3)), PANTALLA).1, Some(Respuesta::Cancelar));
         // Cerrado no responde.
@@ -362,7 +382,9 @@ mod tests {
     #[test]
     fn pedir_un_texto() {
         let mut d = Dialogo::nuevo();
-        d.entrada("Renombrar", "El nombre nuevo del archivo:", "pieza.nc");
+        assert!(!d.entrada("Renombrar", "El nombre nuevo:", "ma\u{f1}ana.nc"), "el campo solo lleva ASCII");
+        assert!(!d.abierto());
+        assert!(d.entrada("Renombrar", "El nombre nuevo del archivo:", "pieza.nc"));
         assert_eq!(d.texto_escrito(), "pieza.nc");
         // Escribir reemplaza lo seleccionado.
         for k in [25, 18, 46, 24] {
@@ -377,8 +399,14 @@ mod tests {
     #[test]
     fn texto_largo_y_dibujo() {
         let mut d = Dialogo::nuevo();
-        let largo = "palabra ".repeat(100);
-        d.mensaje("Mucho texto", &largo);
+        // Lo que no entra lo dice y no abre: bytes de más, renglones de más, botones de más.
+        assert!(!d.mensaje("Mucho texto", &"palabra ".repeat(100)));
+        assert!(!d.mensaje("Mucho texto", &"a\n".repeat(RENGLONES + 1)));
+        assert!(!d.abrir(TipoDialogo::Pregunta, "t", "x", &["1", "2", "3", "4"]));
+        assert!(!d.abierto());
+        // Lo justo entra entero.
+        let largo = "palabra ".repeat(60);
+        assert!(d.mensaje("Mucho texto", &largo));
         let mut n = 0;
         d.renglones(|_, t| {
             assert!(t.chars().count() <= COLS);

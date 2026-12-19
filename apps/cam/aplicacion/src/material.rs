@@ -350,7 +350,7 @@ impl<'a> SimMaterial<'a> {
         self.avance = None;
         self.choques = Choques::default();
         self.sin_herramienta = false;
-        self.cambios.publicar_cambio_capa(OBJETO, CAPA_CONTENIDO);
+        let _ = self.cambios.publicar_cambio_capa(OBJETO, CAPA_CONTENIDO); // Lleno: el bus lo cuenta en perdidos() y atender() repinta todo.
     }
 
     /// Deja el material como está a los `ms` del programa. Hacia adelante solo
@@ -452,7 +452,7 @@ impl<'a> SimMaterial<'a> {
         av.numero = lineas.numero();
         self.avance = Some(av);
         if cambio {
-            self.cambios.publicar_cambio_capa(OBJETO, CAPA_CONTENIDO);
+            let _ = self.cambios.publicar_cambio_capa(OBJETO, CAPA_CONTENIDO); // Lleno: el bus lo cuenta en perdidos() y atender() repinta todo.
         }
     }
 
@@ -584,10 +584,10 @@ impl<'a> SimMaterial<'a> {
     /// Publica qué capa del objeto cambió y dice si hay que repintar.
     fn atender(&mut self, camara: &Camara, area: Rect, fondo: Rgb, grueso: bool) -> bool {
         if *camara != self.camara || area.w != self.area.w || area.h != self.area.h || grueso != self.grueso {
-            self.cambios.publicar_cambio_capa(OBJETO, CAPA_TRANSFORMACION);
+            let _ = self.cambios.publicar_cambio_capa(OBJETO, CAPA_TRANSFORMACION); // Lleno: el bus lo cuenta en perdidos() y atender() repinta todo.
         }
         if (fondo.r, fondo.g, fondo.b) != (self.fondo.r, self.fondo.g, self.fondo.b) {
-            self.cambios.publicar_cambio_capa(OBJETO, CAPA_APARIENCIA);
+            let _ = self.cambios.publicar_cambio_capa(OBJETO, CAPA_APARIENCIA); // Lleno: el bus lo cuenta en perdidos() y atender() repinta todo.
         }
         (self.camara, self.area, self.fondo, self.grueso) = (*camara, area, fondo, grueso);
         let mut pintar = false;

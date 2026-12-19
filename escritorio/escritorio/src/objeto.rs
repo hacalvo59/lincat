@@ -371,6 +371,12 @@ impl ObjetoUniversal {
         core::mem::take(&mut self.sucio)
     }
 
+    /// Vuelve a marcar capas que no se pudieron avisar (el bus estaba lleno):
+    /// quedan para la vuelta siguiente.
+    pub fn devolver_cambios(&mut self, bits: u8) {
+        self.sucio |= bits;
+    }
+
     /// Zona a repintar por un cambio: (donde estaba, donde está ahora).
     /// Rellenar la vieja con el fondo y redibujar ambas borra lo anterior y
     /// pinta lo nuevo. Después de llamarla, "donde estaba" pasa a ser "ahora".
