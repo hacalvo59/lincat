@@ -200,17 +200,11 @@ mod tests {
         t
     }
 
-    /// El orden en que las corre el nodo de la caja (lo dará el nodo de lógica del paso 3). El
-    /// director borra el aviso al empezar cada vuelta.
-    const FILA: [u8; 11] = [
-        f::ENCIMA, f::CERCA, f::TOMAR, f::TOCAR, f::ESCONDER_AL_TOCAR, f::ESCONDER_CLIC_AFUERA,
-        f::ESCONDER_CON_ESC, f::APARECER_CERCA, f::ESCONDER_LEJOS, f::MARCAR_RENGLON, f::RESALTAR_MARCADO,
-    ];
-
+    /// Una vuelta: el director borra el aviso al empezar y corre el nodo de la caja.
     fn vuelta(t: &mut TensorWidget, x: i64, y: i64, s: Suceso) -> bool {
         t.poner_bits(c0::AVISO, 0);
         let e = Entrada::en(x, y, s);
-        for n in FILA {
+        for &n in crate::nodos::nodo(rustgraph_catalogo::logica::CAJA).unwrap().funciones {
             funcion(n).unwrap()(t, &e);
         }
         t.bits(c0::ESTADO) & estado::TOMADO != 0

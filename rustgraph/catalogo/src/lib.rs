@@ -165,9 +165,23 @@ pub mod aviso {
 
 pub const AVISOS: [Entrada; 1] = [entrada(aviso::TOCADO, "tocado")];
 
-/// Los catálogos que se llenan en el paso 3.
-pub const WIDGETS: [Entrada; 0] = [];
-pub const LOGICA: [Entrada; 0] = [];
+/// Los widgets: cada palabra del dialecto. Lo que cada uno enciende y qué nodo usa está en
+/// `rustgraph-logica` (`widgets`).
+pub mod widget {
+    /// Un panel de opciones que aparece al acercar el ratón al borde de un panel.
+    pub const CAJA: u8 = 1;
+}
+
+pub const WIDGETS: [Entrada; 1] = [entrada(widget::CAJA, "caja")];
+
+/// Los nodos de lógica: qué funciones corren y en qué orden (en `rustgraph-logica`, `nodos`).
+/// Varios widgets pueden compartir un nodo.
+pub mod logica {
+    /// El de la caja: aparece en el borde, se recorre, se elige y se esconde.
+    pub const CAJA: u8 = 1;
+}
+
+pub const LOGICA: [Entrada; 1] = [entrada(logica::CAJA, "caja")];
 
 /// Las filas de un catálogo (`None` si el catálogo no existe).
 const fn filas(catalogo: u8) -> Option<&'static [Entrada]> {
@@ -267,7 +281,8 @@ mod tests {
     fn lo_que_no_existe_se_dice() {
         assert_eq!(nombre(Clave::nueva(cat::CAPAS, 7)), None);
         assert_eq!(nombre(Clave::nueva(N_CATALOGOS, 0)), None);
-        assert!(!existe(Clave::nueva(cat::WIDGETS, 0)), "Widgets todavía está vacío");
+        assert!(!existe(Clave::nueva(cat::WIDGETS, 0)), "los widgets empiezan en 1: el 0 es «ninguno»");
+        assert!(!existe(Clave::nueva(cat::LOGICA, 0)), "los nodos empiezan en 1: el 0 es «ninguno»");
         assert!(!existe(Clave::nueva(cat::FUNCIONES, 0)), "las funciones empiezan en 1: el 0 es «ninguna»");
         assert_eq!(buscar(cat::CAPAS, "Sombrero"), None);
         assert_eq!(buscar(cat::CAPAS, "Sombra"), Some(Clave::nueva(cat::CAPAS, capa::SOMBRA)));

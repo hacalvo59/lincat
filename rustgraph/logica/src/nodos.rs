@@ -1,0 +1,66 @@
+//! Los nodos de lógica (catálogo Lógica): ante un widget, qué funciones corren y en qué
+//! orden. Es la receta, no la cocina: solo números del catálogo de Funciones, sin código propio.
+//! Varios widgets pueden compartir un nodo (el botón y la opción de un menú se ven distinto pero
+//! hacen lo mismo).
+//!
+//! Corren en cada vuelta del ciclo T, en orden fijo: tiempo constante y el mismo resultado
+//! siempre. Los nodos como los de un autómata (Y/O, temporizadores, flancos…) serán funciones
+//! más del catálogo, encadenadas acá del mismo modo.
+
+use rustgraph_catalogo::{funcion as f, logica};
+
+/// Funciones a lo sumo en un nodo.
+pub const MAX_FUNCIONES: usize = 32;
+
+/// Un nodo: su número en el catálogo Lógica y sus funciones en orden.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Nodo {
+    pub numero: u8,
+    pub funciones: &'static [u8],
+}
+
+/// Los nodos, en el orden del catálogo.
+pub const NODOS: [Nodo; 1] = [Nodo {
+    numero: logica::CAJA,
+    // Primero se mira dónde está el puntero; después lo que hace un clic o una tecla; después
+    // aparecer o esconderse con el movimiento; al final lo que se ve (marcar y resaltar).
+    funciones: &[
+        f::ENCIMA,
+        f::CERCA,
+        f::TOMAR,
+        f::TOCAR,
+        f::ESCONDER_AL_TOCAR,
+        f::ESCONDER_CLIC_AFUERA,
+        f::ESCONDER_CON_ESC,
+        f::APARECER_CERCA,
+        f::ESCONDER_LEJOS,
+        f::MARCAR_RENGLON,
+        f::RESALTAR_MARCADO,
+    ],
+}];
+
+/// El nodo de un número (`None` si no existe: lo dice el director al cargar).
+pub fn nodo(numero: u8) -> Option<&'static Nodo> {
+    NODOS.iter().find(|n| n.numero == numero)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::funciones::funcion;
+    use rustgraph_catalogo::LOGICA;
+
+    #[test]
+    fn cada_nodo_del_catalogo_existe_y_sus_funciones_tambien() {
+        for e in &LOGICA {
+            let n = nodo(e.numero).unwrap_or_else(|| panic!("el nodo «{}» no está", e.nombre));
+            assert!(!n.funciones.is_empty() && n.funciones.len() <= MAX_FUNCIONES, "«{}»", e.nombre);
+            for &g in n.funciones {
+                assert!(funcion(g).is_some(), "«{}» usa la función {g}, que no existe", e.nombre);
+            }
+        }
+        for n in &NODOS {
+            assert!(LOGICA.iter().any(|e| e.numero == n.numero), "el nodo {} no está en el catálogo", n.numero);
+        }
+    }
+}

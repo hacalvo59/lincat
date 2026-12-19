@@ -5,15 +5,24 @@
 //! - `entrada`: lo que trajo el bus en la vuelta (el puntero y el suceso).
 //! - `funciones`: las funciones de la interfaz, una por número del catálogo de Funciones
 //!   (`rustgraph-catalogo`), todas con la misma firma.
+//! - `nodos`: los nodos de lógica: qué funciones corren y en qué orden.
+//! - `widgets`: la carcasa de cada widget: qué enciende, qué nodo usa, cuántas opciones lleva.
+//! - `relaciones`: lo que escribe el programador: una fila por widget usado (la entidad).
 //!
-//! Faltan los nodos de lógica (qué funciones, en qué orden) y el director que los corre en
-//! cada vuelta del ciclo T (pasos 3 y 4 de «Cómo se construye»).
+//! Falta el director que une todo al cargar y corre el plan en cada vuelta del ciclo T (paso 4
+//! de «Cómo se construye»).
 #![no_std]
 
 pub mod entrada;
 pub mod funciones;
+pub mod nodos;
+pub mod relaciones;
 pub mod tensor;
+pub mod widgets;
 
 pub use entrada::{Entrada, Suceso};
 pub use funciones::{funcion, Funcion};
+pub use nodos::{nodo, Nodo};
+pub use relaciones::{ErrorRelacion, Lugar, Opcion, Relacion, Relaciones};
 pub use tensor::{Dir, TensorWidget};
+pub use widgets::{def, DefWidget};
