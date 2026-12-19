@@ -150,6 +150,7 @@ dependencies = [
  "rustgraph-logica",
  "rustgraph-png",
  "rustgraph-render",
+ "rustgraph-teclado",
  "rustgraph-terminal",
  "rustgraph-texto",
  "rustgraph-ui",
@@ -294,6 +295,7 @@ dependencies = [
  "rustgraph-teclado",
  "rustgraph-terminal",
  "rustgraph-texto",
+ "rustgraph-widgets",
 ]
 
 [[package]]

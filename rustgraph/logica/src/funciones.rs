@@ -19,7 +19,7 @@ pub fn funcion(numero: u8) -> Option<Funcion> {
 }
 
 /// Número → función, en el orden del catálogo.
-const TABLA: [(u8, Funcion); 11] = [
+const TABLA: [(u8, Funcion); 15] = [
     (f::ENCIMA, encima),
     (f::CERCA, cerca),
     (f::TOMAR, tomar),
@@ -31,6 +31,10 @@ const TABLA: [(u8, Funcion); 11] = [
     (f::ESCONDER_LEJOS, esconder_lejos),
     (f::MARCAR_RENGLON, marcar_renglon),
     (f::RESALTAR_MARCADO, resaltar_marcado),
+    (f::TOMAR_ENCIMA_O_FOCO, tomar_encima_o_foco),
+    (f::PRESIONAR, presionar),
+    (f::TOCAR_AL_SOLTAR, tocar_al_soltar),
+    (f::TOCAR_CON_ENTER, tocar_con_enter),
 ];
 
 // ── Lo que comparten ──
@@ -165,6 +169,39 @@ fn resaltar_marcado(t: &mut TensorWidget, _e: &Entrada) {
     let n = t.entero(c0::MARCADO);
     let r = if t.visible() && t.habilitado(n) { rect_renglon(t, n) } else { [Q64::CERO; 4] };
     t.poner_rect(Dir::nueva(capa::RESALTADO, cn::ZONA_X), r);
+}
+
+/// `TOMAR_ENCIMA_O_FOCO`: el suceso es para el widget si está a la vista y es del ratón sobre
+/// él, o es Enter y tiene el foco. (No toma Esc: un botón siempre a la vista se lo quitaría a la
+/// app.)
+fn tomar_encima_o_foco(t: &mut TensorWidget, e: &Entrada) {
+    let si = t.visible() && ((e.suceso.de_raton() && esta(t, estado::ENCIMA)) || (e.suceso == Suceso::Tecla(codigo::ENTER) && esta(t, estado::FOCO)));
+    t.con_bits(c0::ESTADO, estado::TOMADO, si);
+}
+
+/// `PRESIONAR`: un clic encima lo hunde; al soltar, en cualquier lado, se levanta (así nunca
+/// queda hundido si se suelta afuera).
+fn presionar(t: &mut TensorWidget, e: &Entrada) {
+    match e.suceso {
+        Suceso::Clic if t.visible() && esta(t, estado::ENCIMA) => t.con_bits(c0::ESTADO, estado::PRESIONADO, true),
+        Suceso::Suelto => t.con_bits(c0::ESTADO, estado::PRESIONADO, false),
+        _ => {}
+    }
+}
+
+/// `TOCAR_AL_SOLTAR`: soltar encima de lo que estaba hundido avisa «tocado». Si se suelta
+/// afuera, no: así se puede arrepentir corriendo el puntero antes de soltar.
+fn tocar_al_soltar(t: &mut TensorWidget, e: &Entrada) {
+    if t.visible() && e.suceso == Suceso::Suelto && esta(t, estado::PRESIONADO) && esta(t, estado::ENCIMA) {
+        t.con_bits(c0::AVISO, 1 << aviso::TOCADO, true);
+    }
+}
+
+/// `TOCAR_CON_ENTER`: con el foco, Enter avisa «tocado».
+fn tocar_con_enter(t: &mut TensorWidget, e: &Entrada) {
+    if t.visible() && e.suceso == Suceso::Tecla(codigo::ENTER) && esta(t, estado::FOCO) {
+        t.con_bits(c0::AVISO, 1 << aviso::TOCADO, true);
+    }
 }
 
 #[cfg(test)]

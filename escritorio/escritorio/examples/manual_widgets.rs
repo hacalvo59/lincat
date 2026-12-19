@@ -1056,6 +1056,263 @@ fn caja_pasos(dir: &str, p: &Paleta, sufijo: &str) {
     });
 }
 
+// ── El botón del tensor ───────────────────────────────────────────────────────
+//
+// El botón hecho como la caja: una fila de Relaciones, su tensor, las funciones de su nodo y el
+// dibujo leído del tensor (`rustgraph_interfaz::capas`). Todas las imágenes salen del director.
+
+mod boton_del_tensor {
+    use super::*;
+    use rustgraph_catalogo::{capa, variante, widget, Clave};
+    use rustgraph_interfaz::capas::{dibujar_boton_con, estilo_boton};
+    use rustgraph_logica::tensor::{c0, estado};
+    use rustgraph_logica::{Aplicacion, Director, Dir, Entrada, Lugar, Relaciones, Salida, Suceso, TensorWidget};
+    use rustgraph_teclado::codigo;
+
+    pub type D = Director<'static, [TensorWidget; 1], 1, 1>;
+
+    /// Un director con un botón «Guardar» en `lugar`, de la variante `v`, que lleva a `guardar`.
+    pub fn uno(v: u8, lugar: [i64; 4], pantalla: (i64, i64)) -> D {
+        let q = Q64::de_entero;
+        let mut r: Relaciones<1, 1> = Relaciones::nueva();
+        r.agregar(widget::BOTON, "Guardar", Lugar::En(lugar.map(q)), "guardar").expect("entra");
+        r.variante(v).expect("existe");
+        let r: &'static Relaciones<1, 1> = Box::leak(Box::new(r));
+        let app = Aplicacion { funciones: &["guardar"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(pantalla.0), q(pantalla.1)] };
+        Director::cargar(r, &app, [TensorWidget::nuevo()]).expect("el botón carga")
+    }
+
+    /// Una vuelta con el puntero en (x, y) y ese suceso.
+    pub fn vuelta(d: &mut D, x: i64, y: i64, s: Suceso) -> Salida {
+        d.vuelta(&Entrada::en(x, y, s), 0)
+    }
+
+    /// Una pila con una capa en cada matriz que usa el botón: así se ve qué pinta cada una.
+    pub fn estilo_completo(p: &Paleta) -> Estilo {
+        let negro = Rgb::new(0, 0, 0);
+        Estilo::vacio()
+            .con(Capa::Sombra { dx: 0, dy: 5, blur: 10, spread: 0, color: negro, alpha: 160 }, SIEMPRE)
+            .con(Capa::Relleno(Pintura::Vertical(p.acento_hover(), p.acento_presionado())), SIEMPRE)
+            .con(Capa::Borde { grosor: 1, pintura: Pintura::Solido(mezclar(negro, p.acento, 70)), lado: Lado::Dentro }, SIEMPRE)
+            .con(Capa::Borde { grosor: 2, pintura: Pintura::Solido(p.texto), lado: Lado::Fuera }, FOCO)
+            .con(Capa::Resplandor { blur: 14, color: p.acento, alpha: 190 }, FOCO)
+    }
+
+    /// Los bits del estado, con sus nombres.
+    pub fn nombres_estado(b: u128) -> String {
+        let mut v = Vec::new();
+        for (bit, n) in [(estado::ENCIMA, "ENCIMA"), (estado::TOMADO, "TOMADO"), (estado::PRESIONADO, "PRESIONADO"), (estado::FOCO, "FOCO")] {
+            if b & bit != 0 {
+                v.push(n);
+            }
+        }
+        if v.is_empty() { "0 (nada)".into() } else { v.join(" + ") }
+    }
+
+    fn texto(s: &Surface, p: &Paleta, x: i32, y: i32, t: &str, c: Rgb) {
+        dibujar_texto_con(s, x, y, t, &Fuente::PEQUENA, c);
+        let _ = p;
+    }
+
+    /// 1. El botón y su tensor, punto por punto: cada número es una capa (una matriz).
+    pub fn con_su_tensor(dir: &str, p: &Paleta, sufijo: &str) {
+        let (w, h) = (1180u32, 600u32);
+        let mut d = uno(variante::SUGERIDO, [150, 250, 210, 56], (w as i64, h as i64));
+        vuelta(&mut d, 250, 270, Suceso::Movio);
+        assert!(d.enfocar(0));
+        let mut l = Lienzo::nuevo(w, h, p.escritorio);
+        let s = l.s();
+        titulo(&s, p, 20, 14, "El botón y su tensor: cada número es una capa (una matriz del tensor)");
+        s.fill_rect(Rect::new(20, 50, 480, 530), p.fondo);
+        rotulo(&s, p, 34, 60, "En pantalla (puntero encima y con el foco):");
+        dibujar_boton_con(&s, p, &d, 0, &estilo_completo(p));
+        puntos(&s, Rect::new(150, 250, 210, 56));
+        // Los puntos sobre el botón.
+        marca(&s, p, (90, 190), (150, 250), 0); // el lugar
+        marca(&s, p, (90, 330), (205, 278), 1); // relleno y texto
+        marca(&s, p, (260, 400), (260, 318), 2); // la sombra
+        marca(&s, p, (430, 200), (361, 262), 3); // borde y anillo
+        marca(&s, p, (430, 360), (378, 300), 5); // el resplandor
+        rotulo(&s, p, 34, 470, "La capa 4 (Resaltado) y la 6 (Reserva) no las usa:");
+        rotulo(&s, p, 34, 488, "están en el tensor, apagadas y sin costo.");
+        rotulo(&s, p, 34, 520, "La pila de este dibujo tiene una capa en cada matriz;");
+        rotulo(&s, p, 34, 538, "la de siempre (estilo_boton) usa solo la 1 y la 3.");
+
+        // El tensor, leído de verdad.
+        let t = d.tensor(0).unwrap();
+        let r = t.rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso());
+        let activas = t.bits(c0::ACTIVAS) as u8;
+        let logica = Clave::de_bits(t.bits(c0::LOGICA) as u16);
+        let si = |c: u8| if t.encendida(c) { "encendida" } else { "apagada" };
+        let filas: [(u32, String, Vec<String>); 7] = [
+            (0, "Capa 0 · Transformación y control".into(), vec![
+                format!("LUGAR (casillas 8-11) = {} {} {} {}", r[0], r[1], r[2], r[3]),
+                format!("ACTIVAS (12) = {activas:08b}  (bit 7 = VIVO; bits 0-6 = los ojos)"),
+                format!("LOGICA (13) = catálogo {} · nodo {} (boton)", logica.catalogo(), logica.numero()),
+                format!("ESTADO (15) = {}", nombres_estado(t.bits(c0::ESTADO))),
+            ]),
+            (1, format!("Capa 1 · Contenido ({})", si(capa::CONTENIDO)), vec![
+                format!("VARIANTE (casilla 0) = {} (sugerido)", t.variante(capa::CONTENIDO)),
+                "pinta: el relleno y el texto «Guardar» (de la fila)".into(),
+            ]),
+            (2, format!("Capa 2 · Sombra ({})", si(capa::SOMBRA)), vec!["pinta: la sombra de la pila".into()]),
+            (3, format!("Capa 3 · Borde ({})", si(capa::BORDE)), vec!["pinta: el borde y el anillo del foco".into()]),
+            (4, format!("Capa 4 · Resaltado ({})", si(capa::RESALTADO)), vec!["el botón no la usa".into()]),
+            (5, format!("Capa 5 · Brillo ({})", si(capa::BRILLO)), vec!["pinta: el resplandor".into()]),
+            (6, format!("Capa 6 · Reserva ({})", si(capa::RESERVA)), vec!["libre".into()]),
+        ];
+        let x = 530;
+        let mut y = 56;
+        rotulo(&s, p, x, y, "El tensor del botón (lo que guarda; el dibujo solo lo lee):");
+        y += 26;
+        for (n, cab, lineas) in filas.iter() {
+            let tenue = *n == 4 || *n == 6;
+            if !tenue {
+                marca(&s, p, (x + 10, y + 9), (x + 10, y + 9), *n);
+            }
+            dibujar_texto_con(&s, x + 30, y, cab, &Fuente::NORMAL.negrita(), if tenue { p.texto_tenue } else { p.texto });
+            y += 22;
+            for li in lineas {
+                texto(&s, p, x + 30, y, li, p.texto_tenue);
+                y += 17;
+            }
+            y += 8;
+        }
+        l.guardar(dir, &format!("boton-tensor{sufijo}"));
+    }
+
+    /// 2. Las capas de a una, con el ojo de cada una (`Director::encender`).
+    pub fn capas(dir: &str, p: &Paleta, sufijo: &str) {
+        let (cw, ch) = (250u32, 130u32);
+        let casos: [(&str, &[u8]); 6] = [
+            ("todas apagadas: el lugar", &[]),
+            ("+ capa 1, Contenido", &[capa::CONTENIDO]),
+            ("+ capa 2, Sombra", &[capa::CONTENIDO, capa::SOMBRA]),
+            ("+ capa 3, Borde", &[capa::CONTENIDO, capa::SOMBRA, capa::BORDE]),
+            ("+ capa 5, Brillo", &[capa::CONTENIDO, capa::SOMBRA, capa::BORDE, capa::BRILLO]),
+            ("el botón entero", &[capa::CONTENIDO, capa::SOMBRA, capa::BORDE, capa::BRILLO]),
+        ];
+        let nombres: Vec<String> = casos.iter().map(|c| c.0.to_string()).collect();
+        tira(dir, &format!("boton-tensor-capas{sufijo}"), p, p.escritorio, p.fondo, "El botón, capa por capa: se encienden los ojos de a uno (ACTIVAS, casilla 12)", (cw, ch), 3, &nombres, true, &|s, i| {
+            let mut d = uno(variante::SUGERIDO, [25, 30, 200, 52], (cw as i64, ch as i64));
+            vuelta(&mut d, 120, 50, Suceso::Movio);
+            assert!(d.enfocar(0));
+            for c in [capa::CONTENIDO, capa::SOMBRA, capa::BORDE, capa::BRILLO] {
+                assert!(d.encender(0, c, casos[i].1.contains(&c)));
+            }
+            dibujar_boton_con(s, p, &d, 0, &estilo_completo(p));
+            if i == 0 {
+                puntos(s, Rect::new(25, 30, 200, 52));
+            }
+            let a = d.tensor(0).unwrap().bits(c0::ACTIVAS) as u8;
+            texto(s, p, 25, 108, &format!("ACTIVAS = {a:08b}"), p.texto_tenue);
+        });
+    }
+
+    /// 3. El viaje de un clic: lo que pasa en el tensor en cada vuelta.
+    pub fn vueltas(dir: &str, p: &Paleta, sufijo: &str) {
+        let (cw, ch) = (270u32, 170u32);
+        // (rótulo, puntero, suceso)
+        let pasos: [(&str, (i64, i64), Suceso); 7] = [
+            ("cargado: nace a la vista", (5, 5), Suceso::Nada),
+            ("el puntero llega: Movio", (120, 45), Suceso::Movio),
+            ("se aprieta: Clic", (120, 45), Suceso::Clic),
+            ("se suelta encima: Suelto", (120, 45), Suceso::Suelto),
+            ("el puntero se va: Movio", (5, 5), Suceso::Movio),
+            ("Tab: el foco", (5, 5), Suceso::Tecla(codigo::TAB)),
+            ("Enter, con el foco", (5, 5), Suceso::Tecla(codigo::ENTER)),
+        ];
+        let nombres: Vec<String> = pasos.iter().map(|c| c.0.to_string()).collect();
+        tira(dir, &format!("boton-vueltas{sufijo}"), p, p.escritorio, p.fondo, "El viaje de un clic: cada celda es una vuelta del ciclo T (lo de antes queda en el tensor)", (cw, ch), 4, &nombres, false, &|s, i| {
+            let mut d = uno(variante::SUGERIDO, [35, 20, 200, 50], (cw as i64, ch as i64));
+            let mut salida = None;
+            for (_, (x, y), su) in &pasos[..=i] {
+                salida = Some(vuelta(&mut d, *x, *y, *su));
+            }
+            let salida = salida.unwrap();
+            dibujar_boton_con(s, p, &d, 0, &estilo_boton(p, variante::SUGERIDO));
+            let t = d.tensor(0).unwrap();
+            let (x, y) = pasos[i].1;
+            if x > 10 {
+                // El puntero.
+                s.fill_rect(Rect::new(x as i32, y as i32, 2, 12), p.texto);
+                s.fill_rect(Rect::new(x as i32, y as i32, 9, 2), p.texto);
+            }
+            let aviso = if t.bits(c0::AVISO) & 1 != 0 { "TOCADO" } else { "0" };
+            let corre = if salida.funciones().is_empty() { "nada".to_string() } else { "«guardar»".to_string() };
+            texto(s, p, 12, 86, &format!("ESTADO = {}", nombres_estado(t.bits(c0::ESTADO))), p.texto);
+            texto(s, p, 12, 106, &format!("AVISO = {aviso}"), if aviso == "0" { p.texto_tenue } else { p.acento });
+            texto(s, p, 12, 126, &format!("la app corre: {corre}"), if salida.funciones().is_empty() { p.texto_tenue } else { p.acento });
+            texto(s, p, 12, 146, &format!("el suceso es del botón: {}", if salida.tomado { "sí" } else { "no" }), p.texto_tenue);
+        });
+    }
+
+    /// 4. Qué se puede tocar, y qué cambia.
+    pub fn que_tocar(dir: &str, p: &Paleta, sufijo: &str) {
+        let (cw, ch) = (270u32, 96u32);
+        let negro = Rgb::new(0, 0, 0);
+        let blanco = Rgb::new(255, 255, 255);
+        let verde = Paleta { acento: Rgb::new(40, 170, 90), ..*p };
+        let pilas: [(&str, Estilo); 6] = [
+            ("pila: relieve", Estilo::vacio()
+                .con(Capa::Sombra { dx: 0, dy: 3, blur: 6, spread: 0, color: negro, alpha: 140 }, SIEMPRE)
+                .con(Capa::Relleno(Pintura::Vertical(p.control_hover(), p.control_presionado())), SIEMPRE)
+                .con(Capa::Biselado { luz: blanco, sombra: negro }, SIEMPRE)),
+            ("pila: solo contorno", Estilo::vacio()
+                .con(Capa::Borde { grosor: 2, pintura: Pintura::Solido(p.acento), lado: Lado::Dentro }, SIEMPRE)),
+            ("pila: neón", Estilo::vacio()
+                .con(Capa::Resplandor { blur: 12, color: p.acento, alpha: 200 }, SIEMPRE)
+                .con(Capa::Relleno(Pintura::Solido(p.fondo)), SIEMPRE)
+                .con(Capa::Borde { grosor: 2, pintura: Pintura::Solido(p.acento), lado: Lado::Dentro }, SIEMPRE)),
+            ("pila: hundido", Estilo::vacio()
+                .con(Capa::Relleno(Pintura::Solido(p.control())), SIEMPRE)
+                .con(Capa::SombraInterior { dx: 0, dy: 3, blur: 6, color: negro, alpha: 200 }, SIEMPRE)),
+            ("pila: con grano", Estilo::vacio()
+                .con(Capa::Relleno(Pintura::Solido(p.acento)), SIEMPRE)
+                .con(Capa::Ruido { alpha: 60 }, SIEMPRE)),
+            ("pila: degradado y sombra", Estilo::vacio()
+                .con(Capa::Sombra { dx: 0, dy: 5, blur: 10, spread: 0, color: negro, alpha: 160 }, SIEMPRE)
+                .con(Capa::Relleno(Pintura::Vertical(p.acento_hover(), p.acento_presionado())), SIEMPRE)),
+        ];
+        // (rótulo = lo que se escribe, variante, puntero encima, foco, ojos apagados, paleta, pila)
+        struct Caso<'a> { codigo: &'a str, v: u8, encima: bool, foco: bool, apagar: &'a [u8], verde: bool, pila: Option<usize> }
+        let c = |codigo, v, encima, foco, apagar: &'static [u8], verde, pila| Caso { codigo, v, encima, foco, apagar, verde, pila };
+        let casos = [
+            c("r.variante(variante::NORMAL)", variante::NORMAL, false, false, &[], false, None),
+            c("r.variante(variante::SUGERIDO)", variante::SUGERIDO, false, false, &[], false, None),
+            c("r.variante(variante::DESTRUCTIVO)", variante::DESTRUCTIVO, false, false, &[], false, None),
+            c("r.variante(variante::PLANO) · encima", variante::PLANO, true, false, &[], false, None),
+            c("puntero encima: ESTADO = ENCIMA", variante::NORMAL, true, false, &[], false, None),
+            c("d.enfocar(e): ESTADO = FOCO", variante::NORMAL, false, true, &[], false, None),
+            c("foco, con d.encender(e, BORDE, false)", variante::NORMAL, false, true, &[capa::BORDE], false, None),
+            c("p.acento = verde (la paleta)", variante::SUGERIDO, false, true, &[], true, None),
+            c(pilas[0].0, variante::NORMAL, false, false, &[], false, Some(0)),
+            c(pilas[1].0, variante::NORMAL, false, false, &[], false, Some(1)),
+            c(pilas[2].0, variante::NORMAL, false, false, &[], false, Some(2)),
+            c(pilas[3].0, variante::NORMAL, false, false, &[], false, Some(3)),
+            c(pilas[4].0, variante::SUGERIDO, false, false, &[], false, Some(4)),
+            c(pilas[5].0, variante::SUGERIDO, false, false, &[], false, Some(5)),
+            c("pila de efectos, ojo SOMBRA apagado", variante::SUGERIDO, false, false, &[capa::SOMBRA], false, Some(5)),
+            c("CNC: solo Contenido (sin efectos)", variante::SUGERIDO, false, false, &[capa::SOMBRA, capa::BORDE, capa::BRILLO], false, Some(5)),
+        ];
+        let nombres: Vec<String> = casos.iter().map(|c| c.codigo.to_string()).collect();
+        tira(dir, &format!("boton-que-tocar{sufijo}"), p, p.escritorio, p.fondo, "Qué se puede tocar: el mismo botón, cambiando una cosa por vez (el rótulo es lo que se escribe)", (cw, ch), 4, &nombres, false, &|s, i| {
+            let k = &casos[i];
+            let pal = if k.verde { verde } else { *p };
+            let mut d = uno(k.v, [35, 22, 200, 50], (cw as i64, ch as i64));
+            vuelta(&mut d, if k.encima { 130 } else { 3 }, if k.encima { 45 } else { 3 }, Suceso::Movio);
+            if k.foco {
+                assert!(d.enfocar(0));
+            }
+            for &a in k.apagar {
+                assert!(d.encender(0, a, false));
+            }
+            let estilo = match k.pila { Some(j) => pilas[j].1, None => estilo_boton(&pal, k.v) };
+            dibujar_boton_con(s, &pal, &d, 0, &estilo);
+        });
+    }
+}
+
 fn main() {
     let dir = std::env::args().nth(1).unwrap_or_else(|| "rustgraph/docs/manual/img".into());
     std::fs::create_dir_all(&dir).unwrap();
@@ -1087,6 +1344,10 @@ fn main() {
         combo_pasos(&dir, &t, sufijo);
         campo_pasos(&dir, &t, sufijo);
         caja_pasos(&dir, &p, sufijo);
+        boton_del_tensor::con_su_tensor(&dir, &p, sufijo);
+        boton_del_tensor::capas(&dir, &p, sufijo);
+        boton_del_tensor::vueltas(&dir, &p, sufijo);
+        boton_del_tensor::que_tocar(&dir, &p, sufijo);
     }
     // El mismo botón con un tema clásico: su estilo tiene más capas (sombra, degradado, bisel…).
     boton_pasos(&dir, &Theme::por_defecto(), "boton-pasos-clasico", Variante::Normal, true, true);

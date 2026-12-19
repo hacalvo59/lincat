@@ -17,6 +17,7 @@ rustgraph-catalogo = { path = "../../rustgraph/catalogo" }
 rustgraph-logica = { path = "../../rustgraph/logica" }
 
 [dev-dependencies]
+rustgraph-widgets = { path = "../../rustgraph/widgets" }
 rustgraph-png = { path = "../../rustgraph/png" }
 rustgraph-editor = { path = "../../rustgraph/editor" }
 rustgraph-terminal = { path = "../../rustgraph/terminal" }

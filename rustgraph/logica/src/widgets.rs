@@ -16,6 +16,10 @@ pub struct DefWidget {
     pub activas: u8,
     /// Cuántas opciones puede llevar debajo (0 = ninguna).
     pub max_opciones: i64,
+    /// Nace a la vista (el director le pone el bit `VIVO` al cargar). La caja no: aparece.
+    pub nace_vivo: bool,
+    /// Puede tener el foco (Tab lo recorre).
+    pub enfocable: bool,
 }
 
 const fn bit(n: u8) -> u8 {
@@ -23,12 +27,26 @@ const fn bit(n: u8) -> u8 {
 }
 
 /// Los widgets, en el orden del catálogo.
-pub const WIDGETS: [DefWidget; 1] = [DefWidget {
-    numero: widget::CAJA,
-    logica: logica::CAJA,
-    activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::SOMBRA) | bit(capa::BORDE) | bit(capa::RESALTADO),
-    max_opciones: MAX_RENGLONES,
-}];
+pub const WIDGETS: [DefWidget; 2] = [
+    DefWidget {
+        numero: widget::CAJA,
+        logica: logica::CAJA,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::SOMBRA) | bit(capa::BORDE) | bit(capa::RESALTADO),
+        max_opciones: MAX_RENGLONES,
+        nace_vivo: false,
+        enfocable: false,
+    },
+    // El botón: el relleno y el texto (Contenido), la sombra, el borde y el anillo del foco
+    // (Borde) y el resplandor (Brillo). No lleva opciones: su texto y su destino son los de su fila.
+    DefWidget {
+        numero: widget::BOTON,
+        logica: logica::BOTON,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::SOMBRA) | bit(capa::BORDE) | bit(capa::BRILLO),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: true,
+    },
+];
 
 /// La carcasa de un número (`None` si no existe).
 pub const fn def(numero: u8) -> Option<DefWidget> {

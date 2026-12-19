@@ -24,7 +24,7 @@
 
 /// La versión de todos los catálogos juntos. Sube cuando se agrega un número; nunca se cambia
 /// lo que un número ya significa.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 
 /// Los catálogos.
 pub mod cat {
@@ -141,9 +141,18 @@ pub mod funcion {
     pub const MARCAR_RENGLON: u8 = 10;
     /// Enciende el resaltado sobre el renglón marcado (si está habilitado).
     pub const RESALTAR_MARCADO: u8 = 11;
+    /// El suceso es para este widget si es del ratón sobre él, o Enter con el foco (desde la
+    /// versión 2).
+    pub const TOMAR_ENCIMA_O_FOCO: u8 = 12;
+    /// Un clic encima lo hunde; al soltar, en cualquier lado, se levanta (desde la versión 2).
+    pub const PRESIONAR: u8 = 13;
+    /// Soltar encima de lo que estaba hundido avisa «tocado» (desde la versión 2).
+    pub const TOCAR_AL_SOLTAR: u8 = 14;
+    /// Con el foco, Enter avisa «tocado» (desde la versión 2).
+    pub const TOCAR_CON_ENTER: u8 = 15;
 }
 
-pub const FUNCIONES: [Entrada; 11] = [
+pub const FUNCIONES: [Entrada; 15] = [
     entrada(funcion::ENCIMA, "puntero encima"),
     entrada(funcion::CERCA, "puntero cerca"),
     entrada(funcion::TOMAR, "tomar el suceso"),
@@ -155,6 +164,10 @@ pub const FUNCIONES: [Entrada; 11] = [
     entrada(funcion::ESCONDER_LEJOS, "esconder lejos"),
     entrada(funcion::MARCAR_RENGLON, "marcar el renglón"),
     entrada(funcion::RESALTAR_MARCADO, "resaltar lo marcado"),
+    entrada(funcion::TOMAR_ENCIMA_O_FOCO, "tomar encima o con el foco"),
+    entrada(funcion::PRESIONAR, "presionar"),
+    entrada(funcion::TOCAR_AL_SOLTAR, "tocar al soltar"),
+    entrada(funcion::TOCAR_CON_ENTER, "tocar con enter"),
 ];
 
 /// Los bits del aviso de un widget: el número es el bit (se suman con OR sin perder nada).
@@ -170,18 +183,37 @@ pub const AVISOS: [Entrada; 1] = [entrada(aviso::TOCADO, "tocado")];
 pub mod widget {
     /// Un panel de opciones que aparece al acercar el ratón al borde de un panel.
     pub const CAJA: u8 = 1;
+    /// Un rectángulo con un texto que hace algo al tocarlo (desde la versión 2).
+    pub const BOTON: u8 = 2;
 }
 
-pub const WIDGETS: [Entrada; 1] = [entrada(widget::CAJA, "caja")];
+pub const WIDGETS: [Entrada; 2] = [entrada(widget::CAJA, "caja"), entrada(widget::BOTON, "boton")];
+
+/// Las variantes de un widget: qué aspecto toma con el mismo código (la casilla `VARIANTE` de
+/// su capa Contenido). El número es el lugar en esta lista; desde la versión 2.
+pub mod variante {
+    /// El de siempre.
+    pub const NORMAL: u8 = 0;
+    /// La acción principal: con el color del acento.
+    pub const SUGERIDO: u8 = 1;
+    /// La que borra o descarta: con el color de lo destructivo.
+    pub const DESTRUCTIVO: u8 = 2;
+    /// Sin fondo hasta que llega el puntero.
+    pub const PLANO: u8 = 3;
+    /// Cuántas hay.
+    pub const N: u8 = 4;
+}
 
 /// Los nodos de lógica: qué funciones corren y en qué orden (en `rustgraph-logica`, `nodos`).
 /// Varios widgets pueden compartir un nodo.
 pub mod logica {
     /// El de la caja: aparece en el borde, se recorre, se elige y se esconde.
     pub const CAJA: u8 = 1;
+    /// El del botón: se hunde, se suelta y avisa; Enter con el foco (desde la versión 2).
+    pub const BOTON: u8 = 2;
 }
 
-pub const LOGICA: [Entrada; 1] = [entrada(logica::CAJA, "caja")];
+pub const LOGICA: [Entrada; 2] = [entrada(logica::CAJA, "caja"), entrada(logica::BOTON, "boton")];
 
 /// Las filas de un catálogo (`None` si el catálogo no existe).
 const fn filas(catalogo: u8) -> Option<&'static [Entrada]> {

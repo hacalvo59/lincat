@@ -23,11 +23,12 @@ use crate::entrada::{Entrada, Suceso};
 use crate::funciones::{funcion, Funcion};
 use crate::nodos::{nodo, MAX_FUNCIONES};
 use crate::relaciones::{Lugar, Relaciones, MAX_ENTIDADES};
-use crate::tensor::{c0, estado, Dir, TensorWidget, CAMBIO, CASILLAS, MATRICES};
+use crate::tensor::{c0, estado, Dir, TensorWidget, CAMBIO, CASILLAS, MATRICES, VIVO};
 use crate::widgets::def;
 use core::fmt::Write;
 use motor::q64::Q64;
-use rustgraph_catalogo::{aviso, cat, Clave};
+use rustgraph_catalogo::{aviso, capa, cat, Clave};
+use rustgraph_teclado::codigo;
 use rustgraph_texto::{ancho_texto_con, Fuente};
 
 /// Nodos distintos a lo sumo en un plan.
@@ -359,7 +360,8 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         // El tensor: la carcasa del widget y la clave de su nodo.
         let t = &mut self.tensores.as_mut()[e as usize];
         *t = TensorWidget::nuevo();
-        t.poner_bits(c0::ACTIVAS, w.activas as u128);
+        t.poner_bits(c0::ACTIVAS, w.activas as u128 | if w.nace_vivo { VIVO } else { 0 });
+        assert!(t.poner_variante(capa::CONTENIDO, fila.variante));
         t.poner_bits(c0::LOGICA, Clave::nueva(cat::LOGICA, nd.numero).bits() as u128);
         t.poner_entero(c0::RENGLONES, fila.opciones as i64);
         assert!(t.escribir(Dir::c0(c0::ALTO_RENGLON), Q64::de_entero(medida::ALTO_OPCION)));
@@ -486,6 +488,11 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
     pub fn vuelta(&mut self, entrada: &Entrada, condiciones: u128) -> Salida {
         let mut s = Salida::vacia();
         let mut e_vuelta = *entrada;
+        // Tab pasa el foco al widget enfocable siguiente (de a uno, en el orden de la tabla).
+        if entrada.suceso == Suceso::Tecla(codigo::TAB) && self.pasar_foco() {
+            s.tomado = true;
+            e_vuelta.suceso = Suceso::Nada;
+        }
         // El de más arriba primero (el último declarado).
         for e in (0..self.n).rev() {
             let fila = *self.rel.fila(e as u8).expect("la fila existe");
@@ -534,6 +541,39 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             }
         }
         s
+    }
+
+    /// Pasa el foco al widget enfocable que sigue al que lo tiene (o al primero). `false` si no
+    /// hay ninguno enfocable y a la vista.
+    fn pasar_foco(&mut self) -> bool {
+        let n = self.n;
+        let enfocable = |d: &Self, e: usize| {
+            let w = d.rel.fila(e as u8).and_then(|f| def(f.widget));
+            w.is_some_and(|w| w.enfocable) && d.tensores.as_ref()[e].visible()
+        };
+        let ahora = (0..n).find(|&e| self.tensores.as_ref()[e].bits(c0::ESTADO) & estado::FOCO != 0);
+        let desde = ahora.map_or(0, |a| a + 1);
+        let Some(sig) = (0..n).map(|k| (desde + k) % n).find(|&e| enfocable(self, e)) else { return false };
+        self.enfocar(sig as u8)
+    }
+
+    /// Le da el foco a una entidad (y se lo saca a las demás). `false` si no existe o no puede
+    /// tener el foco.
+    #[must_use = "devuelve false si la entidad no existe o no puede tener el foco"]
+    pub fn enfocar(&mut self, entidad: u8) -> bool {
+        let Some(w) = self.rel.fila(entidad).and_then(|f| def(f.widget)) else { return false };
+        if !w.enfocable {
+            return false;
+        }
+        for (e, t) in self.tensores.as_mut()[..self.n].iter_mut().enumerate() {
+            t.con_bits(c0::ESTADO, estado::FOCO, e == entidad as usize);
+        }
+        true
+    }
+
+    /// La etiqueta de una entidad (el texto de su fila: «Guardar»).
+    pub fn etiqueta(&self, entidad: u8) -> Option<&'static str> {
+        self.rel.fila(entidad).map(|f| f.etiqueta)
     }
 
     /// Qué widget es una entidad (su número en el catálogo Widgets).

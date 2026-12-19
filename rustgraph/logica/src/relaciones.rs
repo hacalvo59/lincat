@@ -41,6 +41,8 @@ pub struct Relacion {
     /// Sus opciones: desde `primera`, `opciones` seguidas en la lista de opciones.
     pub primera: u16,
     pub opciones: u16,
+    /// Su variante (`rustgraph_catalogo::variante`): el mismo widget con otro aspecto.
+    pub variante: u8,
 }
 
 /// Una opción de una caja (un renglón). Se arma por partes:
@@ -117,6 +119,10 @@ pub enum ErrorRelacion {
     SinLugarParaOpciones,
     /// Una opción en lugar de otra sin su condición.
     SinCondicionEnLugar,
+    /// Una variante sin un widget arriba.
+    VarianteSinWidget,
+    /// No hay ninguna variante con ese número.
+    VarianteDesconocida(u8),
 }
 
 impl ErrorRelacion {
@@ -130,6 +136,8 @@ impl ErrorRelacion {
             ErrorRelacion::DemasiadasOpciones => "una caja lleva a lo sumo 128 opciones; repartilas en dos cajas",
             ErrorRelacion::SinLugarParaOpciones => "no queda lugar para más opciones en la lista que diste; da más lugar",
             ErrorRelacion::SinCondicionEnLugar => "la opción que va en lugar de otra necesita su condición (si …); sin ella no se sabe cuándo mostrarla",
+            ErrorRelacion::VarianteSinWidget => "esta variante no tiene un widget arriba; escribí el widget primero y la variante después",
+            ErrorRelacion::VarianteDesconocida(_) => "no hay ninguna variante con ese número; usá una de rustgraph_catalogo::variante",
         }
     }
 }
@@ -186,7 +194,7 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
         if self.n >= R || self.n >= MAX_ENTIDADES {
             return Err(ErrorRelacion::Llena);
         }
-        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0 });
+        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0 });
         self.n += 1;
         Ok((self.n - 1) as u8)
     }
@@ -218,6 +226,23 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
         self.opciones[self.n_opciones] = Some(o);
         self.n_opciones += 1;
         fila.opciones += 1;
+        self.filas[self.n - 1] = Some(fila);
+        Ok(())
+    }
+
+    /// Le da una variante al último widget declarado (`rustgraph_catalogo::variante`):
+    /// `declarar(r.variante(variante::SUGERIDO))`.
+    pub const fn variante(&mut self, v: u8) -> Result<(), ErrorRelacion> {
+        if v >= rustgraph_catalogo::variante::N {
+            return Err(ErrorRelacion::VarianteDesconocida(v));
+        }
+        if self.n == 0 {
+            return Err(ErrorRelacion::VarianteSinWidget);
+        }
+        let Some(mut fila) = self.filas[self.n - 1] else {
+            return Err(ErrorRelacion::VarianteSinWidget);
+        };
+        fila.variante = v;
         self.filas[self.n - 1] = Some(fila);
         Ok(())
     }
@@ -258,6 +283,18 @@ mod tests {
         r.opcion(Opcion::nueva("Explicar el código", "explicar")).unwrap();
         r.opcion(Opcion::nueva("Insertar el código", "insertar").si("hay_codigo")).unwrap();
         r
+    }
+
+    #[test]
+    fn la_variante_va_en_el_ultimo_y_lo_que_no_existe_lo_dice() {
+        use rustgraph_catalogo::variante;
+        let mut r: Relaciones<2, 0> = Relaciones::nueva();
+        assert_eq!(r.variante(variante::SUGERIDO), Err(ErrorRelacion::VarianteSinWidget));
+        r.agregar(widget::BOTON, "Guardar", Lugar::En([Q64::CERO; 4]), "guardar").unwrap();
+        assert_eq!(r.variante(9), Err(ErrorRelacion::VarianteDesconocida(9)));
+        r.variante(variante::SUGERIDO).unwrap();
+        assert_eq!(r.fila(0).unwrap().variante, variante::SUGERIDO);
+        assert_eq!(r.opcion(Opcion::nueva("x", "x")), Err(ErrorRelacion::NoLlevaOpciones), "el botón no lleva opciones");
     }
 
     #[test]

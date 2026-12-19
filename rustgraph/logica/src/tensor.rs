@@ -82,6 +82,10 @@ pub mod estado {
     pub const CERCA: u128 = 1 << 1;
     /// El suceso de esta vuelta es para el widget: nadie más lo ve.
     pub const TOMADO: u128 = 1 << 2;
+    /// Hundido: se apretó encima y todavía no se soltó.
+    pub const PRESIONADO: u128 = 1 << 3;
+    /// Tiene el foco: las teclas son para él (lo mueve el director con Tab).
+    pub const FOCO: u128 = 1 << 4;
 }
 
 /// Ningún renglón.
@@ -195,6 +199,17 @@ impl TensorWidget {
     /// del programa (las casillas son constantes de [`c0`]): se detiene diciéndolo.
     pub fn poner_entero(&mut self, casilla: u8, v: i64) {
         assert!(self.escribir(Dir::c0(casilla), Q64(v as i128)), "la casilla {casilla} de la matriz 0 no existe");
+    }
+
+    /// La variante de la capa `capa` (su casilla [`cn::VARIANTE`]): qué efecto dibuja.
+    pub const fn variante(&self, capa: u8) -> u8 {
+        self.leer(Dir::nueva(capa, cn::VARIANTE)).0 as u8
+    }
+
+    /// Pone la variante de la capa `capa`. `false` si la capa no existe (la 0 no tiene variante).
+    #[must_use = "devuelve false si la capa no existe"]
+    pub fn poner_variante(&mut self, capa: u8, v: u8) -> bool {
+        capa != 0 && (capa as usize) < MATRICES && self.escribir(Dir::nueva(capa, cn::VARIANTE), Q64(v as i128))
     }
 
     /// Una casilla de la matriz 0 como 128 bits.
