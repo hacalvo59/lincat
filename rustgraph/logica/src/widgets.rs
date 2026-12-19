@@ -70,7 +70,7 @@ const fn bit(n: u8) -> u8 {
 }
 
 /// Los widgets, en el orden del catálogo.
-pub const WIDGETS: [DefWidget; 20] = [
+pub const WIDGETS: [DefWidget; 21] = [
     DefWidget {
         numero: widget::CAJA,
         logica: logica::CAJA,
@@ -332,6 +332,21 @@ pub const WIDGETS: [DefWidget; 20] = [
         enfocable: true,
         valor: Valor::Sin,
         tamano: [200, 8 * crate::arbol::ALTO_FILA],
+        contenedor: Contenedor::No,
+    },
+    // El diálogo: su lugar es donde se centra (casi siempre la pantalla entera), que se
+    // oscurece (Sombra, con la sombra de la caja); la caja, el ícono, el título, el texto y los
+    // botones (Contenido); el contorno (Borde); el botón y la «×» bajo el puntero (Resaltado).
+    // Nace escondido: lo abre la app con abrir_dialogo. Sus botones son sus opciones.
+    DefWidget {
+        numero: widget::DIALOGO,
+        logica: logica::DIALOGO,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::SOMBRA) | bit(capa::BORDE) | bit(capa::RESALTADO),
+        max_opciones: crate::dialogo::MAX_BOTONES as i64,
+        nace_vivo: false,
+        enfocable: false,
+        valor: Valor::Sin,
+        tamano: [crate::dialogo::ANCHO, 200],
         contenedor: Contenedor::No,
     },
 ];

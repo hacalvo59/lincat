@@ -196,6 +196,10 @@ fn tabla(s: &Surface, p: &Paleta, x: i32, mut y: i32, d: &D, f: &Ficha) {
                     lineas.push(format!("ULTIMO (20) = {} · ULTIMO_NS (21) = {} (el último clic, para el doble)", t.entero_cn(cn::ULTIMO), t.entero_cn(cn::ULTIMO_NS)));
                     lineas.push(format!("PUNTERO (22, 23) = {} {} (dónde quedó el puntero)", t.entero_cn(cn::PUNTERO_X), t.entero_cn(cn::PUNTERO_Y)));
                 }
+                if d.widget(f.ent) == Some(widget::DIALOGO) {
+                    lineas.push(format!("LINEAS (25) = {} (los renglones del texto, contados al abrir)", t.entero_cn(cn::LINEAS)));
+                    lineas.push(format!("PUNTERO (22, 23) = {} {} (dónde quedó el puntero)", t.entero_cn(cn::PUNTERO_X), t.entero_cn(cn::PUNTERO_Y)));
+                }
                 if d.widget(f.ent) == Some(widget::ARBOL) {
                     lineas.push(format!("DESDE (9) = {} · APRETADA (11) = {} · X0 (12) = {} · Y0 (15) = {}", t.entero_cn(cn::DESDE), t.entero_cn(cn::APRETADA), t.entero_cn(cn::X0), t.entero_cn(cn::Y0)));
                     lineas.push(format!("PEDIDO (13) = {} · DE (14) = {} · UN_CLIC (24) = {}", t.entero_cn(cn::PEDIDO), t.entero_cn(cn::DE), t.entero_cn(cn::UN_CLIC)));
@@ -1490,6 +1494,98 @@ pub fn arbol_casos() -> Vec<Caso> {
     ]
 }
 
+// ── El diálogo ──────────────────────────────────────────────────────────────
+
+const ORDENES_DIALOGO: &[&str] = &["guardar", "no_guardar", "seguir", "cancelar", "cerrar_archivo"];
+const PREGUNTA: &[&str] = &["¿Guardar «pieza.nc» antes de cerrar?"];
+const LARGO: &[&str] = &["Se van a borrar las tres trayectorias de la cara de arriba y sus herramientas.\nNo se puede deshacer."];
+const TRES_BOTONES: &[(&str, &str)] = &[("Guardar", "guardar"), ("No guardar", "no_guardar"), ("Cancelar", "seguir")];
+
+/// El diálogo (entidad 1) centrado en (x, y, 460, 200), abierto con `texto`; detrás, un botón
+/// (entidad 0) para que se vea cómo se oscurece lo de atrás.
+fn dialogo_con(x: i64, y: i64, botones: &'static [(&'static str, &'static str)], icono: u8, texto: &str) -> D {
+    use rustgraph_catalogo::aviso;
+    let mut d = armar_con(ORDENES_DIALOGO, &[], |r| {
+        r.agregar(widget::BOTON, "Cerrar archivo", en(x + 20, y + 14, 150, 32), "cerrar_archivo").unwrap();
+        r.agregar(widget::DIALOGO, "Cambios sin guardar", en(x, y, 460, 200), "").unwrap();
+        for &(b, f) in botones {
+            r.opcion(Opcion::nueva(b, f)).unwrap();
+        }
+        r.al(aviso::CERRAR, "cancelar").unwrap();
+        if icono != 0 {
+            r.icono(icono).unwrap();
+        }
+    });
+    d.abrir_dialogo(1, texto).unwrap();
+    d
+}
+
+fn armar_dialogo(x: i64, y: i64) -> D {
+    dialogo_con(x, y, TRES_BOTONES, 0, PREGUNTA[0])
+}
+
+pub const DIALOGO: Ficha = Ficha {
+    archivo: "dialogo",
+    ent: 1,
+    renglones: &PREGUNTA,
+    nombre: "El diálogo",
+    funciones: ORDENES_DIALOGO,
+    armar: armar_dialogo,
+    tam: (480, 220),
+    en: (10, 10),
+    pinta: ["", "la caja, el ícono, el título, la «×», el texto y los botones (el marcado, del acento)", "su lugar oscurecido y la sombra de la caja", "el contorno de la caja", "la «×» y el botón bajo el puntero", "", ""],
+    preparar: |d, x, y| {
+        vuelta(d, x + 259, y + 122, Suceso::Movio);
+    },
+    marcas: &[((-40, -50), (0, 0), 0), ((20, 260), (30, 44), 1), ((90, 260), (150, 80), 1), ((160, 260), (377, 122), 1), ((230, 260), (5, 190), 2), ((300, 260), (100, 156), 3), ((370, 260), (259, 122), 4)],
+    vueltas: &[
+        ("abierto con abrir_dialogo", (-12, -12), Suceso::Nada),
+        ("el puntero sobre «No guardar»", (259, 122), Suceso::Movio),
+        ("Tab: marca el siguiente", (259, 122), Suceso::Tecla(codigo::TAB)),
+        ("flecha derecha: vuelve", (259, 122), Suceso::Tecla(codigo::DERECHA)),
+        ("el puntero sobre la «×»", (429, 41), Suceso::Movio),
+        ("clic afuera de la caja: es suyo", (60, 30), Suceso::Clic),
+        ("clic en «No guardar»: «tocado»", (259, 122), Suceso::Clic),
+        ("cerrado: el botón vuelve a ver", (60, 30), Suceso::Movio),
+    ],
+};
+
+pub fn dialogo_casos() -> Vec<Caso> {
+    use rustgraph_catalogo::icono;
+    let (x, y) = DIALOGO.en;
+    let con = move |botones: &'static [(&'static str, &'static str)], ic: u8, texto: &str, pasos: &'static [(i64, i64, Suceso)]| {
+        let mut d = dialogo_con(x, y, botones, ic, texto);
+        for &(px, py, su) in pasos {
+            vuelta(&mut d, x + px, y + py, su);
+        }
+        d
+    };
+    const ENCIMA: &[(i64, i64, Suceso)] = &[(259, 122, Suceso::Movio)];
+    const UNO: &[(&str, &str)] = &[("Aceptar", "seguir")];
+    vec![
+        caso("el de siempre", move |s, p| dibujar_todos_con(s, p, &con(TRES_BOTONES, 0, PREGUNTA[0], &[]), &[], &PREGUNTA)),
+        caso("r.icono(icono::ADVERTENCIA)", move |s, p| dibujar_todos_con(s, p, &con(TRES_BOTONES, icono::ADVERTENCIA, PREGUNTA[0], &[]), &[], &PREGUNTA)),
+        caso("una sola opción", move |s, p| dibujar_todos_con(s, p, &con(UNO, 0, PREGUNTA[0], &[]), &[], &PREGUNTA)),
+        caso("abrir_dialogo con más texto", move |s, p| dibujar_todos_con(s, p, &con(TRES_BOTONES, 0, LARGO[0], &[]), &[], &LARGO)),
+        caso("Mayús + Tab: el último", move |s, p| {
+            let mut d = con(TRES_BOTONES, 0, PREGUNTA[0], &[]);
+            d.vuelta(&Entrada::en(0, 0, Suceso::Tecla(codigo::TAB)).con_mayus(true), 0);
+            dibujar_todos_con(s, p, &d, &[], &PREGUNTA);
+        }),
+        caso("ojo SOMBRA apagado", move |s, p| {
+            let mut d = con(TRES_BOTONES, 0, PREGUNTA[0], ENCIMA);
+            assert!(d.encender(1, capa::SOMBRA, false));
+            dibujar_todos_con(s, p, &d, &[], &PREGUNTA);
+        }),
+        caso("ojo RESALTADO apagado (tema CNC)", move |s, p| {
+            let mut d = con(TRES_BOTONES, 0, PREGUNTA[0], ENCIMA);
+            assert!(d.encender(1, capa::RESALTADO, false));
+            dibujar_todos_con(s, p, &d, &[], &PREGUNTA);
+        }),
+        caso("p.acento verde (el marcado)", move |s, p| dibujar_todos_con(s, &verde(p), &con(TRES_BOTONES, 0, PREGUNTA[0], ENCIMA), &[], &PREGUNTA)),
+    ]
+}
+
 /// Todas las fichas.
 pub fn todas_las_fichas(dir: &str, p: &Paleta, sufijo: &str) {
     todas(dir, p, sufijo, &ETIQUETA, &etiqueta_casos());
@@ -1507,4 +1603,5 @@ pub fn todas_las_fichas(dir: &str, p: &Paleta, sufijo: &str) {
     todas(dir, p, sufijo, &PESTANAS, &pestanas_casos());
     todas(dir, p, sufijo, &LISTA, &lista_casos());
     todas(dir, p, sufijo, &ARBOL, &arbol_casos());
+    todas(dir, p, sufijo, &DIALOGO, &dialogo_casos());
 }

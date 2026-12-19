@@ -45,6 +45,7 @@ where
         Some(widget::HERRAMIENTAS) => dibujar_herramientas(s, p, d, e),
         Some(widget::HERRAMIENTA) => dibujar_herramienta(s, p, d, e),
         Some(widget::SEPARADOR) => dibujar_separador(s, p, d, e),
+        Some(widget::DIALOGO) => {}
         _ => {}
     }
 }
@@ -122,6 +123,82 @@ where
         if d.widget(e) == Some(widget::CONTEXTUAL) {
             dibujar_contextual(s, p, d, e, textos);
         }
+    }
+    // Los diálogos, encima de todo (oscurecen lo de atrás).
+    for e in 0..d.len() as u8 {
+        if d.widget(e) == Some(widget::DIALOGO) {
+            dibujar_dialogo(s, p, d, e, textos, renglones);
+        }
+    }
+}
+
+// ── El diálogo ──────────────────────────────────────────────────────────────
+
+/// El diálogo de la entidad `e`, leído del tensor (abierto, la caja en la `ZONA`); el texto lo
+/// da la app (`renglones.texto(e, 0)`, el mismo que dio a `abrir_dialogo`). Sombra: su lugar
+/// oscurecido (cada píxel mezclado con negro) y la sombra de la caja. Contenido: la caja, el
+/// ícono (el de su fila; sin ninguno, el de información; el de advertencia va con el color de
+/// lo destructivo), el título (su etiqueta), la «×», el texto y los botones (el marcado, del
+/// acento). Borde: el contorno de la caja. Resaltado: la «×» y el botón bajo el puntero.
+pub fn dibujar_dialogo<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, textos: &[&str], renglones: &dyn Renglones)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    use rustgraph_logica::dialogo as dl;
+    let Some(t) = d.tensor(e) else { return };
+    let Some(lugar) = lugar_visible(t) else { return };
+    let (contenido, sombra, borde, resaltado) = (t.encendida(capa::CONTENIDO), t.encendida(capa::SOMBRA), t.encendida(capa::BORDE), t.encendida(capa::RESALTADO));
+    let s = &s.con_recorte(lugar);
+    let negro = Rgb::new(0, 0, 0);
+    if sombra {
+        let b = s.bounds();
+        for y in b.y..b.y + b.h as i32 {
+            for x in b.x..b.x + b.w as i32 {
+                s.blend_pixel(x, y, negro, 110);
+            }
+        }
+    }
+    let r4 = |r: [i64; 4]| Rect::new(r[0] as i32, r[1] as i32, r[2].max(0) as u32, r[3].max(0) as u32);
+    let caja = r4(dl::caja(t));
+    if sombra {
+        s.fill_rounded_rect(Rect::new(caja.x + 2, caja.y + 4, caja.w, caja.h), 10, negro);
+    }
+    if contenido {
+        s.fill_rounded_rect(caja, 10, p.fondo);
+    }
+    if borde {
+        s.stroke_rounded_rect(caja, 10, 1, p.borde());
+    }
+    let relleno = dl::RELLENO as i32;
+    let sobre_cerrar = t.bits(c0::ESTADO) & estado::SOBRE_CERRAR != 0;
+    let c = r4(dl::cerrar(dl::caja(t)));
+    if contenido {
+        let n = t.leer(Dir::nueva(capa::CONTENIDO, cn::ICONO)).piso();
+        let icono = Icono::de_numero(n as u8).filter(|_| n > 0).unwrap_or(Icono::Info);
+        let color = if icono == Icono::Advertencia { p.destructivo } else { p.acento };
+        icono.dibujar(s, caja.x + relleno, caja.y + relleno, 22, color);
+        dibujar_texto_con(s, caja.x + relleno + 30, caja.y + relleno + 2, d.etiqueta(e).unwrap_or(""), &Fuente::NEGRITA, p.texto);
+    }
+    if resaltado && sobre_cerrar {
+        s.fill_rounded_rect(c, 4, mezclar(p.texto, p.fondo, 40));
+    }
+    if !contenido {
+        return;
+    }
+    Icono::Cerrar.dibujar(s, c.x + 3, c.y + 3, 16, p.texto_tenue);
+    let fuente = Fuente::NORMAL;
+    let y0 = caja.y + relleno + dl::ALTO_TITULO as i32;
+    dl::partir(renglones.texto(e, 0), |k, linea| dibujar_texto_con(s, caja.x + relleno, y0 + k as i32 * dl::ALTO_RENGLON as i32, linea, &fuente, p.texto));
+    let (marcado, encima) = (t.entero(c0::ELEGIDO), t.entero(c0::MARCADO));
+    for i in 0..dl::botones(t) {
+        let r = r4(dl::boton(dl::caja(t), i));
+        let es = i == marcado;
+        let fondo = if es { p.acento } else if resaltado && i == encima { p.control_hover() } else { p.control() };
+        s.fill_rounded_rect(r, 6, fondo);
+        let texto = d.renglon(e, i as usize, textos).map_or("", |g| g.texto);
+        let w = ancho_texto_con(texto, &fuente) as i32;
+        let color = if es { p.sobre_acento } else { p.texto };
+        dibujar_texto_con(s, r.x + (r.w as i32 - w) / 2, r.y + (dl::ALTO_BOTON as i32 - fuente.alto as i32) / 2, texto, &fuente, color);
     }
 }
 
@@ -2279,6 +2356,175 @@ mod tests {
         let app2 = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(100), q(100)] };
         let mut d2 = Director::cargar(&r2, &app2, [TensorWidget::nuevo()]).unwrap();
         assert!(d2.poner_filas(0, &[], None).is_err());
+    }
+
+    /// El diálogo leído del tensor da los mismos píxeles, y contesta lo mismo, que el Dialogo
+    /// de siempre, paso a paso, en tres clases (mensaje, advertencia de tres botones, pregunta
+    /// de texto largo).
+    #[test]
+    fn el_dialogo_del_tensor_es_el_de_siempre() {
+        use crate::dialogo::{Dialogo, Respuesta, TipoDialogo};
+        use motor::Point2D;
+        use rustgraph_catalogo::{aviso, icono};
+        use rustgraph_logica::dialogo as dl;
+        use rustgraph_logica::Suceso;
+        use rustgraph_teclado::codigo;
+        let q = Q64::de_entero;
+        let (ancho, alto) = (600u32, 400u32);
+        let pantalla = Rect::new(0, 0, ancho, alto);
+        let pintar = |p: &Paleta, f: &dyn Fn(&Surface)| {
+            let mut px = std::vec![0u32; (ancho * alto) as usize];
+            // SAFETY: el buffer mide ancho × alto y vive mientras se usa la vista.
+            let s = unsafe { Surface::new(px.as_mut_ptr(), ancho, alto, ancho, 16, 8, 0) };
+            s.fill_rect(pantalla, p.escritorio);
+            s.fill_rect(Rect::new(40, 30, 200, 120), p.acento);
+            f(&s);
+            px
+        };
+        let clases: &[(TipoDialogo, &str, &str, &[&'static str])] = &[
+            (TipoDialogo::Informacion, "Listo", "El programa se guardó.", &["Aceptar"]),
+            (TipoDialogo::Advertencia, "Cambios sin guardar", "¿Guardar «pieza.nc» antes de cerrar?", &["Guardar", "No guardar", "Cancelar"]),
+            (TipoDialogo::Pregunta, "Borrar", "Se van a borrar las tres trayectorias de la cara de arriba y sus herramientas.\nNo se puede deshacer. ¿Seguro?", &["Sí", "No"]),
+        ];
+        #[derive(Copy, Clone)]
+        enum Paso { Boton(i64), Cerrar, Afuera, Caja, Clic(i64), ClicCerrar, ClicAfuera, ClicCaja, Tecla(u32), TabAtras }
+        use Paso::*;
+        let casos: &[(&str, &[Paso])] = &[
+            ("abierto", &[]),
+            ("el puntero sobre el último botón", &[Boton(2)]),
+            ("el puntero sobre la «×»", &[Cerrar]),
+            ("el puntero afuera", &[Cerrar, Afuera]),
+            ("Tab y Tab", &[Tecla(codigo::TAB), Tecla(codigo::TAB)]),
+            ("Mayús + Tab", &[TabAtras]),
+            ("izquierda, izquierda, derecha", &[Tecla(codigo::IZQUIERDA), Tecla(codigo::IZQUIERDA), Tecla(codigo::DERECHA)]),
+            ("Tab y Enter", &[Tecla(codigo::TAB), Tecla(codigo::ENTER)]),
+            ("Escape", &[Tecla(codigo::ESC)]),
+            ("clic en el último botón", &[Boton(2), Clic(2)]),
+            ("clic en la «×»", &[ClicCerrar]),
+            ("clic afuera: sigue abierto", &[ClicAfuera]),
+            ("clic en la caja: sigue abierto", &[Caja, ClicCaja]),
+            ("otra tecla: nada", &[Tecla(codigo::INICIO)]),
+        ];
+        for p in [Paleta::oscura(), Paleta::clara()] {
+            for &(tipo, titulo, texto, botones) in clases {
+                let mut r: Relaciones<1, 3> = Relaciones::nueva();
+                r.agregar(widget::DIALOGO, titulo, Lugar::En([q(0), q(0), q(ancho as i64), q(alto as i64)]), "").unwrap();
+                for (i, b) in botones.iter().enumerate() {
+                    r.opcion(Opcion::nueva(b, ["b0", "b1", "b2"][i])).unwrap();
+                }
+                r.al(aviso::CERRAR, "cancelar").unwrap();
+                if tipo == TipoDialogo::Advertencia {
+                    r.icono(icono::ADVERTENCIA).unwrap();
+                }
+                let app = Aplicacion { funciones: &["b0", "b1", "b2", "cancelar"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(ancho as i64), q(alto as i64)] };
+                for (nombre, pasos) in casos {
+                    let nombre = std::format!("{titulo}: {nombre}");
+                    let mut v = Dialogo::nuevo();
+                    assert!(v.abrir(tipo, titulo, texto, botones));
+                    let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+                    assert!(!d.dialogo_abierto(0), "nace escondido");
+                    d.abrir_dialogo(0, texto).unwrap();
+                    assert!(d.dialogo_abierto(0));
+                    let caja = dl::caja(d.tensor(0).unwrap());
+                    let n = botones.len() as i64;
+                    let centro = |r: [i64; 4]| (r[0] + r[2] / 2, r[1] + r[3] / 2);
+                    let mut puntero = (5i64, 5i64);
+                    for &paso in pasos.iter() {
+                        let (x, y) = match paso {
+                            Boton(i) | Clic(i) => centro(dl::boton(caja, i.min(n - 1))),
+                            Cerrar | ClicCerrar => centro(dl::cerrar(caja)),
+                            Afuera | ClicAfuera => (10, 10),
+                            Caja | ClicCaja => (caja[0] + 40, caja[1] + 60),
+                            Tecla(_) | TabAtras => puntero,
+                        };
+                        puntero = (x, y);
+                        let pt = Point2D::new(x as i32, y as i32);
+                        let (ev, entrada) = match paso {
+                            Boton(_) | Cerrar | Afuera | Caja => (Evento::MouseMove(pt), Entrada::en(x, y, Suceso::Movio)),
+                            Clic(_) | ClicCerrar | ClicAfuera | ClicCaja => (Evento::MouseClick(pt), Entrada::en(x, y, Suceso::Clic)),
+                            Tecla(k) => (Evento::TeclaPresionada(k), Entrada::en(x, y, Suceso::Tecla(k))),
+                            TabAtras => (Evento::TeclaPresionada(codigo::TAB), Entrada::en(x, y, Suceso::Tecla(codigo::TAB)).con_mayus(true)),
+                        };
+                        if let TabAtras = paso {
+                            v.procesar(&Evento::TeclaPresionada(codigo::MAYUS_IZQ), pantalla);
+                        }
+                        let antes = v.procesar(&ev, pantalla).1;
+                        if let TabAtras = paso {
+                            v.procesar(&Evento::TeclaLiberada(codigo::MAYUS_IZQ), pantalla);
+                        }
+                        let s = d.vuelta(&entrada, 0);
+                        let ahora = s.funciones().first().map(|&f| if f == 3 { Respuesta::Cancelar } else { Respuesta::Boton(f as usize) });
+                        assert_eq!(antes, ahora, "{nombre}");
+                        assert!(s.tomado || !v.abierto() && antes.is_none(), "{nombre}: abierto, todo es suyo");
+                        assert_eq!(v.abierto(), d.dialogo_abierto(0), "{nombre}");
+                    }
+                    let textos = [texto];
+                    let a = pintar(&p, &|s| dibujar_todos_con(s, &p, &d, &[], &textos.as_slice()));
+                    let v = core::cell::RefCell::new(v);
+                    let b = pintar(&p, &|s| v.borrow_mut().dibujar(s, &p, pantalla, 0));
+                    if a != b {
+                        let difs: std::vec::Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+                        std::eprintln!("{nombre}: {} distintos, primero en ({}, {}): {:x} vs {:x}", difs.len(), difs[0] % ancho as usize, difs[0] / ancho as usize, a[difs[0]], b[difs[0]]);
+                    }
+                    assert!(a == b, "{nombre}");
+                }
+            }
+        }
+    }
+
+    /// Con un diálogo abierto, lo de abajo no ve nada (ni el clic ni Tab); cerrado, todo vuelve.
+    /// Mayús + Tab pasa el foco para atrás. Lo que no entra o no es un diálogo, lo dice.
+    #[test]
+    fn el_dialogo_abierto_tapa_todo() {
+        use rustgraph_logica::Suceso;
+        use rustgraph_teclado::codigo;
+        let q = Q64::de_entero;
+        let mut r: Relaciones<4, 2> = Relaciones::nueva();
+        r.agregar(widget::BOTON, "Uno", Lugar::En([q(10), q(10), q(100), q(30)]), "uno").unwrap();
+        r.agregar(widget::BOTON, "Dos", Lugar::En([q(10), q(50), q(100), q(30)]), "dos").unwrap();
+        r.agregar(widget::BOTON, "Tres", Lugar::En([q(10), q(90), q(100), q(30)]), "tres").unwrap();
+        r.agregar(widget::DIALOGO, "Aviso", Lugar::En([q(0), q(0), q(600), q(400)]), "").unwrap();
+        r.opcion(Opcion::nueva("Aceptar", "aceptar")).unwrap();
+        r.opcion(Opcion::nueva("Cancelar", "")).unwrap();
+        let app = Aplicacion { funciones: &["uno", "dos", "tres", "aceptar"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(600), q(400)] };
+        let mut d = Director::cargar(&r, &app, core::array::from_fn::<_, 4, _>(|_| TensorWidget::nuevo())).unwrap();
+        let foco = |d: &Director<[TensorWidget; 4], 4, 2>| (0..4u8).find(|&e| d.tensor(e).unwrap().bits(c0::ESTADO) & estado::FOCO != 0);
+        // Tab y Mayús + Tab, sin diálogo.
+        d.vuelta(&Entrada::en(500, 300, Suceso::Tecla(codigo::TAB)), 0);
+        assert_eq!(foco(&d), Some(0));
+        d.vuelta(&Entrada::en(500, 300, Suceso::Tecla(codigo::TAB)).con_mayus(true), 0);
+        assert_eq!(foco(&d), Some(2), "para atrás da la vuelta");
+        d.vuelta(&Entrada::en(500, 300, Suceso::Tecla(codigo::TAB)).con_mayus(true), 0);
+        assert_eq!(foco(&d), Some(1));
+        // Abierto: el clic en «Uno» no llega y Tab es del diálogo.
+        d.abrir_dialogo(3, "¿Seguro?").unwrap();
+        for su in [Suceso::Clic, Suceso::Suelto] {
+            let s = d.vuelta(&Entrada::en(20, 20, su), 0);
+            assert!(s.funciones().is_empty() && s.tomado);
+        }
+        d.vuelta(&Entrada::en(20, 20, Suceso::Tecla(codigo::TAB)), 0);
+        assert_eq!(foco(&d), Some(1), "Tab no pasa el foco");
+        assert_eq!(d.elegido(3), Some(1), "Tab marcó el otro botón");
+        // Enter: «Cancelar» no lleva función; se cierra igual.
+        let s = d.vuelta(&Entrada::en(20, 20, Suceso::Tecla(codigo::ENTER)), 0);
+        assert!(s.funciones().is_empty() && !d.dialogo_abierto(3));
+        // Cerrado, el clic en «Uno» vuelve a llegar.
+        d.vuelta(&Entrada::en(20, 20, Suceso::Movio), 0);
+        d.vuelta(&Entrada::en(20, 20, Suceso::Clic), 0);
+        assert_eq!(d.vuelta(&Entrada::en(20, 20, Suceso::Suelto), 0).funciones(), &[0]);
+        // Lo que no entra, y lo que no es un diálogo.
+        let mut b = [0u8; 256];
+        let err = d.abrir_dialogo(3, &"palabra ".repeat(100)).unwrap_err();
+        assert!(err.escribir(&mut b).unwrap().starts_with("el texto del diálogo «Aviso» ocupa 800 y entran 512"));
+        let err = d.abrir_dialogo(3, &"a\n".repeat(11)).unwrap_err();
+        assert!(err.escribir(&mut b).unwrap().starts_with("el texto del diálogo «Aviso» ocupa 12 y entran 10"));
+        assert!(d.abrir_dialogo(0, "x").is_err() && !d.dialogo_abierto(3));
+        // Sin botones no carga.
+        let mut r2: Relaciones<1, 0> = Relaciones::nueva();
+        r2.agregar(widget::DIALOGO, "Mudo", Lugar::En([q(0), q(0), q(600), q(400)]), "").unwrap();
+        let app2 = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(600), q(400)] };
+        let err = Director::cargar(&r2, &app2, [TensorWidget::nuevo()]).err().expect("sin botones");
+        assert!(err.escribir(&mut b).unwrap().starts_with("el diálogo «Mudo» no tiene botones"));
     }
 
     /// Un menú contextual que no entra en su zona lo dice al cargar.

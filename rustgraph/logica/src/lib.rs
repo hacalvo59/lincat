@@ -4,6 +4,7 @@
 //!   control, lo mismo que viaja en el bus). Lleva datos y estado; la lógica no vive ahí.
 //! - `arbol`: las filas y las funciones del árbol (sus nodos los da la app: él guarda solo
 //!   las filas que se ven, con su nivel).
+//! - `dialogo`: la geometría y las funciones del diálogo (su texto lo da la app al abrirlo).
 //! - `entrada`: lo que trajo el bus en la vuelta (el puntero y el suceso).
 //! - `funciones`: las funciones de la interfaz, una por número del catálogo de Funciones
 //!   (`rustgraph-catalogo`), todas con la misma firma.
@@ -17,6 +18,7 @@
 #![no_std]
 
 pub mod arbol;
+pub mod dialogo;
 pub mod director;
 pub mod entrada;
 pub mod funciones;

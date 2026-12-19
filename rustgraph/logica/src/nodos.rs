@@ -20,7 +20,7 @@ pub struct Nodo {
 }
 
 /// Los nodos, en el orden del catálogo.
-pub const NODOS: [Nodo; 15] = [Nodo {
+pub const NODOS: [Nodo; 16] = [Nodo {
     numero: logica::CAJA,
     // Primero se mira dónde está el puntero; después lo que hace un clic o una tecla; después
     // aparecer o esconderse con el movimiento; al final lo que se ve (marcar y resaltar).
@@ -174,6 +174,11 @@ Nodo {
         f::ELEGIR_NODO_CON_TECLAS,
         f::NO_CORRER_DE_MAS,
     ],
+},
+Nodo {
+    numero: logica::DIALOGO,
+    // Abierto, todo es suyo; qué botón tiene el puntero; y elegir (o cerrar).
+    funciones: &[f::TOMAR_TODO, f::MARCAR_BOTON, f::ELEGIR_BOTON],
 }];
 
 /// El nodo de un número (`None` si no existe: lo dice el director al cargar).

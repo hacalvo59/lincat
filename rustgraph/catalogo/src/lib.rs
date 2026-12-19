@@ -24,7 +24,7 @@
 
 /// La versión de todos los catálogos juntos. Sube cuando se agrega un número; nunca se cambia
 /// lo que un número ya significa.
-pub const VERSION: u16 = 9;
+pub const VERSION: u16 = 10;
 
 /// Los catálogos.
 pub mod cat {
@@ -237,9 +237,19 @@ pub mod funcion {
     /// abre la carpeta o baja a su primer hijo; la izquierda la cierra o sube al padre; Enter
     /// abre (desde la versión 9).
     pub const ELEGIR_NODO_CON_TECLAS: u8 = 46;
+    /// A la vista, todo suceso es suyo: lo de abajo no ve nada (un diálogo; desde la versión
+    /// 10).
+    pub const TOMAR_TODO: u8 = 47;
+    /// Cuando el puntero se mueve, marca el botón que está debajo y si está sobre la «×»
+    /// (desde la versión 10).
+    pub const MARCAR_BOTON: u8 = 48;
+    /// Un clic en un botón, o Enter con el marcado, lo elige («tocado») y se esconde; la «×» o
+    /// Escape avisan «cerrar» y se esconde; Tab y las flechas de los costados marcan otro botón
+    /// (desde la versión 10).
+    pub const ELEGIR_BOTON: u8 = 49;
 }
 
-pub const FUNCIONES: [Entrada; 46] = [
+pub const FUNCIONES: [Entrada; 49] = [
     entrada(funcion::ENCIMA, "puntero encima"),
     entrada(funcion::CERCA, "puntero cerca"),
     entrada(funcion::TOMAR, "tomar el suceso"),
@@ -286,6 +296,9 @@ pub const FUNCIONES: [Entrada; 46] = [
     entrada(funcion::TOCAR_NODO, "tocar el nodo"),
     entrada(funcion::ARRASTRAR_NODO, "arrastrar el nodo"),
     entrada(funcion::ELEGIR_NODO_CON_TECLAS, "elegir el nodo con las teclas"),
+    entrada(funcion::TOMAR_TODO, "tomar todo"),
+    entrada(funcion::MARCAR_BOTON, "marcar el botón"),
+    entrada(funcion::ELEGIR_BOTON, "elegir el botón"),
 ];
 
 /// Los bits del aviso de un widget: el número es el bit (se suman con OR sin perder nada).
@@ -379,9 +392,12 @@ pub mod widget {
     /// de una pieza): elegir, abrir, arrastrar; las filas que se ven las da la app (desde la
     /// versión 9).
     pub const ARBOL: u8 = 20;
+    /// Una caja en el medio que pide atención (un mensaje, una pregunta): su texto lo da la
+    /// app al abrirla y sus botones son sus opciones (desde la versión 10).
+    pub const DIALOGO: u8 = 21;
 }
 
-pub const WIDGETS: [Entrada; 20] = [
+pub const WIDGETS: [Entrada; 21] = [
     entrada(widget::CAJA, "caja"),
     entrada(widget::BOTON, "boton"),
     entrada(widget::ETIQUETA, "etiqueta"),
@@ -402,6 +418,7 @@ pub const WIDGETS: [Entrada; 20] = [
     entrada(widget::PESTANAS, "pestanas"),
     entrada(widget::LISTA, "lista"),
     entrada(widget::ARBOL, "arbol"),
+    entrada(widget::DIALOGO, "dialogo"),
 ];
 
 /// Los íconos: el número va en la casilla `ICONO` de la capa Contenido de un widget, y el
@@ -529,9 +546,12 @@ pub mod logica {
     /// El del árbol: como la lista, más las carpetas que se abren y se cierran (con el clic,
     /// las flechas de los costados o Enter) y los nodos que se arrastran (desde la versión 9).
     pub const ARBOL: u8 = 15;
+    /// El del diálogo: mientras está abierto todo es suyo; se elige un botón con el clic,
+    /// Enter, Tab o las flechas; Escape o la «×» lo cierran (desde la versión 10).
+    pub const DIALOGO: u8 = 16;
 }
 
-pub const LOGICA: [Entrada; 15] = [
+pub const LOGICA: [Entrada; 16] = [
     entrada(logica::CAJA, "caja"),
     entrada(logica::BOTON, "boton"),
     entrada(logica::ETIQUETA, "etiqueta"),
@@ -547,6 +567,7 @@ pub const LOGICA: [Entrada; 15] = [
     entrada(logica::PESTANAS, "pestanas"),
     entrada(logica::LISTA, "lista"),
     entrada(logica::ARBOL, "arbol"),
+    entrada(logica::DIALOGO, "dialogo"),
 ];
 
 /// Las filas de un catálogo (`None` si el catálogo no existe).

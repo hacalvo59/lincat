@@ -162,6 +162,10 @@ pub enum TipoError {
     NoLlevaRenglones,
     /// La app dio al árbol una fila más honda de lo que alcanza (63 carpetas adentro).
     NivelDeMas,
+    /// El texto de un diálogo no entra (más bytes o más renglones de los que lleva).
+    TextoDeMas,
+    /// Un diálogo sin botones (sus opciones).
+    SinBotones,
     /// Las relaciones se declararon para una versión de los catálogos más nueva que la de este
     /// RustGraph (usan números que acá todavía no existen).
     OtraVersion,
@@ -238,8 +242,10 @@ impl ErrorCarga {
             TipoError::MuyAncha => write!(w, "la lista de «{n}» no entra a lo ancho en su lugar (el panel de la caja, la zona del menú contextual); acortá los textos de sus opciones"),
             TipoError::FaltanTensores => write!(w, "hay {t} widgets y diste lugar para {e}; da más lugar (bytes_memoria)"),
             TipoError::DemasiadosRenglones => write!(w, "diste {t} renglones a «{n}» y lleva {e}; cerrá algunos (pestañas, carpetas) antes de abrir otro"),
-            TipoError::NoLlevaRenglones => write!(w, "el widget de la fila {} no lleva renglones de la app (los llevan las pestañas, con poner_renglones, la lista, con poner_cuantos, y el árbol, con poner_filas)", self.entidad),
+            TipoError::NoLlevaRenglones => write!(w, "el widget de la fila {} no lleva renglones de la app (los llevan las pestañas, con poner_renglones, la lista, con poner_cuantos, el árbol, con poner_filas, y el diálogo, con abrir_dialogo)", self.entidad),
             TipoError::NivelDeMas => write!(w, "una fila de «{n}» está {t} carpetas adentro y el árbol llega hasta {e}"),
+            TipoError::TextoDeMas => write!(w, "el texto del diálogo «{n}» ocupa {t} y entran {e} (512 bytes en 10 renglones de 52 letras); acortalo"),
+            TipoError::SinBotones => write!(w, "el diálogo «{n}» no tiene botones; escribí sus opciones debajo (de una a tres)"),
             TipoError::OtraVersion => write!(w, "las relaciones son de la versión {t} de los catálogos y este RustGraph tiene la {e}; actualizá RustGraph"),
         }
     }
@@ -485,6 +491,15 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             pestanas::poner(t, cn::APRETADA, tensor::NINGUNO);
             pestanas::poner(t, cn::PEDIDO, tensor::NINGUNO);
             pestanas::poner(t, cn::DE, tensor::NINGUNO);
+            t.poner_entero_cn(cn::PUNTERO_X, tensor::SIN_PUNTERO);
+            t.poner_entero_cn(cn::PUNTERO_Y, tensor::SIN_PUNTERO);
+        }
+        if fila.widget == widget::DIALOGO {
+            // Sin botones no se puede contestar.
+            if fila.opciones == 0 {
+                return Err(ErrorCarga { nombre: fila.etiqueta, ..ErrorCarga::nuevo(TipoError::SinBotones, e) });
+            }
+            t.poner_entero(c0::MARCADO, tensor::NINGUNO);
             t.poner_entero_cn(cn::PUNTERO_X, tensor::SIN_PUNTERO);
             t.poner_entero_cn(cn::PUNTERO_Y, tensor::SIN_PUNTERO);
         }
@@ -858,6 +873,32 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         Ok(())
     }
 
+    /// Abre el diálogo `e` con este texto (lo vuelve a dar al dibujar): parte el texto en
+    /// renglones, pone la caja en el medio de su lugar, marca el primer botón y lo muestra.
+    /// Dice si el widget no es un diálogo o si el texto no entra (más de 512 bytes o de 10
+    /// renglones de 52 letras), y no abre nada.
+    pub fn abrir_dialogo(&mut self, e: u8, texto: &str) -> Result<(), ErrorCarga> {
+        use crate::dialogo as dl;
+        let fila = *self.rel.fila(e).ok_or(ErrorCarga::nuevo(TipoError::NoLlevaRenglones, e))?;
+        if fila.widget != widget::DIALOGO {
+            return Err(ErrorCarga::nuevo(TipoError::NoLlevaRenglones, e));
+        }
+        if texto.len() > dl::MAX_TEXTO {
+            return Err(ErrorCarga { nombre: fila.etiqueta, tiene: texto.len(), entran: dl::MAX_TEXTO, ..ErrorCarga::nuevo(TipoError::TextoDeMas, e) });
+        }
+        let lineas = dl::partir(texto, |_, _| ());
+        if lineas > dl::RENGLONES {
+            return Err(ErrorCarga { nombre: fila.etiqueta, tiene: lineas, entran: dl::RENGLONES, ..ErrorCarga::nuevo(TipoError::TextoDeMas, e) });
+        }
+        dl::abrir(&mut self.tensores.as_mut()[e as usize], lineas as i64);
+        Ok(())
+    }
+
+    /// ¿Está abierto el diálogo `e`?
+    pub fn dialogo_abierto(&self, e: u8) -> bool {
+        self.widget(e) == Some(widget::DIALOGO) && self.tensor(e).is_some_and(|t| t.visible())
+    }
+
     /// Dónde soltaron lo que se arrastró afuera (aviso «afuera»), o dónde quedó el puntero.
     pub fn soltado_en(&self, e: u8) -> Option<(i64, i64)> {
         let t = self.tensor(e)?;
@@ -903,8 +944,10 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
     pub fn vuelta(&mut self, entrada: &Entrada, condiciones: u128) -> Salida {
         let mut s = Salida::vacia();
         let mut e_vuelta = *entrada;
-        // Tab pasa el foco al widget enfocable siguiente (de a uno, en el orden de la tabla).
-        if entrada.suceso == Suceso::Tecla(codigo::TAB) && self.pasar_foco() {
+        // Tab pasa el foco al widget enfocable siguiente (de a uno, en el orden de la tabla; con
+        // Mayús, al anterior), salvo con un diálogo abierto: ahí Tab es del diálogo.
+        let modal = (0..self.n).any(|e| self.rel.fila(e as u8).is_some_and(|f| f.widget == widget::DIALOGO) && self.tensores.as_ref()[e].visible());
+        if entrada.suceso == Suceso::Tecla(codigo::TAB) && !modal && self.pasar_foco(entrada.mayus) {
             s.tomado = true;
             e_vuelta.suceso = Suceso::Nada;
         }
@@ -1065,15 +1108,22 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
 
     /// Pasa el foco al widget enfocable que sigue al que lo tiene (o al primero). `false` si no
     /// hay ninguno enfocable y a la vista.
-    fn pasar_foco(&mut self) -> bool {
+    fn pasar_foco(&mut self, atras: bool) -> bool {
         let n = self.n;
         let enfocable = |d: &Self, e: usize| {
             let w = d.rel.fila(e as u8).and_then(|f| def(f.widget));
             w.is_some_and(|w| w.enfocable) && d.tensores.as_ref()[e].visible()
         };
         let ahora = (0..n).find(|&e| self.tensores.as_ref()[e].bits(c0::ESTADO) & estado::FOCO != 0);
-        let desde = ahora.map_or(0, |a| a + 1);
-        let Some(sig) = (0..n).map(|k| (desde + k) % n).find(|&e| enfocable(self, e)) else { return false };
+        let sig = if atras {
+            // Para atrás: desde el anterior al que lo tiene (sin ninguno, desde el último).
+            let desde = ahora.map_or(n - 1, |a| (a + n - 1) % n);
+            (0..n).map(|k| (desde + n - k) % n).find(|&e| enfocable(self, e))
+        } else {
+            let desde = ahora.map_or(0, |a| a + 1);
+            (0..n).map(|k| (desde + k) % n).find(|&e| enfocable(self, e))
+        };
+        let Some(sig) = sig else { return false };
         self.enfocar(sig as u8)
     }
 

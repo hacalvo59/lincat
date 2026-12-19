@@ -42,6 +42,8 @@ pub struct Entrada {
     pub suceso: Suceso,
     /// El momento, en nanosegundos (para el doble clic; 0 si no importa).
     pub ns: u64,
+    /// La tecla de mayúsculas está apretada (Mayús + Tab va para atrás; desde la versión 10).
+    pub mayus: bool,
 }
 
 /// Dos clics en la misma fila con esto o menos de diferencia son un doble clic.
@@ -50,12 +52,18 @@ pub const DOBLE_CLIC_NS: u64 = 450_000_000;
 impl Entrada {
     /// El puntero en (`x`, `y`) píxeles enteros.
     pub const fn en(x: i64, y: i64, suceso: Suceso) -> Entrada {
-        Entrada { x: Q64::de_entero(x), y: Q64::de_entero(y), suceso, ns: 0 }
+        Entrada { x: Q64::de_entero(x), y: Q64::de_entero(y), suceso, ns: 0, mayus: false }
     }
 
     /// La misma entrada, en el momento `ns` (nanosegundos).
     pub const fn en_momento(self, ns: u64) -> Entrada {
         Entrada { ns, ..self }
+    }
+
+    /// La misma entrada, con la tecla de mayúsculas apretada o no (la app lo sabe por su
+    /// teclado).
+    pub const fn con_mayus(self, mayus: bool) -> Entrada {
+        Entrada { mayus, ..self }
     }
 
     /// La entrada de un evento del bus. `puntero`: dónde estaba el ratón (para los sucesos

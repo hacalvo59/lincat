@@ -197,7 +197,7 @@ impl ErrorRelacion {
             ErrorRelacion::Llena => "ya hay 128 widgets en esta ventana (o los que diste de lugar); repartilos en otra ventana o da más lugar",
             ErrorRelacion::OpcionSinCaja => "esta opción no tiene un widget arriba; escribí la caja, la desplegable o el menú primero y las opciones debajo",
             ErrorRelacion::NoLlevaOpciones => "el widget de arriba no lleva opciones; las opciones van debajo de una caja, una desplegable o un menú",
-            ErrorRelacion::DemasiadasOpciones => "un widget lleva a lo sumo 128 opciones; repartilas en dos",
+            ErrorRelacion::DemasiadasOpciones => "el widget de arriba ya tiene todas las opciones que lleva (una caja, 128; un diálogo, 3 botones); repartilas en dos",
             ErrorRelacion::SinLugarParaOpciones => "no queda lugar para más opciones en la lista que diste; da más lugar",
             ErrorRelacion::SinCondicionEnLugar => "la opción que va en lugar de otra necesita su condición (si …); sin ella no se sabe cuándo mostrarla",
             ErrorRelacion::VarianteSinWidget => "esta variante no tiene un widget arriba; escribí el widget primero y la variante después",

@@ -110,6 +110,9 @@ pub mod cn {
     /// En la capa Contenido del árbol (desde la versión 9): 1 si un clic alcanza para abrir
     /// (`r.un_clic()`), 0 si hace falta el doble clic.
     pub const UN_CLIC: u8 = 24;
+    /// En la capa Contenido del diálogo (desde la versión 10): cuántos renglones ocupa su texto
+    /// (lo cuenta `abrir_dialogo`). La caja va en `ZONA`.
+    pub const LINEAS: u8 = 25;
 }
 
 /// Un puntero que todavía no se movió (lejos de todo).
