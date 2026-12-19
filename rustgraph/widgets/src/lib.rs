@@ -598,9 +598,12 @@ impl Widget for Checkbox {
         if self.marcado { estado = PRESIONADO | (estado & FOCO); }
         s.pintar_estilo(r, theme.corner_radius, &theme.boton, estado);
         if self.marcado {
-            let interior = r.inset(theme.border_width + 2);
+            // Relleno del color activo del tema y la tilde encima, como en los temas planos.
+            let interior = r.inset(theme.border_width + 1);
             if !interior.is_empty() {
-                s.fill_rounded_rect(interior, theme.corner_radius.saturating_sub(2), theme.texto);
+                s.fill_rounded_rect(interior, theme.corner_radius.saturating_sub(1), theme.boton_activo);
+                let li = interior.w.min(interior.h).saturating_sub(2);
+                Icono::Marca.dibujar(s, interior.x + 1, interior.y + 1, li, theme.texto);
             }
         }
         let h_texto = alto_texto() as i32;
@@ -635,13 +638,43 @@ impl Slider {
     pub const fn con_transform(mut self, t: Transform) -> Self { self.obj.transform = t; self }
     pub const fn con_estilo(mut self, s: Caracteristicas) -> Self { self.obj.estilo = s; self }
 
-    fn thumb_x(&self) -> i32 {
-        if self.max == self.min { return self.obj.rect.x; }
+    /// Lo que ocupa a la derecha el texto (nombre y el valor más largo), adentro del rectángulo.
+    fn ancho_texto(&self) -> i32 {
+        let mut buf = [0u8; 16];
+        let n = u32_a_dec(self.max, &mut buf);
+        let valor = core::str::from_utf8(&buf[..n]).unwrap_or("");
+        let nombre = ancho_texto(self.obj.nombre).max(ancho_negrita(self.obj.nombre)) as i32;
+        8 + nombre + 6 + ancho_texto(valor) as i32
+    }
+
+    /// El riel en `r` (el rectángulo en pantalla): `(x, ancho)`. El texto va a su derecha, todo
+    /// adentro de `r`.
+    fn riel(&self, r: Rect) -> (i32, i32) {
+        (r.x + 10, (r.w as i32 - 20 - self.ancho_texto()).max(0))
+    }
+
+    /// Dónde va el pomo en `r`.
+    fn thumb_x(&self, r: Rect) -> i32 {
+        let (x, w) = self.riel(r);
+        if self.max == self.min { return x; }
         let rango = (self.max - self.min) as i64;
         let pos = (self.valor - self.min) as i64;
-        let track_w = (self.obj.rect.w as i64).saturating_sub(20);
-        let t = (pos * track_w) / rango;
-        self.obj.rect.x + 10 + t as i32
+        x + ((pos * w as i64) / rango) as i32
+    }
+
+    /// El nombre y el valor, a la derecha del riel.
+    fn dibujar_texto(&self, s: &Surface, r: Rect, color_valor: Rgb, theme: &Theme) {
+        let (x, w) = self.riel(r);
+        let ty = r.y + (r.h as i32 - alto_texto() as i32) / 2;
+        let texto_x = x + w + 18;
+        dibujar_texto(s, texto_x, ty, self.obj.nombre, theme.texto);
+        let mut buf = [0u8; 16];
+        let n = u32_a_dec(self.valor, &mut buf);
+        if n > 0 {
+            let s_valor = core::str::from_utf8(&buf[..n]).unwrap();
+            let w_nombre = ancho_texto(self.obj.nombre) as i32;
+            dibujar_texto(s, texto_x + w_nombre + 6, ty, s_valor, color_valor);
+        }
     }
 }
 
@@ -652,8 +685,7 @@ impl Widget for Slider {
             Evento::MouseClick(p) | Evento::MouseMove(p) => {
                 if self.contiene(*p) {
                     let r = self.obj.rect_pantalla();
-                    let track_x = r.x + 10;
-                    let track_w = r.w.saturating_sub(20) as i32;
+                    let (track_x, track_w) = self.riel(r);
                     let rel = p.x - track_x;
                     if track_w > 0 {
                         let ratio = rel as i64 * 1000 / track_w as i64;
@@ -680,28 +712,21 @@ impl Widget for Slider {
 
         if theme.plano {
             // Riel fino, tramo recorrido con acento y pomo circular.
-            let track = Rect::new(r.x + 10, r.y + r.h as i32 / 2 - 2, r.w.saturating_sub(20), 4);
+            let (rx, rw) = self.riel(r);
+            let track = Rect::new(rx, r.y + r.h as i32 / 2 - 2, rw as u32, 4);
             s.pintar_estilo(track, 2, &theme.slider_riel, NORMAL);
-            let tx = self.thumb_x();
+            let tx = self.thumb_x(r);
             let lleno = Rect::new(track.x, track.y, (tx - track.x).max(0) as u32, track.h);
             if !lleno.is_empty() { s.fill_rounded_rect(lleno, 2, theme.paleta.acento); }
             let d = 18u32;
             let pomo = Rect::new(tx - d as i32 / 2, r.y + (r.h as i32 - d as i32) / 2, d, d);
             s.pintar_estilo(pomo, d / 2, &theme.slider_pomo, estado_de(false, self.hover, self.focus));
-            let ty = r.y + (r.h as i32 - alto_texto() as i32) / 2;
-            let texto_x = r.x + r.w as i32 + 8;
-            dibujar_texto(s, texto_x, ty, self.obj.nombre, theme.texto);
-            let mut buf = [0u8; 16];
-            let n = u32_a_dec(self.valor, &mut buf);
-            if n > 0 {
-                let s_valor = core::str::from_utf8(&buf[..n]).unwrap();
-                let w_nombre = ancho_texto(self.obj.nombre) as i32;
-                dibujar_texto(s, texto_x + w_nombre + 6, ty, s_valor, theme.paleta.texto_tenue);
-            }
+            self.dibujar_texto(s, r, theme.paleta.texto_tenue, theme);
             return;
         }
         // Riel con estilo por capas (el foco añade resplandor por el bitmask)
-        let track = Rect::new(r.x + 10, r.y + r.h as i32 / 2 - 3, r.w.saturating_sub(20), 6);
+        let (rx, rw) = self.riel(r);
+        let track = Rect::new(rx, r.y + r.h as i32 / 2 - 3, rw as u32, 6);
         if !track.is_empty() {
             let estado_riel = if self.focus { FOCO } else { NORMAL };
             s.pintar_estilo(track, 2, &theme.slider_riel, estado_riel);
@@ -718,22 +743,12 @@ impl Widget for Slider {
         }
 
         // Pulgar con estilo por capas (sombra, bisel, borde)
-        let tx = self.thumb_x();
+        let tx = self.thumb_x(r);
         let pulgar = Rect::new(tx - 4, r.y + r.h as i32 / 2 - 8, 8, 16);
         s.pintar_estilo(pulgar, 2, &theme.slider_pomo, estado_de(false, self.hover, self.focus));
 
-        // Etiqueta: nombre + valor
-        let h_texto = alto_texto() as i32;
-        let texto_y = r.y + (r.h as i32 - h_texto) / 2;
-        let w_nombre = ancho_texto(self.obj.nombre) as i32;
-        let texto_x = r.x + r.w as i32 + 6;
-        dibujar_texto(s, texto_x, texto_y, self.obj.nombre, theme.texto);
-        let mut buf = [0u8; 16];
-        let n = u32_a_dec(self.valor, &mut buf);
-        if n > 0 {
-            let s_valor = core::str::from_utf8(&buf[..n]).unwrap();
-            dibujar_texto(s, texto_x + w_nombre + 4, texto_y, s_valor, theme.texto);
-        }
+        // Etiqueta: nombre + valor, adentro del rectángulo.
+        self.dibujar_texto(s, r, theme.texto, theme);
     }
     fn set_hover(&mut self, h: bool) { self.hover = h; }
     fn tiene_hover(&self) -> bool { self.hover }
@@ -759,7 +774,16 @@ pub struct Panel {
     pub padding: u32,
     pub fila_actual: u32,
     pub columna_actual: u32,
+    /// Alto ya ocupado por las filas puestas con `agregar_*_auto` (con su separación).
+    pub alto_usado: u32,
+    /// Ancho ya ocupado por las columnas puestas con `agregar_*_horizontal`.
+    pub ancho_usado: u32,
     pub focus_idx: Option<usize>,
+}
+
+/// El tamaño de un widget que se acomoda solo: el suyo, o el de siempre si vino en cero.
+const fn tamano(r: Rect, w: u32, h: u32) -> (u32, u32) {
+    (if r.w == 0 { w } else { r.w }, if r.h == 0 { h } else { r.h })
 }
 
 impl Panel {
@@ -771,126 +795,145 @@ impl Panel {
             checkboxes: core::array::from_fn(|_| None),
             sliders: core::array::from_fn(|_| None),
             n_botones: 0, n_labels: 0, n_checkboxes: 0, n_sliders: 0,
-            padding: 10, fila_actual: 0, columna_actual: 0, focus_idx: None,
+            padding: 10, fila_actual: 0, columna_actual: 0, alto_usado: 0, ancho_usado: 0, focus_idx: None,
         }
     }
 
-    fn next_y(&mut self, alto: u32) -> i32 {
-        let y = self.obj.rect.y + (self.fila_actual as i32 * (alto as i32 + self.padding as i32)) + self.padding as i32;
+    /// El lugar de la fila siguiente para algo de `alto`, debajo de lo ya puesto (cada fila con
+    /// su propio alto). `None` si ya no entra en el panel.
+    fn next_y(&mut self, alto: u32) -> Option<i32> {
+        let y = self.obj.rect.y + self.padding as i32 + self.alto_usado as i32;
+        if y + alto as i32 + self.padding as i32 > self.obj.rect.bottom() as i32 {
+            return None;
+        }
+        self.alto_usado += alto + self.padding;
         self.fila_actual += 1;
-        y
+        Some(y)
     }
 
-    #[must_use = "devuelve false si ya hay 8: no entró"]
+    #[must_use = "devuelve false si no entró: 8 por tipo, o no hay lugar"]
     pub fn agregar_boton_auto(&mut self, b: Button) -> bool {
         if self.n_botones >= MAX_POR_TIPO {
             return false;
         }
-        let y = self.next_y(40);
+        let (w, h) = tamano(b.obj.rect, 100, 40);
+        let Some(y) = self.next_y(h) else { return false };
         let mut btn = b;
-        btn.obj.rect = Rect::new(self.obj.rect.x + self.padding as i32, y, 100, 40);
+        btn.obj.rect = Rect::new(self.obj.rect.x + self.padding as i32, y, w, h);
         self.botones[self.n_botones] = Some(btn);
         self.n_botones += 1;
         true
     }
-    #[must_use = "devuelve false si ya hay 8: no entró"]
+    #[must_use = "devuelve false si no entró: 8 por tipo, o no hay lugar"]
     pub fn agregar_boton(&mut self, b: Button) -> bool { if self.n_botones < MAX_POR_TIPO { self.botones[self.n_botones] = Some(b); self.n_botones += 1; true } else { false } }
 
-    #[must_use = "devuelve false si ya hay 8: no entró"]
+    #[must_use = "devuelve false si no entró: 8 por tipo, o no hay lugar"]
     pub fn agregar_label_auto(&mut self, l: Label) -> bool {
         if self.n_labels >= MAX_POR_TIPO {
             return false;
         }
-        let y = self.next_y(16);
+        let (w, h) = tamano(l.obj.rect, 200, 16);
+        let Some(y) = self.next_y(h) else { return false };
         let mut lbl = l;
-        lbl.obj.rect = Rect::new(self.obj.rect.x + self.padding as i32, y, 200, 16);
+        lbl.obj.rect = Rect::new(self.obj.rect.x + self.padding as i32, y, w, h);
         self.labels[self.n_labels] = Some(lbl);
         self.n_labels += 1;
         true
     }
-    #[must_use = "devuelve false si ya hay 8: no entró"]
+    #[must_use = "devuelve false si no entró: 8 por tipo, o no hay lugar"]
     pub fn agregar_label(&mut self, l: Label) -> bool { if self.n_labels < MAX_POR_TIPO { self.labels[self.n_labels] = Some(l); self.n_labels += 1; true } else { false } }
 
-    #[must_use = "devuelve false si ya hay 8: no entró"]
+    #[must_use = "devuelve false si no entró: 8 por tipo, o no hay lugar"]
     pub fn agregar_checkbox_auto(&mut self, c: Checkbox) -> bool {
         if self.n_checkboxes >= MAX_POR_TIPO {
             return false;
         }
-        let y = self.next_y(20);
+        let (w, h) = tamano(c.obj.rect, 20, 20);
+        let Some(y) = self.next_y(h) else { return false };
         let mut chk = c;
-        chk.obj.rect = Rect::new(self.obj.rect.x + self.padding as i32, y, 20, 20);
+        chk.obj.rect = Rect::new(self.obj.rect.x + self.padding as i32, y, w, h);
         self.checkboxes[self.n_checkboxes] = Some(chk);
         self.n_checkboxes += 1;
         true
     }
-    #[must_use = "devuelve false si ya hay 8: no entró"]
+    #[must_use = "devuelve false si no entró: 8 por tipo, o no hay lugar"]
     pub fn agregar_checkbox(&mut self, c: Checkbox) -> bool { if self.n_checkboxes < MAX_POR_TIPO { self.checkboxes[self.n_checkboxes] = Some(c); self.n_checkboxes += 1; true } else { false } }
 
-    #[must_use = "devuelve false si ya hay 8: no entró"]
+    #[must_use = "devuelve false si no entró: 8 por tipo, o no hay lugar"]
     pub fn agregar_slider_auto(&mut self, sl: Slider) -> bool {
         if self.n_sliders >= MAX_POR_TIPO {
             return false;
         }
-        let y = self.next_y(24);
+        let (w, h) = tamano(sl.obj.rect, 150, 24);
+        let Some(y) = self.next_y(h) else { return false };
         let mut sld = sl;
-        sld.obj.rect = Rect::new(self.obj.rect.x + self.padding as i32, y, 150, 24);
+        sld.obj.rect = Rect::new(self.obj.rect.x + self.padding as i32, y, w, h);
         self.sliders[self.n_sliders] = Some(sld);
         self.n_sliders += 1;
         true
     }
-    #[must_use = "devuelve false si ya hay 8: no entró"]
+    #[must_use = "devuelve false si no entró: 8 por tipo, o no hay lugar"]
     pub fn agregar_slider(&mut self, sl: Slider) -> bool { if self.n_sliders < MAX_POR_TIPO { self.sliders[self.n_sliders] = Some(sl); self.n_sliders += 1; true } else { false } }
 
-    fn next_x(&mut self, ancho: u32) -> i32 {
-        let x = self.obj.rect.x + (self.columna_actual as i32 * (ancho as i32 + self.padding as i32)) + self.padding as i32;
+    /// Como [`Self::next_y`], a lo ancho.
+    fn next_x(&mut self, ancho: u32) -> Option<i32> {
+        let x = self.obj.rect.x + self.padding as i32 + self.ancho_usado as i32;
+        if x + ancho as i32 + self.padding as i32 > self.obj.rect.right() as i32 {
+            return None;
+        }
+        self.ancho_usado += ancho + self.padding;
         self.columna_actual += 1;
-        x
+        Some(x)
     }
 
-    #[must_use = "devuelve false si ya hay 8: no entró"]
+    #[must_use = "devuelve false si no entró: 8 por tipo, o no hay lugar"]
     pub fn agregar_boton_horizontal(&mut self, b: Button) -> bool {
         if self.n_botones >= MAX_POR_TIPO {
             return false;
         }
-        let x = self.next_x(100);
+        let (w, h) = tamano(b.obj.rect, 100, 40);
+        let Some(x) = self.next_x(w) else { return false };
         let mut btn = b;
-        btn.obj.rect = Rect::new(x, self.obj.rect.y + self.padding as i32, 100, 40);
+        btn.obj.rect = Rect::new(x, self.obj.rect.y + self.padding as i32, w, h);
         self.botones[self.n_botones] = Some(btn);
         self.n_botones += 1;
         true
     }
-    #[must_use = "devuelve false si ya hay 8: no entró"]
+    #[must_use = "devuelve false si no entró: 8 por tipo, o no hay lugar"]
     pub fn agregar_label_horizontal(&mut self, l: Label) -> bool {
         if self.n_labels >= MAX_POR_TIPO {
             return false;
         }
-        let x = self.next_x(200);
+        let (w, h) = tamano(l.obj.rect, 200, 16);
+        let Some(x) = self.next_x(w) else { return false };
         let mut lbl = l;
-        lbl.obj.rect = Rect::new(x, self.obj.rect.y + self.padding as i32, 200, 16);
+        lbl.obj.rect = Rect::new(x, self.obj.rect.y + self.padding as i32, w, h);
         self.labels[self.n_labels] = Some(lbl);
         self.n_labels += 1;
         true
     }
-    #[must_use = "devuelve false si ya hay 8: no entró"]
+    #[must_use = "devuelve false si no entró: 8 por tipo, o no hay lugar"]
     pub fn agregar_checkbox_horizontal(&mut self, c: Checkbox) -> bool {
         if self.n_checkboxes >= MAX_POR_TIPO {
             return false;
         }
-        let x = self.next_x(20);
+        let (w, h) = tamano(c.obj.rect, 20, 20);
+        let Some(x) = self.next_x(w) else { return false };
         let mut chk = c;
-        chk.obj.rect = Rect::new(x, self.obj.rect.y + self.padding as i32, 20, 20);
+        chk.obj.rect = Rect::new(x, self.obj.rect.y + self.padding as i32, w, h);
         self.checkboxes[self.n_checkboxes] = Some(chk);
         self.n_checkboxes += 1;
         true
     }
-    #[must_use = "devuelve false si ya hay 8: no entró"]
+    #[must_use = "devuelve false si no entró: 8 por tipo, o no hay lugar"]
     pub fn agregar_slider_horizontal(&mut self, sl: Slider) -> bool {
         if self.n_sliders >= MAX_POR_TIPO {
             return false;
         }
-        let x = self.next_x(150);
+        let (w, h) = tamano(sl.obj.rect, 150, 24);
+        let Some(x) = self.next_x(w) else { return false };
         let mut sld = sl;
-        sld.obj.rect = Rect::new(x, self.obj.rect.y + self.padding as i32, 150, 24);
+        sld.obj.rect = Rect::new(x, self.obj.rect.y + self.padding as i32, w, h);
         self.sliders[self.n_sliders] = Some(sld);
         self.n_sliders += 1;
         true
@@ -973,19 +1016,28 @@ pub struct Grid {
 }
 
 impl Grid {
-    pub fn nuevo(nombre: &'static str, r: Rect, n_filas: u32, n_cols: u32) -> Self {
-        Self {
+    /// Una grilla de `n_filas` × `n_cols` que reparte su rectángulo en celdas iguales. Hasta
+    /// [`MAX_POR_TIPO`] filas y columnas: si pide más, lo dice.
+    pub fn nuevo(nombre: &'static str, r: Rect, n_filas: u32, n_cols: u32) -> Result<Self, Demasiadas> {
+        let max = MAX_POR_TIPO as u32;
+        if n_filas == 0 || n_cols == 0 || n_filas > max || n_cols > max {
+            return Err(Demasiadas { pedidas: n_filas.max(n_cols) as usize });
+        }
+        let padding = 10;
+        Ok(Self {
             obj: Objeto::nuevo(nombre, r),
             celdas: core::array::from_fn(|_| core::array::from_fn(|_| None)),
             n_filas, n_cols,
-            ancho_col: 100, alto_fila: 40, padding: 10,
+            ancho_col: r.w.saturating_sub(padding * (n_cols + 1)) / n_cols,
+            alto_fila: r.h.saturating_sub(padding * (n_filas + 1)) / n_filas,
+            padding,
             focus_idx: None,
-        }
+        })
     }
 
     #[must_use = "devuelve false si la celda no existe (8 × 8)"]
     pub fn poner_boton(&mut self, fila: u32, col: u32, b: Button) -> bool {
-        if fila >= 8 || col >= 8 {
+        if fila >= self.n_filas || col >= self.n_cols {
             return false;
         }
         let mut btn = b;
@@ -1000,7 +1052,7 @@ impl Grid {
 
     #[must_use = "devuelve false si la celda no existe (8 × 8)"]
     pub fn poner_label(&mut self, fila: u32, col: u32, l: Label) -> bool {
-        if fila >= 8 || col >= 8 {
+        if fila >= self.n_filas || col >= self.n_cols {
             return false;
         }
         let mut lbl = l;
@@ -1015,7 +1067,7 @@ impl Grid {
 
     #[must_use = "devuelve false si la celda no existe (8 × 8)"]
     pub fn poner_checkbox(&mut self, fila: u32, col: u32, c: Checkbox) -> bool {
-        if fila >= 8 || col >= 8 {
+        if fila >= self.n_filas || col >= self.n_cols {
             return false;
         }
         let mut chk = c;
@@ -1030,7 +1082,7 @@ impl Grid {
 
     #[must_use = "devuelve false si la celda no existe (8 × 8)"]
     pub fn poner_slider(&mut self, fila: u32, col: u32, sl: Slider) -> bool {
-        if fila >= 8 || col >= 8 {
+        if fila >= self.n_filas || col >= self.n_cols {
             return false;
         }
         let mut sld = sl;
@@ -1135,29 +1187,29 @@ impl Ventana {
     pub fn nuevo(nombre: &'static str, r: Rect, titulo: &'static str) -> Self {
         Self { panel: Panel::nuevo(nombre, r), titulo }
     }
-    #[must_use = "devuelve false si ya hay 8: no entró"]
+    #[must_use = "devuelve false si no entró: 8 por tipo, o no hay lugar"]
     pub fn agregar_boton(&mut self, b: Button) -> bool { self.panel.agregar_boton(b) }
-    #[must_use = "devuelve false si ya hay 8: no entró"]
+    #[must_use = "devuelve false si no entró: 8 por tipo, o no hay lugar"]
     pub fn agregar_boton_auto(&mut self, b: Button) -> bool { self.panel.agregar_boton_auto(b) }
-    #[must_use = "devuelve false si ya hay 8: no entró"]
+    #[must_use = "devuelve false si no entró: 8 por tipo, o no hay lugar"]
     pub fn agregar_boton_horizontal(&mut self, b: Button) -> bool { self.panel.agregar_boton_horizontal(b) }
-    #[must_use = "devuelve false si ya hay 8: no entró"]
+    #[must_use = "devuelve false si no entró: 8 por tipo, o no hay lugar"]
     pub fn agregar_label(&mut self, l: Label) -> bool { self.panel.agregar_label(l) }
-    #[must_use = "devuelve false si ya hay 8: no entró"]
+    #[must_use = "devuelve false si no entró: 8 por tipo, o no hay lugar"]
     pub fn agregar_label_auto(&mut self, l: Label) -> bool { self.panel.agregar_label_auto(l) }
-    #[must_use = "devuelve false si ya hay 8: no entró"]
+    #[must_use = "devuelve false si no entró: 8 por tipo, o no hay lugar"]
     pub fn agregar_label_horizontal(&mut self, l: Label) -> bool { self.panel.agregar_label_horizontal(l) }
-    #[must_use = "devuelve false si ya hay 8: no entró"]
+    #[must_use = "devuelve false si no entró: 8 por tipo, o no hay lugar"]
     pub fn agregar_checkbox(&mut self, c: Checkbox) -> bool { self.panel.agregar_checkbox(c) }
-    #[must_use = "devuelve false si ya hay 8: no entró"]
+    #[must_use = "devuelve false si no entró: 8 por tipo, o no hay lugar"]
     pub fn agregar_checkbox_auto(&mut self, c: Checkbox) -> bool { self.panel.agregar_checkbox_auto(c) }
-    #[must_use = "devuelve false si ya hay 8: no entró"]
+    #[must_use = "devuelve false si no entró: 8 por tipo, o no hay lugar"]
     pub fn agregar_checkbox_horizontal(&mut self, c: Checkbox) -> bool { self.panel.agregar_checkbox_horizontal(c) }
-    #[must_use = "devuelve false si ya hay 8: no entró"]
+    #[must_use = "devuelve false si no entró: 8 por tipo, o no hay lugar"]
     pub fn agregar_slider(&mut self, sl: Slider) -> bool { self.panel.agregar_slider(sl) }
-    #[must_use = "devuelve false si ya hay 8: no entró"]
+    #[must_use = "devuelve false si no entró: 8 por tipo, o no hay lugar"]
     pub fn agregar_slider_auto(&mut self, sl: Slider) -> bool { self.panel.agregar_slider_auto(sl) }
-    #[must_use = "devuelve false si ya hay 8: no entró"]
+    #[must_use = "devuelve false si no entró: 8 por tipo, o no hay lugar"]
     pub fn agregar_slider_horizontal(&mut self, sl: Slider) -> bool { self.panel.agregar_slider_horizontal(sl) }
     pub fn enfocar_siguiente(&mut self) { self.panel.enfocar_siguiente(); }
     pub fn actualizar_hover(&mut self, p: Point2D) { self.panel.actualizar_hover(p); }
@@ -1529,6 +1581,46 @@ mod tests {
 
     fn n_capas(e: &Estilo) -> usize {
         e.capas.iter().filter(|c| c.is_some()).count()
+    }
+
+    #[test]
+    fn el_panel_apila_cada_fila_con_su_alto_y_dice_cuando_no_entra() {
+        let mut p = Panel::nuevo("p", Rect::new(0, 0, 300, 130));
+        assert!(p.agregar_boton_auto(Button::nuevo("a", Rect::new(0, 0, 140, 34))));
+        assert!(p.agregar_checkbox_auto(Checkbox::nuevo("b", Rect::new(0, 0, 20, 20))));
+        let b = p.botones[0].as_ref().unwrap().obj.rect;
+        let c = p.checkboxes[0].as_ref().unwrap().obj.rect;
+        assert_eq!((b.w, b.h), (140, 34), "respeta el tamaño que se le dio");
+        assert!(c.y >= b.bottom() as i32, "la casilla va debajo del botón, no encima");
+        // 10 + 34 + 10 + 20 + 10 + 28 + 10 = 122: el deslizador entra en 130; otro botón de 40 ya no (lo dice).
+        assert!(p.agregar_slider_auto(Slider::nuevo("c", Rect::new(0, 0, 200, 28), 0, 10)));
+        assert!(!p.agregar_boton_auto(Button::nuevo("d", Rect::new(0, 0, 100, 40))));
+        assert_eq!(p.n_botones, 1);
+    }
+
+    #[test]
+    fn la_grilla_reparte_su_tamano_y_no_acepta_celdas_de_mas() {
+        assert!(Grid::nuevo("g", Rect::new(0, 0, 100, 100), 9, 1).is_err(), "más de 8 filas: lo dice");
+        let mut g = Grid::nuevo("g", Rect::new(0, 0, 330, 230), 2, 3).unwrap();
+        assert_eq!((g.ancho_col, g.alto_fila), (96, 100), "(330 - 4 × 10) / 3 y (230 - 3 × 10) / 2");
+        assert!(g.poner_boton(1, 2, Button::nuevo("x", Rect::new(0, 0, 1, 1))));
+        assert!(!g.poner_boton(2, 0, Button::nuevo("x", Rect::new(0, 0, 1, 1))), "la fila 2 no existe en una grilla de 2");
+    }
+
+    #[test]
+    fn el_deslizador_queda_adentro_de_su_rectangulo() {
+        let r = Rect::new(10, 0, 300, 28);
+        let mut sl = Slider::nuevo("Paso", r, 0, 120);
+        sl.valor = 120;
+        let (x, w) = sl.riel(r);
+        assert!(x + w + sl.ancho_texto() <= r.right() as i32, "el riel deja lugar al texto adentro");
+        assert!(sl.thumb_x(r) <= x + w);
+        // Un clic al final del riel da el máximo; uno en el texto no pasa del máximo.
+        sl.valor = 0;
+        sl.update(&Evento::MouseClick(Point2D::new(x + w, 10)));
+        assert_eq!(sl.valor, 120);
+        sl.update(&Evento::MouseClick(Point2D::new(r.right() as i32 - 2, 10)));
+        assert_eq!(sl.valor, 120);
     }
 
     #[test]

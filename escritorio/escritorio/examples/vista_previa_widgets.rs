@@ -1,5 +1,5 @@
 //! Vista previa de los temas planos, sin pantalla: dibuja en memoria y guarda un PPM.
-//!     cargo run -p rustgraph-widgets --example vista_previa -- salida.ppm
+//!     cargo run -p escritorio --example vista_previa_widgets -- salida.ppm
 use motor::Rect;
 use rustgraph_render::Surface;
 use rustgraph_widgets::*;

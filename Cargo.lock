@@ -144,8 +144,15 @@ dependencies = [
  "motor",
  "rustgraph-aspecto",
  "rustgraph-catalogo",
+ "rustgraph-editor",
+ "rustgraph-entrada-texto",
+ "rustgraph-interfaz",
+ "rustgraph-logica",
+ "rustgraph-png",
  "rustgraph-render",
+ "rustgraph-terminal",
  "rustgraph-texto",
+ "rustgraph-ui",
  "rustgraph-widgets",
 ]
 

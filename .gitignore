@@ -5,3 +5,6 @@
 
 # Notas de trabajo (.md): quedan en el disco, no se suben. Los manuales se escriben aparte.
 *.md
+
+# Las imágenes del manual: se generan con escritorio/examples/manual_widgets.rs
+/rustgraph/docs/manual/img/
