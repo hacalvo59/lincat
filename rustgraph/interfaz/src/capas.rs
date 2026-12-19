@@ -35,8 +35,130 @@ where
         Some(widget::DESLIZADOR) => dibujar_deslizador_con(s, p, d, e, &estilo_riel(p), &estilo_pomo(p)),
         Some(widget::DESPLEGABLE) => dibujar_desplegable_con(s, p, d, e, &estilo_boton(p, variante::NORMAL), &estilo_lista(p)),
         Some(widget::MENU) => dibujar_menu_con(s, p, d, e, &estilo_boton(p, variante::NORMAL), &estilo_lista(p)),
+        Some(widget::PANEL) => dibujar_fondo_con(s, d, e, RADIO_PANEL, &estilo_panel(p)),
+        Some(widget::GRILLA) => dibujar_fondo_con(s, d, e, RADIO_BOTON, &estilo_panel(p)),
+        Some(widget::DESPLAZABLE) => dibujar_desplazable_con(s, p, d, e, &estilo_panel(p)),
+        Some(widget::VENTANA) => dibujar_ventana_con(s, p, d, e, &estilo_ventana(p)),
         _ => {}
     }
+}
+
+/// Dibuja todos los widgets en el orden de la tabla (lo de afuera antes que lo de adentro) y
+/// al final las listas abiertas, que van encima de todo.
+pub fn dibujar_todos<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, textos: &[&str])
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    for e in 0..d.len() as u8 {
+        match (d.widget(e), d.tensor(e)) {
+            // La desplegable y el menú, sin su lista (va al final).
+            (Some(widget::DESPLEGABLE), Some(t)) => dibujar_desplegable_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), true, false),
+            (Some(widget::MENU), Some(t)) => dibujar_menu_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), true, false),
+            _ => dibujar(s, p, d, e, textos),
+        }
+    }
+    for e in 0..d.len() as u8 {
+        match (d.widget(e), d.tensor(e)) {
+            (Some(widget::DESPLEGABLE), Some(t)) => dibujar_desplegable_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), false, true),
+            (Some(widget::MENU), Some(t)) => dibujar_menu_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), false, true),
+            _ => {}
+        }
+    }
+}
+
+// ── Los fondos: panel, grilla, desplazable y ventana ────────────────────────
+
+/// El radio de las esquinas del panel (y de la ventana).
+pub const RADIO_PANEL: u32 = 12;
+
+/// El contorno fino de los fondos.
+const fn borde_fino(p: &Paleta) -> Rgb {
+    if p.oscura { mezclar(Rgb::new(255, 255, 255), p.fondo, 22) } else { mezclar(Rgb::new(0, 0, 0), p.fondo, 34) }
+}
+
+/// El panel (y la grilla y el desplazable): una sombra corta (Sombra), el fondo de la vista
+/// (Contenido) y el contorno fino (Borde).
+pub const fn estilo_panel(p: &Paleta) -> Estilo {
+    Estilo::vacio()
+        .con(Capa::Sombra { dx: 0, dy: 1, blur: 3, spread: 0, color: Rgb::new(0, 0, 0), alpha: if p.oscura { 90 } else { 28 } }, SIEMPRE)
+        .con(Capa::Relleno(Pintura::Solido(p.vista)), SIEMPRE)
+        .con(Capa::Borde { grosor: 1, pintura: Pintura::Solido(borde_fino(p)), lado: Lado::Dentro }, SIEMPRE)
+}
+
+/// La ventana: una sombra larga (Sombra), el color de la cabecera (Contenido; el cuerpo se
+/// pinta encima con el fondo) y el contorno fino (Borde).
+pub const fn estilo_ventana(p: &Paleta) -> Estilo {
+    Estilo::vacio()
+        .con(Capa::Sombra { dx: 0, dy: 4, blur: 18, spread: 0, color: Rgb::new(0, 0, 0), alpha: if p.oscura { 150 } else { 70 } }, SIEMPRE)
+        .con(Capa::Relleno(Pintura::Solido(p.cabecera)), SIEMPRE)
+        .con(Capa::Borde { grosor: 1, pintura: Pintura::Solido(borde_fino(p)), lado: Lado::Dentro }, SIEMPRE)
+}
+
+/// Un fondo (el panel, la grilla) con esta pila de capas y este radio. Lo de adentro son sus
+/// propias filas: se dibujan después, cada una con lo suyo.
+pub fn dibujar_fondo_con<S, const R: usize, const O: usize>(s: &Surface, d: &Director<S, R, O>, e: u8, radio: u32, estilo: &Estilo)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    let Some(t) = d.tensor(e) else { return };
+    let Some(r) = lugar_visible(t) else { return };
+    s.pintar_estilo(r, radio, &solo_encendidas(estilo, t), NORMAL);
+}
+
+/// El desplazable: el fondo y, si hay algo que correr (su máximo es lo que se puede correr),
+/// una barra fina a la derecha, de largo proporcional a lo que se ve y corrida según su valor.
+pub fn dibujar_desplazable_con<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, estilo: &Estilo)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    let Some(t) = d.tensor(e) else { return };
+    let Some(r) = lugar_visible(t) else { return };
+    s.pintar_estilo(r, RADIO_BOTON, &solo_encendidas(estilo, t), NORMAL);
+    let recorrido = (t.rango().1 - t.rango().0).piso();
+    if recorrido <= 0 || !t.encendida(capa::CONTENIDO) {
+        return;
+    }
+    let alto = r.h as i64;
+    let contenido = alto + recorrido;
+    let largo = (alto * alto / contenido).max(10).min(alto);
+    let corrido = (t.valor() - t.rango().0).piso().clamp(0, recorrido);
+    let y = r.y + (corrido * (alto - largo) / recorrido) as i32;
+    let barra = Rect::new(r.x + r.w as i32 - 10 + 2, y + 2, 6, (largo as u32).saturating_sub(4));
+    s.fill_rounded_rect(barra, 3, mezclar(p.texto, p.vista, 90));
+}
+
+/// La ventana de la entidad `e` con esta pila de capas: la forma con el color de la cabecera,
+/// el cuerpo con el fondo, la raya bajo la cabecera (Borde), el título (su etiqueta) en negrita
+/// al medio y el botón de cerrar (la zona de su capa Contenido).
+pub fn dibujar_ventana_con<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, estilo: &Estilo)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    let Some(t) = d.tensor(e) else { return };
+    let Some(r) = lugar_visible(t) else { return };
+    let hc = (rustgraph_logica::widgets::ALTO_CABECERA as u32).min(r.h);
+    let rad = RADIO_PANEL;
+    s.pintar_estilo(r, rad, &solo_encendidas(estilo, t), NORMAL);
+    let contenido = t.encendida(capa::CONTENIDO);
+    if r.h > hc {
+        let cuerpo = Rect::new(r.x + 1, r.y + hc as i32, r.w.saturating_sub(2), r.h - hc - 1);
+        if contenido {
+            s.fill_rect(Rect::new(cuerpo.x, cuerpo.y, cuerpo.w, rad.min(cuerpo.h)), p.fondo);
+            s.pintar_estilo(cuerpo, rad.saturating_sub(1), &Estilo::vacio().con(Capa::Relleno(Pintura::Solido(p.fondo)), NORMAL), NORMAL);
+        }
+        if t.encendida(capa::BORDE) {
+            s.fill_rect(Rect::new(r.x + 1, r.y + hc as i32 - 1, r.w.saturating_sub(2), 1), p.borde());
+        }
+    }
+    if !contenido {
+        return;
+    }
+    let titulo = d.etiqueta(e).unwrap_or("");
+    let w = ancho_texto_con(titulo, &Fuente::NEGRITA) as i32;
+    dibujar_texto_con(s, r.x + (r.w as i32 - w) / 2, r.y + (hc as i32 - alto_texto() as i32) / 2, titulo, &Fuente::NEGRITA, p.texto);
+    let bc = rect_de(t.rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X)));
+    s.pintar_estilo(bc, bc.w / 2, &estilo_boton(p, variante::NORMAL), NORMAL);
+    Icono::Cerrar.dibujar(s, bc.x + 4, bc.y + 4, 16, p.texto);
 }
 
 /// El lugar del widget, si está a la vista y tiene tamaño.
@@ -245,16 +367,27 @@ where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
 {
     let Some(t) = d.tensor(e) else { return };
+    dibujar_desplegable_partes(s, p, d, e, t, cabeza, lista, true, true);
+}
+
+/// La cabeza y la lista de la desplegable, las dos o una (la lista va al final del cuadro).
+#[allow(clippy::too_many_arguments)]
+fn dibujar_desplegable_partes<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, t: &TensorWidget, cabeza: &Estilo, lista: &Estilo, con_cabeza: bool, con_lista: bool)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
     let Some(r) = lugar_visible(t) else { return };
-    s.pintar_estilo(r, RADIO_BOTON, &solo_encendidas(cabeza, t), estado_cabeza(t));
     let elegida = t.valor().piso().max(0) as usize;
-    if t.encendida(capa::CONTENIDO) {
+    if con_cabeza {
+        s.pintar_estilo(r, RADIO_BOTON, &solo_encendidas(cabeza, t), estado_cabeza(t));
+    }
+    if con_cabeza && t.encendida(capa::CONTENIDO) {
         let texto = d.renglon(e, elegida, &[]).map_or("", |g| g.texto);
         dibujar_texto(s, r.x + 10, r.y + (r.h as i32 - alto_texto() as i32) / 2, texto, p.texto);
         let li = lado_icono(r.h);
         Icono::Abajo.dibujar(s, r.x + r.w as i32 - li as i32 - 8, r.y + (r.h as i32 - li as i32) / 2, li, p.texto);
     }
-    if t.bits(c0::ESTADO) & estado::ABIERTO != 0 {
+    if con_lista && t.bits(c0::ESTADO) & estado::ABIERTO != 0 {
         dibujar_lista(s, p, d, e, t, lista, Some(elegida));
     }
 }
@@ -266,17 +399,26 @@ where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
 {
     let Some(t) = d.tensor(e) else { return };
+    dibujar_menu_partes(s, p, d, e, t, cabeza, lista, true, true);
+}
+
+/// La cabeza y la lista del menú, las dos o una (la lista va al final del cuadro).
+#[allow(clippy::too_many_arguments)]
+fn dibujar_menu_partes<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, t: &TensorWidget, cabeza: &Estilo, lista: &Estilo, con_cabeza: bool, con_lista: bool)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
     let Some(r) = lugar_visible(t) else { return };
     let estado = estado_cabeza(t);
-    if estado != NORMAL {
+    if con_cabeza && estado != NORMAL {
         s.pintar_estilo(r, RADIO_BOTON, &solo_encendidas(cabeza, t), estado);
     }
-    if t.encendida(capa::CONTENIDO) {
+    if con_cabeza && t.encendida(capa::CONTENIDO) {
         let li = lado_icono(r.h);
         Icono::Menu.dibujar(s, r.x + 8, r.y + (r.h as i32 - li as i32) / 2, li, p.texto);
         dibujar_texto(s, r.x + 8 + li as i32 + 8, r.y + (r.h as i32 - alto_texto() as i32) / 2, d.etiqueta(e).unwrap_or(""), p.texto);
     }
-    if t.bits(c0::ESTADO) & estado::ABIERTO != 0 {
+    if con_lista && t.bits(c0::ESTADO) & estado::ABIERTO != 0 {
         dibujar_lista(s, p, d, e, t, lista, None);
     }
 }
@@ -815,6 +957,140 @@ mod tests {
         let mut b = [0u8; 256];
         // Desde 234 hasta 400, menos los márgenes, de a 30: entran 5.
         assert_eq!(err.escribir(&mut b), Ok("la lista de «Material» tiene 10 opciones y entran 5 hasta el pie de la pantalla; subila o sacá 5"));
+    }
+
+    /// Pinta con `f` sobre un fondo de `w` × `h`.
+    fn pintar_con(p: &Paleta, w: u32, h: u32, f: &dyn Fn(&Surface)) -> std::vec::Vec<u32> {
+        let mut px = std::vec![0u32; (w * h) as usize];
+        // SAFETY: el buffer mide w × h y vive mientras se usa la vista.
+        let s = unsafe { Surface::new(px.as_mut_ptr(), w, h, w, 16, 8, 0) };
+        s.fill_rect(Rect::new(0, 0, w, h), p.fondo);
+        f(&s);
+        px
+    }
+
+    /// El panel, la ventana, la grilla y el desplazable leídos del tensor, con lo de adentro
+    /// acomodado por el director, dan los mismos píxeles que Panel, Ventana, Grid y ScrollArea
+    /// con lo suyo acomodado por ellos, con los dos temas.
+    #[test]
+    fn los_contenedores_del_tensor_son_los_de_siempre() {
+        use rustgraph_widgets::{Button, Checkbox, Grid, Label, Panel, ScrollArea, Slider, Theme, Ventana, Widget};
+        let q = Q64::de_entero;
+        let (w, h) = (420u32, 360u32);
+        let app = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(w as i64), q(h as i64)] };
+        let dentro = |de| Lugar::Dentro { de, ancho: Q64::CERO, alto: Q64::CERO };
+        for tema in [Theme::plano_oscuro(), Theme::plano_claro()] {
+            let p = tema.paleta;
+            // El panel y la ventana, con un botón, una etiqueta, una casilla y un deslizador.
+            for ventana in [false, true] {
+                let mut r: Relaciones<5, 0> = Relaciones::nueva();
+                let lugar = [q(20), q(20), q(360), q(300)];
+                if ventana {
+                    r.agregar(widget::VENTANA, "Ajustes", Lugar::En(lugar), "").unwrap();
+                } else {
+                    r.agregar(widget::PANEL, "", Lugar::En(lugar), "").unwrap();
+                }
+                r.agregar(widget::BOTON, "Aplicar", dentro(0), "").unwrap();
+                r.agregar(widget::ETIQUETA, "Medidas en mm", dentro(0), "").unwrap();
+                r.agregar(widget::CASILLA, "Rejilla", dentro(0), "").unwrap();
+                r.agregar(widget::DESLIZADOR, "Paso", Lugar::Dentro { de: 0, ancho: q(260), alto: Q64::CERO }, "").unwrap();
+                let d = Director::cargar(&r, &app, core::array::from_fn::<_, 5, _>(|_| TensorWidget::nuevo())).unwrap();
+                let a = pintar_con(&p, w, h, &|s| dibujar_todos(s, &p, &d, &[]));
+                let cero = Rect::new(0, 0, 0, 0);
+                let b = if ventana {
+                    let mut v = Ventana::nuevo("v", Rect::new(20, 20, 360, 300), "Ajustes");
+                    assert!(v.agregar_boton_auto(Button::nuevo("Aplicar", cero)));
+                    assert!(v.agregar_label_auto(Label::nuevo("l", cero, "Medidas en mm")));
+                    assert!(v.agregar_checkbox_auto(Checkbox::nuevo("Rejilla", cero)));
+                    assert!(v.agregar_slider_auto(Slider::nuevo("Paso", Rect::new(0, 0, 260, 0), 0, 100)));
+                    pintar_con(&p, w, h, &|s| v.draw(s, &tema))
+                } else {
+                    let mut v = Panel::nuevo("p", Rect::new(20, 20, 360, 300));
+                    assert!(v.agregar_boton_auto(Button::nuevo("Aplicar", cero)));
+                    assert!(v.agregar_label_auto(Label::nuevo("l", cero, "Medidas en mm")));
+                    assert!(v.agregar_checkbox_auto(Checkbox::nuevo("Rejilla", cero)));
+                    assert!(v.agregar_slider_auto(Slider::nuevo("Paso", Rect::new(0, 0, 260, 0), 0, 100)));
+                    pintar_con(&p, w, h, &|s| v.draw(s, &tema))
+                };
+                assert!(a == b, "ventana {ventana}: no da lo mismo");
+            }
+            // La grilla de 2 × 2 con un botón, una casilla y un deslizador.
+            let mut r: Relaciones<4, 0> = Relaciones::nueva();
+            r.agregar(widget::GRILLA, "", Lugar::En([q(10), q(10), q(400), q(160)]), "").unwrap();
+            r.celdas(2, 2).unwrap();
+            r.agregar(widget::BOTON, "Uno", Lugar::Celda { de: 0, fila: 0, columna: 0 }, "").unwrap();
+            r.agregar(widget::CASILLA, "Dos", Lugar::Celda { de: 0, fila: 0, columna: 1 }, "").unwrap();
+            r.agregar(widget::DESLIZADOR, "Tres", Lugar::Celda { de: 0, fila: 1, columna: 1 }, "").unwrap();
+            let d = Director::cargar(&r, &app, core::array::from_fn::<_, 4, _>(|_| TensorWidget::nuevo())).unwrap();
+            let a = pintar_con(&p, w, h, &|s| dibujar_todos(s, &p, &d, &[]));
+            let mut g = Grid::nuevo("g", Rect::new(10, 10, 400, 160), 2, 2).unwrap();
+            let cero = Rect::new(0, 0, 0, 0);
+            assert!(g.poner_boton(0, 0, Button::nuevo("Uno", cero)));
+            assert!(g.poner_checkbox(0, 1, Checkbox::nuevo("Dos", cero)));
+            assert!(g.poner_slider(1, 1, Slider::nuevo("Tres", cero, 0, 100)));
+            let b = pintar_con(&p, w, h, &|s| g.draw(s, &tema));
+            assert!(a == b, "la grilla: no da lo mismo");
+            // El desplazable: sin nada que correr, arriba, en el medio y al fondo.
+            for (recorrido, valor) in [(0, 0), (500, 0), (500, 260), (500, 500), (5000, 77)] {
+                let mut r: Relaciones<1, 0> = Relaciones::nueva();
+                r.agregar(widget::DESPLAZABLE, "", Lugar::En([q(30), q(20), q(200), q(300)]), "").unwrap();
+                r.rango(q(0), q(recorrido)).unwrap();
+                r.valor(q(valor)).unwrap();
+                let d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+                let a = pintar_con(&p, w, h, &|s| dibujar(s, &p, &d, 0, &[]));
+                let mut sa = ScrollArea::nuevo("s", Rect::new(30, 20, 200, 300), 300 + recorrido as u32);
+                sa.scroll_y = valor as u32;
+                let b = pintar_con(&p, w, h, &|s| sa.draw(s, &tema));
+                assert!(a == b, "el desplazable: recorrido {recorrido}, valor {valor}");
+            }
+        }
+    }
+
+    /// Lo de adentro que no entra lo dice; el botón de cerrar de la ventana lleva a su función;
+    /// la ventana toma el clic que le cae encima y lo de adentro lo ve primero; el desplazable
+    /// se corre con las flechas.
+    #[test]
+    fn los_contenedores_acomodan_toman_y_avisan() {
+        use rustgraph_logica::Suceso;
+        use rustgraph_teclado::codigo;
+        let q = Q64::de_entero;
+        let app = Aplicacion { funciones: &["cerrar", "aplicar", "corrido"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(600), q(600)] };
+        let mut r: Relaciones<4, 0> = Relaciones::nueva();
+        r.agregar(widget::VENTANA, "Ajustes", Lugar::En([q(0), q(0), q(300), q(200)]), "cerrar").unwrap();
+        r.agregar(widget::BOTON, "Aplicar", Lugar::Dentro { de: 0, ancho: Q64::CERO, alto: Q64::CERO }, "aplicar").unwrap();
+        r.agregar(widget::DESPLAZABLE, "", Lugar::En([q(320), q(0), q(200), q(200)]), "corrido").unwrap();
+        r.rango(q(0), q(30)).unwrap();
+        let mut d = Director::cargar(&r, &app, core::array::from_fn::<_, 4, _>(|_| TensorWidget::nuevo())).unwrap();
+        assert_eq!(d.tensor(1).unwrap().rect(Dir::c0(c0::LUGAR_X)), [q(10), q(56), q(100), q(40)], "debajo de la cabecera, con el relleno");
+        // El botón de cerrar.
+        let [x, y, _, _] = d.tensor(0).unwrap().rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X)).map(|v| v.piso());
+        let s = d.vuelta(&Entrada::en(x + 5, y + 5, Suceso::Clic), 0);
+        assert!(s.tomado && s.funciones() == [0], "el clic en cerrar corre «cerrar»");
+        // Un clic en el cuerpo: la ventana lo toma (lo de abajo no lo ve) y no corre nada.
+        let s = d.vuelta(&Entrada::en(200, 150, Suceso::Clic), 0);
+        assert!(s.tomado && s.funciones().is_empty());
+        // El botón de adentro lo ve primero.
+        d.vuelta(&Entrada::en(50, 70, Suceso::Clic), 0);
+        let s = d.vuelta(&Entrada::en(50, 70, Suceso::Suelto), 0);
+        assert_eq!(s.funciones(), &[1]);
+        // El desplazable con las flechas, de a 20 y sin pasarse.
+        d.vuelta(&Entrada::en(400, 100, Suceso::Movio), 0);
+        let s = d.vuelta(&Entrada::en(400, 100, Suceso::Tecla(codigo::ABAJO)), 0);
+        assert!(s.tomado && s.funciones() == [2] && d.valor(2) == Some(q(20)));
+        d.vuelta(&Entrada::en(400, 100, Suceso::Tecla(codigo::ABAJO)), 0);
+        assert_eq!(d.valor(2), Some(q(30)));
+        d.vuelta(&Entrada::en(590, 590, Suceso::Movio), 0);
+        let s = d.vuelta(&Entrada::en(590, 590, Suceso::Tecla(codigo::ARRIBA)), 0);
+        assert!(!s.tomado && d.valor(2) == Some(q(30)), "sin el puntero encima, la flecha es de la app");
+        // Lo que no entra adentro lo dice.
+        let mut r: Relaciones<4, 0> = Relaciones::nueva();
+        r.agregar(widget::PANEL, "", Lugar::En([q(0), q(0), q(200), q(100)]), "").unwrap();
+        r.agregar(widget::BOTON, "Uno", Lugar::Dentro { de: 0, ancho: Q64::CERO, alto: Q64::CERO }, "").unwrap();
+        r.agregar(widget::BOTON, "Dos", Lugar::Dentro { de: 0, ancho: Q64::CERO, alto: Q64::CERO }, "").unwrap();
+        let Err(err) = Director::cargar(&r, &app, core::array::from_fn::<_, 4, _>(|_| TensorWidget::nuevo())) else { panic!("no entra") };
+        let mut b = [0u8; 256];
+        // El segundo empieza en 10 + 50 = 60 y termina en 100, más el relleno: 110.
+        assert_eq!(err.escribir(&mut b), Ok("«Dos» no entra adentro de su contenedor: se pasa 10 píxeles; agrandá el contenedor o achicá lo de adentro"));
     }
 
     fn pintar_fondo(p: &Paleta) -> u32 {

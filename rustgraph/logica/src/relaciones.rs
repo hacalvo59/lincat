@@ -12,7 +12,7 @@
 //! app al cargar (lo hace el director); acá se revisan los topes, y todo error se dice en
 //! castellano y con cómo arreglarlo.
 
-use crate::widgets::{def, DefWidget, Valor};
+use crate::widgets::{def, Contenedor, DefWidget, Valor};
 use motor::q64::Q64;
 
 /// Filas a lo sumo: la entidad tiene 7 bits en la cabecera del bus.
@@ -26,7 +26,15 @@ pub enum Lugar {
     /// En el borde derecho del panel que se nombra (su lugar lo calcula el director con el
     /// panel y el ancho de las opciones).
     BordeDerecho(&'static str),
+    /// Adentro de un panel o una ventana (la entidad `de`, declarada antes): debajo de lo que ya
+    /// tiene, con su ancho y su alto (cero: el de siempre del widget).
+    Dentro { de: u8, ancho: Q64, alto: Q64 },
+    /// En una celda de una grilla (la entidad `de`, declarada antes): ocupa la celda entera.
+    Celda { de: u8, fila: u8, columna: u8 },
 }
+
+/// Filas y columnas a lo sumo en una grilla.
+pub const MAX_CELDAS: u8 = 16;
 
 /// Una fila: un widget usado.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -47,6 +55,9 @@ pub struct Relacion {
     pub valor: Q64,
     pub min: Q64,
     pub max: Q64,
+    /// Si es una grilla: en cuántas filas y columnas se reparte (1 × 1 si no dice otra cosa).
+    pub filas: u8,
+    pub columnas: u8,
 }
 
 /// Una opción de una caja (un renglón). Se arma por partes:
@@ -137,6 +148,16 @@ pub enum ErrorRelacion {
     RangoAlReves,
     /// El valor queda fuera del rango.
     ValorFueraDeRango,
+    /// Va adentro de una entidad que no existe todavía (hay que declararla antes).
+    ContenedorDesconocido(u8),
+    /// Va adentro de algo que no apila (solo el panel y la ventana).
+    NoApila,
+    /// Va en una celda, o se reparte en celdas, algo que no es una grilla.
+    NoEsGrilla,
+    /// Esa celda no existe en la grilla.
+    CeldaFuera,
+    /// Una grilla de 0 o de más de [`MAX_CELDAS`] filas o columnas.
+    CeldasDeMas,
 }
 
 impl ErrorRelacion {
@@ -156,6 +177,11 @@ impl ErrorRelacion {
             ErrorRelacion::NoLlevaValor => "el widget de arriba no lleva valor; el valor va debajo de una casilla o un deslizador",
             ErrorRelacion::RangoFijo => "el rango de este widget no se elige (la casilla va de 0 a 1; la desplegable, de la primera opción a la última); sacá el rango",
             ErrorRelacion::RangoAlReves => "el mínimo es más grande que el máximo; dalos vuelta",
+            ErrorRelacion::ContenedorDesconocido(_) => "va adentro de una fila que todavía no existe; declará el panel, la ventana o la grilla antes que lo que lleva adentro",
+            ErrorRelacion::NoApila => "va adentro de algo que no apila; adentro se ponen cosas en un panel o una ventana (en una grilla, con Lugar::Celda)",
+            ErrorRelacion::NoEsGrilla => "las celdas son de una grilla; para un panel o una ventana usá Lugar::Dentro",
+            ErrorRelacion::CeldaFuera => "esa celda no existe en la grilla; mirá sus filas y columnas (se cuentan desde 0) o agrandala con celdas",
+            ErrorRelacion::CeldasDeMas => "una grilla va de 1 a 16 filas y columnas; repartila en dos",
             ErrorRelacion::ValorFueraDeRango => "el valor queda fuera del rango; da un valor entre el mínimo y el máximo (el rango primero; en la desplegable, después de sus opciones)",
         }
     }
@@ -213,11 +239,34 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
         if self.n >= R || self.n >= MAX_ENTIDADES {
             return Err(ErrorRelacion::Llena);
         }
+        // Lo que va adentro de otro: el de afuera ya declarado y del tipo que corresponde.
+        match lugar {
+            Lugar::Dentro { de, .. } | Lugar::Celda { de, .. } => {
+                let Some(afuera) = (if (de as usize) < self.n { self.filas[de as usize] } else { None }) else {
+                    return Err(ErrorRelacion::ContenedorDesconocido(de));
+                };
+                let c = match def(afuera.widget) {
+                    Some(w) => w.contenedor,
+                    None => Contenedor::No,
+                };
+                match (lugar, c) {
+                    (Lugar::Dentro { .. }, Contenedor::Pila { .. }) => {}
+                    (Lugar::Dentro { .. }, _) => return Err(ErrorRelacion::NoApila),
+                    (Lugar::Celda { fila, columna, .. }, Contenedor::Grilla) => {
+                        if fila >= afuera.filas || columna >= afuera.columnas {
+                            return Err(ErrorRelacion::CeldaFuera);
+                        }
+                    }
+                    _ => return Err(ErrorRelacion::NoEsGrilla),
+                }
+            }
+            _ => {}
+        }
         let (min, max) = match def(widget) {
             Some(DefWidget { valor: Valor::Fijo { min, max } | Valor::Libre { min, max }, .. }) => (Q64::de_entero(min), Q64::de_entero(max)),
             _ => (Q64::CERO, Q64::CERO),
         };
-        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max });
+        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max, filas: 1, columnas: 1 });
         self.n += 1;
         Ok((self.n - 1) as u8)
     }
@@ -323,6 +372,27 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
         Ok(())
     }
 
+    /// Reparte la última grilla declarada en `filas` × `columnas` celdas iguales (antes de
+    /// poner lo que va en ellas): `declarar(r.celdas(2, 3))`.
+    pub const fn celdas(&mut self, filas: u8, columnas: u8) -> Result<(), ErrorRelacion> {
+        if self.n == 0 {
+            return Err(ErrorRelacion::NoEsGrilla);
+        }
+        let Some(mut fila) = self.filas[self.n - 1] else {
+            return Err(ErrorRelacion::NoEsGrilla);
+        };
+        if !matches!(def(fila.widget), Some(DefWidget { contenedor: Contenedor::Grilla, .. })) {
+            return Err(ErrorRelacion::NoEsGrilla);
+        }
+        if filas == 0 || columnas == 0 || filas > MAX_CELDAS || columnas > MAX_CELDAS {
+            return Err(ErrorRelacion::CeldasDeMas);
+        }
+        fila.filas = filas;
+        fila.columnas = columnas;
+        self.filas[self.n - 1] = Some(fila);
+        Ok(())
+    }
+
     /// Cuántos widgets hay.
     pub const fn len(&self) -> usize {
         self.n
@@ -402,6 +472,29 @@ mod tests {
         assert_eq!(r.fila(2).unwrap().valor, q(10), "arranca en el mínimo");
         r.valor(q(100)).unwrap();
         for e in [ErrorRelacion::ValorSinWidget, ErrorRelacion::NoLlevaValor, ErrorRelacion::RangoFijo, ErrorRelacion::RangoAlReves, ErrorRelacion::ValorFueraDeRango] {
+            assert!(e.mensaje().contains(';'), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn lo_de_adentro_va_en_un_contenedor_declarado_antes() {
+        let q = Q64::de_entero;
+        let dentro = |de| Lugar::Dentro { de, ancho: Q64::CERO, alto: Q64::CERO };
+        let mut r: Relaciones<8, 0> = Relaciones::nueva();
+        assert_eq!(r.agregar(widget::BOTON, "x", dentro(0), ""), Err(ErrorRelacion::ContenedorDesconocido(0)));
+        r.agregar(widget::VENTANA, "Ajustes", Lugar::En([q(0), q(0), q(300), q(200)]), "").unwrap();
+        r.agregar(widget::BOTON, "Guardar", dentro(0), "").unwrap();
+        assert_eq!(r.agregar(widget::BOTON, "x", dentro(1), ""), Err(ErrorRelacion::NoApila), "un botón no lleva nada adentro");
+        assert_eq!(r.agregar(widget::BOTON, "x", Lugar::Celda { de: 0, fila: 0, columna: 0 }, ""), Err(ErrorRelacion::NoEsGrilla));
+        assert_eq!(r.celdas(2, 2), Err(ErrorRelacion::NoEsGrilla));
+        r.agregar(widget::GRILLA, "", dentro(0), "").unwrap();
+        assert_eq!(r.celdas(0, 2), Err(ErrorRelacion::CeldasDeMas));
+        assert_eq!(r.celdas(2, 17), Err(ErrorRelacion::CeldasDeMas));
+        r.celdas(2, 3).unwrap();
+        r.agregar(widget::CASILLA, "a", Lugar::Celda { de: 2, fila: 1, columna: 2 }, "").unwrap();
+        assert_eq!(r.agregar(widget::CASILLA, "b", Lugar::Celda { de: 2, fila: 2, columna: 0 }, ""), Err(ErrorRelacion::CeldaFuera));
+        assert_eq!(r.agregar(widget::CASILLA, "b", dentro(2), ""), Err(ErrorRelacion::NoApila));
+        for e in [ErrorRelacion::ContenedorDesconocido(0), ErrorRelacion::NoApila, ErrorRelacion::NoEsGrilla, ErrorRelacion::CeldaFuera, ErrorRelacion::CeldasDeMas] {
             assert!(e.mensaje().contains(';'), "{e:?}");
         }
     }

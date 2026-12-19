@@ -22,7 +22,29 @@ pub struct DefWidget {
     pub enfocable: bool,
     /// Si lleva un valor (en su capa Contenido) y entre qué números.
     pub valor: Valor,
+    /// Su tamaño cuando se apila adentro de un panel o una ventana sin decir el suyo: ancho y
+    /// alto en píxeles.
+    pub tamano: [i64; 2],
+    /// Si lleva otros widgets adentro, y cómo los acomoda.
+    pub contenedor: Contenedor,
 }
+
+/// Cómo acomoda un widget lo que lleva adentro.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Contenedor {
+    /// No lleva nada adentro.
+    No,
+    /// Los apila de arriba abajo, cada uno con su alto, desde `arriba` píxeles (la cabecera de
+    /// la ventana) y con [`RELLENO`] alrededor y entre ellos.
+    Pila { arriba: i64 },
+    /// Cada uno en su celda: filas y columnas iguales, con [`RELLENO`] entre ellas.
+    Grilla,
+}
+
+/// El relleno de los contenedores: entre el borde y lo de adentro, y entre uno y otro.
+pub const RELLENO: i64 = 10;
+/// El alto de la cabecera de la ventana.
+pub const ALTO_CABECERA: i64 = 46;
 
 /// El valor de un widget.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -42,7 +64,7 @@ const fn bit(n: u8) -> u8 {
 }
 
 /// Los widgets, en el orden del catálogo.
-pub const WIDGETS: [DefWidget; 7] = [
+pub const WIDGETS: [DefWidget; 11] = [
     DefWidget {
         numero: widget::CAJA,
         logica: logica::CAJA,
@@ -51,6 +73,8 @@ pub const WIDGETS: [DefWidget; 7] = [
         nace_vivo: false,
         enfocable: false,
         valor: Valor::Sin,
+        tamano: [0, 0],
+        contenedor: Contenedor::No,
     },
     // El botón: el relleno y el texto (Contenido), la sombra, el borde y el anillo del foco
     // (Borde) y el resplandor (Brillo). No lleva opciones: su texto y su destino son los de su fila.
@@ -62,6 +86,8 @@ pub const WIDGETS: [DefWidget; 7] = [
         nace_vivo: true,
         enfocable: true,
         valor: Valor::Sin,
+        tamano: [100, 40],
+        contenedor: Contenedor::No,
     },
     // La etiqueta: solo su texto (Contenido).
     DefWidget {
@@ -72,6 +98,8 @@ pub const WIDGETS: [DefWidget; 7] = [
         nace_vivo: true,
         enfocable: false,
         valor: Valor::Sin,
+        tamano: [200, 16],
+        contenedor: Contenedor::No,
     },
     // La casilla: el relleno, la tilde y el texto (Contenido); el contorno del cuadrito y el
     // anillo del foco (Borde). Su valor: 0 sin marcar, 1 marcada.
@@ -83,6 +111,8 @@ pub const WIDGETS: [DefWidget; 7] = [
         nace_vivo: true,
         enfocable: true,
         valor: Valor::Fijo { min: 0, max: 1 },
+        tamano: [20, 20],
+        contenedor: Contenedor::No,
     },
     // El deslizador: el riel, el tramo recorrido, el pomo y los textos (Contenido); la sombra
     // del pomo (Sombra); su contorno y el anillo del foco (Borde). De 0 a 100 si no dice otro.
@@ -94,6 +124,8 @@ pub const WIDGETS: [DefWidget; 7] = [
         nace_vivo: true,
         enfocable: true,
         valor: Valor::Libre { min: 0, max: 100 },
+        tamano: [150, 24],
+        contenedor: Contenedor::No,
     },
     // La desplegable: la cabeza (como un botón), la lista y sus textos (Contenido); la sombra
     // de la lista (Sombra); su contorno y el anillo del foco (Borde); el renglón bajo el
@@ -106,6 +138,8 @@ pub const WIDGETS: [DefWidget; 7] = [
         nace_vivo: true,
         enfocable: true,
         valor: Valor::Renglon,
+        tamano: [150, 30],
+        contenedor: Contenedor::No,
     },
     // El menú: las mismas capas; cada opción lleva a su función.
     DefWidget {
@@ -116,6 +150,60 @@ pub const WIDGETS: [DefWidget; 7] = [
         nace_vivo: true,
         enfocable: true,
         valor: Valor::Sin,
+        tamano: [100, 30],
+        contenedor: Contenedor::No,
+    },
+    // El panel: su sombra (Sombra), el fondo (Contenido) y el contorno fino (Borde). Lo que va
+    // adentro se apila.
+    DefWidget {
+        numero: widget::PANEL,
+        logica: logica::FONDO,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::SOMBRA) | bit(capa::BORDE),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: false,
+        valor: Valor::Sin,
+        tamano: [200, 100],
+        contenedor: Contenedor::Pila { arriba: 0 },
+    },
+    // La ventana: su sombra (Sombra); la cabecera, el cuerpo, el título y el botón de cerrar
+    // (Contenido); el contorno y la raya bajo la cabecera (Borde). Lo de adentro se apila
+    // debajo de la cabecera.
+    DefWidget {
+        numero: widget::VENTANA,
+        logica: logica::VENTANA,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::SOMBRA) | bit(capa::BORDE),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: false,
+        valor: Valor::Sin,
+        tamano: [300, 200],
+        contenedor: Contenedor::Pila { arriba: ALTO_CABECERA },
+    },
+    // La grilla: las capas del panel; lo de adentro, cada uno en su celda.
+    DefWidget {
+        numero: widget::GRILLA,
+        logica: logica::FONDO,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::SOMBRA) | bit(capa::BORDE),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: false,
+        valor: Valor::Sin,
+        tamano: [200, 100],
+        contenedor: Contenedor::Grilla,
+    },
+    // El desplazable: las capas del panel y la barra (Contenido). Su valor es cuánto se corrió:
+    // de 0 a lo que se puede correr (el rango lo da la fila).
+    DefWidget {
+        numero: widget::DESPLAZABLE,
+        logica: logica::DESPLAZABLE,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::SOMBRA) | bit(capa::BORDE),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: false,
+        valor: Valor::Libre { min: 0, max: 0 },
+        tamano: [200, 100],
+        contenedor: Contenedor::No,
     },
 ];
 

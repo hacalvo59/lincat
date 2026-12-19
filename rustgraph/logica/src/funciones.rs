@@ -19,7 +19,7 @@ pub fn funcion(numero: u8) -> Option<Funcion> {
 }
 
 /// Número → función, en el orden del catálogo.
-const TABLA: [(u8, Funcion); 24] = [
+const TABLA: [(u8, Funcion); 26] = [
     (f::ENCIMA, encima),
     (f::CERCA, cerca),
     (f::TOMAR, tomar),
@@ -44,6 +44,8 @@ const TABLA: [(u8, Funcion); 24] = [
     (f::ELEGIR_CON_FLECHAS, elegir_con_flechas),
     (f::ELEGIDO_ES_VALOR, elegido_es_valor),
     (f::MARCAR_EN_LISTA, marcar_en_lista),
+    (f::DESPLAZAR, desplazar),
+    (f::TOCAR_EN_ZONA, tocar_en_zona),
 ];
 
 // ── Lo que comparten ──
@@ -316,6 +318,35 @@ fn marcar_en_lista(t: &mut TensorWidget, e: &Entrada) {
     if t.visible() && e.suceso == Suceso::Movio && esta(t, estado::ABIERTO) {
         let n = if sobre_lista(t, e) { renglon_en(t, e.x, e.y) } else { NINGUNO };
         t.poner_entero(c0::MARCADO, n);
+    }
+}
+
+/// Cuánto corre el desplazable cada flecha, en píxeles.
+pub const PASO_DESPLAZAR: i64 = 20;
+
+/// `DESPLAZAR`: con el puntero encima, la flecha de abajo corre el contenido
+/// [`PASO_DESPLAZAR`] píxeles y la de arriba lo vuelve, sin salir del rango (de 0 a lo que se
+/// puede correr). Avisa «cambiado» y toma la flecha.
+fn desplazar(t: &mut TensorWidget, e: &Entrada) {
+    if !(t.visible() && esta(t, estado::ENCIMA)) {
+        return;
+    }
+    let (min, max) = t.rango();
+    let paso = Q64::de_entero(PASO_DESPLAZAR);
+    let nuevo = match e.suceso {
+        Suceso::Tecla(codigo::ABAJO) => (t.valor() + paso).min(max),
+        Suceso::Tecla(codigo::ARRIBA) => (t.valor() - paso).max(min),
+        _ => return,
+    };
+    cambiar_valor(t, nuevo);
+    t.con_bits(c0::ESTADO, estado::TOMADO, true);
+}
+
+/// `TOCAR_EN_ZONA`: un clic sobre la zona de la capa Contenido (el botón de cerrar de la
+/// ventana) avisa «tocado».
+fn tocar_en_zona(t: &mut TensorWidget, e: &Entrada) {
+    if t.visible() && e.suceso == Suceso::Clic && dentro(e.x, e.y, lista(t)) {
+        t.con_bits(c0::AVISO, 1 << aviso::TOCADO, true);
     }
 }
 

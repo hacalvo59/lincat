@@ -176,9 +176,15 @@ pub mod funcion {
     pub const ELEGIDO_ES_VALOR: u8 = 23;
     /// Con la lista abierta, marca el renglón que está bajo el puntero (desde la versión 3).
     pub const MARCAR_EN_LISTA: u8 = 24;
+    /// Con el puntero encima, las flechas de arriba y abajo corren el contenido de a 20 píxeles
+    /// y avisan «cambiado» (desde la versión 3).
+    pub const DESPLAZAR: u8 = 25;
+    /// Un clic sobre la zona de la capa Contenido (el botón de cerrar de la ventana) avisa
+    /// «tocado» (desde la versión 3).
+    pub const TOCAR_EN_ZONA: u8 = 26;
 }
 
-pub const FUNCIONES: [Entrada; 24] = [
+pub const FUNCIONES: [Entrada; 26] = [
     entrada(funcion::ENCIMA, "puntero encima"),
     entrada(funcion::CERCA, "puntero cerca"),
     entrada(funcion::TOMAR, "tomar el suceso"),
@@ -203,6 +209,8 @@ pub const FUNCIONES: [Entrada; 24] = [
     entrada(funcion::ELEGIR_CON_FLECHAS, "elegir con las flechas"),
     entrada(funcion::ELEGIDO_ES_VALOR, "lo elegido es el valor"),
     entrada(funcion::MARCAR_EN_LISTA, "marcar en la lista"),
+    entrada(funcion::DESPLAZAR, "desplazar"),
+    entrada(funcion::TOCAR_EN_ZONA, "tocar en la zona"),
 ];
 
 /// Los bits del aviso de un widget: el número es el bit (se suman con OR sin perder nada).
@@ -234,9 +242,18 @@ pub mod widget {
     /// Un ícono y un título; al tocarlo se abre la lista de lo que se puede hacer (desde la
     /// versión 3).
     pub const MENU: u8 = 7;
+    /// Un fondo que agrupa: lo que va adentro se apila de arriba abajo (desde la versión 3).
+    pub const PANEL: u8 = 8;
+    /// Un panel con cabecera, título y botón de cerrar (desde la versión 3).
+    pub const VENTANA: u8 = 9;
+    /// Un fondo repartido en filas y columnas iguales: cada widget va en su celda (desde la
+    /// versión 3).
+    pub const GRILLA: u8 = 10;
+    /// Un fondo con una barra que muestra cuánto se corrió lo de adentro (desde la versión 3).
+    pub const DESPLAZABLE: u8 = 11;
 }
 
-pub const WIDGETS: [Entrada; 7] = [
+pub const WIDGETS: [Entrada; 11] = [
     entrada(widget::CAJA, "caja"),
     entrada(widget::BOTON, "boton"),
     entrada(widget::ETIQUETA, "etiqueta"),
@@ -244,6 +261,10 @@ pub const WIDGETS: [Entrada; 7] = [
     entrada(widget::DESLIZADOR, "deslizador"),
     entrada(widget::DESPLEGABLE, "desplegable"),
     entrada(widget::MENU, "menu"),
+    entrada(widget::PANEL, "panel"),
+    entrada(widget::VENTANA, "ventana"),
+    entrada(widget::GRILLA, "grilla"),
+    entrada(widget::DESPLAZABLE, "desplazable"),
 ];
 
 /// Las variantes de un widget: qué aspecto toma con el mismo código (la casilla `VARIANTE` de
@@ -279,9 +300,16 @@ pub mod logica {
     pub const DESPLEGABLE: u8 = 6;
     /// El del menú: se abre y cada renglón lleva a su función (desde la versión 3).
     pub const MENU: u8 = 7;
+    /// El de los fondos (panel, grilla): toman el ratón que cae sobre ellos, para que no
+    /// pase a lo de abajo (desde la versión 3).
+    pub const FONDO: u8 = 8;
+    /// El de la ventana: un fondo, y el clic en su botón de cerrar avisa (desde la versión 3).
+    pub const VENTANA: u8 = 9;
+    /// El del desplazable: un fondo que se corre con las flechas (desde la versión 3).
+    pub const DESPLAZABLE: u8 = 10;
 }
 
-pub const LOGICA: [Entrada; 7] = [
+pub const LOGICA: [Entrada; 10] = [
     entrada(logica::CAJA, "caja"),
     entrada(logica::BOTON, "boton"),
     entrada(logica::ETIQUETA, "etiqueta"),
@@ -289,6 +317,9 @@ pub const LOGICA: [Entrada; 7] = [
     entrada(logica::DESLIZADOR, "deslizador"),
     entrada(logica::DESPLEGABLE, "desplegable"),
     entrada(logica::MENU, "menu"),
+    entrada(logica::FONDO, "fondo"),
+    entrada(logica::VENTANA, "ventana"),
+    entrada(logica::DESPLAZABLE, "desplazable"),
 ];
 
 /// Las filas de un catálogo (`None` si el catálogo no existe).

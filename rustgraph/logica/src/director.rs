@@ -22,9 +22,9 @@
 use crate::entrada::{Entrada, Suceso};
 use crate::funciones::{funcion, Funcion};
 use crate::nodos::{nodo, MAX_FUNCIONES};
-use crate::relaciones::{Lugar, Relaciones, MAX_ENTIDADES};
+use crate::relaciones::{Lugar, Relacion, Relaciones, MAX_ENTIDADES};
 use crate::tensor::{c0, estado, Dir, TensorWidget, CAMBIO, CASILLAS, MATRICES, VIVO};
-use crate::widgets::{def, Valor};
+use crate::widgets::{def, Contenedor, Valor, ALTO_CABECERA, RELLENO};
 use core::fmt::Write;
 use motor::q64::Q64;
 use crate::tensor::cn;
@@ -67,6 +67,9 @@ pub mod medida {
     /// El ancho mínimo de la lista de la desplegable y de la del menú.
     pub const ANCHO_LISTA_DESPLEGABLE: i64 = 120;
     pub const ANCHO_LISTA_MENU: i64 = 160;
+    /// El diámetro del botón de cerrar de la ventana (centrado a lo alto en la cabecera y a esa
+    /// misma distancia del borde derecho).
+    pub const CERRAR: i64 = 24;
 }
 
 /// El riel de un deslizador en `lugar`: a la izquierda, con lugar a la derecha para su nombre
@@ -131,6 +134,8 @@ pub enum TipoError {
     MuyAncha,
     /// La lista de una desplegable o de un menú no entra hasta el pie de la pantalla.
     ListaNoEntra,
+    /// Un widget no entra adentro de su panel, su ventana o su grilla.
+    NoEntraAdentro,
     /// Hay más widgets que tensores.
     FaltanTensores,
     /// Las relaciones se declararon para una versión de los catálogos más nueva que la de este
@@ -204,6 +209,7 @@ impl ErrorCarga {
             TipoError::DemasiadasCondiciones => write!(w, "la app tiene {t} condiciones y entran {e}; juntá las que van siempre juntas"),
             TipoError::DemasiadosPaneles => write!(w, "la app tiene {t} paneles y se guardan {e}; nombrá solo los que llevan cajas"),
             TipoError::NoEntra => write!(w, "la caja del panel «{n}» tiene {t} opciones y entran {e}; agrandá el panel o sacá {}", t.saturating_sub(e)),
+            TipoError::NoEntraAdentro => write!(w, "«{n}» no entra adentro de su contenedor: se pasa {t} píxeles; agrandá el contenedor o achicá lo de adentro"),
             TipoError::ListaNoEntra => write!(w, "la lista de «{n}» tiene {t} opciones y entran {e} hasta el pie de la pantalla; subila o sacá {}", t.saturating_sub(e)),
             TipoError::MuyAncha => write!(w, "la caja del panel «{n}» no entra a lo ancho; acortá los textos de sus opciones"),
             TipoError::FaltanTensores => write!(w, "hay {t} widgets y diste lugar para {e}; da más lugar (bytes_memoria)"),
@@ -296,6 +302,8 @@ pub struct Director<'a, S, const R: usize, const O: usize> {
     paneles: [(&'static str, [Q64; 4]); MAX_PANELES],
     n_paneles: usize,
     pantalla: [Q64; 2],
+    /// Por entidad que apila (panel, ventana): el alto ya ocupado adentro, al colocar.
+    apilado: [i64; R],
 }
 
 impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const O: usize> Director<'a, S, R, O> {
@@ -338,14 +346,13 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             paneles: [("", [Q64::CERO; 4]); MAX_PANELES],
             n_paneles: app.paneles.len(),
             pantalla: app.pantalla,
+            apilado: [0; R],
         };
         d.paneles[..app.paneles.len()].copy_from_slice(app.paneles);
         for e in 0..n {
             d.unir(e as u8, app)?;
         }
-        for e in 0..n {
-            d.colocar(e as u8)?;
-        }
+        d.colocar_todos()?;
         Ok(d)
     }
 
@@ -412,6 +419,57 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         n
     }
 
+    /// Coloca todos, en el orden de la tabla (lo de afuera antes que lo de adentro).
+    fn colocar_todos(&mut self) -> Result<(), ErrorCarga> {
+        self.apilado = [0; R];
+        for e in 0..self.n {
+            self.colocar(e as u8)?;
+        }
+        Ok(())
+    }
+
+    /// El rectángulo de un widget que va en un lugar fijo, adentro de un panel o una ventana
+    /// (debajo de lo que ya tienen) o en una celda de una grilla.
+    fn rect_de_lugar(&mut self, e: u8, fila: &Relacion) -> Result<[Q64; 4], ErrorCarga> {
+        let q = Q64::de_entero;
+        let (de, afuera) = match fila.lugar {
+            Lugar::Dentro { de, .. } | Lugar::Celda { de, .. } => (de, *self.rel.fila(de).expect("Relaciones lo revisó")),
+            Lugar::En(r) => return Ok(r),
+            Lugar::BordeDerecho(_) => unreachable!("la caja del borde se coloca aparte"),
+        };
+        let [px, py, pw, ph] = self.tensores.as_ref()[de as usize].rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso());
+        let se_pasa = |sobra: i64| ErrorCarga { nombre: fila.etiqueta, tiene: sobra as usize, ..ErrorCarga::nuevo(TipoError::NoEntraAdentro, e) };
+        match fila.lugar {
+            Lugar::Dentro { ancho, alto, .. } => {
+                let arriba = match def(afuera.widget).map(|w| w.contenedor) {
+                    Some(Contenedor::Pila { arriba }) => arriba,
+                    _ => 0,
+                };
+                let tamano = def(fila.widget).expect("Relaciones solo acepta widgets del catálogo").tamano;
+                let ancho = if ancho == Q64::CERO { tamano[0] } else { ancho.piso() };
+                let alto = if alto == Q64::CERO { tamano[1] } else { alto.piso() };
+                let y = py + RELLENO + arriba + self.apilado[de as usize];
+                let (abajo, derecha) = (y + alto + RELLENO - (py + ph), px + RELLENO + ancho + RELLENO - (px + pw));
+                if abajo > 0 || derecha > 0 {
+                    return Err(se_pasa(abajo.max(derecha)));
+                }
+                self.apilado[de as usize] += alto + RELLENO;
+                Ok([q(px + RELLENO), q(y), q(ancho), q(alto)])
+            }
+            Lugar::Celda { fila: f, columna: c, .. } => {
+                let (filas, columnas) = (afuera.filas as i64, afuera.columnas as i64);
+                let ancho = (pw - RELLENO * (columnas + 1)).max(0) / columnas;
+                let alto = (ph - RELLENO * (filas + 1)).max(0) / filas;
+                if ancho == 0 || alto == 0 {
+                    return Err(se_pasa(RELLENO * (columnas.max(filas) + 1)));
+                }
+                let (c, f) = (c as i64, f as i64);
+                Ok([q(px + c * (ancho + RELLENO) + RELLENO), q(py + f * (alto + RELLENO) + RELLENO), q(ancho), q(alto)])
+            }
+            _ => unreachable!(),
+        }
+    }
+
     /// El lugar de un widget según dónde va. La caja del borde: pegada al borde derecho de su
     /// panel, con el ancho del texto más largo, arriba del panel si entra, y si no, sube hasta
     /// donde haga falta (lo mismo que `rustgraph-interfaz`).
@@ -419,9 +477,17 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         let fila = *self.rel.fila(e).expect("la fila existe");
         let q = Q64::de_entero;
         match fila.lugar {
-            Lugar::En(r) => {
+            Lugar::En(_) | Lugar::Dentro { .. } | Lugar::Celda { .. } => {
+                let r = self.rect_de_lugar(e, &fila)?;
+                let pie = self.pantalla[1].piso();
                 let t = &mut self.tensores.as_mut()[e as usize];
                 t.poner_rect(Dir::c0(c0::LUGAR_X), r);
+                if fila.widget == widget::VENTANA {
+                    // El botón de cerrar es la zona de su capa Contenido: ahí lo busca TOCAR_EN_ZONA.
+                    let [x, y, w, _] = r.map(|v| v.piso());
+                    let m = (ALTO_CABECERA - medida::CERRAR) / 2;
+                    t.poner_rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X), [q(x + w - m - medida::CERRAR), q(y + m), q(medida::CERRAR), q(medida::CERRAR)]);
+                }
                 if fila.widget == widget::DESLIZADOR {
                     // El riel es la zona de su capa Contenido: ahí lo busca DESLIZAR.
                     t.poner_rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X), riel_deslizador(r, fila.etiqueta, fila.max));
@@ -433,7 +499,6 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                     let arriba = y + h + medida::SEPARACION_LISTA;
                     let n = fila.opciones as i64;
                     let alto = n * medida::ALTO_OPCION + 2 * medida::MARGEN;
-                    let pie = self.pantalla[1].piso();
                     if arriba + alto > pie {
                         let entran = ((pie - arriba - 2 * medida::MARGEN).max(0) / medida::ALTO_OPCION) as usize;
                         return Err(ErrorCarga { nombre: fila.etiqueta, tiene: n as usize, entran, ..ErrorCarga::nuevo(TipoError::ListaNoEntra, e) });
@@ -515,9 +580,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             self.ancho_texto[i] = a;
         }
         if cambio {
-            for e in 0..self.n {
-                self.colocar(e as u8)?;
-            }
+            self.colocar_todos()?;
         }
         Ok(())
     }
