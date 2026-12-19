@@ -64,7 +64,13 @@ pub struct Relacion {
     pub si: &'static str,
     /// La condición de la app que lo deja alternado ("" = nunca).
     pub activo_si: &'static str,
+    /// Adónde lleva cada aviso que no es «tocado» ni «cambiado» (el índice es el aviso menos
+    /// 2: cerrar, movido, menú…; "" si a ninguna). Desde la versión 7.
+    pub al: [&'static str; AVISOS_AL],
 }
+
+/// Los avisos que pueden llevar a una función propia: del 2 (`cerrar`) en adelante.
+pub const AVISOS_AL: usize = rustgraph_catalogo::aviso::N as usize - 2;
 
 /// Una opción de una caja (un renglón). Se arma por partes:
 /// `Opcion::nueva("Preguntar", "preguntar").atajo("Enter").si("puede_preguntar")`.
@@ -177,6 +183,8 @@ pub enum ErrorRelacion {
     SinWidgetArriba,
     /// No hay ningún ícono con ese número en el catálogo.
     IconoDesconocido(u8),
+    /// Ese aviso no existe o no lleva función propia (los propios van del 2 en adelante).
+    AvisoDesconocido(u8),
 }
 
 impl ErrorRelacion {
@@ -203,6 +211,7 @@ impl ErrorRelacion {
             ErrorRelacion::CeldasDeMas => "una grilla va de 1 a 16 filas y columnas; repartila en dos",
             ErrorRelacion::SinWidgetArriba => "el ícono, la condición (si) o el alternado no tienen un widget arriba; escribí el widget primero",
             ErrorRelacion::IconoDesconocido(_) => "no hay ningún ícono con ese número; usá uno de rustgraph_catalogo::icono",
+            ErrorRelacion::AvisoDesconocido(_) => "ese aviso no lleva función propia; usá uno de rustgraph_catalogo::aviso del 2 en adelante (tocado y cambiado van al destino de la fila)",
             ErrorRelacion::ValorFueraDeRango => "el valor queda fuera del rango; da un valor entre el mínimo y el máximo (el rango primero; en la desplegable, después de sus opciones)",
         }
     }
@@ -287,7 +296,7 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
             Some(DefWidget { valor: Valor::Fijo { min, max } | Valor::Libre { min, max }, .. }) => (Q64::de_entero(min), Q64::de_entero(max)),
             _ => (Q64::CERO, Q64::CERO),
         };
-        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max, filas: 1, columnas: 1, icono: 0, si: "", activo_si: "" });
+        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max, filas: 1, columnas: 1, icono: 0, si: "", activo_si: "", al: [""; AVISOS_AL] });
         self.n += 1;
         Ok((self.n - 1) as u8)
     }
@@ -377,6 +386,22 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
             Err(e) => return Err(e),
         };
         f.si = condicion;
+        self.filas[self.n - 1] = Some(f);
+        Ok(())
+    }
+
+    /// El aviso `aviso` del último widget declarado lleva a la función `destino` de la app:
+    /// `declarar(r.al(aviso::CERRAR, "cerrar_archivo"))`. «Tocado» y «cambiado» van al destino
+    /// de la fila.
+    pub const fn al(&mut self, aviso: u8, destino: &'static str) -> Result<(), ErrorRelacion> {
+        if aviso < 2 || aviso >= rustgraph_catalogo::aviso::N {
+            return Err(ErrorRelacion::AvisoDesconocido(aviso));
+        }
+        let mut f = match self.ultima() {
+            Ok(f) => f,
+            Err(e) => return Err(e),
+        };
+        f.al[(aviso - 2) as usize] = destino;
         self.filas[self.n - 1] = Some(f);
         Ok(())
     }

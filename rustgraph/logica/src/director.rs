@@ -22,7 +22,8 @@
 use crate::entrada::{Entrada, Suceso};
 use crate::funciones::{funcion, Funcion};
 use crate::nodos::{nodo, MAX_FUNCIONES};
-use crate::relaciones::{Lugar, Relacion, Relaciones, MAX_ENTIDADES};
+use crate::pestanas;
+use crate::relaciones::{Lugar, Relacion, Relaciones, AVISOS_AL, MAX_ENTIDADES};
 use crate::tensor::{self, c0, estado, Dir, TensorWidget, ALTO_RAYA, CAMBIO, CASILLAS, MATRICES, VIVO};
 use crate::widgets::{def, Contenedor, Valor, ALTO_CABECERA, RELLENO};
 use core::fmt::Write;
@@ -155,6 +156,10 @@ pub enum TipoError {
     NoEntraAdentro,
     /// Hay más widgets que tensores.
     FaltanTensores,
+    /// La app dio más renglones de los que lleva el widget (las pestañas: 64).
+    DemasiadosRenglones,
+    /// La app dio renglones a un widget que no los lleva.
+    NoLlevaRenglones,
     /// Las relaciones se declararon para una versión de los catálogos más nueva que la de este
     /// RustGraph (usan números que acá todavía no existen).
     OtraVersion,
@@ -230,6 +235,8 @@ impl ErrorCarga {
             TipoError::ListaNoEntra => write!(w, "la lista de «{n}» tiene {t} opciones y entran {e} hasta el pie de la pantalla; subila o sacá {}", t.saturating_sub(e)),
             TipoError::MuyAncha => write!(w, "la lista de «{n}» no entra a lo ancho en su lugar (el panel de la caja, la zona del menú contextual); acortá los textos de sus opciones"),
             TipoError::FaltanTensores => write!(w, "hay {t} widgets y diste lugar para {e}; da más lugar (bytes_memoria)"),
+            TipoError::DemasiadosRenglones => write!(w, "diste {t} renglones a «{n}» y lleva {e}; cerrá algunos antes de abrir otro"),
+            TipoError::NoLlevaRenglones => write!(w, "el widget de la fila {} no lleva renglones de la app (los llevan las pestañas)", self.entidad),
             TipoError::OtraVersion => write!(w, "las relaciones son de la versión {t} de los catálogos y este RustGraph tiene la {e}; actualizá RustGraph"),
         }
     }
@@ -310,6 +317,8 @@ pub struct Director<'a, S, const R: usize, const O: usize> {
     /// Por entidad: la condición que la habilita y la que la deja alternada.
     si_de: [u16; R],
     activo_de: [u16; R],
+    /// Por entidad: adónde lleva cada aviso propio (cerrar, movido, menú…).
+    al_de: [[u16; AVISOS_AL]; R],
     /// Por opción: su destino, su condición, la de la opción que va en su lugar y su destino,
     /// y el texto de la app que muestra como atajo.
     op_destino: [u16; O],
@@ -361,6 +370,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             destino: [NINGUNO; R],
             si_de: [NINGUNO; R],
             activo_de: [NINGUNO; R],
+            al_de: [[NINGUNO; AVISOS_AL]; R],
             op_destino: [NINGUNO; O],
             op_si: [NINGUNO; O],
             op_alt_si: [NINGUNO; O],
@@ -407,6 +417,9 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         self.destino[e as usize] = buscar_nombre(fila.destino, app.funciones, TipoError::SinDestino, e)?;
         self.si_de[e as usize] = buscar_nombre(fila.si, app.condiciones, TipoError::SinCondicion, e)?;
         self.activo_de[e as usize] = buscar_nombre(fila.activo_si, app.condiciones, TipoError::SinCondicion, e)?;
+        for (k, d) in fila.al.iter().enumerate() {
+            self.al_de[e as usize][k] = buscar_nombre(d, app.funciones, TipoError::SinDestino, e)?;
+        }
         for (k, o) in self.rel.opciones_de(e).enumerate() {
             let j = fila.primera as usize + k;
             self.op_destino[j] = buscar_nombre(o.destino, app.funciones, TipoError::SinDestino, e)?;
@@ -443,6 +456,13 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             }
         }
         t.poner_bits(c0::RAYAS, rayas);
+        if fila.widget == widget::PESTANAS {
+            // Sin pestañas: ninguna elegida, ninguna apretada.
+            t.poner_entero(c0::ELEGIDO, tensor::NINGUNO);
+            pestanas::poner(t, cn::APRETADA, tensor::NINGUNO);
+            pestanas::poner(t, cn::PEDIDO, tensor::NINGUNO);
+            pestanas::poner(t, cn::DE, tensor::NINGUNO);
+        }
         if fila.icono != 0 {
             assert!(t.escribir(Dir::nueva(capa::CONTENIDO, cn::ICONO), Q64::de_entero(fila.icono as i64)));
         }
@@ -724,6 +744,56 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         Ok(())
     }
 
+    /// Los renglones de la app de la entidad `e` (los títulos de las pestañas): mide cada uno y
+    /// deja su ancho en el tensor; `marcas`: bit n = el renglón n tiene cambios sin guardar;
+    /// `elegido`: el que va elegido. Las pestañas se corren para que el elegido se vea. Si son
+    /// demasiados, o el widget no lleva renglones, lo dice (y no cambia nada).
+    pub fn poner_renglones(&mut self, e: u8, textos: &[&str], marcas: u128, elegido: Option<usize>) -> Result<(), ErrorCarga> {
+        let fila = *self.rel.fila(e).ok_or(ErrorCarga::nuevo(TipoError::NoLlevaRenglones, e))?;
+        if fila.widget != widget::PESTANAS {
+            return Err(ErrorCarga::nuevo(TipoError::NoLlevaRenglones, e));
+        }
+        if textos.len() > pestanas::MAX_PESTANAS {
+            return Err(ErrorCarga { nombre: fila.etiqueta, tiene: textos.len(), entran: pestanas::MAX_PESTANAS, ..ErrorCarga::nuevo(TipoError::DemasiadosRenglones, e) });
+        }
+        let t = &mut self.tensores.as_mut()[e as usize];
+        for (k, x) in textos.iter().enumerate() {
+            pestanas::poner_ancho(t, k, pestanas::ancho_de(ancho_texto_con(x, &Fuente::NORMAL) as i64));
+        }
+        let n = textos.len() as i64;
+        t.poner_entero(c0::RENGLONES, n);
+        let solo = if n >= 128 { u128::MAX } else { (1u128 << n) - 1 };
+        pestanas::poner_bits_cn(t, cn::MARCAS, marcas & solo);
+        let elegido = elegido.filter(|&k| (k as i64) < n).map_or(tensor::NINGUNO, |k| k as i64);
+        t.poner_entero(c0::ELEGIDO, elegido);
+        if t.entero(c0::MARCADO) >= n {
+            t.poner_entero(c0::MARCADO, tensor::NINGUNO);
+        }
+        let desde = pestanas::entero(t, cn::DESDE).min((n - 1).max(0));
+        pestanas::poner(t, cn::DESDE, desde);
+        pestanas::traer(t);
+        Ok(())
+    }
+
+    /// El renglón elegido de una entidad (la pestaña elegida), si hay.
+    pub fn elegido(&self, e: u8) -> Option<usize> {
+        let k = self.tensor(e)?.entero(c0::ELEGIDO);
+        (k >= 0).then_some(k as usize)
+    }
+
+    /// El renglón del último aviso propio de una entidad: la pestaña que pidieron cerrar, la
+    /// del menú, adónde se movió.
+    pub fn pedido(&self, e: u8) -> Option<usize> {
+        let k = pestanas::entero(self.tensor(e)?, cn::PEDIDO);
+        (k >= 0).then_some(k as usize)
+    }
+
+    /// De dónde se movió el renglón del último «movido» (la pestaña arrastrada).
+    pub fn movido_de(&self, e: u8) -> Option<usize> {
+        let k = pestanas::entero(self.tensor(e)?, cn::DE);
+        (k >= 0).then_some(k as usize)
+    }
+
     /// Lo que muestra el renglón `k` de la entidad `e` (lo leído del tensor: qué opción va y si
     /// está habilitada). `textos`: los valores de los textos de la app.
     pub fn renglon<'t>(&self, e: u8, k: usize, textos: &[&'t str]) -> Option<Renglon<'t>> {
@@ -810,6 +880,13 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                 };
                 if destino != NINGUNO && s.n < MAX_ENTIDADES {
                     s.correr[s.n] = destino;
+                    s.n += 1;
+                }
+            }
+            // Los avisos propios (cerrar, movido, menú…), cada uno a la suya.
+            for (k, &d) in self.al_de[e].iter().enumerate() {
+                if av & (1 << (k + 2)) != 0 && d != NINGUNO && s.n < MAX_ENTIDADES {
+                    s.correr[s.n] = d;
                     s.n += 1;
                 }
             }

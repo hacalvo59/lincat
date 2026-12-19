@@ -70,7 +70,7 @@ const fn bit(n: u8) -> u8 {
 }
 
 /// Los widgets, en el orden del catálogo.
-pub const WIDGETS: [DefWidget; 17] = [
+pub const WIDGETS: [DefWidget; 18] = [
     DefWidget {
         numero: widget::CAJA,
         logica: logica::CAJA,
@@ -289,6 +289,21 @@ pub const WIDGETS: [DefWidget; 17] = [
         enfocable: false,
         valor: Valor::Sin,
         tamano: [0, 0],
+        contenedor: Contenedor::No,
+    },
+    // Las pestañas: el fondo, las pestañas con su título, la elegida con la raya del acento, la
+    // «×» o el punto de «sin guardar» y las flechas (Contenido); las rayas entre pestañas y la
+    // de abajo (Borde); la pestaña y la «×» bajo el puntero (Resaltado). Los títulos los da la
+    // app con `poner_renglones`.
+    DefWidget {
+        numero: widget::PESTANAS,
+        logica: logica::PESTANAS,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::BORDE) | bit(capa::RESALTADO),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: false,
+        valor: Valor::Sin,
+        tamano: [600, crate::pestanas::ALTO_PESTANAS],
         contenedor: Contenedor::No,
     },
 ];

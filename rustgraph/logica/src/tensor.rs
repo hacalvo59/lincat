@@ -84,6 +84,18 @@ pub mod cn {
     pub const MAX: u8 = 7;
     /// En la capa Contenido: el ícono que dibuja (`rustgraph_catalogo::icono`; 0 = ninguno).
     pub const ICONO: u8 = 8;
+    /// En la capa Contenido de las pestañas (desde la versión 7): la primera que se ve; las que
+    /// tienen cambios sin guardar (bit n = la pestaña n); la que está apretada (por si se
+    /// arrastra; [`super::NINGUNO`] si ninguna) y dónde se apretó; lo que dice el aviso: el
+    /// renglón pedido (cerrar, menú, adónde se movió) y de dónde se movió.
+    pub const DESDE: u8 = 9;
+    pub const MARCAS: u8 = 10;
+    pub const APRETADA: u8 = 11;
+    pub const X0: u8 = 12;
+    pub const PEDIDO: u8 = 13;
+    pub const DE: u8 = 14;
+    /// El ancho de cada pestaña, un byte por pestaña: casillas 16 a 19 (64 pestañas).
+    pub const ANCHOS: u8 = 16;
 }
 
 /// Los bits del estado (casilla [`c0::ESTADO`]).
@@ -106,6 +118,10 @@ pub mod estado {
     /// Alternado: queda marcado mientras se cumple la condición `activo_si` de su fila (lo pone
     /// el director en cada vuelta).
     pub const ACTIVO: u128 = 1 << 7;
+    /// Arrastrando un renglón (una pestaña; desde la versión 7).
+    pub const ARRASTRANDO: u128 = 1 << 8;
+    /// El puntero está sobre la «×» del renglón marcado (una pestaña; desde la versión 7).
+    pub const SOBRE_CERRAR: u128 = 1 << 9;
 }
 
 /// Lo que ocupa a lo alto la raya que separa dos grupos de renglones, en píxeles.

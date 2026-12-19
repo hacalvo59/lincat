@@ -5,6 +5,7 @@
 //! ni quién las llama: el nodo de lógica dice cuáles corren y en qué orden.
 
 use crate::entrada::{Entrada, Suceso};
+use crate::pestanas;
 use crate::tensor::{c0, cn, estado, Dir, TensorWidget, ALTO_RAYA, NINGUNO, VIVO};
 use motor::q64::Q64;
 use rustgraph_catalogo::{aviso, capa, funcion as f};
@@ -19,7 +20,7 @@ pub fn funcion(numero: u8) -> Option<Funcion> {
 }
 
 /// Número → función, en el orden del catálogo.
-const TABLA: [(u8, Funcion); 29] = [
+const TABLA: [(u8, Funcion); 36] = [
     (f::ENCIMA, encima),
     (f::CERCA, cerca),
     (f::TOMAR, tomar),
@@ -49,6 +50,13 @@ const TABLA: [(u8, Funcion); 29] = [
     (f::APARECER_EN_EL_PUNTERO, aparecer_en_el_puntero),
     (f::MARCAR_CON_FLECHAS, marcar_con_flechas),
     (f::TOCAR_MARCADO_CON_ENTER, tocar_marcado_con_enter),
+    (f::MARCAR_PESTANA, pestanas::marcar_pestana),
+    (f::TOCAR_PESTANA, pestanas::tocar_pestana),
+    (f::CERRAR_CON_EL_MEDIO, pestanas::cerrar_con_el_medio),
+    (f::MENU_DE_LA_PESTANA, pestanas::menu_de_la_pestana),
+    (f::ARRASTRAR_PESTANA, pestanas::arrastrar_pestana),
+    (f::CORRER_PESTANAS_CON_LA_RUEDA, pestanas::correr_pestanas_con_la_rueda),
+    (f::TRAER_LA_ELEGIDA, pestanas::traer_la_elegida),
 ];
 
 // ── Lo que comparten ──

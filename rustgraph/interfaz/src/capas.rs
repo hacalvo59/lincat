@@ -49,6 +49,29 @@ where
     }
 }
 
+/// Los renglones de la app (los títulos de las pestañas): el texto del renglón `k` de la
+/// entidad `e`. Los da la app al dibujar; el director solo guardó cuántos son y cuánto mide
+/// cada uno.
+pub trait Renglones {
+    fn texto(&self, e: u8, k: usize) -> &str;
+}
+
+/// Sin renglones de la app.
+pub struct SinRenglones;
+
+impl Renglones for SinRenglones {
+    fn texto(&self, _e: u8, _k: usize) -> &str {
+        ""
+    }
+}
+
+/// Los mismos textos para cualquier entidad (cuando hay un solo widget con renglones).
+impl Renglones for &[&str] {
+    fn texto(&self, _e: u8, k: usize) -> &str {
+        self.get(k).copied().unwrap_or("")
+    }
+}
+
 /// Dibuja todos los widgets en el orden de la tabla (lo de afuera antes que lo de adentro) y
 /// al final las listas abiertas, la ayuda de la herramienta bajo el puntero y los menús
 /// contextuales, que van encima de todo.
@@ -56,8 +79,17 @@ pub fn dibujar_todos<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta,
 where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
 {
+    dibujar_todos_con(s, p, d, textos, &SinRenglones);
+}
+
+/// Lo mismo que [`dibujar_todos`], con los renglones de la app (los títulos de las pestañas).
+pub fn dibujar_todos_con<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, textos: &[&str], renglones: &dyn Renglones)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
     for e in 0..d.len() as u8 {
         match (d.widget(e), d.tensor(e)) {
+            (Some(widget::PESTANAS), _) => dibujar_pestanas(s, p, d, e, renglones),
             // La desplegable y el menú, sin su lista (va al final).
             (Some(widget::DESPLEGABLE), Some(t)) => dibujar_desplegable_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), true, false),
             (Some(widget::MENU), Some(t)) => dibujar_menu_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), true, false),
@@ -97,6 +129,80 @@ fn rect_renglon(t: &TensorWidget, caja: Rect, k: usize) -> Rect {
 fn raya_de(s: &Surface, p: &Paleta, t: &TensorWidget, caja: Rect, r: Rect, k: usize, adentro: i32) {
     if k < 128 && t.bits(c0::RAYAS) & (1 << k) != 0 {
         s.fill_rect(Rect::new(caja.x + adentro, r.y - (ALTO_RAYA as i32 + 1) / 2, caja.w.saturating_sub(2 * adentro as u32), 1), p.borde());
+    }
+}
+
+// ── Las pestañas ────────────────────────────────────────────────────────────
+
+/// Las pestañas de la entidad `e`, leídas del tensor; los títulos los da la app
+/// (`renglones`). Contenido: el fondo, cada pestaña (la elegida del color de la vista, con la
+/// raya del acento arriba), su título (la elegida, claro; las otras, tenue), la «×» en la
+/// elegida y en la que tiene el puntero, o un punto si tiene cambios sin guardar, y las flechas
+/// si no entran todas. Borde: la raya entre pestañas y la de abajo. Resaltado: la pestaña y la
+/// «×» bajo el puntero.
+pub fn dibujar_pestanas<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, renglones: &dyn Renglones)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    use rustgraph_logica::pestanas as ps;
+    let Some(t) = d.tensor(e) else { return };
+    let Some(area) = lugar_visible(t) else { return };
+    let (contenido, borde, resaltado) = (t.encendida(capa::CONTENIDO), t.encendida(capa::BORDE), t.encendida(capa::RESALTADO));
+    let s = &s.con_recorte(area);
+    if contenido {
+        s.fill_rect(area, p.cabecera_inactiva);
+    }
+    let fuente = Fuente::NORMAL;
+    let dy = (area.h as i32 - fuente.alto as i32) / 2;
+    let elegida = t.entero(c0::ELEGIDO);
+    let marcada = if resaltado { t.entero(c0::MARCADO) } else { -1 };
+    let sobre_cerrar = t.bits(c0::ESTADO) & estado::SOBRE_CERRAR != 0;
+    let marcas = ps::bits_cn(t, cn::MARCAS);
+    ps::lugares(t, |k, l| {
+        let r = Rect::new(l[0] as i32, l[1] as i32, l[2].max(0) as u32, l[3].max(0) as u32);
+        let es = k as i64 == elegida;
+        let encima = k as i64 == marcada;
+        if contenido || (resaltado && encima && !es) {
+            let fondo = if es { p.vista } else if encima { p.cabecera } else { p.cabecera_inactiva };
+            s.fill_rect(r, fondo);
+        }
+        if contenido && es {
+            s.fill_rect(Rect::new(r.x, r.y, r.w, 2), p.acento);
+        }
+        if borde {
+            s.fill_rect(Rect::new(r.x + r.w as i32 - 1, r.y + 6, 1, r.h.saturating_sub(12)), p.borde());
+        }
+        let color = if es { p.texto } else { p.texto_tenue };
+        let lado = ps::LADO_CERRAR as i32;
+        if contenido {
+            let sub = s.con_recorte(Rect::new(r.x, r.y, (r.w as i32 - lado - ps::RELLENO as i32 / 2).max(0) as u32, r.h));
+            dibujar_texto_con(&sub, r.x + ps::RELLENO as i32, r.y + dy, renglones.texto(e, k), &fuente, color);
+        }
+        let c = ps::cerrar_de(l).map(|v| v as i32);
+        if k < 128 && marcas & (1 << k) != 0 && !encima {
+            if contenido {
+                s.fill_circle(c[0] + lado / 2, c[1] + lado / 2, 4, color);
+            }
+        } else if es || encima {
+            if encima && sobre_cerrar && resaltado {
+                s.fill_rounded_rect(Rect::new(c[0], c[1], lado as u32, lado as u32), 3, mezclar(p.texto, p.vista, 40));
+            }
+            if contenido {
+                Icono::Cerrar.dibujar(s, c[0], c[1], lado as u32, color);
+            }
+        }
+    });
+    if contenido && ps::sobran(t) {
+        let fl = ps::ANCHO_FLECHA as i32;
+        let xf = area.x + area.w as i32 - 2 * fl;
+        s.fill_rect(Rect::new(xf, area.y, 2 * fl as u32, area.h), p.cabecera_inactiva);
+        let lado = 16;
+        let y = area.y + (area.h as i32 - lado) / 2;
+        Icono::Atras.dibujar(s, xf + (fl - lado) / 2, y, lado as u32, p.texto);
+        Icono::Adelante.dibujar(s, xf + fl + (fl - lado) / 2, y, lado as u32, p.texto);
+    }
+    if borde {
+        s.fill_rect(Rect::new(area.x, area.y + area.h as i32 - 1, area.w, 1), p.borde());
     }
 }
 
@@ -1584,6 +1690,125 @@ mod tests {
         }
         assert_eq!(Icono::de_numero(0), None);
         assert_eq!(Icono::de_numero(Icono::TODOS.len() as u8 + 1), None);
+    }
+
+    /// Las pestañas leídas del tensor dan los mismos píxeles que las `Pestanas` de antes, con
+    /// los dos temas: quietas, con el puntero encima, sobre la «×», elegir, con cambios sin
+    /// guardar, arrastrar, muchas (con flechas), las flechas, la rueda.
+    #[test]
+    fn las_pestanas_del_tensor_son_las_de_siempre() {
+        use crate::pestanas::{AccionPestana, Pestanas, ALTO_PESTANAS};
+        use motor::Point2D;
+        use rustgraph_logica::Suceso;
+        let q = Q64::de_entero;
+        let (ancho, alto) = (600u32, 60u32);
+        let area = Rect::new(0, 0, ancho, ALTO_PESTANAS as u32);
+        let mut r: Relaciones<1, 0> = Relaciones::nueva();
+        r.agregar(widget::PESTANAS, "Archivos", Lugar::En([q(0), q(0), q(ancho as i64), q(ALTO_PESTANAS as i64)]), "elegir").unwrap();
+        r.al(rustgraph_catalogo::aviso::CERRAR, "cerrar").unwrap();
+        r.al(rustgraph_catalogo::aviso::MOVIDO, "mover").unwrap();
+        r.al(rustgraph_catalogo::aviso::MENU, "menu").unwrap();
+        let app = Aplicacion { funciones: &["elegir", "cerrar", "mover", "menu"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(ancho as i64), q(alto as i64)] };
+        let pintar = |p: &Paleta, f: &dyn Fn(&Surface)| {
+            let mut px = std::vec![0u32; (ancho * alto) as usize];
+            // SAFETY: el buffer mide ancho × alto y vive mientras se usa la vista.
+            let s = unsafe { Surface::new(px.as_mut_ptr(), ancho, alto, ancho, 16, 8, 0) };
+            s.fill_rect(Rect::new(0, 0, ancho, alto), p.vista);
+            f(&s);
+            px
+        };
+        #[derive(Copy, Clone)]
+        enum Paso { Mover(i32, i32), Clic(i32, i32), Soltar(i32, i32), Medio(i32, i32), Derecho(i32, i32), Rueda(i32) }
+        const TRES: &[&str] = &["main.rs", "lib.rs", "Cargo.toml"];
+        const VEINTE: &[&str] = &["archivo_largo.rs"; 20];
+        // (nombre, títulos, con cambios, pasos). Con tres: main.rs 0..97, lib.rs 97..181.
+        let casos: &[(&str, &[&str], u128, &[Paso])] = &[
+            ("quietas", TRES, 0, &[]),
+            ("puntero sobre «main.rs»", TRES, 0, &[Paso::Mover(20, 15)]),
+            ("puntero sobre la «×» de «lib.rs»", TRES, 0, &[Paso::Mover(170, 15)]),
+            ("clic en «main.rs»", TRES, 0, &[Paso::Mover(20, 15), Paso::Clic(20, 15), Paso::Soltar(20, 15)]),
+            ("clic en la «×»: la app decide", TRES, 0, &[Paso::Mover(170, 15), Paso::Clic(170, 15)]),
+            ("«lib.rs» con cambios", TRES, 0b10, &[Paso::Mover(400, 15)]),
+            ("«lib.rs» con cambios y el puntero encima", TRES, 0b10, &[Paso::Mover(120, 15)]),
+            ("arrastrar «main.rs» al final", TRES, 0b1, &[Paso::Mover(20, 15), Paso::Clic(20, 15), Paso::Mover(250, 15), Paso::Soltar(250, 15)]),
+            ("apretar y soltar sin correr", TRES, 0, &[Paso::Mover(20, 15), Paso::Clic(20, 15), Paso::Mover(22, 15), Paso::Soltar(22, 15)]),
+            ("botón del medio y derecho", TRES, 0, &[Paso::Medio(20, 15), Paso::Derecho(120, 15)]),
+            ("veinte: flechas y la elegida a la vista", VEINTE, 0, &[]),
+            ("veinte: la flecha izquierda", VEINTE, 0, &[Paso::Mover(560, 15), Paso::Clic(560, 15)]),
+            ("veinte: la rueda", VEINTE, 0, &[Paso::Mover(100, 15), Paso::Rueda(3)]),
+            ("veinte: elegir y correr con la rueda", VEINTE, 0, &[Paso::Mover(500, 15), Paso::Clic(500, 15), Paso::Soltar(500, 15), Paso::Rueda(2), Paso::Rueda(-1)]),
+        ];
+        for p in [Paleta::oscura(), Paleta::clara()] {
+            for (nombre, titulos, cambios, pasos) in casos {
+                let mut v = Pestanas::nuevas();
+                for (k, t) in titulos.iter().enumerate() {
+                    v.agregar(t, k as u32).unwrap();
+                    v.marcar_modificada(k, cambios & (1 << k) != 0);
+                }
+                let mut mios: std::vec::Vec<&str> = titulos.to_vec();
+                let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+                d.poner_renglones(0, &mios, *cambios, v.activa()).unwrap();
+                let borrador = |v: &mut Pestanas| {
+                    let mut px = std::vec![0u32; (ancho * alto) as usize];
+                    // SAFETY: el buffer mide ancho × alto y vive mientras se usa la vista.
+                    let s = unsafe { Surface::new(px.as_mut_ptr(), ancho, alto, ancho, 16, 8, 0) };
+                    v.dibujar(&s, &p, area);
+                };
+                borrador(&mut v);
+                for &paso in pasos.iter() {
+                    let (ev, entrada) = match paso {
+                        Paso::Mover(x, y) => (Evento::MouseMove(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::Movio)),
+                        Paso::Clic(x, y) => (Evento::MouseClick(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::Clic)),
+                        Paso::Soltar(x, y) => (Evento::MouseSuelto(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::Suelto)),
+                        Paso::Medio(x, y) => (Evento::MouseMedio(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::ClicMedio)),
+                        Paso::Derecho(x, y) => (Evento::MouseAuxClick(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::ClicDerecho)),
+                        Paso::Rueda(n) => (Evento::Rueda(n), Entrada::en(100, 15, Suceso::Rueda(n))),
+                    };
+                    let antes = v.procesar(&ev, area).1;
+                    let s = d.vuelta(&entrada, 0);
+                    // Lo que pidió cada una: lo mismo.
+                    let ahora = s.funciones().first().map(|&f| match f {
+                        0 => AccionPestana::Elegir(d.elegido(0).unwrap()),
+                        1 => AccionPestana::Cerrar(d.pedido(0).unwrap()),
+                        2 => AccionPestana::Mover { de: d.movido_de(0).unwrap(), a: d.pedido(0).unwrap() },
+                        _ => AccionPestana::Menu { pestana: d.pedido(0).unwrap(), punto: Point2D::new(entrada.x.piso() as i32, entrada.y.piso() as i32) },
+                    });
+                    assert_eq!(antes, ahora, "{nombre}");
+                    if let Some(AccionPestana::Mover { de, a }) = ahora {
+                        // La app mueve sus títulos.
+                        let x = mios.remove(de);
+                        mios.insert(a, x);
+                    }
+                    borrador(&mut v);
+                }
+                let a = pintar(&p, &|s| dibujar_todos_con(s, &p, &d, &[], &mios.as_slice()));
+                let v = core::cell::RefCell::new(v);
+                let b = pintar(&p, &|s| v.borrow_mut().dibujar(s, &p, area));
+                assert!(a == b, "{nombre}");
+            }
+        }
+    }
+
+    /// Las pestañas: lo que la app da y lo que dice si no entra.
+    #[test]
+    fn las_pestanas_reciben_sus_renglones() {
+        let q = Q64::de_entero;
+        let mut r: Relaciones<2, 0> = Relaciones::nueva();
+        r.agregar(widget::PESTANAS, "Archivos", Lugar::En([q(0), q(0), q(600), q(30)]), "").unwrap();
+        r.agregar(widget::ETIQUETA, "x", Lugar::En([q(0), q(40), q(60), q(20)]), "").unwrap();
+        let app = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(600), q(100)] };
+        let mut d = Director::cargar(&r, &app, core::array::from_fn::<_, 2, _>(|_| TensorWidget::nuevo())).unwrap();
+        assert_eq!(d.elegido(0), None, "sin pestañas, ninguna elegida");
+        let muchas = ["x"; 65];
+        assert!(d.poner_renglones(0, &muchas, 0, None).is_err(), "más de 64 lo dice");
+        assert!(d.poner_renglones(1, &["x"], 0, None).is_err(), "la etiqueta no lleva renglones");
+        d.poner_renglones(0, &["uno", "dos"], 0, Some(5)).unwrap();
+        assert_eq!(d.elegido(0), None, "una elegida que no existe no queda");
+        d.poner_renglones(0, &["uno", "dos"], 0, Some(1)).unwrap();
+        assert_eq!(d.elegido(0), Some(1));
+        let mut r2: Relaciones<1, 0> = Relaciones::nueva();
+        r2.agregar(widget::PESTANAS, "", Lugar::En([q(0), q(0), q(600), q(30)]), "").unwrap();
+        assert!(r2.al(0, "x").is_err() && r2.al(5, "x").is_err(), "tocado va al destino; el 5 no existe");
     }
 
     /// Un menú contextual que no entra en su zona lo dice al cargar.

@@ -19,6 +19,10 @@ pub enum Suceso {
     Suelto,
     /// Se apretó el botón derecho del ratón.
     ClicDerecho,
+    /// Se apretó el botón del medio del ratón (desde la versión 7).
+    ClicMedio,
+    /// La rueda del ratón: positivo, hacia arriba (desde la versión 7).
+    Rueda(i32),
     /// Una tecla (su código, `rustgraph_teclado::codigo`).
     Tecla(u32),
 }
@@ -26,7 +30,7 @@ pub enum Suceso {
 impl Suceso {
     /// ¿Es del ratón?
     pub const fn de_raton(self) -> bool {
-        matches!(self, Suceso::Movio | Suceso::Clic | Suceso::Suelto | Suceso::ClicDerecho)
+        matches!(self, Suceso::Movio | Suceso::Clic | Suceso::Suelto | Suceso::ClicDerecho | Suceso::ClicMedio | Suceso::Rueda(_))
     }
 }
 
@@ -52,6 +56,8 @@ impl Entrada {
             Evento::MouseClick(p) => (p, Suceso::Clic),
             Evento::MouseSuelto(p) => (p, Suceso::Suelto),
             Evento::MouseAuxClick(p) => (p, Suceso::ClicDerecho),
+            Evento::MouseMedio(p) => (p, Suceso::ClicMedio),
+            Evento::Rueda(d) => (puntero, Suceso::Rueda(d)),
             Evento::TeclaPresionada(k) => (puntero, Suceso::Tecla(k)),
             _ => (puntero, Suceso::Nada),
         };
@@ -68,6 +74,8 @@ mod tests {
         let aca = Point2D::new(5, 6);
         assert_eq!(Entrada::de_evento(&Evento::MouseClick(Point2D::new(1, 2)), aca), Entrada::en(1, 2, Suceso::Clic));
         assert_eq!(Entrada::de_evento(&Evento::TeclaPresionada(1), aca), Entrada::en(5, 6, Suceso::Tecla(1)));
-        assert_eq!(Entrada::de_evento(&Evento::Rueda(1), aca), Entrada::en(5, 6, Suceso::Nada));
+        assert_eq!(Entrada::de_evento(&Evento::Rueda(1), aca), Entrada::en(5, 6, Suceso::Rueda(1)));
+        assert_eq!(Entrada::de_evento(&Evento::MouseMedio(Point2D::new(1, 2)), aca), Entrada::en(1, 2, Suceso::ClicMedio));
+        assert_eq!(Entrada::de_evento(&Evento::Nulo, aca), Entrada::en(5, 6, Suceso::Nada));
     }
 }

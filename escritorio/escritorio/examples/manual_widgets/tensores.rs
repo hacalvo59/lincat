@@ -55,7 +55,7 @@ pub fn vuelta(d: &mut D, x: i64, y: i64, s: Suceso) -> Salida {
 /// Los bits del estado, con sus nombres.
 fn nombres_estado(b: u128) -> String {
     let mut v = Vec::new();
-    for (bit, n) in [(estado::ENCIMA, "ENCIMA"), (estado::TOMADO, "TOMADO"), (estado::PRESIONADO, "PRESIONADO"), (estado::FOCO, "FOCO"), (estado::ABIERTO, "ABIERTO"), (estado::APAGADO, "APAGADO"), (estado::ACTIVO, "ACTIVO")] {
+    for (bit, n) in [(estado::ENCIMA, "ENCIMA"), (estado::TOMADO, "TOMADO"), (estado::PRESIONADO, "PRESIONADO"), (estado::FOCO, "FOCO"), (estado::ABIERTO, "ABIERTO"), (estado::APAGADO, "APAGADO"), (estado::ACTIVO, "ACTIVO"), (estado::ARRASTRANDO, "ARRASTRANDO"), (estado::SOBRE_CERRAR, "SOBRE_CERRAR")] {
         if b & bit != 0 {
             v.push(n);
         }
@@ -98,6 +98,8 @@ pub struct Ficha {
     pub archivo: &'static str,
     /// La fila que se explica (casi siempre la 0; en la barra, el primer título).
     pub ent: u8,
+    /// Los renglones de la app (los títulos de las pestañas), para dibujar.
+    pub renglones: &'static [&'static str],
     /// Cómo se nombra en el título: «La casilla».
     pub nombre: &'static str,
     /// Las funciones de la app (para decir cuál corre).
@@ -129,7 +131,7 @@ pub fn con_su_tensor(dir: &str, p: &Paleta, sufijo: &str, f: &Ficha) {
     titulo(&s, p, 20, 14, &format!("{} y su tensor: cada número es una capa (una matriz del tensor)", f.nombre));
     s.fill_rect(Rect::new(20, 50, 490, 590), p.fondo);
     rotulo(&s, p, 34, 60, "En pantalla:");
-    dibujar_todos(&s, p, &d, &[]);
+    dibujar_todos_con(&s, p, &d, &[], &f.renglones);
     let t = d.tensor(f.ent).unwrap();
     let lugar = t.rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso() as i32);
     puntos(&s, Rect::new(lugar[0], lugar[1], lugar[2] as u32, lugar[3] as u32));
@@ -180,6 +182,13 @@ fn tabla(s: &Surface, p: &Paleta, x: i32, mut y: i32, d: &D, f: &Ficha) {
             }
             if c == capa::CONTENIDO {
                 lineas.push(format!("VARIANTE (casilla 0) = {}", t.variante(capa::CONTENIDO)));
+                if d.widget(f.ent) == Some(widget::PESTANAS) {
+                    use rustgraph_logica::pestanas as ps;
+                    let anchos: Vec<String> = (0..ps::cuantas(t)).map(|k| ps::ancho(t, k).to_string()).collect();
+                    lineas.push(format!("DESDE (9) = {} · MARCAS (10) = {:b} · APRETADA (11) = {}", ps::entero(t, cn::DESDE), ps::bits_cn(t, cn::MARCAS), ps::entero(t, cn::APRETADA)));
+                    lineas.push(format!("PEDIDO (13) = {} · DE (14) = {}", ps::entero(t, cn::PEDIDO), ps::entero(t, cn::DE)));
+                    lineas.push(format!("ANCHOS (16-19) = {} (un byte por pestaña)", anchos.join(" ")));
+                }
                 let icono = t.leer(Dir::nueva(capa::CONTENIDO, cn::ICONO)).piso();
                 if icono > 0 {
                     let n = rustgraph_catalogo::nombre(Clave::nueva(cat::ICONOS, icono as u8)).unwrap_or("?");
@@ -226,7 +235,7 @@ pub fn capas(dir: &str, p: &Paleta, sufijo: &str, f: &Ficha) {
         for c in 1..7u8 {
             assert!(d.encender(f.ent, c, usa[..i].contains(&c)));
         }
-        dibujar_todos(s, p, &d, &[]);
+        dibujar_todos_con(s, p, &d, &[], &f.renglones);
         if i == 0 {
             let l = d.tensor(f.ent).unwrap().rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso() as i32);
             puntos(s, Rect::new(l[0], l[1], l[2] as u32, l[3] as u32));
@@ -248,7 +257,7 @@ pub fn vueltas(dir: &str, p: &Paleta, sufijo: &str, f: &Ficha) {
             salida = Some(vuelta(&mut d, x + px, y + py, *su));
         }
         let salida = salida.unwrap();
-        dibujar_todos(s, p, &d, &[]);
+        dibujar_todos_con(s, p, &d, &[], &f.renglones);
         let (px, py) = f.vueltas[i].1;
         puntero(s, p, x + px, y + py);
         let t = d.tensor(f.ent).unwrap();
@@ -310,6 +319,7 @@ fn armar_etiqueta(x: i64, y: i64) -> D {
 pub const ETIQUETA: Ficha = Ficha {
     archivo: "etiqueta",
     ent: 0,
+    renglones: &[],
     nombre: "La etiqueta",
     funciones: &[],
     armar: armar_etiqueta,
@@ -367,6 +377,7 @@ fn casilla_marcada(x: i64, y: i64) -> D {
 pub const CASILLA: Ficha = Ficha {
     archivo: "casilla",
     ent: 0,
+    renglones: &[],
     nombre: "La casilla",
     funciones: &["rejilla"],
     armar: casilla_marcada,
@@ -434,6 +445,7 @@ fn armar_deslizador(x: i64, y: i64) -> D {
 pub const DESLIZADOR: Ficha = Ficha {
     archivo: "deslizador",
     ent: 0,
+    renglones: &[],
     nombre: "El deslizador",
     funciones: &["zoom"],
     armar: armar_deslizador,
@@ -523,6 +535,7 @@ fn armar_desplegable(x: i64, y: i64) -> D {
 pub const DESPLEGABLE: Ficha = Ficha {
     archivo: "desplegable",
     ent: 0,
+    renglones: &[],
     nombre: "La desplegable",
     funciones: &["material"],
     armar: armar_desplegable,
@@ -610,6 +623,7 @@ fn armar_menu(x: i64, y: i64) -> D {
 pub const MENU: Ficha = Ficha {
     archivo: "menu",
     ent: 0,
+    renglones: &[],
     nombre: "El menú",
     funciones: &["abrir", "guardar", "salir"],
     armar: armar_menu,
@@ -671,6 +685,7 @@ fn armar_panel(x: i64, y: i64) -> D {
 pub const PANEL: Ficha = Ficha {
     archivo: "panel",
     ent: 0,
+    renglones: &[],
     nombre: "El panel",
     funciones: &["aplicar", "rejilla"],
     armar: armar_panel,
@@ -728,6 +743,7 @@ fn armar_ventana(x: i64, y: i64) -> D {
 pub const VENTANA: Ficha = Ficha {
     archivo: "ventana",
     ent: 0,
+    renglones: &[],
     nombre: "La ventana",
     funciones: &["cerrar", "aplicar"],
     armar: armar_ventana,
@@ -782,6 +798,7 @@ fn armar_grilla(x: i64, y: i64) -> D {
 pub const GRILLA: Ficha = Ficha {
     archivo: "grilla",
     ent: 0,
+    renglones: &[],
     nombre: "La grilla",
     funciones: &["a", "b"],
     armar: armar_grilla,
@@ -828,6 +845,7 @@ fn armar_desplazable(x: i64, y: i64) -> D {
 pub const DESPLAZABLE: Ficha = Ficha {
     archivo: "desplazable",
     ent: 0,
+    renglones: &[],
     nombre: "El desplazable",
     funciones: &["corrido"],
     armar: armar_desplazable,
@@ -906,6 +924,7 @@ fn armar_contextual(x: i64, y: i64) -> D {
 pub const CONTEXTUAL: Ficha = Ficha {
     archivo: "contextual",
     ent: 0,
+    renglones: &[],
     nombre: "El menú contextual",
     funciones: ORDENES,
     armar: armar_contextual,
@@ -1014,6 +1033,7 @@ fn armar_barra(x: i64, y: i64) -> D {
 pub const BARRA: Ficha = Ficha {
     archivo: "barra",
     ent: 1,
+    renglones: &[],
     nombre: "La barra de menú",
     funciones: ORDENES_BARRA,
     armar: armar_barra,
@@ -1101,6 +1121,7 @@ fn armar_herramientas(x: i64, y: i64) -> D {
 pub const HERRAMIENTAS: Ficha = Ficha {
     archivo: "herramientas",
     ent: 1,
+    renglones: &[],
     nombre: "La barra de herramientas",
     funciones: ORDENES_HERRAMIENTAS,
     armar: armar_herramientas,
@@ -1153,6 +1174,93 @@ pub fn herramientas_casos() -> Vec<Caso> {
     ]
 }
 
+// ── Las pestañas ────────────────────────────────────────────────────────────
+
+const ORDENES_PESTANAS: &[&str] = &["elegir", "cerrar", "mover", "menu"];
+const TITULOS: &[&str] = &["main.rs", "lib.rs", "Cargo.toml"];
+const MUCHOS: &[&str] = &["main.rs", "lib.rs", "pestanas.rs", "capas.rs", "director.rs", "tensor.rs", "Cargo.toml", "LEEME"];
+
+/// Las pestañas (entidad 0) en (x, y), de 360 × 30, con estos títulos (los da la app), las que
+/// tienen cambios y la elegida.
+fn pestanas_con(x: i64, y: i64, titulos: &[&str], marcas: u128, elegida: usize) -> D {
+    use rustgraph_catalogo::aviso;
+    let mut d = armar_con(ORDENES_PESTANAS, &[], |r| {
+        r.agregar(widget::PESTANAS, "Archivos", en(x, y, 360, 30), "elegir").unwrap();
+        r.al(aviso::CERRAR, "cerrar").unwrap();
+        r.al(aviso::MOVIDO, "mover").unwrap();
+        r.al(aviso::MENU, "menu").unwrap();
+    });
+    d.poner_renglones(0, titulos, marcas, Some(elegida)).unwrap();
+    d
+}
+
+fn armar_pestanas(x: i64, y: i64) -> D {
+    pestanas_con(x, y, TITULOS, 0b10, 0)
+}
+
+pub const PESTANAS: Ficha = Ficha {
+    archivo: "pestanas",
+    ent: 0,
+    renglones: TITULOS,
+    nombre: "Las pestañas",
+    funciones: ORDENES_PESTANAS,
+    armar: armar_pestanas,
+    tam: (380, 68),
+    en: (10, 15),
+    pinta: ["", "el fondo, las pestañas y sus títulos, la raya del acento, la «×» o el punto, las flechas", "", "las rayas entre pestañas y la de abajo", "la pestaña y la «×» bajo el puntero", "", ""],
+    preparar: |d, x, y| {
+        vuelta(d, x + 190, y + 15, Suceso::Movio);
+    },
+    marcas: &[((-40, -50), (0, 0), 0), ((40, -50), (30, 15), 1), ((170, -50), (141, 15), 1), ((-40, 80), (84, 20), 3), ((300, 80), (200, 20), 4)],
+    vueltas: &[
+        ("cargadas: elegida «main.rs»", (-12, -12), Suceso::Nada),
+        ("el puntero sobre «Cargo.toml»", (190, 15), Suceso::Movio),
+        ("clic: la elige", (190, 15), Suceso::Clic),
+        ("soltar", (190, 15), Suceso::Suelto),
+        ("el puntero sobre la «×» de «lib.rs»", (141, 15), Suceso::Movio),
+        ("clic en la «×»: avisa «cerrar»", (141, 15), Suceso::Clic),
+        ("clic derecho en «main.rs»: «menú»", (20, 15), Suceso::ClicDerecho),
+        ("botón del medio en «lib.rs»: «cerrar»", (105, 15), Suceso::ClicMedio),
+    ],
+};
+
+pub fn pestanas_casos() -> Vec<Caso> {
+    let (x, y) = PESTANAS.en;
+    let con = move |titulos: &'static [&'static str], marcas: u128, elegida: usize, pasos: &'static [(i64, i64, Suceso)]| {
+        let mut d = pestanas_con(x, y, titulos, marcas, elegida);
+        for &(px, py, su) in pasos {
+            vuelta(&mut d, x + px, y + py, su);
+        }
+        d
+    };
+    const ENCIMA: &[(i64, i64, Suceso)] = &[(105, 15, Suceso::Movio)];
+    const CERRAR: &[(i64, i64, Suceso)] = &[(141, 15, Suceso::Movio)];
+    const MOVIDOS: &[&str] = &["lib.rs", "Cargo.toml", "main.rs"];
+    vec![
+        caso("las de siempre", move |s, p| dibujar_todos_con(s, p, &con(TITULOS, 0, 0, &[]), &[], &TITULOS)),
+        caso("el puntero encima: su «×»", move |s, p| dibujar_todos_con(s, p, &con(TITULOS, 0, 0, ENCIMA), &[], &TITULOS)),
+        caso("sobre la «×»", move |s, p| dibujar_todos_con(s, p, &con(TITULOS, 0, 0, CERRAR), &[], &TITULOS)),
+        caso("marcas 0b110: sin guardar", move |s, p| dibujar_todos_con(s, p, &con(TITULOS, 0b110, 0, &[]), &[], &TITULOS)),
+        caso("ocho: las flechas", move |s, p| dibujar_todos_con(s, p, &con(MUCHOS, 0, 7, &[]), &[], &MUCHOS)),
+        caso("arrastrar «main.rs» al final", move |s, p| {
+            let d = con(TITULOS, 0, 0, &[(20, 15, Suceso::Movio), (20, 15, Suceso::Clic), (200, 15, Suceso::Movio), (200, 15, Suceso::Suelto)]);
+            dibujar_todos_con(s, p, &d, &[], &MOVIDOS);
+            chico(s, 10, 47, "(«movido»: la app mueve sus títulos)", p.texto_tenue);
+        }),
+        caso("ojo RESALTADO apagado (tema CNC)", move |s, p| {
+            let mut d = con(TITULOS, 0, 0, CERRAR);
+            assert!(d.encender(0, capa::RESALTADO, false));
+            dibujar_todos_con(s, p, &d, &[], &TITULOS);
+        }),
+        caso("ojo BORDE apagado", move |s, p| {
+            let mut d = con(TITULOS, 0, 0, &[]);
+            assert!(d.encender(0, capa::BORDE, false));
+            dibujar_todos_con(s, p, &d, &[], &TITULOS);
+        }),
+        caso("p.acento verde (la paleta)", move |s, p| dibujar_todos_con(s, &verde(p), &con(TITULOS, 0, 0, &[]), &[], &TITULOS)),
+    ]
+}
+
 /// Todas las fichas.
 pub fn todas_las_fichas(dir: &str, p: &Paleta, sufijo: &str) {
     todas(dir, p, sufijo, &ETIQUETA, &etiqueta_casos());
@@ -1167,4 +1275,5 @@ pub fn todas_las_fichas(dir: &str, p: &Paleta, sufijo: &str) {
     todas(dir, p, sufijo, &CONTEXTUAL, &contextual_casos());
     todas(dir, p, sufijo, &BARRA, &barra_casos());
     todas(dir, p, sufijo, &HERRAMIENTAS, &herramientas_casos());
+    todas(dir, p, sufijo, &PESTANAS, &pestanas_casos());
 }

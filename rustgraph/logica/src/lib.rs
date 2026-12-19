@@ -6,6 +6,7 @@
 //! - `funciones`: las funciones de la interfaz, una por número del catálogo de Funciones
 //!   (`rustgraph-catalogo`), todas con la misma firma.
 //! - `nodos`: los nodos de lógica: qué funciones corren y en qué orden.
+//! - `pestanas`: la geometría y las funciones de las pestañas (sus títulos los da la app).
 //! - `widgets`: la carcasa de cada widget: qué enciende, qué nodo usa, cuántas opciones lleva.
 //! - `relaciones`: lo que escribe el programador: una fila por widget usado (la entidad).
 //! - `director`: une las tablas al cargar (plan fijo, errores al leer) y corre el plan en cada
@@ -16,6 +17,7 @@ pub mod director;
 pub mod entrada;
 pub mod funciones;
 pub mod nodos;
+pub mod pestanas;
 pub mod relaciones;
 pub mod tensor;
 pub mod widgets;
