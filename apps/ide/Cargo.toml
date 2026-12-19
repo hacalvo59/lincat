@@ -29,6 +29,8 @@ rustgraph-teclado = { path = "../../rustgraph/teclado" }
 rustgraph-editor = { path = "../../rustgraph/editor" }
 rustgraph-terminal = { path = "../../rustgraph/terminal" }
 rustgraph-interfaz = { path = "../../rustgraph/interfaz" }
+rustgraph-catalogo = { path = "../../rustgraph/catalogo" }
+rustgraph-logica = { path = "../../rustgraph/logica" }
 rustgraph-portapapeles = { path = "../../rustgraph/portapapeles" }
 
 [dev-dependencies]

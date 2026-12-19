@@ -1,7 +1,8 @@
 //! **El panel de la IA** (abajo, junto a la terminal): la pregunta y la conversación. Las
 //! opciones (preguntar o parar, explicar o revisar el código, insertar el de la respuesta,
 //! empezar de nuevo, cambiar de modelo) no ocupan lugar: aparecen en una caja al acercar el
-//! ratón al borde derecho ([`CajaBorde`]) y se esconden al salir. El texto se ajusta al ancho; los bloques de código (entre ```) van
+//! ratón al borde derecho y se esconden al salir. La caja está **declarada** ([`CAJA_IA`]): el
+//! director de RustGraph la lleva sola y devuelve qué función correr (La norma, 7 bis). El texto se ajusta al ancho; los bloques de código (entre ```) van
 //! en letra de ancho fijo sobre un fondo apenas distinto. Mientras llega la respuesta, la vista la
 //! sigue (salvo que se suba con la rueda).
 
@@ -11,7 +12,11 @@ use bus::Evento;
 use motor::Rect;
 use rustgraph_aspecto::{mezclar, Paleta};
 use rustgraph_interfaz::campo::{CampoLinea, ALTO_CAMPO};
-use rustgraph_interfaz::{CajaBorde, OpcionCaja};
+use motor::q64::Q64;
+use motor::Point2D;
+use rustgraph_catalogo::widget;
+use rustgraph_logica::director::medida;
+use rustgraph_logica::{declarar, Aplicacion, Director, Entrada, Lugar, Opcion, Relaciones, TensorWidget};
 use rustgraph_render::Surface;
 use rustgraph_teclado::{codigo, Teclado};
 use rustgraph_texto::{ancho_texto_con, dibujar_texto_con, x_columna, Fuente};
@@ -125,29 +130,87 @@ pub fn renglones<'a>(c: &'a Conversacion, ancho: i32, f: &mut dyn FnMut(Renglon<
     }
 }
 
+/// La caja de las opciones, declarada. Si tuviera un error, no compilaría.
+pub static CAJA_IA: Relaciones<1, 6> = {
+    let mut r = Relaciones::nueva();
+    declarar(r.agregar(widget::CAJA, "", Lugar::BordeDerecho("IA"), ""));
+    declarar(r.opcion(Opcion::nueva("Preguntar", "preguntar").atajo("Enter").si("hay_pregunta").o("Parar la respuesta", "corriendo", "parar")));
+    declarar(r.opcion(Opcion::nueva("Explicar el código", "explicar").si("libre")));
+    declarar(r.opcion(Opcion::nueva("Revisar con la norma", "revisar").si("libre")));
+    declarar(r.opcion(Opcion::nueva("Insertar el código de la respuesta", "insertar").si("puede_insertar")));
+    declarar(r.opcion(Opcion::nueva("Conversación nueva", "nueva")));
+    declarar(r.opcion(Opcion::nueva("Cambiar de modelo", "modelo").atajo_de("modelo")));
+    r
+};
+
+/// Las funciones adonde lleva la caja, y lo que hace cada una (en el mismo orden).
+const FUNCIONES: [&str; 7] = ["preguntar", "explicar", "revisar", "insertar", "nueva", "parar", "modelo"];
+const ACCIONES: [AccionIa; 7] = [AccionIa::Preguntar, AccionIa::Explicar, AccionIa::Revisar, AccionIa::Insertar, AccionIa::Nueva, AccionIa::Parar, AccionIa::Modelo];
+/// Las condiciones que habilitan las opciones (bit n = la condición n).
+const CONDICIONES: [&str; 4] = ["hay_pregunta", "libre", "puede_insertar", "corriendo"];
+/// El texto que cambia: el modelo elegido, a la derecha de «Cambiar de modelo».
+const TEXTOS: [&str; 1] = ["modelo"];
+
+/// La caja, ya cargada por el director (su tensor, adentro: es uno solo).
+pub type CajaIa = Director<'static, [TensorWidget; 1], 1, 6>;
+
+/// Carga la caja con el panel en toda la pantalla (se acomoda al panel de verdad al dibujar).
+pub fn cargar_caja(pantalla: Rect) -> CajaIa {
+    let r = [Q64::de_entero(pantalla.x as i64), Q64::de_entero(pantalla.y as i64), Q64::de_entero(pantalla.w as i64), Q64::de_entero(pantalla.h as i64)];
+    let app = Aplicacion { funciones: &FUNCIONES, condiciones: &CONDICIONES, textos: &TEXTOS, paneles: &[("IA", r)], pantalla: [r[2], r[3]] };
+    match Director::cargar(&CAJA_IA, &app, [TensorWidget::nuevo()]) {
+        Ok(d) => d,
+        // La declaración es fija y la prueban las pruebas: si falla acá es una falla del IDE.
+        Err(_) => panic!("la caja de la IA no se pudo cargar"),
+    }
+}
+
+fn q4(r: Rect) -> [Q64; 4] {
+    [Q64::de_entero(r.x as i64), Q64::de_entero(r.y as i64), Q64::de_entero(r.w as i64), Q64::de_entero(r.h as i64)]
+}
+
 pub struct PanelIa {
     pub pregunta: CampoLinea,
-    /// Las opciones, en la caja del borde derecho.
-    pub caja: CajaBorde,
+    /// Las opciones, en la caja del borde derecho (la lleva el director).
+    pub caja: CajaIa,
+    /// El panel donde está la caja ahora (para acomodarla solo si cambia).
+    area_caja: Rect,
     /// Desde dónde se ve la conversación (píxeles desde arriba) y si sigue al final.
     desde: i32,
     seguir: bool,
 }
 
-impl Default for PanelIa {
-    fn default() -> Self {
-        Self::nuevo()
-    }
-}
-
-/// Lo que hace cada opción de la caja, en orden.
-const ACCIONES: [AccionIa; 6] = [AccionIa::Preguntar, AccionIa::Explicar, AccionIa::Revisar, AccionIa::Insertar, AccionIa::Nueva, AccionIa::Modelo];
-
 impl PanelIa {
-    pub const fn nuevo() -> Self {
+    pub fn nuevo(pantalla: Rect) -> Self {
         let mut pregunta = CampoLinea::nuevo();
         pregunta.con_barra = true;
-        PanelIa { pregunta, caja: CajaBorde::nueva(), desde: 0, seguir: true }
+        PanelIa { pregunta, caja: cargar_caja(pantalla), area_caja: pantalla, desde: 0, seguir: true }
+    }
+
+    /// Las condiciones de la caja en este momento (bit n = `CONDICIONES[n]`).
+    fn condiciones(&self, corriendo: bool, hay_codigo: bool) -> u128 {
+        let hay_pregunta = !self.pregunta.texto().trim().is_empty();
+        [hay_pregunta, !corriendo, hay_codigo && !corriendo, corriendo].iter().enumerate().fold(0, |m, (i, &si)| if si { m | 1 << i } else { m })
+    }
+
+    /// Acomoda la caja a su panel y al texto del modelo (solo si cambiaron). Si en el panel
+    /// nuevo ya no entra, el director lo dice y la caja queda donde estaba.
+    fn acomodar_caja(&mut self, area: Rect, modelo: &str) {
+        if area != self.area_caja {
+            self.area_caja = area;
+            let _ = self.caja.poner_panel("IA", q4(area));
+        }
+        let _ = self.caja.poner_textos(&[modelo]);
+    }
+
+    /// Un evento para la caja (antes que nadie). Devuelve si lo tomó (nadie más lo ve), lo que
+    /// pidió y si hay que volver a dibujar.
+    pub fn caja_evento(&mut self, ev: &Evento, puntero: Point2D, area: Rect, corriendo: bool, hay_codigo: bool, modelo: &str) -> (bool, Option<AccionIa>, bool) {
+        self.acomodar_caja(area, modelo);
+        let c = self.condiciones(corriendo, hay_codigo);
+        let s = self.caja.vuelta(&Entrada::de_evento(ev, puntero), c);
+        let accion = s.funciones().first().map(|&f| ACCIONES[f as usize]);
+        (s.tomado, accion, self.caja.tomar_cambios(0) != 0)
     }
 
     /// Que la vista vuelva a seguir el final (al preguntar).
@@ -155,32 +218,9 @@ impl PanelIa {
         self.seguir = true;
     }
 
-    /// Las opciones de la caja según el momento: mientras llega la respuesta, la primera es
-    /// «Parar»; insertar, solo si la respuesta trae código. El modelo va a la derecha.
-    pub fn opciones<'a>(&self, corriendo: bool, modelo: &'a str, hay_codigo: bool) -> [OpcionCaja<'a>; 6] {
-        let hay_pregunta = !self.pregunta.texto().trim().is_empty();
-        [
-            if corriendo { OpcionCaja::nueva("Parar la respuesta", "", true) } else { OpcionCaja::nueva("Preguntar", "Enter", hay_pregunta) },
-            OpcionCaja::nueva("Explicar el código", "", !corriendo),
-            OpcionCaja::nueva("Revisar con la norma", "", !corriendo),
-            OpcionCaja::nueva("Insertar el código de la respuesta", "", hay_codigo && !corriendo),
-            OpcionCaja::nueva("Conversación nueva", "", true),
-            OpcionCaja::nueva("Cambiar de modelo", modelo, true),
-        ]
-    }
-
-    /// Lo que hace la opción `i` de la caja.
-    pub const fn accion_de(i: usize, corriendo: bool) -> AccionIa {
-        if i == 0 && corriendo {
-            AccionIa::Parar
-        } else {
-            ACCIONES[if i < ACCIONES.len() { i } else { 0 }]
-        }
-    }
-
     /// La pregunta: todo el ancho (menos la franja del borde, que es de la caja).
     fn rect_pregunta(area: Rect) -> Rect {
-        let derecha = area.right() as i32 - rustgraph_interfaz::caja_borde::FRANJA - 4;
+        let derecha = area.right() as i32 - medida::FRANJA as i32 - 4;
         Rect::new(area.x + MARGEN, area.y + 6, (derecha - area.x - MARGEN).max(60) as u32, ALTO_CAMPO)
     }
 
@@ -191,12 +231,7 @@ impl PanelIa {
 
     /// Un evento sobre el panel. `corriendo`: está llegando una respuesta; `hay_codigo`: la
     /// última respuesta trae código para insertar.
-    pub fn procesar(&mut self, ev: &Evento, area: Rect, teclado: &Teclado, corriendo: bool, modelo: &str, hay_codigo: bool) -> Option<AccionIa> {
-        let opciones = self.opciones(corriendo, modelo, hay_codigo);
-        let (usado, elegida) = self.caja.procesar(ev, area, &opciones);
-        if usado {
-            return elegida.map(|i| Self::accion_de(i, corriendo));
-        }
+    pub fn procesar(&mut self, ev: &Evento, area: Rect, teclado: &Teclado, corriendo: bool) -> Option<AccionIa> {
         match *ev {
             Evento::Rueda(d) => {
                 self.desde -= d * 3 * ALTO_RENGLON;
@@ -226,9 +261,10 @@ impl PanelIa {
         }
     }
 
-    /// La caja de las opciones, si está abierta: al final del cuadro, encima de todo.
-    pub fn dibujar_caja(&self, s: &Surface, p: &Paleta, corriendo: bool, modelo: &str, hay_codigo: bool) {
-        self.caja.dibujar(s, p, &self.opciones(corriendo, modelo, hay_codigo));
+    /// La caja de las opciones (o su marca en el borde): al final del cuadro, encima de todo.
+    pub fn dibujar_caja(&mut self, s: &Surface, p: &Paleta, area: Rect, modelo: &str) {
+        self.acomodar_caja(area, modelo);
+        rustgraph_interfaz::capas::dibujar(s, p, &self.caja, 0, &[modelo]);
     }
 
     /// Dibuja el panel. `estado`: lo que se muestra cuando no hay conversación (o un error).
@@ -239,7 +275,6 @@ impl PanelIa {
         self.pregunta.foco = con_foco;
         let marcador = if corriendo { "Llegando la respuesta…" } else { "Preguntá algo (si elegiste código en el editor, va con la pregunta)" };
         self.pregunta.dibujar(s, p, Self::rect_pregunta(area), marcador);
-        self.caja.dibujar_marca(s, p, area);
         let zona = Self::rect_conversacion(area);
         let s = &s.con_recorte(zona);
         if c.cantidad() == 0 {
@@ -299,8 +334,9 @@ impl PanelIa {
 mod tests {
     extern crate std;
     use super::*;
+    use rustgraph_logica::tensor::c0;
+    use rustgraph_logica::Dir;
     use rustgraph_teclado::Distribucion;
-    use motor::Point2D;
     use std::string::String;
     use std::vec;
     use std::vec::Vec;
@@ -327,33 +363,43 @@ mod tests {
 
     #[test]
     fn opciones_y_teclas() {
-        let mut pi = PanelIa::nuevo();
+        let mut pi = PanelIa::nuevo(Rect::new(0, 0, 1280, 760));
         let t = Teclado::nuevo(Distribucion::Us);
         let area = Rect::new(280, 500, 1000, 230);
         let m = "qwen2.5:7b";
-        assert_eq!(pi.procesar(&Evento::TeclaPresionada(codigo::ENTER), area, &t, false, m, false), None, "sin pregunta, nada");
-        pi.procesar(&Evento::TeclaPresionada(35), area, &t, false, m, false); // «h»
-        assert_eq!(pi.procesar(&Evento::TeclaPresionada(codigo::ENTER), area, &t, false, m, false), Some(AccionIa::Preguntar));
-        assert_eq!(pi.procesar(&Evento::TeclaPresionada(codigo::ENTER), area, &t, true, m, false), None, "llegando: no se manda otra");
+        assert_eq!(pi.procesar(&Evento::TeclaPresionada(codigo::ENTER), area, &t, false), None, "sin pregunta, nada");
+        pi.procesar(&Evento::TeclaPresionada(35), area, &t, false); // «h»
+        assert_eq!(pi.procesar(&Evento::TeclaPresionada(codigo::ENTER), area, &t, false), Some(AccionIa::Preguntar));
+        assert_eq!(pi.procesar(&Evento::TeclaPresionada(codigo::ENTER), area, &t, true), None, "llegando: no se manda otra");
         // Las opciones, en la caja del borde derecho: aparece al acercarse y se elige con clic.
-        let opciones = pi.opciones(false, m, true);
-        let caja = CajaBorde::rect(area, &opciones);
-        let elegir = |pi: &mut PanelIa, i: usize, corriendo: bool| {
-            pi.procesar(&Evento::MouseMove(Point2D::new(area.right() as i32 - 4, area.y + 100)), area, &t, corriendo, m, true);
-            assert!(pi.caja.visible());
-            let p = Point2D::new(caja.x + 20, caja.y + 6 + i as i32 * 30 + 15);
-            pi.procesar(&Evento::MouseMove(p), area, &t, corriendo, m, true);
-            pi.procesar(&Evento::MouseClick(p), area, &t, corriendo, m, true)
+        let caja = |pi: &PanelIa| pi.caja.tensor(0).unwrap().rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso() as i32);
+        let visible = |pi: &PanelIa| pi.caja.tensor(0).unwrap().visible();
+        let elegir = |pi: &mut PanelIa, i: i32, corriendo: bool, hay_codigo: bool| {
+            let franja = Point2D::new(area.right() as i32 - 4, area.y + 100);
+            assert_eq!(pi.caja_evento(&Evento::MouseMove(franja), franja, area, corriendo, hay_codigo, m).0, false, "en la franja, el movimiento sigue para el panel");
+            assert!(visible(pi));
+            let [x, y, _, _] = caja(pi);
+            let p = Point2D::new(x + 20, y + 6 + i * 30 + 15);
+            pi.caja_evento(&Evento::MouseMove(p), p, area, corriendo, hay_codigo, m);
+            let (tomado, a, _) = pi.caja_evento(&Evento::MouseClick(p), p, area, corriendo, hay_codigo, m);
+            assert!(tomado, "el clic sobre la caja es suyo");
+            a
         };
-        for (i, a) in ACCIONES.iter().enumerate() {
-            assert_eq!(elegir(&mut pi, i, false), Some(*a));
-            assert!(!pi.caja.visible(), "elegida, se esconde");
+        let todas = [AccionIa::Preguntar, AccionIa::Explicar, AccionIa::Revisar, AccionIa::Insertar, AccionIa::Nueva, AccionIa::Modelo];
+        for (i, a) in todas.iter().enumerate() {
+            assert_eq!(elegir(&mut pi, i as i32, false, true), Some(*a));
+            assert!(!visible(&pi), "elegida, se esconde");
         }
-        assert_eq!(elegir(&mut pi, 0, true), Some(AccionIa::Parar), "llegando, la primera es «Parar»");
-        // Sin código en la respuesta, «Insertar» está apagada.
-        assert!(!pi.opciones(false, m, false)[3].habilitada);
+        assert_eq!(elegir(&mut pi, 0, true, true), Some(AccionIa::Parar), "llegando, la primera es «Parar»");
+        // Sin código en la respuesta, «Insertar» está apagada: el clic no lleva a nada.
+        assert_eq!(elegir(&mut pi, 3, false, false), None);
+        // El modelo va a la derecha de «Cambiar de modelo».
+        assert_eq!(pi.caja.renglon(0, 5, &[m]).unwrap().atajo, m);
+        // La caja queda dentro del panel, pegada a su borde derecho.
+        let [x, _, w, _] = caja(&pi);
+        assert_eq!(x + w, area.right() as i32 - 8);
         // La pregunta ocupa todo el ancho, menos la franja del borde.
-        assert!(PanelIa::rect_pregunta(area).right() as i32 <= CajaBorde::franja(area).x);
+        assert!(PanelIa::rect_pregunta(area).right() as i32 <= area.right() as i32 - medida::FRANJA as i32);
         // Se dibuja sin romper nada (con y sin conversación).
         let mut px = vec![0u32; 1280 * 760];
         // SAFETY: el buffer mide 1280 × 760 y vive mientras se use la vista.
@@ -366,7 +412,8 @@ mod tests {
         }
         pi.dibujar(&s, &Paleta::oscura(), area, &c, true, "", true);
         assert!(pi.desde > 0 && pi.seguir, "sigue el final");
-        pi.procesar(&Evento::Rueda(2), area, &t, true, m, false);
+        pi.dibujar_caja(&s, &Paleta::oscura(), area, m);
+        pi.procesar(&Evento::Rueda(2), area, &t, true);
         let antes = pi.desde;
         pi.dibujar(&s, &Paleta::oscura(), area, &c, true, "", true);
         assert!(pi.desde < antes + 1 && !pi.seguir, "subió con la rueda y no lo arrastra");

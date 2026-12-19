@@ -15,8 +15,9 @@
 //! abajo no lo ven) y devuelve qué funciones de la app hay que correr. La app no ve eventos ni
 //! ciclos: solo corre `guardar`.
 //!
-//! Los tensores son lo grande: los da quien llama (`&mut [TensorWidget]`, del tamaño que dice
-//! [`bytes_memoria`]).
+//! Los tensores: si son pocos, el director los guarda adentro (`[TensorWidget; N]`, como lo
+//! chico de cualquier pieza); si son muchos, los da quien llama (`&mut [TensorWidget]`, del
+//! tamaño que dice [`bytes_memoria`], pedido por `main`).
 
 use crate::entrada::{Entrada, Suceso};
 use crate::funciones::{funcion, Funcion};
@@ -35,6 +36,8 @@ pub const MAX_NODOS: usize = 16;
 pub const MAX_PANELES: usize = 16;
 /// Condiciones de la app a lo sumo: una por bit de la máscara de la vuelta.
 pub const MAX_CONDICIONES: usize = 128;
+/// Textos de la app a lo sumo (los que cambian y se muestran: el modelo elegido…).
+pub const MAX_TEXTOS: usize = 16;
 /// Sin destino o sin condición.
 pub const NINGUNO: u16 = u16::MAX;
 
@@ -65,6 +68,9 @@ pub const fn bytes_memoria(n: usize) -> usize {
 pub struct Aplicacion<'a> {
     pub funciones: &'a [&'static str],
     pub condiciones: &'a [&'static str],
+    /// Los textos que cambian y se muestran (`atajo_de("modelo")`): sus nombres. Sus valores
+    /// se dan con [`Director::poner_textos`] y al dibujar.
+    pub textos: &'a [&'static str],
     pub paneles: &'a [(&'static str, [Q64; 4])],
     /// El ancho y el alto de la pantalla, en píxeles.
     pub pantalla: [Q64; 2],
@@ -85,6 +91,10 @@ pub enum TipoError {
     SinDestino,
     /// La app no tiene esa condición.
     SinCondicion,
+    /// La app no tiene ese texto.
+    SinTexto,
+    /// La app dio más textos de los que se guardan.
+    DemasiadosTextos,
     /// La app dio más condiciones de las que entran en la máscara.
     DemasiadasCondiciones,
     /// La app dio más paneles de los que se guardan.
@@ -150,6 +160,11 @@ impl ErrorCarga {
                 write!(w, "no hay ninguna condición «{n}» en la app")?;
                 sugerir(w, self.sugerencia, "agregá la condición a la app o corregí el nombre")
             }
+            TipoError::SinTexto => {
+                write!(w, "no hay ningún texto «{n}» en la app")?;
+                sugerir(w, self.sugerencia, "agregá el texto a la app o corregí el nombre")
+            }
+            TipoError::DemasiadosTextos => write!(w, "la app tiene {t} textos y se guardan {e}; nombrá solo los que se muestran"),
             TipoError::DemasiadasCondiciones => write!(w, "la app tiene {t} condiciones y entran {e}; juntá las que van siempre juntas"),
             TipoError::DemasiadosPaneles => write!(w, "la app tiene {t} paneles y se guardan {e}; nombrá solo los que llevan cajas"),
             TipoError::NoEntra => write!(w, "la caja del panel «{n}» tiene {t} opciones y entran {e}; agrandá el panel o sacá {}", t.saturating_sub(e)),
@@ -206,10 +221,19 @@ impl Salida {
 /// No hace nada: el relleno del plan.
 fn nada(_: &mut TensorWidget, _: &Entrada) {}
 
-/// El director, con su plan fijo ya armado.
-pub struct Director<'a, const R: usize, const O: usize> {
+/// Lo que muestra un renglón de una caja en este momento.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Renglon<'t> {
+    pub texto: &'t str,
+    /// El atajo o el texto de la app ("" si no tiene).
+    pub atajo: &'t str,
+    pub habilitado: bool,
+}
+
+/// El director, con su plan fijo ya armado. `S`: los tensores, propios o prestados.
+pub struct Director<'a, S, const R: usize, const O: usize> {
     rel: &'a Relaciones<R, O>,
-    tensores: &'a mut [TensorWidget],
+    tensores: S,
     n: usize,
     /// Los nodos del plan, ya convertidos en funciones.
     plan: [[Funcion; MAX_FUNCIONES]; MAX_NODOS],
@@ -219,20 +243,29 @@ pub struct Director<'a, const R: usize, const O: usize> {
     /// Por entidad: su nodo en el plan y su destino.
     nodo_de: [u8; R],
     destino: [u16; R],
-    /// Por opción: su destino y su condición.
+    /// Por opción: su destino, su condición, la de la opción que va en su lugar y su destino,
+    /// y el texto de la app que muestra como atajo.
     op_destino: [u16; O],
     op_si: [u16; O],
+    op_alt_si: [u16; O],
+    op_alt_destino: [u16; O],
+    op_atajo_de: [u16; O],
+    /// El ancho de cada texto de la app (lo que hace falta para colocar).
+    ancho_texto: [i64; MAX_TEXTOS],
     paneles: [(&'static str, [Q64; 4]); MAX_PANELES],
     n_paneles: usize,
     pantalla: [Q64; 2],
 }
 
-impl<'a, const R: usize, const O: usize> Director<'a, R, O> {
+impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const O: usize> Director<'a, S, R, O> {
     /// Une las tablas, revisa todo y llena los tensores. Lo que falte lo dice acá.
-    pub fn cargar(rel: &'a Relaciones<R, O>, app: &Aplicacion, tensores: &'a mut [TensorWidget]) -> Result<Self, ErrorCarga> {
+    pub fn cargar(rel: &'a Relaciones<R, O>, app: &Aplicacion, tensores: S) -> Result<Self, ErrorCarga> {
         let n = rel.len();
-        if tensores.len() < n {
-            return Err(ErrorCarga { tiene: n, entran: tensores.len(), ..ErrorCarga::nuevo(TipoError::FaltanTensores, 0) });
+        if tensores.as_ref().len() < n {
+            return Err(ErrorCarga { tiene: n, entran: tensores.as_ref().len(), ..ErrorCarga::nuevo(TipoError::FaltanTensores, 0) });
+        }
+        if app.textos.len() > MAX_TEXTOS {
+            return Err(ErrorCarga { tiene: app.textos.len(), entran: MAX_TEXTOS, ..ErrorCarga::nuevo(TipoError::DemasiadosTextos, 0) });
         }
         if app.condiciones.len() > MAX_CONDICIONES {
             return Err(ErrorCarga { tiene: app.condiciones.len(), entran: MAX_CONDICIONES, ..ErrorCarga::nuevo(TipoError::DemasiadasCondiciones, 0) });
@@ -252,6 +285,10 @@ impl<'a, const R: usize, const O: usize> Director<'a, R, O> {
             destino: [NINGUNO; R],
             op_destino: [NINGUNO; O],
             op_si: [NINGUNO; O],
+            op_alt_si: [NINGUNO; O],
+            op_alt_destino: [NINGUNO; O],
+            op_atajo_de: [NINGUNO; O],
+            ancho_texto: [0; MAX_TEXTOS],
             paneles: [("", [Q64::CERO; 4]); MAX_PANELES],
             n_paneles: app.paneles.len(),
             pantalla: app.pantalla,
@@ -294,13 +331,16 @@ impl<'a, const R: usize, const O: usize> Director<'a, R, O> {
             let j = fila.primera as usize + k;
             self.op_destino[j] = buscar_nombre(o.destino, app.funciones, TipoError::SinDestino, e)?;
             self.op_si[j] = buscar_nombre(o.si, app.condiciones, TipoError::SinCondicion, e)?;
+            self.op_alt_si[j] = buscar_nombre(o.en_lugar.si, app.condiciones, TipoError::SinCondicion, e)?;
+            self.op_alt_destino[j] = buscar_nombre(o.en_lugar.destino, app.funciones, TipoError::SinDestino, e)?;
+            self.op_atajo_de[j] = buscar_nombre(o.atajo_de, app.textos, TipoError::SinTexto, e)?;
         }
         if let Lugar::BordeDerecho(p) = fila.lugar {
             let nombres = self.nombres_paneles();
             buscar_nombre(p, nombres.as_slice(self.n_paneles), TipoError::SinPanel, e)?;
         }
         // El tensor: la carcasa del widget y la clave de su nodo.
-        let t = &mut self.tensores[e as usize];
+        let t = &mut self.tensores.as_mut()[e as usize];
         *t = TensorWidget::nuevo();
         t.poner_bits(c0::ACTIVAS, w.activas as u128);
         t.poner_bits(c0::LOGICA, Clave::nueva(cat::LOGICA, nd.numero).bits() as u128);
@@ -326,7 +366,7 @@ impl<'a, const R: usize, const O: usize> Director<'a, R, O> {
         let q = Q64::de_entero;
         match fila.lugar {
             Lugar::En(r) => {
-                self.tensores[e as usize].poner_rect(Dir::c0(c0::LUGAR_X), r);
+                self.tensores.as_mut()[e as usize].poner_rect(Dir::c0(c0::LUGAR_X), r);
             }
             Lugar::BordeDerecho(p) => {
                 let panel = self.paneles[..self.n_paneles].iter().find(|x| x.0 == p).map(|x| x.1).expect("revisado al unir");
@@ -334,10 +374,16 @@ impl<'a, const R: usize, const O: usize> Director<'a, R, O> {
                 let (derecha, pie) = (px + pw, py + ph);
                 let mut ancho = 0;
                 let mut cuantas = 0;
-                for o in self.rel.opciones_de(e) {
-                    let mut a = ancho_texto_con(o.texto, &Fuente::NORMAL) as i64;
-                    if !o.atajo.is_empty() {
-                        a += ancho_texto_con(o.atajo, &Fuente::PEQUENA) as i64 + medida::ENTRE_ATAJO;
+                for (k, o) in self.rel.opciones_de(e).enumerate() {
+                    // El más ancho de sus dos textos (el suyo y el que va en su lugar).
+                    let mut a = (ancho_texto_con(o.texto, &Fuente::NORMAL) as i64).max(ancho_texto_con(o.en_lugar.texto, &Fuente::NORMAL) as i64);
+                    let atajo = match self.op_atajo_de[fila.primera as usize + k] {
+                        NINGUNO if o.atajo.is_empty() => 0,
+                        NINGUNO => ancho_texto_con(o.atajo, &Fuente::PEQUENA) as i64,
+                        i => self.ancho_texto[i as usize],
+                    };
+                    if atajo > 0 {
+                        a += atajo + medida::ENTRE_ATAJO;
                     }
                     ancho = ancho.max(a);
                     cuantas += 1;
@@ -356,7 +402,7 @@ impl<'a, const R: usize, const O: usize> Director<'a, R, O> {
                 if x < 0 {
                     return Err(ErrorCarga { nombre: p, ..ErrorCarga::nuevo(TipoError::MuyAncha, e) });
                 }
-                let t = &mut self.tensores[e as usize];
+                let t = &mut self.tensores.as_mut()[e as usize];
                 t.poner_rect(Dir::c0(c0::LUGAR_X), [q(x), q(y), q(ancho), q(alto)]);
                 t.poner_rect(Dir::c0(c0::LLAMADA_X), [q(derecha - medida::FRANJA), q(py), q(medida::FRANJA), q(ph)]);
             }
@@ -386,6 +432,39 @@ impl<'a, const R: usize, const O: usize> Director<'a, R, O> {
         Ok(())
     }
 
+    /// Los valores de los textos de la app (en el orden de `Aplicacion::textos`) cambiaron: se
+    /// vuelven a colocar las cajas (su ancho depende de ellos). Si una ya no entra, lo dice.
+    pub fn poner_textos(&mut self, valores: &[&str]) -> Result<(), ErrorCarga> {
+        let mut cambio = false;
+        for (i, v) in valores.iter().take(MAX_TEXTOS).enumerate() {
+            let a = ancho_texto_con(v, &Fuente::PEQUENA) as i64;
+            cambio |= self.ancho_texto[i] != a;
+            self.ancho_texto[i] = a;
+        }
+        if cambio {
+            for e in 0..self.n {
+                self.colocar(e as u8)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Lo que muestra el renglón `k` de la entidad `e` (lo leído del tensor: qué opción va y si
+    /// está habilitada). `textos`: los valores de los textos de la app.
+    pub fn renglon<'t>(&self, e: u8, k: usize, textos: &[&'t str]) -> Option<Renglon<'t>> {
+        let fila = self.rel.fila(e)?;
+        let o = self.rel.opciones_de(e).nth(k)?;
+        let t = self.tensor(e)?;
+        let j = fila.primera as usize + k;
+        let alterna = t.bits(c0::ALTERNAS) & (1 << k) != 0;
+        let texto = if alterna { o.en_lugar.texto } else { o.texto };
+        let atajo = match self.op_atajo_de[j] {
+            NINGUNO => o.atajo,
+            i => textos.get(i as usize).copied().unwrap_or(""),
+        };
+        Some(Renglon { texto, atajo, habilitado: t.habilitado(k as i64) })
+    }
+
     /// Una vuelta del ciclo T. `condiciones`: bit n = la condición n de la app se cumple.
     pub fn vuelta(&mut self, entrada: &Entrada, condiciones: u128) -> Salida {
         let mut s = Salida::vacia();
@@ -393,17 +472,23 @@ impl<'a, const R: usize, const O: usize> Director<'a, R, O> {
         // El de más arriba primero (el último declarado).
         for e in (0..self.n).rev() {
             let fila = *self.rel.fila(e as u8).expect("la fila existe");
-            let t = &mut self.tensores[e];
+            let t = &mut self.tensores.as_mut()[e];
             // El aviso dura una vuelta.
             t.poner_bits(c0::AVISO, 0);
-            let mut hab: u128 = 0;
+            let cumple = |c: u16| c == NINGUNO || condiciones & (1 << c) != 0;
+            let (mut hab, mut alt): (u128, u128) = (0, 0);
             for k in 0..fila.opciones as usize {
-                let si = self.op_si[fila.primera as usize + k];
-                if si == NINGUNO || condiciones & (1 << si) != 0 {
+                let j = fila.primera as usize + k;
+                if self.op_alt_si[j] != NINGUNO && cumple(self.op_alt_si[j]) {
+                    // La que va en su lugar: habilitada mientras se muestra.
+                    alt |= 1 << k;
+                    hab |= 1 << k;
+                } else if cumple(self.op_si[j]) {
                     hab |= 1 << k;
                 }
             }
             t.poner_bits(c0::HABILITADOS, hab);
+            t.poner_bits(c0::ALTERNAS, alt);
             let i = self.nodo_de[e] as usize;
             for g in &self.plan[i][..self.largo[i] as usize] {
                 g(t, &e_vuelta);
@@ -411,7 +496,12 @@ impl<'a, const R: usize, const O: usize> Director<'a, R, O> {
             if t.bits(c0::AVISO) & (1 << aviso::TOCADO) != 0 {
                 let destino = if fila.opciones > 0 {
                     let k = t.entero(c0::ELEGIDO);
-                    if k >= 0 && k < fila.opciones as i64 { self.op_destino[fila.primera as usize + k as usize] } else { NINGUNO }
+                    if k >= 0 && k < fila.opciones as i64 {
+                        let j = fila.primera as usize + k as usize;
+                        if alt & (1 << k) != 0 { self.op_alt_destino[j] } else { self.op_destino[j] }
+                    } else {
+                        NINGUNO
+                    }
                 } else {
                     self.destino[e]
                 };
@@ -429,15 +519,23 @@ impl<'a, const R: usize, const O: usize> Director<'a, R, O> {
         s
     }
 
+    /// Qué widget es una entidad (su número en el catálogo Widgets).
+    pub fn widget(&self, entidad: u8) -> Option<u8> {
+        self.rel.fila(entidad).map(|f| f.widget)
+    }
+
     /// El tensor de una entidad (para dibujarlo o leerlo).
     pub fn tensor(&self, entidad: u8) -> Option<&TensorWidget> {
-        if (entidad as usize) < self.n { Some(&self.tensores[entidad as usize]) } else { None }
+        if (entidad as usize) < self.n { Some(&self.tensores.as_ref()[entidad as usize]) } else { None }
     }
 
     /// Qué matrices de una entidad cambiaron desde la última vez (bit n = la matriz n), y
     /// borra las señales: es lo que se manda por el bus como aviso de capa.
     pub fn tomar_cambios(&mut self, entidad: u8) -> u8 {
-        let Some(t) = self.tensores.get_mut(entidad as usize).filter(|_| (entidad as usize) < self.n) else { return 0 };
+        if entidad as usize >= self.n {
+            return 0;
+        }
+        let t = &mut self.tensores.as_mut()[entidad as usize];
         let mut m = 0u8;
         for mi in 0..MATRICES {
             if (0..CASILLAS).any(|c| t.control(Dir::nueva(mi as u8, c as u8)) & CAMBIO != 0) {
@@ -520,13 +618,16 @@ fn distancia(a: &[u8], b: &[u8]) -> Option<usize> {
 mod tests {
     extern crate std;
     use super::*;
+    use crate::relaciones::Opcion;
     use crate::tensor::NINGUNO as SIN_RENGLON;
     use rustgraph_catalogo::{capa, widget};
     use rustgraph_teclado::codigo;
 
-    const FUNCIONES: [&str; 4] = ["preguntar", "explicar", "insertar", "limpiar"];
-    const CONDICIONES: [&str; 1] = ["hay_codigo"];
+    const FUNCIONES: [&str; 6] = ["preguntar", "explicar", "insertar", "limpiar", "parar", "modelo"];
+    const CONDICIONES: [&str; 2] = ["hay_codigo", "corriendo"];
+    const TEXTOS: [&str; 1] = ["modelo"];
     const HAY_CODIGO: u128 = 1;
+    const CORRIENDO: u128 = 2;
 
     fn q(v: i64) -> Q64 {
         Q64::de_entero(v)
@@ -535,16 +636,16 @@ mod tests {
     /// El panel IA: 1000 × 400 en (0, 600), en una pantalla de 1000 × 1000.
     fn app() -> Aplicacion<'static> {
         static PANELES: [(&str, [Q64; 4]); 2] = [("IA", [Q64(0), Q64(600 << 64), Q64(1000 << 64), Q64(400 << 64)]), ("Terminal", [Q64(0), Q64(0), Q64(1000 << 64), Q64(600 << 64)])];
-        Aplicacion { funciones: &FUNCIONES, condiciones: &CONDICIONES, paneles: &PANELES, pantalla: [q(1000), q(1000)] }
+        Aplicacion { funciones: &FUNCIONES, condiciones: &CONDICIONES, textos: &TEXTOS, paneles: &PANELES, pantalla: [q(1000), q(1000)] }
     }
 
     /// El ensayo de la norma.
     fn ia() -> Relaciones<4, 300> {
         let mut r = Relaciones::nueva();
         r.agregar(widget::CAJA, "", Lugar::BordeDerecho("IA"), "").unwrap();
-        r.opcion("Preguntar", "Enter", "", "preguntar").unwrap();
-        r.opcion("Explicar el código", "", "", "explicar").unwrap();
-        r.opcion("Insertar el código", "", "hay_codigo", "insertar").unwrap();
+        r.opcion(Opcion::nueva("Preguntar", "preguntar").atajo("Enter")).unwrap();
+        r.opcion(Opcion::nueva("Explicar el código", "explicar")).unwrap();
+        r.opcion(Opcion::nueva("Insertar el código", "insertar").si("hay_codigo")).unwrap();
         r
     }
 
@@ -553,7 +654,7 @@ mod tests {
     }
 
     /// El centro de la opción `k` de la entidad `e`.
-    fn centro<const R: usize, const O: usize>(d: &Director<R, O>, e: u8, k: i64) -> (i64, i64) {
+    fn centro<S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const O: usize>(d: &Director<S, R, O>, e: u8, k: i64) -> (i64, i64) {
         let [x, y, w, _] = d.tensor(e).unwrap().rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso());
         (x + w / 2, y + medida::MARGEN + k * medida::ALTO_OPCION + medida::ALTO_OPCION / 2)
     }
@@ -606,9 +707,9 @@ mod tests {
         // Dos cajas en el mismo panel: la segunda (declarada después) queda arriba.
         let mut r: Relaciones<4, 16> = Relaciones::nueva();
         r.agregar(widget::CAJA, "", Lugar::BordeDerecho("IA"), "").unwrap();
-        r.opcion("Preguntar", "", "", "preguntar").unwrap();
+        r.opcion(Opcion::nueva("Preguntar", "preguntar")).unwrap();
         r.agregar(widget::CAJA, "", Lugar::BordeDerecho("IA"), "").unwrap();
-        r.opcion("Limpiar", "", "", "limpiar").unwrap();
+        r.opcion(Opcion::nueva("Limpiar", "limpiar")).unwrap();
         let mut ts = tensores();
         let mut d = Director::cargar(&r, &app(), &mut ts).unwrap();
         d.vuelta(&Entrada::en(990, 700, Suceso::Movio), 0);
@@ -622,7 +723,7 @@ mod tests {
     fn un_nombre_mal_escrito_se_dice_al_cargar_con_el_parecido() {
         let mut r: Relaciones<2, 4> = Relaciones::nueva();
         r.agregar(widget::CAJA, "", Lugar::BordeDerecho("IA"), "").unwrap();
-        r.opcion("Preguntar", "", "", "pregunatr").unwrap();
+        r.opcion(Opcion::nueva("Preguntar", "pregunatr")).unwrap();
         let mut ts = tensores();
         let err = Director::cargar(&r, &app(), &mut ts).err().unwrap();
         assert_eq!((err.tipo, err.sugerencia), (TipoError::SinDestino, Some("preguntar")));
@@ -630,7 +731,7 @@ mod tests {
 
         let mut r: Relaciones<2, 4> = Relaciones::nueva();
         r.agregar(widget::CAJA, "", Lugar::BordeDerecho("IA"), "").unwrap();
-        r.opcion("Insertar", "", "hay_cosas_raras", "insertar").unwrap();
+        r.opcion(Opcion::nueva("Insertar", "insertar").si("hay_cosas_raras")).unwrap();
         let err = Director::cargar(&r, &app(), &mut ts).err().unwrap();
         assert_eq!(texto(err), "no hay ninguna condición «hay_cosas_raras» en la app; agregá la condición a la app o corregí el nombre");
 
@@ -645,7 +746,7 @@ mod tests {
         let mut r: Relaciones<1, 128> = Relaciones::nueva();
         r.agregar(widget::CAJA, "", Lugar::BordeDerecho("IA"), "").unwrap();
         for _ in 0..40 {
-            r.opcion("Una opción", "", "", "").unwrap();
+            r.opcion(Opcion::nueva("Una opción", "")).unwrap();
         }
         let mut ts = tensores();
         let err = Director::cargar(&r, &app(), &mut ts).err().unwrap();
@@ -711,6 +812,30 @@ mod tests {
         }
         assert_eq!(a.tensor(0), b.tensor(0));
         assert_eq!(a.tensor(0).unwrap().entero(c0::MARCADO), SIN_RENGLON);
+    }
+
+    #[test]
+    fn la_opcion_en_su_lugar_y_el_texto_de_la_app() {
+        let mut r: Relaciones<1, 4> = Relaciones::nueva();
+        r.agregar(widget::CAJA, "", Lugar::BordeDerecho("IA"), "").unwrap();
+        r.opcion(Opcion::nueva("Preguntar", "preguntar").atajo("Enter").o("Parar la respuesta", "corriendo", "parar")).unwrap();
+        r.opcion(Opcion::nueva("Cambiar de modelo", "modelo").atajo_de("modelo")).unwrap();
+        // Los tensores, adentro del director (son pocos).
+        let mut d = Director::cargar(&r, &app(), [TensorWidget::nuevo()]).unwrap();
+        let ancho = |d: &Director<[TensorWidget; 1], 1, 4>| d.tensor(0).unwrap().rect(Dir::c0(c0::LUGAR_X))[2];
+        let antes = ancho(&d);
+        d.poner_textos(&["un-modelo-de-nombre-muy-largo:70b"]).unwrap();
+        assert!(ancho(&d) > antes, "la caja se ensancha con el texto de la app");
+        let textos = ["qwen:7b"];
+        d.vuelta(&Entrada::en(990, 700, Suceso::Movio), 0);
+        assert_eq!(d.renglon(0, 0, &textos), Some(Renglon { texto: "Preguntar", atajo: "Enter", habilitado: true }));
+        assert_eq!(d.renglon(0, 1, &textos), Some(Renglon { texto: "Cambiar de modelo", atajo: "qwen:7b", habilitado: true }));
+        // Mientras corre, el mismo renglón es «Parar la respuesta» y lleva a parar.
+        d.vuelta(&Entrada::en(990, 700, Suceso::Movio), CORRIENDO);
+        assert_eq!(d.renglon(0, 0, &textos).unwrap().texto, "Parar la respuesta");
+        let (cx, cy) = centro(&d, 0, 0);
+        assert_eq!(d.vuelta(&Entrada::en(cx, cy, Suceso::Clic), CORRIENDO).funciones(), [4]);
+        assert_eq!(d.renglon(0, 9, &textos), None);
     }
 
     #[test]

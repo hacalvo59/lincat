@@ -13,6 +13,8 @@ rustgraph-texto = { path = "../../rustgraph/texto" }
 rustgraph-aspecto = { path = "../../rustgraph/aspecto" }
 rustgraph-teclado = { path = "../../rustgraph/teclado" }
 rustgraph-entrada-texto = { path = "../../rustgraph/entrada_texto" }
+rustgraph-catalogo = { path = "../../rustgraph/catalogo" }
+rustgraph-logica = { path = "../../rustgraph/logica" }
 
 [dev-dependencies]
 rustgraph-png = { path = "../../rustgraph/png" }

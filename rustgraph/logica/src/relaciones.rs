@@ -6,9 +6,11 @@
 //! Todo se declara de a uno. La excepción son las opciones de una caja: van debajo de ella,
 //! porque se navegan juntas, y se guardan seguidas en su propia lista.
 //!
-//! Los textos son `&'static str`: las declaraciones se compilan con el programa. Los destinos y
-//! las condiciones (`si hay_codigo`) se buscan en la app al cargar (lo hace el director); acá se
-//! revisan los topes, y todo error se dice al declarar, en castellano y con cómo arreglarlo.
+//! Los textos son `&'static str`: las declaraciones se compilan con el programa. Se pueden
+//! escribir como una constante ([`declarar`]): un error al declarar sale al compilar, no al
+//! correr. Los destinos, las condiciones (`si hay_codigo`) y los textos de la app se buscan en la
+//! app al cargar (lo hace el director); acá se revisan los topes, y todo error se dice en
+//! castellano y con cómo arreglarlo.
 
 use crate::widgets::def;
 use motor::q64::Q64;
@@ -41,15 +43,61 @@ pub struct Relacion {
     pub opciones: u16,
 }
 
-/// Una opción de una caja (un renglón).
+/// Una opción de una caja (un renglón). Se arma por partes:
+/// `Opcion::nueva("Preguntar", "preguntar").atajo("Enter").si("puede_preguntar")`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Opcion {
     pub texto: &'static str,
-    /// "" si no tiene.
+    /// El atajo, a la derecha y apagado ("" si no tiene).
     pub atajo: &'static str,
+    /// O, en lugar del atajo, un texto de la app que cambia (el modelo elegido): su nombre.
+    pub atajo_de: &'static str,
     /// La condición de la app que la habilita ("" = siempre).
     pub si: &'static str,
     pub destino: &'static str,
+    /// Otra opción en su lugar, cuando se cumple su condición (en el mismo renglón: «Preguntar»
+    /// o, mientras llega la respuesta, «Parar la respuesta»). Habilitada mientras se muestra.
+    pub en_lugar: EnLugar,
+}
+
+/// La opción que va en lugar de otra ("" en `texto` = ninguna).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct EnLugar {
+    pub texto: &'static str,
+    pub si: &'static str,
+    pub destino: &'static str,
+}
+
+impl EnLugar {
+    pub const NINGUNA: EnLugar = EnLugar { texto: "", si: "", destino: "" };
+}
+
+impl Opcion {
+    /// Una opción con su texto y adónde lleva; lo demás, nada.
+    pub const fn nueva(texto: &'static str, destino: &'static str) -> Opcion {
+        Opcion { texto, atajo: "", atajo_de: "", si: "", destino, en_lugar: EnLugar::NINGUNA }
+    }
+
+    pub const fn atajo(mut self, atajo: &'static str) -> Opcion {
+        self.atajo = atajo;
+        self
+    }
+
+    pub const fn atajo_de(mut self, texto_de_la_app: &'static str) -> Opcion {
+        self.atajo_de = texto_de_la_app;
+        self
+    }
+
+    pub const fn si(mut self, condicion: &'static str) -> Opcion {
+        self.si = condicion;
+        self
+    }
+
+    /// `o "Parar la respuesta" si corriendo → parar`.
+    pub const fn o(mut self, texto: &'static str, si: &'static str, destino: &'static str) -> Opcion {
+        self.en_lugar = EnLugar { texto, si, destino };
+        self
+    }
 }
 
 /// Lo que puede salir mal al declarar.
@@ -67,6 +115,8 @@ pub enum ErrorRelacion {
     DemasiadasOpciones,
     /// La lista de opciones que dio la app está llena.
     SinLugarParaOpciones,
+    /// Una opción en lugar de otra sin su condición.
+    SinCondicionEnLugar,
 }
 
 impl ErrorRelacion {
@@ -79,7 +129,17 @@ impl ErrorRelacion {
             ErrorRelacion::NoLlevaOpciones => "el widget de arriba no lleva opciones; las opciones van debajo de una caja",
             ErrorRelacion::DemasiadasOpciones => "una caja lleva a lo sumo 128 opciones; repartilas en dos cajas",
             ErrorRelacion::SinLugarParaOpciones => "no queda lugar para más opciones en la lista que diste; da más lugar",
+            ErrorRelacion::SinCondicionEnLugar => "la opción que va en lugar de otra necesita su condición (si …); sin ella no se sabe cuándo mostrarla",
         }
+    }
+}
+
+/// Para declarar como constante: un error al declarar para la compilación con su mensaje.
+/// `declarar(r.opcion(Opcion::nueva("Guardar", "guardar")));`
+pub const fn declarar<T: Copy>(r: Result<T, ErrorRelacion>) -> T {
+    match r {
+        Ok(v) => v,
+        Err(e) => panic!("{}", e.mensaje()),
     }
 }
 
@@ -104,7 +164,7 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
     }
 
     /// Declara un widget. Devuelve su entidad.
-    pub fn agregar(&mut self, widget: u8, etiqueta: &'static str, lugar: Lugar, destino: &'static str) -> Result<u8, ErrorRelacion> {
+    pub const fn agregar(&mut self, widget: u8, etiqueta: &'static str, lugar: Lugar, destino: &'static str) -> Result<u8, ErrorRelacion> {
         if def(widget).is_none() {
             return Err(ErrorRelacion::WidgetDesconocido(widget));
         }
@@ -117,11 +177,17 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
     }
 
     /// Declara una opción debajo del último widget (que tiene que llevar opciones).
-    pub fn opcion(&mut self, texto: &'static str, atajo: &'static str, si: &'static str, destino: &'static str) -> Result<(), ErrorRelacion> {
-        let Some(fila) = self.n.checked_sub(1).and_then(|i| self.filas[i].as_mut()) else {
+    pub const fn opcion(&mut self, o: Opcion) -> Result<(), ErrorRelacion> {
+        if self.n == 0 {
+            return Err(ErrorRelacion::OpcionSinCaja);
+        }
+        let Some(mut fila) = self.filas[self.n - 1] else {
             return Err(ErrorRelacion::OpcionSinCaja);
         };
-        let max = def(fila.widget).map_or(0, |w| w.max_opciones);
+        let max = match def(fila.widget) {
+            Some(w) => w.max_opciones,
+            None => 0,
+        };
         if max == 0 {
             return Err(ErrorRelacion::NoLlevaOpciones);
         }
@@ -131,9 +197,13 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
         if self.n_opciones >= O {
             return Err(ErrorRelacion::SinLugarParaOpciones);
         }
-        self.opciones[self.n_opciones] = Some(Opcion { texto, atajo, si, destino });
+        if !o.en_lugar.texto.is_empty() && o.en_lugar.si.is_empty() {
+            return Err(ErrorRelacion::SinCondicionEnLugar);
+        }
+        self.opciones[self.n_opciones] = Some(o);
         self.n_opciones += 1;
         fila.opciones += 1;
+        self.filas[self.n - 1] = Some(fila);
         Ok(())
     }
 
@@ -169,9 +239,9 @@ mod tests {
         let mut r = Relaciones::nueva();
         let e = r.agregar(widget::CAJA, "", Lugar::BordeDerecho("IA"), "").unwrap();
         assert_eq!(e, 0, "la primera fila es la entidad 0");
-        r.opcion("Preguntar", "Enter", "", "preguntar").unwrap();
-        r.opcion("Explicar el código", "", "", "explicar").unwrap();
-        r.opcion("Insertar el código", "", "hay_codigo", "insertar").unwrap();
+        r.opcion(Opcion::nueva("Preguntar", "preguntar").atajo("Enter")).unwrap();
+        r.opcion(Opcion::nueva("Explicar el código", "explicar")).unwrap();
+        r.opcion(Opcion::nueva("Insertar el código", "insertar").si("hay_codigo")).unwrap();
         r
     }
 
@@ -190,7 +260,7 @@ mod tests {
     fn las_opciones_de_cada_caja_quedan_separadas() {
         let mut r = ia();
         r.agregar(widget::CAJA, "", Lugar::BordeDerecho("Terminal"), "").unwrap();
-        r.opcion("Limpiar", "", "", "limpiar").unwrap();
+        r.opcion(Opcion::nueva("Limpiar", "limpiar")).unwrap();
         assert_eq!(r.opciones_de(0).count(), 3);
         assert_eq!(r.opciones_de(1).map(|o| o.texto).collect::<std::vec::Vec<_>>(), ["Limpiar"]);
     }
@@ -198,18 +268,36 @@ mod tests {
     #[test]
     fn los_errores_se_dicen_al_declarar() {
         let mut r: Relaciones<2, 4> = Relaciones::nueva();
-        assert_eq!(r.opcion("Suelta", "", "", "x"), Err(ErrorRelacion::OpcionSinCaja));
+        assert_eq!(r.opcion(Opcion::nueva("Suelta", "x")), Err(ErrorRelacion::OpcionSinCaja));
         assert_eq!(r.agregar(99, "", Lugar::En([Q64::CERO; 4]), ""), Err(ErrorRelacion::WidgetDesconocido(99)));
         r.agregar(widget::CAJA, "", Lugar::BordeDerecho("A"), "").unwrap();
         r.agregar(widget::CAJA, "", Lugar::BordeDerecho("B"), "").unwrap();
         assert_eq!(r.agregar(widget::CAJA, "", Lugar::BordeDerecho("C"), ""), Err(ErrorRelacion::Llena));
+        assert_eq!(r.opcion(Opcion::nueva("Preguntar", "x").o("Parar", "", "parar")), Err(ErrorRelacion::SinCondicionEnLugar));
         for _ in 0..4 {
-            r.opcion("o", "", "", "x").unwrap();
+            r.opcion(Opcion::nueva("o", "x")).unwrap();
         }
-        assert_eq!(r.opcion("o", "", "", "x"), Err(ErrorRelacion::SinLugarParaOpciones));
-        for e in [ErrorRelacion::Llena, ErrorRelacion::OpcionSinCaja, ErrorRelacion::NoLlevaOpciones, ErrorRelacion::DemasiadasOpciones, ErrorRelacion::SinLugarParaOpciones, ErrorRelacion::WidgetDesconocido(1)] {
+        assert_eq!(r.opcion(Opcion::nueva("o", "x")), Err(ErrorRelacion::SinLugarParaOpciones));
+        for e in [ErrorRelacion::SinCondicionEnLugar, ErrorRelacion::Llena, ErrorRelacion::OpcionSinCaja, ErrorRelacion::NoLlevaOpciones, ErrorRelacion::DemasiadasOpciones, ErrorRelacion::SinLugarParaOpciones, ErrorRelacion::WidgetDesconocido(1)] {
             assert!(e.mensaje().contains(';'), "cada error dice qué pasó y cómo arreglarlo: {e:?}");
         }
+    }
+
+    /// Declarada como constante: si tuviera un error, no compilaría.
+    const DECLARADA: Relaciones<1, 2> = {
+        let mut r = Relaciones::nueva();
+        declarar(r.agregar(widget::CAJA, "", Lugar::BordeDerecho("IA"), ""));
+        declarar(r.opcion(Opcion::nueva("Preguntar", "preguntar").atajo("Enter").si("puede").o("Parar", "corriendo", "parar")));
+        declarar(r.opcion(Opcion::nueva("Modelo", "modelo").atajo_de("modelo")));
+        r
+    };
+
+    #[test]
+    fn se_declara_como_constante() {
+        let o: std::vec::Vec<_> = DECLARADA.opciones_de(0).collect();
+        assert_eq!(o.len(), 2);
+        assert_eq!((o[0].en_lugar.texto, o[0].en_lugar.si, o[0].en_lugar.destino), ("Parar", "corriendo", "parar"));
+        assert_eq!(o[1].atajo_de, "modelo");
     }
 
     #[test]
@@ -217,9 +305,9 @@ mod tests {
         let mut r: Relaciones<1, 200> = Relaciones::nueva();
         r.agregar(widget::CAJA, "", Lugar::BordeDerecho("A"), "").unwrap();
         for _ in 0..128 {
-            r.opcion("o", "", "", "x").unwrap();
+            r.opcion(Opcion::nueva("o", "x")).unwrap();
         }
-        assert_eq!(r.opcion("o", "", "", "x"), Err(ErrorRelacion::DemasiadasOpciones));
+        assert_eq!(r.opcion(Opcion::nueva("o", "x")), Err(ErrorRelacion::DemasiadasOpciones));
     }
 
     #[test]

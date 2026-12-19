@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+bus = { path = "../../bus/bus" }
 motor = { path = "../../modulos/motor" }
 rustgraph-catalogo = { path = "../catalogo" }
 rustgraph-teclado = { path = "../teclado" }

@@ -20,10 +20,10 @@ pub mod relaciones;
 pub mod tensor;
 pub mod widgets;
 
-pub use director::{bytes_memoria, Aplicacion, Director, ErrorCarga, Salida, TipoError};
+pub use director::{bytes_memoria, Aplicacion, Director, ErrorCarga, Renglon, Salida, TipoError};
 pub use entrada::{Entrada, Suceso};
 pub use funciones::{funcion, Funcion};
 pub use nodos::{nodo, Nodo};
-pub use relaciones::{ErrorRelacion, Lugar, Opcion, Relacion, Relaciones};
+pub use relaciones::{declarar, EnLugar, ErrorRelacion, Lugar, Opcion, Relacion, Relaciones};
 pub use tensor::{Dir, TensorWidget};
 pub use widgets::{def, DefWidget};

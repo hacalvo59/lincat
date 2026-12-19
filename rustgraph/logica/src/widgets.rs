@@ -31,8 +31,15 @@ pub const WIDGETS: [DefWidget; 1] = [DefWidget {
 }];
 
 /// La carcasa de un número (`None` si no existe).
-pub fn def(numero: u8) -> Option<&'static DefWidget> {
-    WIDGETS.iter().find(|w| w.numero == numero)
+pub const fn def(numero: u8) -> Option<DefWidget> {
+    let mut i = 0;
+    while i < WIDGETS.len() {
+        if WIDGETS[i].numero == numero {
+            return Some(WIDGETS[i]);
+        }
+        i += 1;
+    }
+    None
 }
 
 #[cfg(test)]

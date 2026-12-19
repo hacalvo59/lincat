@@ -179,8 +179,10 @@ dependencies = [
  "motor",
  "rt",
  "rustgraph-aspecto",
+ "rustgraph-catalogo",
  "rustgraph-editor",
  "rustgraph-interfaz",
+ "rustgraph-logica",
  "rustgraph-png",
  "rustgraph-portapapeles",
  "rustgraph-render",
@@ -276,8 +278,10 @@ dependencies = [
  "kernel",
  "motor",
  "rustgraph-aspecto",
+ "rustgraph-catalogo",
  "rustgraph-editor",
  "rustgraph-entrada-texto",
+ "rustgraph-logica",
  "rustgraph-png",
  "rustgraph-render",
  "rustgraph-teclado",
@@ -289,6 +293,7 @@ dependencies = [
 name = "rustgraph-logica"
 version = "0.1.0"
 dependencies = [
+ "bus",
  "motor",
  "rustgraph-catalogo",
  "rustgraph-teclado",

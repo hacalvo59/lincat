@@ -15,8 +15,9 @@ pub mod archivos;
 pub mod atajos;
 pub mod aviso;
 /// Campo de texto de una línea (UTF-8, con teclas muertas).
-pub mod caja_borde;
 pub mod campo;
+/// El dibujo de los widgets de la lógica, leído de su tensor.
+pub mod capas;
 pub mod dialogo;
 pub mod distribucion;
 pub mod herramientas;
@@ -29,7 +30,6 @@ pub mod puntero;
 
 pub use arbol::{AccionArbol, Arbol, ErrorArbol, Marca, NodoArbol, NODO_VACIO};
 pub use archivos::{DialogoArchivo, Lugar, ModoDialogo, RespuestaDialogo};
-pub use caja_borde::{CajaBorde, OpcionCaja};
 pub use campo::CampoLinea;
 pub use atajos::{Atajos, Combinacion, ErrorAtajo, MAX_ATAJOS};
 pub use aviso::{dibujar_aviso, dibujar_progreso, Reposo, REPOSO_AVISO_NS};

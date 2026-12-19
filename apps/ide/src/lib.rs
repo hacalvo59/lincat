@@ -478,7 +478,7 @@ impl App {
             panel_buscar: panel_buscar::PanelBuscar::nuevo(),
             vigilancia: vigilancia::Vigilancia::nueva(),
             abajo: Abajo::Terminal,
-            panel_ia: panel_ia::PanelIa::nuevo(),
+            panel_ia: panel_ia::PanelIa::nuevo(Rect::new(0, 0, w, h)),
             conversacion: conversacion::Conversacion::nueva(conv_ia),
             pedido_ia,
             n_pedido_ia: 0,
@@ -2475,6 +2475,22 @@ impl App {
         if self.dist.procesar(ev, area) || self.dist.arrastrando() {
             return;
         }
+        // La caja de las opciones de la IA (la lleva el director), antes que nadie: si toma el
+        // suceso, nadie más lo ve (aunque el ratón salga del panel).
+        if self.abajo == Abajo::Ia {
+            if let Some(r) = self.dist.rect_de(TERMINAL, area) {
+                let (corriendo, m, hay_codigo) = self.estado_ia();
+                let (tomado, accion, cambio) = self.panel_ia.caja_evento(ev, self.raton, Self::area_abajo(r), corriendo, hay_codigo, texto_de(&m.0[..m.1]));
+                self.sucio |= cambio;
+                if let Some(a) = accion {
+                    self.accion_ia(a);
+                }
+                if tomado {
+                    self.sucio = true;
+                    return;
+                }
+            }
+        }
         // Un clic elige el panel que recibe el teclado.
         let panel_en = |p: Point2D| {
             let mut en = None;
@@ -2485,21 +2501,6 @@ impl App {
             });
             en
         };
-        // La caja de las opciones de la IA, abierta: el ratón es suyo (aunque salga del panel).
-        if self.abajo == Abajo::Ia && self.panel_ia.caja.visible() {
-            if let Some(r) = self.dist.rect_de(TERMINAL, area) {
-                let (corriendo, m, hay_codigo) = self.estado_ia();
-                let opciones = self.panel_ia.opciones(corriendo, texto_de(&m.0[..m.1]), hay_codigo);
-                let (usado, elegida) = self.panel_ia.caja.procesar(ev, Self::area_abajo(r), &opciones);
-                self.sucio = true;
-                if usado {
-                    if let Some(i) = elegida {
-                        self.accion_ia(panel_ia::PanelIa::accion_de(i, corriendo));
-                    }
-                    return;
-                }
-            }
-        }
         if let Evento::MouseClick(p) | Evento::MouseAuxClick(p) = *ev {
             self.foco = match panel_en(p) {
                 Some(EXPLORADOR) => Foco::Explorador,
@@ -2617,8 +2618,8 @@ impl App {
         if (a_todos || destino == Some(TERMINAL)) && self.abajo == Abajo::Ia {
             if let Some(r) = r_terminal {
                 let area = Self::area_abajo(r);
-                let (corriendo, m, hay_codigo) = self.estado_ia();
-                if let Some(a) = self.panel_ia.procesar(ev, area, &self.teclado, corriendo, texto_de(&m.0[..m.1]), hay_codigo) {
+                let (corriendo, _, _) = self.estado_ia();
+                if let Some(a) = self.panel_ia.procesar(ev, area, &self.teclado, corriendo) {
                     self.accion_ia(a);
                 }
             }
@@ -2753,8 +2754,10 @@ impl App {
         }
         // La caja de las opciones de la IA, encima de todo (puede salirse del panel).
         if self.abajo == Abajo::Ia && self.ver_terminal && self.pantalla == Pantalla::Trabajo {
-            let (corriendo, m, hay_codigo) = self.estado_ia();
-            self.panel_ia.dibujar_caja(s, &p, corriendo, texto_de(&m.0[..m.1]), hay_codigo);
+            if let Some(r) = self.dist.rect_de(TERMINAL, self.rect_trabajo()) {
+                let (_, m, _) = self.estado_ia();
+                self.panel_ia.dibujar_caja(s, &p, Self::area_abajo(r), texto_de(&m.0[..m.1]));
+            }
         }
         self.barra.dibujar_desplegable(s, &p);
         if self.menu.abierto() {

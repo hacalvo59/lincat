@@ -56,8 +56,11 @@ pub mod c0 {
     pub const LLAMADA_Y: u8 = 23;
     pub const LLAMADA_ANCHO: u8 = 24;
     pub const LLAMADA_ALTO: u8 = 25;
-    /// Casillas 26 a 31: libres.
-    pub const LIBRE: u8 = 26;
+    /// Los renglones que muestran la opción que va en su lugar: bit n = el renglón n (lo pone
+    /// el director según las condiciones de la app; lo lee el dibujo).
+    pub const ALTERNAS: u8 = 26;
+    /// Casillas 27 a 31: libres.
+    pub const LIBRE: u8 = 27;
 }
 
 /// Las casillas de las matrices 1 a 6 (las capas de apariencia).
