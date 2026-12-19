@@ -393,12 +393,14 @@ pub fn casilla_casos() -> Vec<Caso> {
         caso("d.enfocar(e): el anillo", con(false, false, true, &[], igual)),
         caso("foco, ojo BORDE apagado", con(true, false, true, &[capa::BORDE], igual)),
         caso("p.acento = verde (la paleta)", con(true, false, true, &[], verde)),
-        caso("pila propia: redonda y con sombra", |s, p| {
-            let d = casilla_marcada(20, 22);
-            let redonda = |c: Rgb| Estilo::vacio()
+        caso("pila con sombra + encender(SOMBRA)", |s, p| {
+            let mut d = casilla_marcada(20, 22);
+            // La sombra va a la capa 2, que la casilla nace con el ojo cerrado: se abre.
+            assert!(d.encender(0, capa::SOMBRA, true));
+            let pila = |c: Rgb| Estilo::vacio()
                 .con(Capa::Sombra { dx: 0, dy: 2, blur: 4, spread: 0, color: NEGRO, alpha: 150 }, SIEMPRE)
                 .con(Capa::Relleno(Pintura::Solido(c)), SIEMPRE);
-            dibujar_casilla_con(s, p, &d, 0, &redonda(p.control()), &redonda(p.acento));
+            dibujar_casilla_con(s, p, &d, 0, &pila(p.control()), &pila(p.acento));
         }),
     ]
 }
