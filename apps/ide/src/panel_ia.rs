@@ -161,7 +161,11 @@ pub fn cargar_caja(pantalla: Rect) -> CajaIa {
     match Director::cargar(&CAJA_IA, &app, [TensorWidget::nuevo()]) {
         Ok(d) => d,
         // La declaración es fija y la prueban las pruebas: si falla acá es una falla del IDE.
-        Err(_) => panic!("la caja de la IA no se pudo cargar"),
+        Err(e) => {
+            let mut b = [0u8; rustgraph_logica::LARGO_MENSAJE];
+            let (Ok(t) | Err(t)) = e.escribir(&mut b);
+            panic!("la caja de la IA no se pudo cargar: {t}")
+        }
     }
 }
 

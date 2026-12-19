@@ -194,8 +194,8 @@ mod tests {
         t.poner_rect(Dir::c0(c0::LUGAR_X), [q(812), q(508), q(180), q(96)]);
         t.poner_rect(Dir::c0(c0::LLAMADA_X), [q(976), q(500), q(24), q(200)]);
         t.poner_entero(c0::RENGLONES, 3);
-        t.escribir(Dir::c0(c0::ALTO_RENGLON), q(28));
-        t.escribir(Dir::c0(c0::MARGEN), q(6));
+        assert!(t.escribir(Dir::c0(c0::ALTO_RENGLON), q(28)));
+        assert!(t.escribir(Dir::c0(c0::MARGEN), q(6)));
         t.poner_bits(c0::HABILITADOS, 0b101);
         t
     }

@@ -20,7 +20,7 @@ pub mod relaciones;
 pub mod tensor;
 pub mod widgets;
 
-pub use director::{bytes_memoria, Aplicacion, Director, ErrorCarga, Renglon, Salida, TipoError};
+pub use director::{bytes_memoria, Aplicacion, Director, ErrorCarga, Renglon, Salida, TipoError, LARGO_MENSAJE};
 pub use entrada::{Entrada, Suceso};
 pub use funciones::{funcion, Funcion};
 pub use nodos::{nodo, Nodo};

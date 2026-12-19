@@ -158,6 +158,7 @@ impl TensorWidget {
 
     /// Escribe una casilla; si el dato cambia, levanta [`CAMBIO`] en su byte de control.
     /// Devuelve `false` si la dirección no existe.
+    #[must_use = "devuelve false si la dirección no existe"]
     pub fn escribir(&mut self, d: Dir, v: Q64) -> bool {
         if !d.valida() {
             return false;
@@ -190,8 +191,10 @@ impl TensorWidget {
         self.leer(Dir::c0(casilla)).0 as i64
     }
 
+    /// Pone un entero crudo en una casilla de la matriz 0. Una casilla que no existe es una falla
+    /// del programa (las casillas son constantes de [`c0`]): se detiene diciéndolo.
     pub fn poner_entero(&mut self, casilla: u8, v: i64) {
-        self.escribir(Dir::c0(casilla), Q64(v as i128));
+        assert!(self.escribir(Dir::c0(casilla), Q64(v as i128)), "la casilla {casilla} de la matriz 0 no existe");
     }
 
     /// Una casilla de la matriz 0 como 128 bits.
@@ -199,8 +202,9 @@ impl TensorWidget {
         self.leer(Dir::c0(casilla)).0 as u128
     }
 
+    /// Como [`Self::poner_entero`], con 128 bits.
     pub fn poner_bits(&mut self, casilla: u8, v: u128) {
-        self.escribir(Dir::c0(casilla), Q64(v as i128));
+        assert!(self.escribir(Dir::c0(casilla), Q64(v as i128)), "la casilla {casilla} de la matriz 0 no existe");
     }
 
     /// Prende o apaga bits de una casilla de la matriz 0.
@@ -230,10 +234,13 @@ impl TensorWidget {
         [self.leer(Dir::nueva(m, c)), self.leer(Dir::nueva(m, c + 1)), self.leer(Dir::nueva(m, c + 2)), self.leer(Dir::nueva(m, c + 3))]
     }
 
+    /// Guarda un rectángulo en cuatro casillas seguidas desde `d`. Si no caben en la matriz es una
+    /// falla del programa: se detiene diciéndolo.
     pub fn poner_rect(&mut self, d: Dir, r: [Q64; 4]) {
         let (m, c) = (d.matriz(), d.casilla());
+        assert!(d.valida() && (c as usize) + 4 <= CASILLAS, "el rectángulo desde la casilla {c} de la matriz {m} no cabe");
         for (i, v) in r.into_iter().enumerate() {
-            self.escribir(Dir::nueva(m, c + i as u8), v);
+            let _dentro = self.escribir(Dir::nueva(m, c + i as u8), v); // comprobado arriba
         }
     }
 }
@@ -258,9 +265,9 @@ mod tests {
     fn escribir_marca_el_cambio_solo_si_cambia() {
         let mut t = TensorWidget::nuevo();
         let d = Dir::c0(c0::LUGAR_X);
-        t.escribir(d, Q64::CERO);
+        assert!(t.escribir(d, Q64::CERO));
         assert_eq!(t.control(d), 0, "el mismo dato no es un cambio");
-        t.escribir(d, Q64::UNO);
+        assert!(t.escribir(d, Q64::UNO));
         assert_eq!(t.control(d) & CAMBIO, CAMBIO);
         t.limpiar_cambios();
         assert_eq!(t.control(d), 0);

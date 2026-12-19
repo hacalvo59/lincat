@@ -150,6 +150,8 @@ pub struct Relaciones<const R: usize, const O: usize> {
     n: usize,
     opciones: [Option<Opcion>; O],
     n_opciones: usize,
+    /// La versión de los catálogos con que se declararon (ver `rustgraph_catalogo::VERSION`).
+    version: u16,
 }
 
 impl<const R: usize, const O: usize> Default for Relaciones<R, O> {
@@ -159,8 +161,21 @@ impl<const R: usize, const O: usize> Default for Relaciones<R, O> {
 }
 
 impl<const R: usize, const O: usize> Relaciones<R, O> {
+    /// Relaciones vacías, con la versión de los catálogos de este RustGraph.
     pub const fn nueva() -> Self {
-        Relaciones { filas: [None; R], n: 0, opciones: [None; O], n_opciones: 0 }
+        Relaciones { filas: [None; R], n: 0, opciones: [None; O], n_opciones: 0, version: rustgraph_catalogo::VERSION }
+    }
+
+    /// Las mismas relaciones, declaradas para otra versión de los catálogos (p. ej. las que se
+    /// leen de un archivo guardado). El director la revisa al cargar.
+    pub const fn con_version(mut self, version: u16) -> Self {
+        self.version = version;
+        self
+    }
+
+    /// La versión de los catálogos con que se declararon.
+    pub const fn version(&self) -> u16 {
+        self.version
     }
 
     /// Declara un widget. Devuelve su entidad.

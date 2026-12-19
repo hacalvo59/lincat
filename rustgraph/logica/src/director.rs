@@ -105,7 +105,13 @@ pub enum TipoError {
     MuyAncha,
     /// Hay más widgets que tensores.
     FaltanTensores,
+    /// Las relaciones se declararon para una versión de los catálogos más nueva que la de este
+    /// RustGraph (usan números que acá todavía no existen).
+    OtraVersion,
 }
+
+/// Bytes que alcanzan para escribir un [`ErrorCarga`] con nombres comunes.
+pub const LARGO_MENSAJE: usize = 256;
 
 /// Un error al cargar, con lo necesario para decirlo bien.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -127,19 +133,21 @@ impl ErrorCarga {
         ErrorCarga { tipo, entidad, nombre: "", sugerencia: None, tiene: 0, entran: 0 }
     }
 
-    /// Escribe qué pasó y cómo arreglarlo, en castellano. Devuelve lo escrito (si no entra en
-    /// `buf`, lo corta).
-    pub fn escribir<'b>(&self, buf: &'b mut [u8]) -> &'b str {
-        let mut w = Escritor { buf, n: 0 };
+    /// Escribe qué pasó y cómo arreglarlo, en castellano, en `buf` ([`LARGO_MENSAJE`] bytes
+    /// alcanzan para los nombres comunes). `Ok`, el mensaje entero; `Err`, lo que entró (cortado
+    /// en un carácter entero): nunca se corta callado.
+    pub fn escribir<'b>(&self, buf: &'b mut [u8]) -> Result<&'b str, &'b str> {
+        let mut w = Escritor { buf, n: 0, cortado: false };
         let _ = self.decir(&mut w);
-        let n = w.n;
+        let (n, cortado) = (w.n, w.cortado);
         let buf = w.buf;
         // Se corta en un carácter entero.
         let mut fin = n;
         while core::str::from_utf8(&buf[..fin]).is_err() {
             fin -= 1;
         }
-        core::str::from_utf8(&buf[..fin]).unwrap_or("")
+        let texto = core::str::from_utf8(&buf[..fin]).unwrap_or("");
+        if cortado { Err(texto) } else { Ok(texto) }
     }
 
     fn decir(&self, w: &mut Escritor) -> core::fmt::Result {
@@ -170,6 +178,7 @@ impl ErrorCarga {
             TipoError::NoEntra => write!(w, "la caja del panel «{n}» tiene {t} opciones y entran {e}; agrandá el panel o sacá {}", t.saturating_sub(e)),
             TipoError::MuyAncha => write!(w, "la caja del panel «{n}» no entra a lo ancho; acortá los textos de sus opciones"),
             TipoError::FaltanTensores => write!(w, "hay {t} widgets y diste lugar para {e}; da más lugar (bytes_memoria)"),
+            TipoError::OtraVersion => write!(w, "las relaciones son de la versión {t} de los catálogos y este RustGraph tiene la {e}; actualizá RustGraph"),
         }
     }
 }
@@ -185,11 +194,14 @@ fn sugerir(w: &mut Escritor, s: Option<&str>, si_no: &str) -> core::fmt::Result 
 struct Escritor<'b> {
     buf: &'b mut [u8],
     n: usize,
+    /// Algo no entró.
+    cortado: bool,
 }
 
 impl Write for Escritor<'_> {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
         let cabe = (self.buf.len() - self.n).min(s.len());
+        self.cortado |= cabe < s.len();
         self.buf[self.n..self.n + cabe].copy_from_slice(&s.as_bytes()[..cabe]);
         self.n += cabe;
         Ok(())
@@ -260,6 +272,11 @@ pub struct Director<'a, S, const R: usize, const O: usize> {
 impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const O: usize> Director<'a, S, R, O> {
     /// Une las tablas, revisa todo y llena los tensores. Lo que falte lo dice acá.
     pub fn cargar(rel: &'a Relaciones<R, O>, app: &Aplicacion, tensores: S) -> Result<Self, ErrorCarga> {
+        // Un número nunca cambia lo que significa: lo declarado con una versión igual o más
+        // vieja vale; con una más nueva puede usar números que acá no existen.
+        if rel.version() > rustgraph_catalogo::VERSION {
+            return Err(ErrorCarga { tiene: rel.version() as usize, entran: rustgraph_catalogo::VERSION as usize, ..ErrorCarga::nuevo(TipoError::OtraVersion, 0) });
+        }
         let n = rel.len();
         if tensores.as_ref().len() < n {
             return Err(ErrorCarga { tiene: n, entran: tensores.as_ref().len(), ..ErrorCarga::nuevo(TipoError::FaltanTensores, 0) });
@@ -345,8 +362,8 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         t.poner_bits(c0::ACTIVAS, w.activas as u128);
         t.poner_bits(c0::LOGICA, Clave::nueva(cat::LOGICA, nd.numero).bits() as u128);
         t.poner_entero(c0::RENGLONES, fila.opciones as i64);
-        t.escribir(Dir::c0(c0::ALTO_RENGLON), Q64::de_entero(medida::ALTO_OPCION));
-        t.escribir(Dir::c0(c0::MARGEN), Q64::de_entero(medida::MARGEN));
+        assert!(t.escribir(Dir::c0(c0::ALTO_RENGLON), Q64::de_entero(medida::ALTO_OPCION)));
+        assert!(t.escribir(Dir::c0(c0::MARGEN), Q64::de_entero(medida::MARGEN)));
         Ok(())
     }
 
@@ -660,8 +677,25 @@ mod tests {
     }
 
     fn texto(err: ErrorCarga) -> std::string::String {
-        let mut b = [0u8; 256];
-        std::string::String::from(err.escribir(&mut b))
+        let mut b = [0u8; LARGO_MENSAJE];
+        std::string::String::from(err.escribir(&mut b).expect("entra en LARGO_MENSAJE"))
+    }
+
+    #[test]
+    fn la_version_de_las_relaciones_se_revisa_al_cargar() {
+        let r = ia();
+        assert_eq!(r.version(), rustgraph_catalogo::VERSION);
+        let vieja = ia().con_version(0);
+        let mut ts = tensores();
+        assert!(Director::cargar(&vieja, &app(), &mut ts).is_ok(), "una versión más vieja vale: los números no cambian");
+        let nueva = ia().con_version(rustgraph_catalogo::VERSION + 1);
+        let mut ts = tensores();
+        let Err(e) = Director::cargar(&nueva, &app(), &mut ts) else { panic!("una versión más nueva no carga") };
+        assert_eq!(e.tipo, TipoError::OtraVersion);
+        assert!(texto(e).contains("actualizá RustGraph"), "{}", texto(e));
+        // El mensaje que no entra lo dice.
+        let mut chico = [0u8; 10];
+        assert!(e.escribir(&mut chico).is_err());
     }
 
     #[test]
