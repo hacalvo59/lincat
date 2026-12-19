@@ -9,6 +9,7 @@
 
 #![no_std]
 
+use core::cell::Cell;
 use motor::{Point2D, Rect};
 use rustgraph_render::{Surface, Rgb, Estilo, Capa, Pintura, Lado, NORMAL, HOVER, PRESIONADO, FOCO};
 use rustgraph_dialecto::{Objeto, Caracteristicas, Transform};
@@ -1399,6 +1400,29 @@ pub struct ComboBox {
     pub abierta: bool,
     pub hover: bool,
     pub focus: bool,
+    /// Dónde quedaron los renglones de la lista la última vez que se dibujó abierta (depende
+    /// del tema): ahí busca el clic que elige.
+    pub filas: Cell<Filas>,
+}
+
+/// Dónde están los renglones de una lista abierta: el primero en (x, y), cada uno de `alto`.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Filas {
+    pub x: i32,
+    pub y: i32,
+    pub ancho: u32,
+    pub alto: u32,
+}
+
+impl Filas {
+    /// El renglón bajo `p` entre los `n` primeros, si hay alguno.
+    pub fn en(&self, p: Point2D, n: usize) -> Option<usize> {
+        if self.alto == 0 || p.x < self.x || p.x >= self.x + self.ancho as i32 || p.y < self.y {
+            return None;
+        }
+        let k = ((p.y - self.y) / self.alto as i32) as usize;
+        (k < n).then_some(k)
+    }
 }
 
 impl ComboBox {
@@ -1409,7 +1433,7 @@ impl ComboBox {
         }
         let mut opts = [""; MAX_POR_TIPO];
         opts[..opciones.len()].copy_from_slice(opciones);
-        Ok(Self { obj: Objeto::nuevo(nombre, r), opciones: opts, n_opciones: opciones.len(), seleccionada: 0, abierta: false, hover: false, focus: false })
+        Ok(Self { obj: Objeto::nuevo(nombre, r), opciones: opts, n_opciones: opciones.len(), seleccionada: 0, abierta: false, hover: false, focus: false, filas: Cell::new(Filas { x: 0, y: 0, ancho: 0, alto: 0 }) })
     }
 
     pub const fn con_transform(mut self, t: Transform) -> Self { self.obj.transform = t; self }
@@ -1427,14 +1451,15 @@ impl ComboBox {
         let li = lado_icono(r.h);
         Icono::Abajo.dibujar(s, r.x + r.w as i32 - li as i32 - 8, r.y + (r.h as i32 - li as i32) / 2, li, p.texto);
         if self.abierta {
-            dibujar_lista_emergente(s, theme, Rect::new(r.x, r.y + r.h as i32 + 4, r.w.max(120), 0),
-                &self.opciones[..self.n_opciones], Some(self.seleccionada));
+            self.filas.set(dibujar_lista_emergente(s, theme, Rect::new(r.x, r.y + r.h as i32 + 4, r.w.max(120), 0),
+                &self.opciones[..self.n_opciones], Some(self.seleccionada)));
         }
     }
 }
 
-/// Menú emergente plano: tarjeta con sombra y filas; la fila marcada lleva tilde.
-fn dibujar_lista_emergente(s: &Surface, theme: &Theme, en: Rect, items: &[&'static str], marcada: Option<usize>) {
+/// Menú emergente plano: tarjeta con sombra y filas; la fila marcada lleva tilde. Devuelve
+/// dónde quedaron las filas.
+fn dibujar_lista_emergente(s: &Surface, theme: &Theme, en: Rect, items: &[&'static str], marcada: Option<usize>) -> Filas {
     let p = &theme.paleta;
     let fila = 30i32;
     let pad = 6i32;
@@ -1451,6 +1476,7 @@ fn dibujar_lista_emergente(s: &Surface, theme: &Theme, en: Rect, items: &[&'stat
         }
         dibujar_texto(s, celda.x + 10, fy + (fila - ht) / 2, it, p.texto);
     }
+    Filas { x: caja.x + pad, y: caja.y + pad, ancho: caja.w.saturating_sub(pad as u32 * 2), alto: fila as u32 }
 }
 
 impl Widget for ComboBox {
@@ -1461,6 +1487,10 @@ impl Widget for ComboBox {
                 if self.contiene(*p) {
                     self.abierta = !self.abierta;
                 } else if self.abierta {
+                    // Un clic sobre un renglón lo elige; en cualquier otro lado, solo cierra.
+                    if let Some(k) = self.filas.get().en(*p, self.n_opciones) {
+                        self.seleccionada = k;
+                    }
                     self.abierta = false;
                 }
             }
@@ -1490,6 +1520,7 @@ impl Widget for ComboBox {
         let ty = r.y + (r.h as i32 - h_texto) / 2;
         dibujar_texto(s, tx, ty, txt, theme.texto);
         if self.abierta {
+            self.filas.set(Filas { x: r.x, y: r.y + r.h as i32, ancho: r.w, alto: 16 });
             let lista_h = (self.n_opciones as u32 * 16).min(120);
             let lista = Rect::new(r.x, r.y + r.h as i32, r.w, lista_h);
             s.fill_rounded_rect(lista, theme.corner_radius, theme.fondo_panel);
@@ -1522,7 +1553,10 @@ pub struct Menu {
     pub abierta: bool,
     pub hover: bool,
     pub focus: bool,
+    /// El último renglón elegido con un clic.
     pub seleccionado: Option<usize>,
+    /// Dónde quedaron los renglones la última vez que se dibujó abierto (ver [`Filas`]).
+    pub filas: Cell<Filas>,
 }
 
 impl Menu {
@@ -1533,7 +1567,7 @@ impl Menu {
         }
         let mut its = [""; MAX_POR_TIPO];
         its[..items.len()].copy_from_slice(items);
-        Ok(Self { obj: Objeto::nuevo(nombre, r), titulo, items: its, n_items: items.len(), abierta: false, hover: false, focus: false, seleccionado: None })
+        Ok(Self { obj: Objeto::nuevo(nombre, r), titulo, items: its, n_items: items.len(), abierta: false, hover: false, focus: false, seleccionado: None, filas: Cell::new(Filas { x: 0, y: 0, ancho: 0, alto: 0 }) })
     }
 
     pub const fn con_transform(mut self, t: Transform) -> Self { self.obj.transform = t; self }
@@ -1548,6 +1582,12 @@ impl Widget for Menu {
                 if self.contiene(*p) {
                     self.abierta = !self.abierta;
                 } else {
+                    // Un clic sobre un renglón lo elige; en cualquier otro lado, solo cierra.
+                    if self.abierta {
+                        if let Some(k) = self.filas.get().en(*p, self.n_items) {
+                            self.seleccionado = Some(k);
+                        }
+                    }
                     self.abierta = false;
                 }
             }
@@ -1572,14 +1612,15 @@ impl Widget for Menu {
             Icono::Menu.dibujar(s, r.x + 8, r.y + (r.h as i32 - li as i32) / 2, li, theme.texto);
             dibujar_texto(s, r.x + 8 + li as i32 + 8, r.y + (r.h as i32 - ht) / 2, self.titulo, theme.texto);
             if self.abierta {
-                dibujar_lista_emergente(s, theme, Rect::new(r.x, r.y + r.h as i32 + 4, r.w.max(160), 0),
-                    &self.items[..self.n_items], self.seleccionado);
+                self.filas.set(dibujar_lista_emergente(s, theme, Rect::new(r.x, r.y + r.h as i32 + 4, r.w.max(160), 0),
+                    &self.items[..self.n_items], self.seleccionado));
             }
             return;
         }
         s.pintar_estilo(r, theme.corner_radius, &theme.boton, estado);
         dibujar_texto(s, r.x + 4, r.y + 2, self.titulo, theme.texto);
         if self.abierta {
+            self.filas.set(Filas { x: r.x + 2, y: r.y + r.h as i32, ancho: r.w.saturating_sub(8), alto: 18 });
             let lista_h = (self.n_items as u32 * 18).min(144);
             let lista = Rect::new(r.x, r.y + r.h as i32, r.w.saturating_sub(4), lista_h);
             s.fill_rounded_rect(lista, theme.corner_radius, theme.fondo_panel);
@@ -1651,6 +1692,31 @@ mod tests {
         assert_eq!(sl.valor, 120);
         sl.update(&Evento::MouseClick(Point2D::new(r.right() as i32 - 2, 10)));
         assert_eq!(sl.valor, 120);
+    }
+
+    #[test]
+    fn un_clic_en_la_lista_abierta_elige() {
+        let mut px = [0u32; 400 * 300];
+        // SAFETY: el buffer mide 400 × 300 y vive mientras se usa la vista.
+        let s = unsafe { Surface::new(px.as_mut_ptr(), 400, 300, 400, 16, 8, 0) };
+        for tema in [Theme::plano_oscuro(), Theme::oscuro_azul()] {
+            let mut c = ComboBox::nuevo("c", Rect::new(10, 10, 150, 30), &["Pino", "Roble", "Cedro"]).unwrap();
+            c.update(&Evento::MouseClick(Point2D::new(20, 20)));
+            assert!(c.abierta);
+            c.draw(&s, &tema);
+            let f = c.filas.get();
+            c.update(&Evento::MouseClick(Point2D::new(f.x + 5, f.y + 2 * f.alto as i32 + 3)));
+            assert_eq!((c.seleccionada, c.abierta), (2, false), "el clic sobre «Cedro» lo elige y cierra");
+            c.update(&Evento::MouseClick(Point2D::new(20, 20)));
+            c.update(&Evento::MouseClick(Point2D::new(390, 290)));
+            assert_eq!((c.seleccionada, c.abierta), (2, false), "afuera solo cierra");
+            let mut m = Menu::nuevo("m", Rect::new(10, 10, 100, 30), "Archivo", &["Abrir", "Guardar"]).unwrap();
+            m.update(&Evento::MouseClick(Point2D::new(20, 20)));
+            m.draw(&s, &tema);
+            let f = m.filas.get();
+            m.update(&Evento::MouseClick(Point2D::new(f.x + 5, f.y + f.alto as i32 + 3)));
+            assert_eq!((m.seleccionado, m.abierta), (Some(1), false));
+        }
     }
 
     #[test]

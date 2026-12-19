@@ -33,6 +33,8 @@ where
         Some(widget::ETIQUETA) => dibujar_etiqueta(s, p, d, e),
         Some(widget::CASILLA) => dibujar_casilla_con(s, p, d, e, &estilo_casilla(p, false), &estilo_casilla(p, true)),
         Some(widget::DESLIZADOR) => dibujar_deslizador_con(s, p, d, e, &estilo_riel(p), &estilo_pomo(p)),
+        Some(widget::DESPLEGABLE) => dibujar_desplegable_con(s, p, d, e, &estilo_boton(p, variante::NORMAL), &estilo_lista(p)),
+        Some(widget::MENU) => dibujar_menu_con(s, p, d, e, &estilo_boton(p, variante::NORMAL), &estilo_lista(p)),
         _ => {}
     }
 }
@@ -178,6 +180,105 @@ where
     let n = i64_a_dec(t.valor().piso(), &mut b);
     let numero = core::str::from_utf8(&b[..n]).unwrap_or("");
     dibujar_texto(s, tx + ancho_texto_con(nombre, &Fuente::NORMAL) as i32 + 6, ty, numero, p.texto_tenue);
+}
+
+// ── La desplegable y el menú ────────────────────────────────────────────────
+
+/// El radio de las esquinas de la lista.
+pub const RADIO_LISTA: u32 = 12;
+
+/// La lista abierta: su sombra (Sombra), el fondo (Contenido) y un contorno fino (Borde).
+pub const fn estilo_lista(p: &Paleta) -> Estilo {
+    let negro = Rgb::new(0, 0, 0);
+    let fondo = if p.oscura { Rgb::new(56, 56, 60) } else { p.vista };
+    let borde = if p.oscura { mezclar(Rgb::new(255, 255, 255), p.fondo, 22) } else { mezclar(negro, p.fondo, 34) };
+    Estilo::vacio()
+        .con(Capa::Sombra { dx: 0, dy: 3, blur: 12, spread: 0, color: negro, alpha: if p.oscura { 140 } else { 60 } }, SIEMPRE)
+        .con(Capa::Relleno(Pintura::Solido(fondo)), SIEMPRE)
+        .con(Capa::Borde { grosor: 1, pintura: Pintura::Solido(borde), lado: Lado::Dentro }, SIEMPRE)
+}
+
+/// El lado del ícono según el alto (16 en los controles comunes).
+const fn lado_icono(alto: u32) -> u32 {
+    if alto >= 28 { 16 } else if alto > 18 { alto - 8 } else { 10 }
+}
+
+/// El estado de la cabeza: abierta, hundida; si no, el del tensor.
+const fn estado_cabeza(t: &TensorWidget) -> u8 {
+    if t.bits(c0::ESTADO) & estado::ABIERTO != 0 { PRESIONADO } else { estado_del_tensor(t) }
+}
+
+/// La lista abierta, en la zona de la capa Contenido: la tarjeta, los renglones (el `marcado`
+/// con su fondo y su tilde; los apagados, tenues) y el resaltado bajo el puntero.
+fn dibujar_lista<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, t: &TensorWidget, estilo: &Estilo, marcado: Option<usize>)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    let caja = rect_de(t.rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X)));
+    s.pintar_estilo(caja, RADIO_LISTA, &solo_encendidas(estilo, t), NORMAL);
+    if t.encendida(capa::CONTENIDO) {
+        let (m, alto) = (medida::MARGEN as i32, medida::ALTO_OPCION as i32);
+        let ht = alto_texto() as i32;
+        for k in 0..t.entero(c0::RENGLONES).max(0) as usize {
+            let Some(g) = d.renglon(e, k, &[]) else { break };
+            let fy = caja.y + m + k as i32 * alto;
+            let celda = Rect::new(caja.x + m, fy, caja.w.saturating_sub(2 * m as u32), alto as u32);
+            if marcado == Some(k) {
+                s.fill_rounded_rect(celda, 6, p.seleccion());
+                Icono::Marca.dibujar(s, celda.x + celda.w as i32 - 24, fy + (alto - 16) / 2, 16, p.texto);
+            }
+            dibujar_texto(s, celda.x + 10, fy + (alto - ht) / 2, g.texto, if g.habilitado { p.texto } else { p.texto_tenue });
+        }
+    }
+    let zona = rect_de(t.rect(Dir::nueva(capa::RESALTADO, cn::ZONA_X)));
+    if t.encendida(capa::RESALTADO) && zona.w > 0 {
+        p.resaltar(s, zona, 6);
+    }
+}
+
+/// La desplegable de la entidad `e` con estas pilas de capas (la cabeza, como un botón; la
+/// lista). La cabeza muestra la opción elegida (su valor) y una flecha; abierta, se ve hundida
+/// y debajo va la lista con la elegida marcada. La lista va encima de lo que está debajo: se
+/// dibuja al final del cuadro.
+pub fn dibujar_desplegable_con<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, cabeza: &Estilo, lista: &Estilo)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    let Some(t) = d.tensor(e) else { return };
+    let Some(r) = lugar_visible(t) else { return };
+    s.pintar_estilo(r, RADIO_BOTON, &solo_encendidas(cabeza, t), estado_cabeza(t));
+    let elegida = t.valor().piso().max(0) as usize;
+    if t.encendida(capa::CONTENIDO) {
+        let texto = d.renglon(e, elegida, &[]).map_or("", |g| g.texto);
+        dibujar_texto(s, r.x + 10, r.y + (r.h as i32 - alto_texto() as i32) / 2, texto, p.texto);
+        let li = lado_icono(r.h);
+        Icono::Abajo.dibujar(s, r.x + r.w as i32 - li as i32 - 8, r.y + (r.h as i32 - li as i32) / 2, li, p.texto);
+    }
+    if t.bits(c0::ESTADO) & estado::ABIERTO != 0 {
+        dibujar_lista(s, p, d, e, t, lista, Some(elegida));
+    }
+}
+
+/// El menú de la entidad `e` con estas pilas de capas. La cabeza: sin fondo en reposo (como el
+/// botón plano), el ícono de menú y su etiqueta; abierto, la lista de sus opciones.
+pub fn dibujar_menu_con<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, cabeza: &Estilo, lista: &Estilo)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    let Some(t) = d.tensor(e) else { return };
+    let Some(r) = lugar_visible(t) else { return };
+    let estado = estado_cabeza(t);
+    if estado != NORMAL {
+        s.pintar_estilo(r, RADIO_BOTON, &solo_encendidas(cabeza, t), estado);
+    }
+    if t.encendida(capa::CONTENIDO) {
+        let li = lado_icono(r.h);
+        Icono::Menu.dibujar(s, r.x + 8, r.y + (r.h as i32 - li as i32) / 2, li, p.texto);
+        dibujar_texto(s, r.x + 8 + li as i32 + 8, r.y + (r.h as i32 - alto_texto() as i32) / 2, d.etiqueta(e).unwrap_or(""), p.texto);
+    }
+    if t.bits(c0::ESTADO) & estado::ABIERTO != 0 {
+        dibujar_lista(s, p, d, e, t, lista, None);
+    }
 }
 
 // ── El botón ────────────────────────────────────────────────────────────────
@@ -583,6 +684,137 @@ mod tests {
         assert!(d.poner_valor(1, q(42)) && d.valor(1) == Some(q(42)));
         assert!(!d.poner_valor(1, q(111)) && !d.poner_valor(0, q(2)));
         assert!(!d.poner_valor(5, q(0)));
+    }
+
+    /// La desplegable y el menú leídos del tensor dan los mismos píxeles que ComboBox y Menu,
+    /// cerrados y abiertos, con el puntero, con el foco y con los dos temas.
+    #[test]
+    fn la_desplegable_y_el_menu_del_tensor_son_los_de_siempre() {
+        use rustgraph_logica::Suceso;
+        use rustgraph_widgets::{ComboBox, Menu, Theme, Widget};
+        let q = Q64::de_entero;
+        let app = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(360), q(200)] };
+        let opciones = ["Pino", "Roble", "Cedro"];
+        let pintar = |p: &Paleta, f: &dyn Fn(&Surface)| {
+            let mut px = std::vec![0u32; 360 * 200];
+            // SAFETY: el buffer mide 360 × 200 y vive mientras se usa la vista.
+            let s = unsafe { Surface::new(px.as_mut_ptr(), 360, 200, 360, 16, 8, 0) };
+            s.fill_rect(Rect::new(0, 0, 360, 200), p.fondo);
+            f(&s);
+            px
+        };
+        for tema in [Theme::plano_oscuro(), Theme::plano_claro()] {
+            let p = tema.paleta;
+            for (elegida, abierta, encima, foco) in [(0, false, false, false), (1, false, true, false), (2, false, false, true), (1, true, false, false), (0, true, true, true)] {
+                for menu in [false, true] {
+                    let mut r: Relaciones<1, 3> = Relaciones::nueva();
+                    let (w, lugar) = if menu { (widget::MENU, [q(12), q(10), q(110), q(30)]) } else { (widget::DESPLEGABLE, [q(12), q(10), q(150), q(30)]) };
+                    r.agregar(w, "Archivo", Lugar::En(lugar), "").unwrap();
+                    for o in opciones {
+                        r.opcion(Opcion::nueva(o, "")).unwrap();
+                    }
+                    if !menu {
+                        r.valor(q(elegida as i64)).unwrap();
+                    }
+                    let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+                    let (x, y) = if encima { (20, 20) } else { (350, 190) };
+                    if abierta {
+                        d.vuelta(&Entrada::en(20, 20, Suceso::Clic), 0);
+                    }
+                    d.vuelta(&Entrada::en(x, y, Suceso::Movio), 0);
+                    if foco {
+                        assert!(d.enfocar(0));
+                    }
+                    let a = pintar(&p, &|s| dibujar(s, &p, &d, 0, &[]));
+                    let b = if menu {
+                        let mut m = Menu::nuevo("m", Rect::new(12, 10, 110, 30), "Archivo", &opciones).unwrap();
+                        (m.abierta, m.hover, m.focus) = (abierta, encima, foco);
+                        pintar(&p, &|s| m.draw(s, &tema))
+                    } else {
+                        let mut c = ComboBox::nuevo("c", Rect::new(12, 10, 150, 30), &opciones).unwrap();
+                        (c.seleccionada, c.abierta, c.hover, c.focus) = (elegida, abierta, encima, foco);
+                        pintar(&p, &|s| c.draw(s, &tema))
+                    };
+                    assert!(a == b, "menú {menu}: elegida {elegida}, abierta {abierta}, encima {encima}, foco {foco}");
+                }
+            }
+        }
+    }
+
+    /// La desplegable se abre con el clic, elige con el clic en la lista (y su valor cambia y
+    /// avisa) o con las flechas; Esc y el clic afuera la cierran. El menú lleva cada opción a
+    /// su función. El renglón bajo el puntero se resalta.
+    #[test]
+    fn la_desplegable_y_el_menu_eligen() {
+        use rustgraph_logica::Suceso;
+        use rustgraph_teclado::codigo;
+        let q = Q64::de_entero;
+        let mut r: Relaciones<2, 6> = Relaciones::nueva();
+        r.agregar(widget::DESPLEGABLE, "Material", Lugar::En([q(0), q(0), q(150), q(30)]), "material").unwrap();
+        r.opcion(Opcion::nueva("Pino", "")).unwrap();
+        r.opcion(Opcion::nueva("Roble", "")).unwrap();
+        r.opcion(Opcion::nueva("Cedro", "")).unwrap();
+        r.agregar(widget::MENU, "Archivo", Lugar::En([q(200), q(0), q(100), q(30)]), "").unwrap();
+        r.opcion(Opcion::nueva("Abrir", "abrir")).unwrap();
+        r.opcion(Opcion::nueva("Guardar", "guardar")).unwrap();
+        let app = Aplicacion { funciones: &["material", "abrir", "guardar"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(400), q(300)] };
+        let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo(), TensorWidget::nuevo()]).unwrap();
+        let abierta = |d: &Director<[TensorWidget; 2], 2, 6>, e: u8| d.tensor(e).unwrap().bits(c0::ESTADO) & estado::ABIERTO != 0;
+        // El renglón k de la lista de e: su centro.
+        let renglon = |d: &Director<[TensorWidget; 2], 2, 6>, e: u8, k: i64| {
+            let [x, y, _, _] = d.tensor(e).unwrap().rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X)).map(|v| v.piso());
+            (x + 20, y + medida::MARGEN + k * medida::ALTO_OPCION + 15)
+        };
+        assert_eq!(d.valor(0), Some(q(0)));
+        let s = d.vuelta(&Entrada::en(10, 10, Suceso::Clic), 0);
+        assert!(s.tomado && abierta(&d, 0));
+        let (x, y) = renglon(&d, 0, 2);
+        d.vuelta(&Entrada::en(x, y, Suceso::Movio), 0);
+        assert_eq!(d.tensor(0).unwrap().entero(c0::MARCADO), 2);
+        assert!(d.tensor(0).unwrap().rect(Dir::nueva(capa::RESALTADO, cn::ZONA_X))[2] > Q64::CERO, "el resaltado sobre «Cedro»");
+        let s = d.vuelta(&Entrada::en(x, y, Suceso::Clic), 0);
+        assert_eq!((s.funciones(), d.valor(0), abierta(&d, 0)), (&[0u16][..], Some(q(2)), false), "elige «Cedro», avisa y cierra");
+        // Elegir la misma no avisa; Esc y el clic afuera cierran.
+        d.vuelta(&Entrada::en(10, 10, Suceso::Clic), 0);
+        let s = d.vuelta(&Entrada::en(x, y, Suceso::Clic), 0);
+        assert!(s.funciones().is_empty() && !abierta(&d, 0));
+        d.vuelta(&Entrada::en(10, 10, Suceso::Clic), 0);
+        let s = d.vuelta(&Entrada::en(10, 10, Suceso::Tecla(codigo::ESC)), 0);
+        assert!(s.tomado && !abierta(&d, 0));
+        d.vuelta(&Entrada::en(10, 10, Suceso::Clic), 0);
+        let s = d.vuelta(&Entrada::en(390, 290, Suceso::Clic), 0);
+        assert!(!s.tomado && !abierta(&d, 0), "el clic afuera cierra y sigue para los demás");
+        // Las flechas con el foco.
+        assert!(d.enfocar(0));
+        let s = d.vuelta(&Entrada::en(0, 0, Suceso::Tecla(codigo::ARRIBA)), 0);
+        assert_eq!((s.funciones(), d.valor(0)), (&[0u16][..], Some(q(1))));
+        d.vuelta(&Entrada::en(0, 0, Suceso::Tecla(codigo::ABAJO)), 0);
+        d.vuelta(&Entrada::en(0, 0, Suceso::Tecla(codigo::ABAJO)), 0);
+        assert_eq!(d.valor(0), Some(q(2)), "no pasa de la última");
+        let s = d.vuelta(&Entrada::en(0, 0, Suceso::Tecla(codigo::ENTER)), 0);
+        assert!(s.tomado && abierta(&d, 0), "Enter con el foco la abre");
+        d.vuelta(&Entrada::en(0, 0, Suceso::Tecla(codigo::ENTER)), 0);
+        // El menú: cada opción a su función; no tiene valor.
+        d.vuelta(&Entrada::en(210, 10, Suceso::Clic), 0);
+        let (x, y) = renglon(&d, 1, 1);
+        let s = d.vuelta(&Entrada::en(x, y, Suceso::Clic), 0);
+        assert_eq!(s.funciones(), &[2], "«Guardar» corre guardar");
+        assert!(!abierta(&d, 1) && d.valor(1).is_none());
+    }
+
+    #[test]
+    fn la_lista_que_no_entra_lo_dice() {
+        let q = Q64::de_entero;
+        let mut r: Relaciones<1, 20> = Relaciones::nueva();
+        r.agregar(widget::DESPLEGABLE, "Material", Lugar::En([q(0), q(200), q(150), q(30)]), "").unwrap();
+        for _ in 0..10 {
+            r.opcion(Opcion::nueva("Madera", "")).unwrap();
+        }
+        let app = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(400), q(400)] };
+        let Err(err) = Director::cargar(&r, &app, [TensorWidget::nuevo()]) else { panic!("no entra") };
+        let mut b = [0u8; 256];
+        // Desde 234 hasta 400, menos los márgenes, de a 30: entran 5.
+        assert_eq!(err.escribir(&mut b), Ok("la lista de «Material» tiene 10 opciones y entran 5 hasta el pie de la pantalla; subila o sacá 5"));
     }
 
     fn pintar_fondo(p: &Paleta) -> u32 {

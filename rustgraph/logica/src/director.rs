@@ -62,6 +62,11 @@ pub mod medida {
     /// El deslizador: entre el riel y su texto, y entre el nombre y el número.
     pub const RIEL_TEXTO: i64 = 8;
     pub const ENTRE_NOMBRE_Y_NUMERO: i64 = 6;
+    /// La desplegable y el menú: entre la cabeza y la lista.
+    pub const SEPARACION_LISTA: i64 = 4;
+    /// El ancho mínimo de la lista de la desplegable y de la del menú.
+    pub const ANCHO_LISTA_DESPLEGABLE: i64 = 120;
+    pub const ANCHO_LISTA_MENU: i64 = 160;
 }
 
 /// El riel de un deslizador en `lugar`: a la izquierda, con lugar a la derecha para su nombre
@@ -124,6 +129,8 @@ pub enum TipoError {
     NoEntra,
     /// La caja no entra a lo ancho.
     MuyAncha,
+    /// La lista de una desplegable o de un menú no entra hasta el pie de la pantalla.
+    ListaNoEntra,
     /// Hay más widgets que tensores.
     FaltanTensores,
     /// Las relaciones se declararon para una versión de los catálogos más nueva que la de este
@@ -197,6 +204,7 @@ impl ErrorCarga {
             TipoError::DemasiadasCondiciones => write!(w, "la app tiene {t} condiciones y entran {e}; juntá las que van siempre juntas"),
             TipoError::DemasiadosPaneles => write!(w, "la app tiene {t} paneles y se guardan {e}; nombrá solo los que llevan cajas"),
             TipoError::NoEntra => write!(w, "la caja del panel «{n}» tiene {t} opciones y entran {e}; agrandá el panel o sacá {}", t.saturating_sub(e)),
+            TipoError::ListaNoEntra => write!(w, "la lista de «{n}» tiene {t} opciones y entran {e} hasta el pie de la pantalla; subila o sacá {}", t.saturating_sub(e)),
             TipoError::MuyAncha => write!(w, "la caja del panel «{n}» no entra a lo ancho; acortá los textos de sus opciones"),
             TipoError::FaltanTensores => write!(w, "hay {t} widgets y diste lugar para {e}; da más lugar (bytes_memoria)"),
             TipoError::OtraVersion => write!(w, "las relaciones son de la versión {t} de los catálogos y este RustGraph tiene la {e}; actualizá RustGraph"),
@@ -386,6 +394,10 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         if w.valor != Valor::Sin {
             assert!(t.poner_rango(fila.min, fila.max, fila.valor), "Relaciones revisa el rango y el valor");
         }
+        if w.valor == Valor::Renglon {
+            // Lo elegido es el valor: arrancan iguales.
+            t.poner_entero(c0::ELEGIDO, fila.valor.piso());
+        }
         t.poner_entero(c0::RENGLONES, fila.opciones as i64);
         assert!(t.escribir(Dir::c0(c0::ALTO_RENGLON), Q64::de_entero(medida::ALTO_OPCION)));
         assert!(t.escribir(Dir::c0(c0::MARGEN), Q64::de_entero(medida::MARGEN)));
@@ -413,6 +425,20 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                 if fila.widget == widget::DESLIZADOR {
                     // El riel es la zona de su capa Contenido: ahí lo busca DESLIZAR.
                     t.poner_rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X), riel_deslizador(r, fila.etiqueta, fila.max));
+                }
+                if fila.widget == widget::DESPLEGABLE || fila.widget == widget::MENU {
+                    // La lista, debajo de la cabeza: la zona de su capa Contenido.
+                    let minimo = if fila.widget == widget::MENU { medida::ANCHO_LISTA_MENU } else { medida::ANCHO_LISTA_DESPLEGABLE };
+                    let [x, y, w, h] = r.map(|v| v.piso());
+                    let arriba = y + h + medida::SEPARACION_LISTA;
+                    let n = fila.opciones as i64;
+                    let alto = n * medida::ALTO_OPCION + 2 * medida::MARGEN;
+                    let pie = self.pantalla[1].piso();
+                    if arriba + alto > pie {
+                        let entran = ((pie - arriba - 2 * medida::MARGEN).max(0) / medida::ALTO_OPCION) as usize;
+                        return Err(ErrorCarga { nombre: fila.etiqueta, tiene: n as usize, entran, ..ErrorCarga::nuevo(TipoError::ListaNoEntra, e) });
+                    }
+                    t.poner_rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X), [q(x), q(arriba), q(w.max(minimo)), q(alto)]);
                 }
             }
             Lugar::BordeDerecho(p) => {
@@ -545,9 +571,12 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             for g in &self.plan[i][..self.largo[i] as usize] {
                 g(t, &e_vuelta);
             }
-            // Tocado (un botón, una opción) o cambiado (una casilla, un deslizador): a su destino.
-            if t.bits(c0::AVISO) & ((1 << aviso::TOCADO) | (1 << aviso::CAMBIADO)) != 0 {
-                let destino = if fila.opciones > 0 {
+            // Tocado: la opción elegida lleva a la suya (la caja, el menú); si no tiene opciones,
+            // a la de la fila (el botón). Cambiado (la casilla, el deslizador, la desplegable):
+            // a la de la fila.
+            let av = t.bits(c0::AVISO);
+            if av & ((1 << aviso::TOCADO) | (1 << aviso::CAMBIADO)) != 0 {
+                let destino = if av & (1 << aviso::TOCADO) != 0 && fila.opciones > 0 {
                     let k = t.entero(c0::ELEGIDO);
                     if k >= 0 && k < fila.opciones as i64 {
                         let j = fila.primera as usize + k as usize;

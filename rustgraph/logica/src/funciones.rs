@@ -19,7 +19,7 @@ pub fn funcion(numero: u8) -> Option<Funcion> {
 }
 
 /// Número → función, en el orden del catálogo.
-const TABLA: [(u8, Funcion); 18] = [
+const TABLA: [(u8, Funcion); 24] = [
     (f::ENCIMA, encima),
     (f::CERCA, cerca),
     (f::TOMAR, tomar),
@@ -38,6 +38,12 @@ const TABLA: [(u8, Funcion); 18] = [
     (f::TOMAR_ENCIMA, tomar_encima),
     (f::ALTERNAR, alternar),
     (f::DESLIZAR, deslizar),
+    (f::TOMAR_CON_LISTA, tomar_con_lista),
+    (f::ELEGIR_EN_LISTA, elegir_en_lista),
+    (f::ABRIR_Y_CERRAR, abrir_y_cerrar),
+    (f::ELEGIR_CON_FLECHAS, elegir_con_flechas),
+    (f::ELEGIDO_ES_VALOR, elegido_es_valor),
+    (f::MARCAR_EN_LISTA, marcar_en_lista),
 ];
 
 // ── Lo que comparten ──
@@ -52,9 +58,21 @@ fn lugar(t: &TensorWidget) -> [Q64; 4] {
     t.rect(Dir::c0(c0::LUGAR_X))
 }
 
-/// El rectángulo del renglón `n`: dentro del lugar, con el margen.
+/// Dónde están los renglones: en la lista (la zona de la capa Contenido) si tiene una, o en el
+/// lugar del widget (la caja).
+fn base_renglones(t: &TensorWidget) -> [Q64; 4] {
+    let z = lista(t);
+    if z[2] > Q64::CERO { z } else { lugar(t) }
+}
+
+/// La lista de la desplegable y del menú: la zona de su capa Contenido.
+fn lista(t: &TensorWidget) -> [Q64; 4] {
+    t.rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X))
+}
+
+/// El rectángulo del renglón `n`: dentro de su base, con el margen.
 fn rect_renglon(t: &TensorWidget, n: i64) -> [Q64; 4] {
-    let [x, y, w, _] = lugar(t);
+    let [x, y, w, _] = base_renglones(t);
     let m = t.leer(Dir::c0(c0::MARGEN));
     let alto = t.leer(Dir::c0(c0::ALTO_RENGLON));
     [x + m, y + m + Q64(alto.0 * n as i128), w - m - m, alto]
@@ -204,6 +222,100 @@ fn tocar_al_soltar(t: &mut TensorWidget, e: &Entrada) {
 fn tocar_con_enter(t: &mut TensorWidget, e: &Entrada) {
     if t.visible() && e.suceso == Suceso::Tecla(codigo::ENTER) && esta(t, estado::FOCO) {
         t.con_bits(c0::AVISO, 1 << aviso::TOCADO, true);
+    }
+}
+
+/// ¿El puntero está sobre la lista abierta?
+fn sobre_lista(t: &TensorWidget, e: &Entrada) -> bool {
+    esta(t, estado::ABIERTO) && dentro(e.x, e.y, lista(t))
+}
+
+/// Cierra la lista y olvida lo marcado.
+fn cerrar(t: &mut TensorWidget) {
+    t.con_bits(c0::ESTADO, estado::ABIERTO, false);
+    t.poner_entero(c0::MARCADO, NINGUNO);
+}
+
+/// `TOMAR_CON_LISTA`: el suceso es para el widget si está a la vista y es del ratón sobre él o
+/// sobre su lista abierta. Las teclas las toma la función que las usa.
+fn tomar_con_lista(t: &mut TensorWidget, e: &Entrada) {
+    let si = t.visible() && e.suceso.de_raton() && (esta(t, estado::ENCIMA) || sobre_lista(t, e));
+    t.con_bits(c0::ESTADO, estado::TOMADO, si);
+}
+
+/// `ELEGIR_EN_LISTA`: un clic sobre un renglón habilitado de la lista abierta lo elige, avisa
+/// «tocado» y la cierra. Sobre uno apagado, no hace nada (la lista sigue abierta).
+fn elegir_en_lista(t: &mut TensorWidget, e: &Entrada) {
+    if !(t.visible() && e.suceso == Suceso::Clic && sobre_lista(t, e)) {
+        return;
+    }
+    let n = renglon_en(t, e.x, e.y);
+    if t.habilitado(n) {
+        t.poner_entero(c0::ELEGIDO, n);
+        t.con_bits(c0::AVISO, 1 << aviso::TOCADO, true);
+        cerrar(t);
+    }
+}
+
+/// `ABRIR_Y_CERRAR`: un clic encima, o Enter con el foco, abre o cierra la lista; un clic fuera
+/// del widget y de la lista, o Esc, la cierran. Enter y Esc los toma.
+fn abrir_y_cerrar(t: &mut TensorWidget, e: &Entrada) {
+    if !t.visible() {
+        return;
+    }
+    let abierta = esta(t, estado::ABIERTO);
+    match e.suceso {
+        Suceso::Clic if esta(t, estado::ENCIMA) => {
+            if abierta { cerrar(t) } else { t.con_bits(c0::ESTADO, estado::ABIERTO, true) }
+        }
+        Suceso::Clic if abierta && !sobre_lista(t, e) => cerrar(t),
+        Suceso::Tecla(codigo::ENTER) if esta(t, estado::FOCO) => {
+            if abierta { cerrar(t) } else { t.con_bits(c0::ESTADO, estado::ABIERTO, true) }
+            t.con_bits(c0::ESTADO, estado::TOMADO, true);
+        }
+        Suceso::Tecla(codigo::ESC) if abierta => {
+            cerrar(t);
+            t.con_bits(c0::ESTADO, estado::TOMADO, true);
+        }
+        _ => {}
+    }
+}
+
+/// `ELEGIR_CON_FLECHAS`: con el foco, la flecha de abajo elige el renglón siguiente y la de
+/// arriba el anterior (sin pasar del primero ni del último) y avisa «tocado». Las toma.
+fn elegir_con_flechas(t: &mut TensorWidget, e: &Entrada) {
+    if !(t.visible() && esta(t, estado::FOCO)) {
+        return;
+    }
+    let paso = match e.suceso {
+        Suceso::Tecla(codigo::ABAJO) => 1,
+        Suceso::Tecla(codigo::ARRIBA) => -1,
+        _ => return,
+    };
+    let ultimo = t.entero(c0::RENGLONES) - 1;
+    let n = (t.entero(c0::ELEGIDO) + paso).clamp(0, ultimo.max(0));
+    if n != t.entero(c0::ELEGIDO) && t.habilitado(n) {
+        t.poner_entero(c0::ELEGIDO, n);
+        t.con_bits(c0::AVISO, 1 << aviso::TOCADO, true);
+    }
+    t.con_bits(c0::ESTADO, estado::TOMADO, true);
+}
+
+/// `ELEGIDO_ES_VALOR`: si se eligió un renglón, ese número pasa a ser el valor; en lugar de
+/// «tocado» avisa «cambiado» (y solo si cambió).
+fn elegido_es_valor(t: &mut TensorWidget, _e: &Entrada) {
+    if t.bits(c0::AVISO) & (1 << aviso::TOCADO) != 0 {
+        t.con_bits(c0::AVISO, 1 << aviso::TOCADO, false);
+        cambiar_valor(t, Q64::de_entero(t.entero(c0::ELEGIDO)));
+    }
+}
+
+/// `MARCAR_EN_LISTA`: con la lista abierta, marca el renglón que está bajo el puntero (ninguno
+/// si está afuera).
+fn marcar_en_lista(t: &mut TensorWidget, e: &Entrada) {
+    if t.visible() && e.suceso == Suceso::Movio && esta(t, estado::ABIERTO) {
+        let n = if sobre_lista(t, e) { renglon_en(t, e.x, e.y) } else { NINGUNO };
+        t.poner_entero(c0::MARCADO, n);
     }
 }
 

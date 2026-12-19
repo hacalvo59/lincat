@@ -33,6 +33,8 @@ pub enum Valor {
     Fijo { min: i64, max: i64 },
     /// Lleva un valor; el rango es este si la fila no dice otro (el deslizador).
     Libre { min: i64, max: i64 },
+    /// Su valor es el número de la opción elegida: de 0 a la última (la desplegable).
+    Renglon,
 }
 
 const fn bit(n: u8) -> u8 {
@@ -40,7 +42,7 @@ const fn bit(n: u8) -> u8 {
 }
 
 /// Los widgets, en el orden del catálogo.
-pub const WIDGETS: [DefWidget; 5] = [
+pub const WIDGETS: [DefWidget; 7] = [
     DefWidget {
         numero: widget::CAJA,
         logica: logica::CAJA,
@@ -92,6 +94,28 @@ pub const WIDGETS: [DefWidget; 5] = [
         nace_vivo: true,
         enfocable: true,
         valor: Valor::Libre { min: 0, max: 100 },
+    },
+    // La desplegable: la cabeza (como un botón), la lista y sus textos (Contenido); la sombra
+    // de la lista (Sombra); su contorno y el anillo del foco (Borde); el renglón bajo el
+    // puntero (Resaltado). Sus opciones van debajo; su valor es la elegida.
+    DefWidget {
+        numero: widget::DESPLEGABLE,
+        logica: logica::DESPLEGABLE,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::SOMBRA) | bit(capa::BORDE) | bit(capa::RESALTADO),
+        max_opciones: MAX_RENGLONES,
+        nace_vivo: true,
+        enfocable: true,
+        valor: Valor::Renglon,
+    },
+    // El menú: las mismas capas; cada opción lleva a su función.
+    DefWidget {
+        numero: widget::MENU,
+        logica: logica::MENU,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::SOMBRA) | bit(capa::BORDE) | bit(capa::RESALTADO),
+        max_opciones: MAX_RENGLONES,
+        nace_vivo: true,
+        enfocable: true,
+        valor: Valor::Sin,
     },
 ];
 

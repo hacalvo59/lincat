@@ -113,7 +113,7 @@ pub enum ErrorRelacion {
     WidgetDesconocido(u8),
     /// Ya hay tantos widgets como entidades tiene el bus (o como filas dio la app).
     Llena,
-    /// Una opción sin una caja arriba.
+    /// Una opción sin un widget arriba.
     OpcionSinCaja,
     /// Ese widget no lleva opciones.
     NoLlevaOpciones,
@@ -145,18 +145,18 @@ impl ErrorRelacion {
         match self {
             ErrorRelacion::WidgetDesconocido(_) => "no hay ningún widget con ese número en el catálogo; usá una palabra del catálogo Widgets",
             ErrorRelacion::Llena => "ya hay 128 widgets en esta ventana (o los que diste de lugar); repartilos en otra ventana o da más lugar",
-            ErrorRelacion::OpcionSinCaja => "esta opción no tiene una caja arriba; escribí la caja primero y las opciones debajo",
-            ErrorRelacion::NoLlevaOpciones => "el widget de arriba no lleva opciones; las opciones van debajo de una caja",
-            ErrorRelacion::DemasiadasOpciones => "una caja lleva a lo sumo 128 opciones; repartilas en dos cajas",
+            ErrorRelacion::OpcionSinCaja => "esta opción no tiene un widget arriba; escribí la caja, la desplegable o el menú primero y las opciones debajo",
+            ErrorRelacion::NoLlevaOpciones => "el widget de arriba no lleva opciones; las opciones van debajo de una caja, una desplegable o un menú",
+            ErrorRelacion::DemasiadasOpciones => "un widget lleva a lo sumo 128 opciones; repartilas en dos",
             ErrorRelacion::SinLugarParaOpciones => "no queda lugar para más opciones en la lista que diste; da más lugar",
             ErrorRelacion::SinCondicionEnLugar => "la opción que va en lugar de otra necesita su condición (si …); sin ella no se sabe cuándo mostrarla",
             ErrorRelacion::VarianteSinWidget => "esta variante no tiene un widget arriba; escribí el widget primero y la variante después",
             ErrorRelacion::VarianteDesconocida(_) => "no hay ninguna variante con ese número; usá una de rustgraph_catalogo::variante",
             ErrorRelacion::ValorSinWidget => "este valor no tiene un widget arriba; escribí el widget primero y el valor después",
             ErrorRelacion::NoLlevaValor => "el widget de arriba no lleva valor; el valor va debajo de una casilla o un deslizador",
-            ErrorRelacion::RangoFijo => "el rango de este widget es siempre el mismo (la casilla va de 0 a 1); sacá el rango",
+            ErrorRelacion::RangoFijo => "el rango de este widget no se elige (la casilla va de 0 a 1; la desplegable, de la primera opción a la última); sacá el rango",
             ErrorRelacion::RangoAlReves => "el mínimo es más grande que el máximo; dalos vuelta",
-            ErrorRelacion::ValorFueraDeRango => "el valor queda fuera del rango; da un valor entre el mínimo y el máximo (o el rango primero)",
+            ErrorRelacion::ValorFueraDeRango => "el valor queda fuera del rango; da un valor entre el mínimo y el máximo (el rango primero; en la desplegable, después de sus opciones)",
         }
     }
 }
@@ -249,6 +249,10 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
         self.opciones[self.n_opciones] = Some(o);
         self.n_opciones += 1;
         fila.opciones += 1;
+        if let Some(DefWidget { valor: Valor::Renglon, .. }) = def(fila.widget) {
+            // Su valor va de la primera opción a la última.
+            fila.max = Q64::de_entero(fila.opciones as i64 - 1);
+        }
         self.filas[self.n - 1] = Some(fila);
         Ok(())
     }
@@ -291,7 +295,7 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
             Ok(x) => x,
             Err(e) => return Err(e),
         };
-        if let Valor::Fijo { .. } = v {
+        if let Valor::Fijo { .. } | Valor::Renglon = v {
             return Err(ErrorRelacion::RangoFijo);
         }
         if min.0 > max.0 {
@@ -385,6 +389,15 @@ mod tests {
         r.agregar(widget::DESLIZADOR, "Zoom", Lugar::En([Q64::CERO; 4]), "").unwrap();
         assert_eq!((r.fila(2).unwrap().min, r.fila(2).unwrap().max), (q(0), q(100)), "el rango de la carcasa");
         assert_eq!(r.rango(q(9), q(1)), Err(ErrorRelacion::RangoAlReves));
+        let mut l: Relaciones<1, 4> = Relaciones::nueva();
+        l.agregar(widget::DESPLEGABLE, "Material", Lugar::En([Q64::CERO; 4]), "").unwrap();
+        assert_eq!(l.valor(q(1)), Err(ErrorRelacion::ValorFueraDeRango), "sin opciones todavía");
+        l.opcion(Opcion::nueva("Pino", "")).unwrap();
+        l.opcion(Opcion::nueva("Roble", "")).unwrap();
+        assert_eq!(l.rango(q(0), q(5)), Err(ErrorRelacion::RangoFijo));
+        assert_eq!(l.valor(q(2)), Err(ErrorRelacion::ValorFueraDeRango));
+        l.valor(q(1)).unwrap();
+        assert_eq!((l.fila(0).unwrap().max, l.fila(0).unwrap().valor), (q(1), q(1)));
         r.rango(q(10), q(400)).unwrap();
         assert_eq!(r.fila(2).unwrap().valor, q(10), "arranca en el mínimo");
         r.valor(q(100)).unwrap();

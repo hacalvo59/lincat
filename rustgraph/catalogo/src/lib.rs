@@ -159,9 +159,26 @@ pub mod funcion {
     /// Un clic en el riel, o arrastrar lo hundido, pone el valor donde está el puntero; las
     /// flechas con el foco lo mueven un décimo del rango. Avisa «cambió» (desde la versión 3).
     pub const DESLIZAR: u8 = 18;
+    /// El suceso es para este widget si es del ratón sobre él o sobre su lista abierta (desde
+    /// la versión 3).
+    pub const TOMAR_CON_LISTA: u8 = 19;
+    /// Un clic sobre un renglón habilitado de la lista abierta lo elige, avisa «tocado» y la
+    /// cierra (desde la versión 3).
+    pub const ELEGIR_EN_LISTA: u8 = 20;
+    /// Un clic encima, o Enter con el foco, abre o cierra la lista; un clic afuera o Esc la
+    /// cierran (desde la versión 3).
+    pub const ABRIR_Y_CERRAR: u8 = 21;
+    /// Con el foco, las flechas de arriba y abajo eligen el renglón de al lado (desde la
+    /// versión 3).
+    pub const ELEGIR_CON_FLECHAS: u8 = 22;
+    /// Lo elegido pasa a ser el valor: en lugar de «tocado», avisa «cambiado» si cambió
+    /// (desde la versión 3).
+    pub const ELEGIDO_ES_VALOR: u8 = 23;
+    /// Con la lista abierta, marca el renglón que está bajo el puntero (desde la versión 3).
+    pub const MARCAR_EN_LISTA: u8 = 24;
 }
 
-pub const FUNCIONES: [Entrada; 18] = [
+pub const FUNCIONES: [Entrada; 24] = [
     entrada(funcion::ENCIMA, "puntero encima"),
     entrada(funcion::CERCA, "puntero cerca"),
     entrada(funcion::TOMAR, "tomar el suceso"),
@@ -180,6 +197,12 @@ pub const FUNCIONES: [Entrada; 18] = [
     entrada(funcion::TOMAR_ENCIMA, "tomar encima"),
     entrada(funcion::ALTERNAR, "alternar"),
     entrada(funcion::DESLIZAR, "deslizar"),
+    entrada(funcion::TOMAR_CON_LISTA, "tomar con la lista"),
+    entrada(funcion::ELEGIR_EN_LISTA, "elegir en la lista"),
+    entrada(funcion::ABRIR_Y_CERRAR, "abrir y cerrar"),
+    entrada(funcion::ELEGIR_CON_FLECHAS, "elegir con las flechas"),
+    entrada(funcion::ELEGIDO_ES_VALOR, "lo elegido es el valor"),
+    entrada(funcion::MARCAR_EN_LISTA, "marcar en la lista"),
 ];
 
 /// Los bits del aviso de un widget: el número es el bit (se suman con OR sin perder nada).
@@ -205,14 +228,22 @@ pub mod widget {
     pub const CASILLA: u8 = 4;
     /// Un riel con un pomo que elige un número entre un mínimo y un máximo (desde la versión 3).
     pub const DESLIZADOR: u8 = 5;
+    /// Muestra la opción elegida; al tocarlo se abre la lista para elegir otra (desde la
+    /// versión 3).
+    pub const DESPLEGABLE: u8 = 6;
+    /// Un ícono y un título; al tocarlo se abre la lista de lo que se puede hacer (desde la
+    /// versión 3).
+    pub const MENU: u8 = 7;
 }
 
-pub const WIDGETS: [Entrada; 5] = [
+pub const WIDGETS: [Entrada; 7] = [
     entrada(widget::CAJA, "caja"),
     entrada(widget::BOTON, "boton"),
     entrada(widget::ETIQUETA, "etiqueta"),
     entrada(widget::CASILLA, "casilla"),
     entrada(widget::DESLIZADOR, "deslizador"),
+    entrada(widget::DESPLEGABLE, "desplegable"),
+    entrada(widget::MENU, "menu"),
 ];
 
 /// Las variantes de un widget: qué aspecto toma con el mismo código (la casilla `VARIANTE` de
@@ -243,14 +274,21 @@ pub mod logica {
     pub const CASILLA: u8 = 4;
     /// El del deslizador: se hunde, se arrastra y se mueve con las flechas (desde la versión 3).
     pub const DESLIZADOR: u8 = 5;
+    /// El de la lista desplegable: se abre, se elige con el clic o las flechas, y lo elegido
+    /// es su valor (desde la versión 3).
+    pub const DESPLEGABLE: u8 = 6;
+    /// El del menú: se abre y cada renglón lleva a su función (desde la versión 3).
+    pub const MENU: u8 = 7;
 }
 
-pub const LOGICA: [Entrada; 5] = [
+pub const LOGICA: [Entrada; 7] = [
     entrada(logica::CAJA, "caja"),
     entrada(logica::BOTON, "boton"),
     entrada(logica::ETIQUETA, "etiqueta"),
     entrada(logica::CASILLA, "casilla"),
     entrada(logica::DESLIZADOR, "deslizador"),
+    entrada(logica::DESPLEGABLE, "desplegable"),
+    entrada(logica::MENU, "menu"),
 ];
 
 /// Las filas de un catálogo (`None` si el catálogo no existe).

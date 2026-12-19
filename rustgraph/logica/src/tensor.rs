@@ -68,6 +68,8 @@ pub mod cn {
     /// El id de la variante: qué efecto dibuja la capa.
     pub const VARIANTE: u8 = 0;
     /// Dónde se dibuja, si no es todo el widget (el resaltado de un renglón): x, y, ancho, alto.
+    /// En la capa Contenido, la parte que trabaja: el riel del deslizador, la lista de la
+    /// desplegable y del menú.
     pub const ZONA_X: u8 = 1;
     pub const ZONA_Y: u8 = 2;
     pub const ZONA_ANCHO: u8 = 3;
@@ -91,6 +93,8 @@ pub mod estado {
     pub const PRESIONADO: u128 = 1 << 3;
     /// Tiene el foco: las teclas son para él (lo mueve el director con Tab).
     pub const FOCO: u128 = 1 << 4;
+    /// Su lista está abierta (la desplegable, el menú).
+    pub const ABIERTO: u128 = 1 << 5;
 }
 
 /// Ningún renglón.
