@@ -39,10 +39,10 @@ pub enum Contenedor {
     Pila { arriba: i64 },
     /// Cada uno en su celda: filas y columnas iguales, con [`RELLENO`] entre ellas.
     Grilla,
-    /// Uno al lado del otro, de izquierda a derecha, pegados, desde `izquierda` píxeles del
-    /// borde y `arriba` del de arriba; a lo alto ocupan todo menos `arriba` arriba y abajo (los
-    /// títulos de la barra de menú).
-    Fila { izquierda: i64, arriba: i64 },
+    /// Uno al lado del otro, de izquierda a derecha, con `entre` píxeles entre uno y otro,
+    /// desde `izquierda` píxeles del borde y `arriba` del de arriba; a lo alto ocupan todo menos
+    /// `arriba` arriba y abajo (los títulos de la barra de menú, los botones de herramientas).
+    Fila { izquierda: i64, arriba: i64, entre: i64 },
 }
 
 /// El relleno de los contenedores: entre el borde y lo de adentro, y entre uno y otro.
@@ -70,7 +70,7 @@ const fn bit(n: u8) -> u8 {
 }
 
 /// Los widgets, en el orden del catálogo.
-pub const WIDGETS: [DefWidget; 14] = [
+pub const WIDGETS: [DefWidget; 17] = [
     DefWidget {
         numero: widget::CAJA,
         logica: logica::CAJA,
@@ -236,7 +236,46 @@ pub const WIDGETS: [DefWidget; 14] = [
         enfocable: false,
         valor: Valor::Sin,
         tamano: [400, ALTO_BARRA],
-        contenedor: Contenedor::Fila { izquierda: 4, arriba: 3 },
+        contenedor: Contenedor::Fila { izquierda: 4, arriba: 3, entre: 0 },
+    },
+    // La barra de herramientas: su fondo (Contenido) y la raya de abajo (Borde). Los botones van
+    // adentro, en fila, con 2 píxeles entre uno y otro. Comparte el nodo de la etiqueta.
+    DefWidget {
+        numero: widget::HERRAMIENTAS,
+        logica: logica::ETIQUETA,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::BORDE),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: false,
+        valor: Valor::Sin,
+        tamano: [400, ALTO_BARRA],
+        contenedor: Contenedor::Fila { izquierda: 6, arriba: 4, entre: 2 },
+    },
+    // Un botón con ícono: el ícono y su ayuda al pasar el puntero (Contenido); el fondo según
+    // su estado: encima, hundido o alternado (Resaltado). Se toca como el botón: comparte su
+    // nodo; apagado no se hunde ni avisa.
+    DefWidget {
+        numero: widget::HERRAMIENTA,
+        logica: logica::BOTON,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::RESALTADO),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: false,
+        valor: Valor::Sin,
+        tamano: [36, 36],
+        contenedor: Contenedor::No,
+    },
+    // La raya que separa dos grupos de herramientas (Contenido). No hace nada.
+    DefWidget {
+        numero: widget::SEPARADOR,
+        logica: logica::ETIQUETA,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: false,
+        valor: Valor::Sin,
+        tamano: [11, 36],
+        contenedor: Contenedor::No,
     },
     // Un título de la barra: su texto (Contenido), resaltado si está abierto o con el puntero
     // encima (Resaltado); su lista, la caja de los menús (Sombra, Contenido, Borde) con la orden

@@ -82,6 +82,8 @@ pub mod cn {
     pub const VALOR: u8 = 5;
     pub const MIN: u8 = 6;
     pub const MAX: u8 = 7;
+    /// En la capa Contenido: el ícono que dibuja (`rustgraph_catalogo::icono`; 0 = ninguno).
+    pub const ICONO: u8 = 8;
 }
 
 /// Los bits del estado (casilla [`c0::ESTADO`]).
@@ -98,6 +100,12 @@ pub mod estado {
     pub const FOCO: u128 = 1 << 4;
     /// Su lista está abierta (la desplegable, el menú).
     pub const ABIERTO: u128 = 1 << 5;
+    /// Apagado: no se puede tocar (la condición de su fila no se cumple; lo pone el director en
+    /// cada vuelta).
+    pub const APAGADO: u128 = 1 << 6;
+    /// Alternado: queda marcado mientras se cumple la condición `activo_si` de su fila (lo pone
+    /// el director en cada vuelta).
+    pub const ACTIVO: u128 = 1 << 7;
 }
 
 /// Lo que ocupa a lo alto la raya que separa dos grupos de renglones, en píxeles.

@@ -225,23 +225,23 @@ fn tomar_encima_o_foco(t: &mut TensorWidget, e: &Entrada) {
 /// queda hundido si se suelta afuera).
 fn presionar(t: &mut TensorWidget, e: &Entrada) {
     match e.suceso {
-        Suceso::Clic if t.visible() && esta(t, estado::ENCIMA) => t.con_bits(c0::ESTADO, estado::PRESIONADO, true),
+        Suceso::Clic if t.visible() && esta(t, estado::ENCIMA) && !esta(t, estado::APAGADO) => t.con_bits(c0::ESTADO, estado::PRESIONADO, true),
         Suceso::Suelto => t.con_bits(c0::ESTADO, estado::PRESIONADO, false),
         _ => {}
     }
 }
 
 /// `TOCAR_AL_SOLTAR`: soltar encima de lo que estaba hundido avisa «tocado». Si se suelta
-/// afuera, no: así se puede arrepentir corriendo el puntero antes de soltar.
+/// afuera, no: así se puede arrepentir corriendo el puntero antes de soltar. Apagado, nunca.
 fn tocar_al_soltar(t: &mut TensorWidget, e: &Entrada) {
-    if t.visible() && e.suceso == Suceso::Suelto && esta(t, estado::PRESIONADO) && esta(t, estado::ENCIMA) {
+    if t.visible() && e.suceso == Suceso::Suelto && esta(t, estado::PRESIONADO) && esta(t, estado::ENCIMA) && !esta(t, estado::APAGADO) {
         t.con_bits(c0::AVISO, 1 << aviso::TOCADO, true);
     }
 }
 
 /// `TOCAR_CON_ENTER`: con el foco, Enter avisa «tocado».
 fn tocar_con_enter(t: &mut TensorWidget, e: &Entrada) {
-    if t.visible() && e.suceso == Suceso::Tecla(codigo::ENTER) && esta(t, estado::FOCO) {
+    if t.visible() && e.suceso == Suceso::Tecla(codigo::ENTER) && esta(t, estado::FOCO) && !esta(t, estado::APAGADO) {
         t.con_bits(c0::AVISO, 1 << aviso::TOCADO, true);
     }
 }

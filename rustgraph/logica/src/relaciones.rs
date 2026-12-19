@@ -58,6 +58,12 @@ pub struct Relacion {
     /// Si es una grilla: en cuántas filas y columnas se reparte (1 × 1 si no dice otra cosa).
     pub filas: u8,
     pub columnas: u8,
+    /// Su ícono (`rustgraph_catalogo::icono`; 0 = ninguno).
+    pub icono: u8,
+    /// La condición de la app que lo habilita ("" = siempre): sin ella queda apagado.
+    pub si: &'static str,
+    /// La condición de la app que lo deja alternado ("" = nunca).
+    pub activo_si: &'static str,
 }
 
 /// Una opción de una caja (un renglón). Se arma por partes:
@@ -167,6 +173,10 @@ pub enum ErrorRelacion {
     CeldaFuera,
     /// Una grilla de 0 o de más de [`MAX_CELDAS`] filas o columnas.
     CeldasDeMas,
+    /// Un ícono, una condición o un alternado sin un widget arriba.
+    SinWidgetArriba,
+    /// No hay ningún ícono con ese número en el catálogo.
+    IconoDesconocido(u8),
 }
 
 impl ErrorRelacion {
@@ -191,6 +201,8 @@ impl ErrorRelacion {
             ErrorRelacion::NoEsGrilla => "las celdas son de una grilla; para un panel o una ventana usá Lugar::Dentro",
             ErrorRelacion::CeldaFuera => "esa celda no existe en la grilla; mirá sus filas y columnas (se cuentan desde 0) o agrandala con celdas",
             ErrorRelacion::CeldasDeMas => "una grilla va de 1 a 16 filas y columnas; repartila en dos",
+            ErrorRelacion::SinWidgetArriba => "el ícono, la condición (si) o el alternado no tienen un widget arriba; escribí el widget primero",
+            ErrorRelacion::IconoDesconocido(_) => "no hay ningún ícono con ese número; usá uno de rustgraph_catalogo::icono",
             ErrorRelacion::ValorFueraDeRango => "el valor queda fuera del rango; da un valor entre el mínimo y el máximo (el rango primero; en la desplegable, después de sus opciones)",
         }
     }
@@ -275,7 +287,7 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
             Some(DefWidget { valor: Valor::Fijo { min, max } | Valor::Libre { min, max }, .. }) => (Q64::de_entero(min), Q64::de_entero(max)),
             _ => (Q64::CERO, Q64::CERO),
         };
-        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max, filas: 1, columnas: 1 });
+        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max, filas: 1, columnas: 1, icono: 0, si: "", activo_si: "" });
         self.n += 1;
         Ok((self.n - 1) as u8)
     }
@@ -329,6 +341,55 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
         };
         fila.variante = v;
         self.filas[self.n - 1] = Some(fila);
+        Ok(())
+    }
+
+    /// Cambia la última fila declarada con `f`.
+    const fn ultima(&self) -> Result<Relacion, ErrorRelacion> {
+        if self.n == 0 {
+            return Err(ErrorRelacion::SinWidgetArriba);
+        }
+        match self.filas[self.n - 1] {
+            Some(f) => Ok(f),
+            None => Err(ErrorRelacion::SinWidgetArriba),
+        }
+    }
+
+    /// Le da un ícono al último widget declarado: `declarar(r.icono(icono::GUARDAR))`.
+    pub const fn icono(&mut self, n: u8) -> Result<(), ErrorRelacion> {
+        if !rustgraph_catalogo::existe(rustgraph_catalogo::Clave::nueva(rustgraph_catalogo::cat::ICONOS, n)) {
+            return Err(ErrorRelacion::IconoDesconocido(n));
+        }
+        let mut f = match self.ultima() {
+            Ok(f) => f,
+            Err(e) => return Err(e),
+        };
+        f.icono = n;
+        self.filas[self.n - 1] = Some(f);
+        Ok(())
+    }
+
+    /// El último widget declarado queda apagado mientras la app no cumpla esa condición:
+    /// `declarar(r.si("hay_cambios"))`. (Para las opciones de una caja, `Opcion::si`.)
+    pub const fn si(&mut self, condicion: &'static str) -> Result<(), ErrorRelacion> {
+        let mut f = match self.ultima() {
+            Ok(f) => f,
+            Err(e) => return Err(e),
+        };
+        f.si = condicion;
+        self.filas[self.n - 1] = Some(f);
+        Ok(())
+    }
+
+    /// El último widget declarado queda alternado (marcado) mientras la app cumpla esa
+    /// condición: `declarar(r.activo_si("simulando"))`.
+    pub const fn activo_si(&mut self, condicion: &'static str) -> Result<(), ErrorRelacion> {
+        let mut f = match self.ultima() {
+            Ok(f) => f,
+            Err(e) => return Err(e),
+        };
+        f.activo_si = condicion;
+        self.filas[self.n - 1] = Some(f);
         Ok(())
     }
 

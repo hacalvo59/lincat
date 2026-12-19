@@ -24,7 +24,7 @@
 
 /// La versión de todos los catálogos juntos. Sube cuando se agrega un número; nunca se cambia
 /// lo que un número ya significa.
-pub const VERSION: u16 = 5;
+pub const VERSION: u16 = 6;
 
 /// Los catálogos.
 pub mod cat {
@@ -38,10 +38,12 @@ pub mod cat {
     pub const CAPAS: u8 = 3;
     /// Cada bit del aviso de un widget (tocado, cambió el valor…).
     pub const AVISOS: u8 = 4;
+    /// Los íconos que se dibujan (el de un botón de herramientas…; desde la versión 6).
+    pub const ICONOS: u8 = 5;
 }
 
 /// Cantidad de catálogos.
-pub const N_CATALOGOS: u8 = 5;
+pub const N_CATALOGOS: u8 = 6;
 
 /// Una clave: catálogo (byte alto) y número (byte bajo).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -272,9 +274,16 @@ pub mod widget {
     /// Un título de la barra de menú; al tocarlo se abre la lista de sus órdenes (desde la
     /// versión 5).
     pub const TITULO: u8 = 14;
+    /// La franja de los botones con ícono, uno al lado del otro (desde la versión 6).
+    pub const HERRAMIENTAS: u8 = 15;
+    /// Un botón con ícono y su ayuda al pasar el puntero; puede quedar alternado (desde la
+    /// versión 6).
+    pub const HERRAMIENTA: u8 = 16;
+    /// Una raya que separa dos grupos de herramientas (desde la versión 6).
+    pub const SEPARADOR: u8 = 17;
 }
 
-pub const WIDGETS: [Entrada; 14] = [
+pub const WIDGETS: [Entrada; 17] = [
     entrada(widget::CAJA, "caja"),
     entrada(widget::BOTON, "boton"),
     entrada(widget::ETIQUETA, "etiqueta"),
@@ -289,6 +298,78 @@ pub const WIDGETS: [Entrada; 14] = [
     entrada(widget::CONTEXTUAL, "contextual"),
     entrada(widget::BARRA, "barra"),
     entrada(widget::TITULO, "titulo"),
+    entrada(widget::HERRAMIENTAS, "herramientas"),
+    entrada(widget::HERRAMIENTA, "herramienta"),
+    entrada(widget::SEPARADOR, "separador"),
+];
+
+/// Los íconos: el número va en la casilla `ICONO` de la capa Contenido de un widget, y el
+/// dibujo lo busca en `rustgraph_aspecto::Icono` (en el mismo orden; desde la versión 6). El 0
+/// es «ninguno».
+pub mod icono {
+    pub const CERRAR: u8 = 1;
+    pub const MINIMIZAR: u8 = 2;
+    pub const MAXIMIZAR: u8 = 3;
+    pub const RESTAURAR: u8 = 4;
+    pub const MENU: u8 = 5;
+    pub const BUSCAR: u8 = 6;
+    pub const ATRAS: u8 = 7;
+    pub const ADELANTE: u8 = 8;
+    pub const ARRIBA: u8 = 9;
+    pub const ABAJO: u8 = 10;
+    pub const MARCA: u8 = 11;
+    pub const MAS: u8 = 12;
+    pub const MENOS: u8 = 13;
+    pub const AJUSTES: u8 = 14;
+    pub const CARPETA: u8 = 15;
+    pub const DOCUMENTO: u8 = 16;
+    pub const INICIO: u8 = 17;
+    pub const INFO: u8 = 18;
+    pub const ADVERTENCIA: u8 = 19;
+    pub const MALLA: u8 = 20;
+    pub const REPRODUCIR: u8 = 21;
+    pub const PAUSA: u8 = 22;
+    pub const DETENER: u8 = 23;
+    pub const PASO: u8 = 24;
+    pub const AL_INICIO: u8 = 25;
+    pub const GUARDAR: u8 = 26;
+    pub const EXPORTAR: u8 = 27;
+    pub const TRIANGULO_ABAJO: u8 = 28;
+    pub const TRIANGULO_DERECHA: u8 = 29;
+    pub const CANGREJO: u8 = 30;
+}
+
+pub const ICONOS: [Entrada; 30] = [
+    entrada(icono::CERRAR, "cerrar"),
+    entrada(icono::MINIMIZAR, "minimizar"),
+    entrada(icono::MAXIMIZAR, "maximizar"),
+    entrada(icono::RESTAURAR, "restaurar"),
+    entrada(icono::MENU, "menu"),
+    entrada(icono::BUSCAR, "buscar"),
+    entrada(icono::ATRAS, "atras"),
+    entrada(icono::ADELANTE, "adelante"),
+    entrada(icono::ARRIBA, "arriba"),
+    entrada(icono::ABAJO, "abajo"),
+    entrada(icono::MARCA, "marca"),
+    entrada(icono::MAS, "mas"),
+    entrada(icono::MENOS, "menos"),
+    entrada(icono::AJUSTES, "ajustes"),
+    entrada(icono::CARPETA, "carpeta"),
+    entrada(icono::DOCUMENTO, "documento"),
+    entrada(icono::INICIO, "inicio"),
+    entrada(icono::INFO, "info"),
+    entrada(icono::ADVERTENCIA, "advertencia"),
+    entrada(icono::MALLA, "malla"),
+    entrada(icono::REPRODUCIR, "reproducir"),
+    entrada(icono::PAUSA, "pausa"),
+    entrada(icono::DETENER, "detener"),
+    entrada(icono::PASO, "paso"),
+    entrada(icono::AL_INICIO, "al inicio"),
+    entrada(icono::GUARDAR, "guardar"),
+    entrada(icono::EXPORTAR, "exportar"),
+    entrada(icono::TRIANGULO_ABAJO, "triangulo abajo"),
+    entrada(icono::TRIANGULO_DERECHA, "triangulo derecha"),
+    entrada(icono::CANGREJO, "cangrejo"),
 ];
 
 /// Las variantes de un widget: qué aspecto toma con el mismo código (la casilla `VARIANTE` de
@@ -363,6 +444,7 @@ const fn filas(catalogo: u8) -> Option<&'static [Entrada]> {
         cat::LOGICA => Some(&LOGICA),
         cat::CAPAS => Some(&CAPAS),
         cat::AVISOS => Some(&AVISOS),
+        cat::ICONOS => Some(&ICONOS),
         _ => None,
     }
 }
@@ -402,7 +484,7 @@ mod tests {
 
     #[test]
     fn los_catalogos_son_distintos_y_estan_todos() {
-        let c = [cat::WIDGETS, cat::FUNCIONES, cat::LOGICA, cat::CAPAS, cat::AVISOS];
+        let c = [cat::WIDGETS, cat::FUNCIONES, cat::LOGICA, cat::CAPAS, cat::AVISOS, cat::ICONOS];
         assert_eq!(c.len(), N_CATALOGOS as usize);
         for (i, a) in c.iter().enumerate() {
             assert_eq!(*a as usize, i, "los catálogos van seguidos desde 0");

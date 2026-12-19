@@ -42,12 +42,16 @@ where
         Some(widget::CONTEXTUAL) => dibujar_contextual(s, p, d, e, textos),
         Some(widget::BARRA) => dibujar_barra(s, p, d, e),
         Some(widget::TITULO) => dibujar_titulo_partes(s, p, d, e, textos, true, true),
+        Some(widget::HERRAMIENTAS) => dibujar_herramientas(s, p, d, e),
+        Some(widget::HERRAMIENTA) => dibujar_herramienta(s, p, d, e),
+        Some(widget::SEPARADOR) => dibujar_separador(s, p, d, e),
         _ => {}
     }
 }
 
 /// Dibuja todos los widgets en el orden de la tabla (lo de afuera antes que lo de adentro) y
-/// al final las listas abiertas y los menús contextuales, que van encima de todo.
+/// al final las listas abiertas, la ayuda de la herramienta bajo el puntero y los menús
+/// contextuales, que van encima de todo.
 pub fn dibujar_todos<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, textos: &[&str])
 where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
@@ -67,6 +71,7 @@ where
             (Some(widget::DESPLEGABLE), Some(t)) => dibujar_desplegable_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), false, true),
             (Some(widget::MENU), Some(t)) => dibujar_menu_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), false, true),
             (Some(widget::TITULO), _) => dibujar_titulo_partes(s, p, d, e, textos, false, true),
+            (Some(widget::HERRAMIENTA), _) => dibujar_ayuda(s, p, d, e),
             _ => {}
         }
     }
@@ -92,6 +97,96 @@ fn rect_renglon(t: &TensorWidget, caja: Rect, k: usize) -> Rect {
 fn raya_de(s: &Surface, p: &Paleta, t: &TensorWidget, caja: Rect, r: Rect, k: usize, adentro: i32) {
     if k < 128 && t.bits(c0::RAYAS) & (1 << k) != 0 {
         s.fill_rect(Rect::new(caja.x + adentro, r.y - (ALTO_RAYA as i32 + 1) / 2, caja.w.saturating_sub(2 * adentro as u32), 1), p.borde());
+    }
+}
+
+// ── La barra de herramientas ────────────────────────────────────────────────
+
+/// El lado del ícono de una herramienta.
+pub const LADO_ICONO: u32 = 20;
+/// El radio del fondo de una herramienta y el de su ayuda.
+pub const RADIO_HERRAMIENTA: u32 = 8;
+pub const RADIO_AYUDA: u32 = 6;
+
+/// La barra de herramientas de la entidad `e`: el fondo (Contenido) y la raya de abajo
+/// (Borde). Las herramientas y los separadores son sus propias filas.
+pub fn dibujar_herramientas<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    let Some(t) = d.tensor(e) else { return };
+    let Some(r) = lugar_visible(t) else { return };
+    if t.encendida(capa::CONTENIDO) {
+        s.fill_rect(r, p.fondo);
+    }
+    if t.encendida(capa::BORDE) {
+        s.fill_rect(Rect::new(r.x, r.bottom() as i32 - 1, r.w, 1), p.borde());
+    }
+}
+
+/// La herramienta de la entidad `e`: el fondo según su estado (Resaltado: hundida, alternada o
+/// con el puntero encima; apagada, ninguno) y su ícono al centro (Contenido; apagada, tenue).
+/// La ayuda va al final del cuadro ([`dibujar_ayuda`]).
+pub fn dibujar_herramienta<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    let Some(t) = d.tensor(e) else { return };
+    let Some(r) = lugar_visible(t) else { return };
+    let est = t.bits(c0::ESTADO);
+    let apagada = est & estado::APAGADO != 0;
+    if t.encendida(capa::RESALTADO) && !apagada {
+        let fondo = if est & estado::PRESIONADO != 0 {
+            Some(p.control_presionado())
+        } else if est & estado::ACTIVO != 0 {
+            Some(mezclar(p.acento, p.fondo, 70))
+        } else if est & estado::ENCIMA != 0 {
+            Some(p.control_hover())
+        } else {
+            None
+        };
+        if let Some(f) = fondo {
+            s.fill_rounded_rect(r, RADIO_HERRAMIENTA, f);
+        }
+    }
+    if t.encendida(capa::CONTENIDO) {
+        let n = t.leer(Dir::nueva(capa::CONTENIDO, cn::ICONO)).piso();
+        if let Some(i) = Icono::de_numero(n.clamp(0, 255) as u8) {
+            let color = if apagada { p.texto_tenue } else { p.texto };
+            i.dibujar_centrado(s, r.centro().x, r.centro().y, LADO_ICONO, color);
+        }
+    }
+}
+
+/// La ayuda de la herramienta `e`, si tiene el puntero encima y no está hundida: una caja con
+/// el texto (su etiqueta) en su zona de la capa Contenido, debajo del botón.
+pub fn dibujar_ayuda<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    let Some(t) = d.tensor(e) else { return };
+    if lugar_visible(t).is_none() || !t.encendida(capa::CONTENIDO) {
+        return;
+    }
+    let est = t.bits(c0::ESTADO);
+    let texto = d.etiqueta(e).unwrap_or("");
+    if est & estado::ENCIMA == 0 || est & estado::PRESIONADO != 0 || texto.is_empty() {
+        return;
+    }
+    let caja = rect_de(t.rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X)));
+    s.fill_rounded_rect(caja, RADIO_AYUDA, mezclar(p.texto, p.fondo, 230));
+    dibujar_texto_con(s, caja.x + medida::RELLENO_AYUDA as i32, caja.y + medida::ARRIBA_AYUDA as i32, texto, &Fuente::PEQUENA, p.fondo);
+}
+
+/// El separador de la entidad `e`: una raya fina vertical (Contenido).
+pub fn dibujar_separador<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    let Some(t) = d.tensor(e) else { return };
+    let Some(r) = lugar_visible(t) else { return };
+    if t.encendida(capa::CONTENIDO) {
+        s.fill_rect(Rect::new(r.x + 6, r.y + 6, 1, r.h.saturating_sub(12)), p.borde());
     }
 }
 
@@ -1319,6 +1414,176 @@ mod tests {
         r2.agregar(widget::TITULO, "Herramientas", dentro, "").unwrap();
         let app2 = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(600), q(400)] };
         assert!(Director::cargar(&r2, &app2, [TensorWidget::nuevo(), TensorWidget::nuevo()]).is_err());
+    }
+
+    /// Las herramientas del test: abrir; guardar (apagada sin «hay_cambios»); un separador;
+    /// reproducir (alternada con «simulando»).
+    fn relaciones_herramientas(ancho: i64) -> Relaciones<5, 0> {
+        use rustgraph_catalogo::icono;
+        let q = Q64::de_entero;
+        let mut r: Relaciones<5, 0> = Relaciones::nueva();
+        r.agregar(widget::HERRAMIENTAS, "", Lugar::En([q(0), q(0), q(ancho), q(44)]), "").unwrap();
+        let dentro = Lugar::Dentro { de: 0, ancho: Q64::CERO, alto: Q64::CERO };
+        r.agregar(widget::HERRAMIENTA, "Abrir", dentro, "abrir").unwrap();
+        r.icono(icono::CARPETA).unwrap();
+        r.agregar(widget::HERRAMIENTA, "Guardar", dentro, "guardar").unwrap();
+        r.icono(icono::GUARDAR).unwrap();
+        r.si("hay_cambios").unwrap();
+        r.agregar(widget::SEPARADOR, "", dentro, "").unwrap();
+        r.agregar(widget::HERRAMIENTA, "Simular", dentro, "simular").unwrap();
+        r.icono(icono::REPRODUCIR).unwrap();
+        r.activo_si("simulando").unwrap();
+        r
+    }
+
+    /// La barra de herramientas leída del tensor da los mismos píxeles que la
+    /// `BarraHerramientas` de antes, con los dos temas: quieta, con el puntero encima, hundida,
+    /// alternada, apagada (con el puntero encima: sin fondo, el ícono tenue y la ayuda igual).
+    #[test]
+    fn las_herramientas_del_tensor_son_las_de_siempre() {
+        use crate::herramientas::{BarraHerramientas, BotonHerramienta, ALTO_HERRAMIENTAS};
+        use motor::Point2D;
+        use rustgraph_logica::Suceso;
+        const BOTONES: &[BotonHerramienta] = &[
+            BotonHerramienta::nuevo(Icono::Carpeta, 1, "Abrir"),
+            BotonHerramienta::nuevo(Icono::Guardar, 2, "Guardar"),
+            BotonHerramienta::SEPARADOR,
+            BotonHerramienta::nuevo(Icono::Reproducir, 3, "Simular"),
+        ];
+        let q = Q64::de_entero;
+        let (ancho, alto) = (500u32, 120u32);
+        let area = Rect::new(0, 0, ancho, ALTO_HERRAMIENTAS);
+        let r = relaciones_herramientas(ancho as i64);
+        let app = Aplicacion { funciones: &["abrir", "guardar", "simular"], condiciones: &["hay_cambios", "simulando"], textos: &[], paneles: &[], pantalla: [q(ancho as i64), q(alto as i64)] };
+        let pintar = |p: &Paleta, f: &dyn Fn(&Surface)| {
+            let mut px = std::vec![0u32; (ancho * alto) as usize];
+            // SAFETY: el buffer mide ancho × alto y vive mientras se usa la vista.
+            let s = unsafe { Surface::new(px.as_mut_ptr(), ancho, alto, ancho, 16, 8, 0) };
+            s.fill_rect(Rect::new(0, 0, ancho, alto), p.vista);
+            f(&s);
+            px
+        };
+        enum Paso { Mover(i32, i32), Clic(i32, i32), Soltar(i32, i32) }
+        // (nombre, condiciones, pasos). Abrir: x 6..42; guardar: 44..80; simular: 95..131.
+        let casos: &[(&str, u128, &[Paso])] = &[
+            ("quieta", 1, &[]),
+            ("puntero sobre «Abrir»", 1, &[Paso::Mover(20, 20)]),
+            ("«Abrir» hundida", 1, &[Paso::Mover(20, 20), Paso::Clic(20, 20)]),
+            ("«Abrir» soltada", 1, &[Paso::Mover(20, 20), Paso::Clic(20, 20), Paso::Soltar(20, 20)]),
+            ("hundida y el puntero afuera", 1, &[Paso::Mover(20, 20), Paso::Clic(20, 20), Paso::Mover(300, 20)]),
+            ("«Simular» alternada", 0b11, &[]),
+            ("puntero sobre «Simular» alternada", 0b11, &[Paso::Mover(110, 20)]),
+            ("«Guardar» apagada", 0, &[]),
+            ("puntero sobre «Guardar» apagada", 0, &[Paso::Mover(60, 20)]),
+            ("clic en «Guardar» apagada", 0, &[Paso::Mover(60, 20), Paso::Clic(60, 20)]),
+            ("puntero sobre el separador", 1, &[Paso::Mover(87, 20)]),
+            ("de «Abrir» a «Guardar»", 1, &[Paso::Mover(20, 20), Paso::Mover(60, 20)]),
+            ("de «Abrir» a «Guardar» apagada", 0, &[Paso::Mover(20, 20), Paso::Mover(60, 20)]),
+        ];
+        for p in [Paleta::oscura(), Paleta::clara()] {
+            for (nombre, cond, pasos) in casos {
+                let mut d = Director::cargar(&r, &app, core::array::from_fn::<_, 5, _>(|_| TensorWidget::nuevo())).unwrap();
+                let mut b = BarraHerramientas::nueva(BOTONES);
+                assert!(b.fijar_habilitado(2, cond & 1 != 0));
+                assert!(b.fijar_activo(3, cond & 2 != 0));
+                d.vuelta(&Entrada::en(0, 100, Suceso::Movio), *cond);
+                for paso in pasos.iter() {
+                    let (ev, entrada) = match *paso {
+                        Paso::Mover(x, y) => (Evento::MouseMove(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::Movio)),
+                        Paso::Clic(x, y) => (Evento::MouseClick(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::Clic)),
+                        Paso::Soltar(x, y) => (Evento::MouseSuelto(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::Suelto)),
+                    };
+                    b.procesar(&ev, area);
+                    d.vuelta(&entrada, *cond);
+                }
+                let a = pintar(&p, &|s| dibujar_todos(s, &p, &d, &[]));
+                let b = core::cell::RefCell::new(b);
+                let v = pintar(&p, &|s| {
+                    b.borrow_mut().dibujar(s, &p, area);
+                    b.borrow().dibujar_ayuda(s, &p);
+                });
+                assert!(a == v, "{nombre}");
+            }
+        }
+    }
+
+    /// La barra de herramientas: en fila, con 2 píxeles entre una y otra; clic y soltar encima
+    /// corre su función; soltar afuera no; la apagada no se hunde ni corre; Enter tampoco la
+    /// toca (no toma el foco); una condición o un ícono que no existen lo dicen.
+    #[test]
+    fn las_herramientas_tocan_y_se_apagan() {
+        use rustgraph_logica::Suceso;
+        let q = Q64::de_entero;
+        let r = relaciones_herramientas(500);
+        let app = Aplicacion { funciones: &["abrir", "guardar", "simular"], condiciones: &["hay_cambios", "simulando"], textos: &[], paneles: &[], pantalla: [q(500), q(120)] };
+        let mut d = Director::cargar(&r, &app, core::array::from_fn::<_, 5, _>(|_| TensorWidget::nuevo())).unwrap();
+        let lugar = |d: &Director<[TensorWidget; 5], 5, 0>, e: u8| d.tensor(e).unwrap().rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso());
+        assert_eq!(lugar(&d, 1), [6, 4, 36, 36]);
+        assert_eq!(lugar(&d, 2), [44, 4, 36, 36]);
+        assert_eq!(lugar(&d, 3), [82, 4, 11, 36]);
+        assert_eq!(lugar(&d, 4), [95, 4, 36, 36]);
+        let z = d.tensor(1).unwrap().rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X)).map(|v| v.piso());
+        assert_eq!((z[0], z[1], z[3]), (6, 46, 24), "la ayuda, debajo del botón");
+        let tocar = |d: &mut Director<[TensorWidget; 5], 5, 0>, x: i64, cond: u128| {
+            d.vuelta(&Entrada::en(x, 20, Suceso::Movio), cond);
+            d.vuelta(&Entrada::en(x, 20, Suceso::Clic), cond);
+            let s = d.vuelta(&Entrada::en(x, 20, Suceso::Suelto), cond);
+            let mut f = [0u16; 4];
+            f[..s.funciones().len()].copy_from_slice(s.funciones());
+            (s.funciones().len(), f[0])
+        };
+        // De una a otra: la de antes ya no tiene el puntero encima (la tapa la de al lado, que
+        // toma el suceso).
+        d.vuelta(&Entrada::en(20, 20, Suceso::Movio), 0);
+        d.vuelta(&Entrada::en(60, 20, Suceso::Movio), 0);
+        assert_eq!(d.tensor(1).unwrap().bits(c0::ESTADO) & estado::ENCIMA, 0);
+        assert!(d.tensor(2).unwrap().bits(c0::ESTADO) & estado::ENCIMA != 0);
+        assert_eq!(tocar(&mut d, 20, 0), (1, 0), "abrir");
+        assert_eq!(tocar(&mut d, 60, 1), (1, 1), "guardar, con cambios");
+        assert_eq!(tocar(&mut d, 60, 0).0, 0, "guardar apagada no corre");
+        assert_eq!(d.tensor(2).unwrap().bits(c0::ESTADO) & estado::PRESIONADO, 0, "ni se hunde");
+        assert!(d.tensor(2).unwrap().bits(c0::ESTADO) & estado::APAGADO != 0);
+        // Soltar afuera: se arrepiente.
+        d.vuelta(&Entrada::en(110, 20, Suceso::Movio), 0);
+        d.vuelta(&Entrada::en(110, 20, Suceso::Clic), 0);
+        d.vuelta(&Entrada::en(300, 20, Suceso::Movio), 0);
+        assert!(d.vuelta(&Entrada::en(300, 20, Suceso::Suelto), 0).funciones().is_empty());
+        // Alternada mientras se cumple «simulando».
+        d.vuelta(&Entrada::en(300, 20, Suceso::Movio), 0b10);
+        assert!(d.tensor(4).unwrap().bits(c0::ESTADO) & estado::ACTIVO != 0);
+        d.vuelta(&Entrada::en(300, 20, Suceso::Movio), 0);
+        assert_eq!(d.tensor(4).unwrap().bits(c0::ESTADO) & estado::ACTIVO, 0);
+        // Una condición que la app no tiene, o un ícono que no existe, lo dicen.
+        let app2 = Aplicacion { condiciones: &["hay_cambios"], ..app };
+        assert!(Director::cargar(&r, &app2, core::array::from_fn::<_, 5, _>(|_| TensorWidget::nuevo())).is_err());
+        let mut r3: Relaciones<2, 0> = Relaciones::nueva();
+        assert!(r3.icono(1).is_err(), "sin widget arriba");
+        r3.agregar(widget::HERRAMIENTAS, "", Lugar::En([q(0), q(0), q(500), q(44)]), "").unwrap();
+        assert!(r3.icono(0).is_err() && r3.icono(31).is_err());
+        // Más de las que entran en la barra: lo dice.
+        let mut r4: Relaciones<4, 0> = Relaciones::nueva();
+        r4.agregar(widget::HERRAMIENTAS, "", Lugar::En([q(0), q(0), q(100), q(44)]), "").unwrap();
+        let dentro = Lugar::Dentro { de: 0, ancho: Q64::CERO, alto: Q64::CERO };
+        for _ in 0..3 {
+            r4.agregar(widget::HERRAMIENTA, "", dentro, "").unwrap();
+        }
+        let app4 = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(500), q(120)] };
+        assert!(Director::cargar(&r4, &app4, core::array::from_fn::<_, 4, _>(|_| TensorWidget::nuevo())).is_err());
+    }
+
+    /// El catálogo de íconos va en el orden de `Icono::TODOS`, con los mismos nombres.
+    #[test]
+    fn los_iconos_del_catalogo_son_los_de_aspecto() {
+        use rustgraph_catalogo::{cat, nombre, Clave};
+        for (i, ic) in Icono::TODOS.iter().enumerate() {
+            let n = nombre(Clave::nueva(cat::ICONOS, i as u8 + 1)).expect("cada ícono tiene su número");
+            let a = std::format!("{ic:?}").to_lowercase();
+            let b: std::string::String = n.chars().filter(|c| *c != ' ').collect();
+            assert_eq!(a, b);
+            assert_eq!(Icono::de_numero(i as u8 + 1), Some(*ic));
+        }
+        assert_eq!(Icono::de_numero(0), None);
+        assert_eq!(Icono::de_numero(Icono::TODOS.len() as u8 + 1), None);
     }
 
     /// Un menú contextual que no entra en su zona lo dice al cargar.

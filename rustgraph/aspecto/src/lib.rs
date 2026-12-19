@@ -324,6 +324,15 @@ impl Icono {
         Icono::TrianguloAbajo, Icono::TrianguloDerecha, Icono::Cangrejo,
     ];
 
+    /// El ícono de un número del catálogo de íconos (`rustgraph_catalogo::icono`): el lugar en
+    /// [`Icono::TODOS`] más uno (el 0 es «ninguno»). `None` si no hay ícono con ese número.
+    pub const fn de_numero(n: u8) -> Option<Icono> {
+        if n == 0 || n as usize > Icono::TODOS.len() {
+            return None;
+        }
+        Some(Icono::TODOS[n as usize - 1])
+    }
+
     /// Trazos del ícono en la grilla de 16×16.
     pub const fn trazos(self) -> &'static [Trazo] {
         match self {

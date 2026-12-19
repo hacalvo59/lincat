@@ -55,7 +55,7 @@ pub fn vuelta(d: &mut D, x: i64, y: i64, s: Suceso) -> Salida {
 /// Los bits del estado, con sus nombres.
 fn nombres_estado(b: u128) -> String {
     let mut v = Vec::new();
-    for (bit, n) in [(estado::ENCIMA, "ENCIMA"), (estado::TOMADO, "TOMADO"), (estado::PRESIONADO, "PRESIONADO"), (estado::FOCO, "FOCO"), (estado::ABIERTO, "ABIERTO")] {
+    for (bit, n) in [(estado::ENCIMA, "ENCIMA"), (estado::TOMADO, "TOMADO"), (estado::PRESIONADO, "PRESIONADO"), (estado::FOCO, "FOCO"), (estado::ABIERTO, "ABIERTO"), (estado::APAGADO, "APAGADO"), (estado::ACTIVO, "ACTIVO")] {
         if b & bit != 0 {
             v.push(n);
         }
@@ -180,6 +180,11 @@ fn tabla(s: &Surface, p: &Paleta, x: i32, mut y: i32, d: &D, f: &Ficha) {
             }
             if c == capa::CONTENIDO {
                 lineas.push(format!("VARIANTE (casilla 0) = {}", t.variante(capa::CONTENIDO)));
+                let icono = t.leer(Dir::nueva(capa::CONTENIDO, cn::ICONO)).piso();
+                if icono > 0 {
+                    let n = rustgraph_catalogo::nombre(Clave::nueva(cat::ICONOS, icono as u8)).unwrap_or("?");
+                    lineas.push(format!("ICONO (8) = {icono} ({n}, del catálogo de íconos)"));
+                }
                 if d.valor(f.ent).is_some() {
                     let (min, max) = t.rango();
                     lineas.push(format!("VALOR (5) = {} · MIN (6) = {} · MAX (7) = {}", t.valor().piso(), min.piso(), max.piso()));
@@ -1066,6 +1071,88 @@ pub fn barra_casos() -> Vec<Caso> {
     ]
 }
 
+// ── La barra de herramientas ────────────────────────────────────────────────
+
+const ORDENES_HERRAMIENTAS: &[&str] = &["abrir", "guardar", "simular"];
+
+/// La barra de herramientas (entidad 0) en (x, y), de 260 × 44: «Abrir» (1, con `icono`),
+/// «Guardar» (2, solo con «hay_cambios»), un separador (3) y «Simular» (4, alternada con
+/// «simulando»).
+fn herramientas_con(x: i64, y: i64, icono: u8) -> D {
+    use rustgraph_catalogo::icono as ic;
+    armar_con(ORDENES_HERRAMIENTAS, &["hay_cambios", "simulando"], |r| {
+        r.agregar(widget::HERRAMIENTAS, "", en(x, y, 260, 44), "").unwrap();
+        r.agregar(widget::HERRAMIENTA, "Abrir", dentro(0), "abrir").unwrap();
+        r.icono(icono).unwrap();
+        r.agregar(widget::HERRAMIENTA, "Guardar", dentro(0), "guardar").unwrap();
+        r.icono(ic::GUARDAR).unwrap();
+        r.si("hay_cambios").unwrap();
+        r.agregar(widget::SEPARADOR, "", dentro(0), "").unwrap();
+        r.agregar(widget::HERRAMIENTA, "Simular", dentro(0), "simular").unwrap();
+        r.icono(ic::REPRODUCIR).unwrap();
+        r.activo_si("simulando").unwrap();
+    })
+}
+
+fn armar_herramientas(x: i64, y: i64) -> D {
+    herramientas_con(x, y, rustgraph_catalogo::icono::CARPETA)
+}
+
+pub const HERRAMIENTAS: Ficha = Ficha {
+    archivo: "herramientas",
+    ent: 1,
+    nombre: "La barra de herramientas",
+    funciones: ORDENES_HERRAMIENTAS,
+    armar: armar_herramientas,
+    tam: (290, 100),
+    en: (10, 10),
+    pinta: ["", "el ícono y, con el puntero encima, la ayuda", "", "", "el fondo: encima, hundida o alternada", "", ""],
+    preparar: |d, x, y| {
+        vuelta(d, x + 20, y + 20, Suceso::Movio);
+    },
+    marcas: &[((-40, -50), (6, 4), 0), ((200, -40), (24, 22), 1), ((-40, 30), (8, 30), 4), ((200, 110), (60, 68), 1)],
+    vueltas: &[
+        ("cargada: quieta", (-12, -12), Suceso::Nada),
+        ("el puntero sobre «Abrir»: la ayuda", (20, 20), Suceso::Movio),
+        ("clic: se hunde", (20, 20), Suceso::Clic),
+        ("soltar encima: corre «abrir»", (20, 20), Suceso::Suelto),
+        ("el puntero sobre «Guardar» (apagada)", (60, 20), Suceso::Movio),
+        ("clic: no se hunde", (60, 20), Suceso::Clic),
+        ("soltar: nada", (60, 20), Suceso::Suelto),
+    ],
+};
+
+pub fn herramientas_casos() -> Vec<Caso> {
+    let (x, y) = HERRAMIENTAS.en;
+    // Con las condiciones `cond` (bit 0: «hay_cambios»; bit 1: «simulando») y los pasos.
+    let con = move |icono: u8, cond: u128, pasos: &'static [(i64, i64, Suceso)]| {
+        let mut d = herramientas_con(x, y, icono);
+        d.vuelta(&Entrada::en(-100, -100, Suceso::Movio), cond);
+        for &(px, py, su) in pasos {
+            d.vuelta(&Entrada::en(x + px, y + py, su), cond);
+        }
+        d
+    };
+    use rustgraph_catalogo::icono::{CANGREJO, CARPETA};
+    const ENCIMA: &[(i64, i64, Suceso)] = &[(20, 20, Suceso::Movio)];
+    vec![
+        caso("la de siempre: quieta", move |s, p| dibujar_todos(s, p, &con(CARPETA, 1, &[]), &[])),
+        caso("el puntero encima: la ayuda", move |s, p| dibujar_todos(s, p, &con(CARPETA, 1, ENCIMA), &[])),
+        caso("clic: hundida", move |s, p| dibujar_todos(s, p, &con(CARPETA, 1, &[(20, 20, Suceso::Movio), (20, 20, Suceso::Clic)]), &[])),
+        caso(".si(\"hay_cambios\") sin cambios: apagada", move |s, p| dibujar_todos(s, p, &con(CARPETA, 0, &[(60, 20, Suceso::Movio)]), &[])),
+        caso(".activo_si(\"simulando\"): alternada", move |s, p| dibujar_todos(s, p, &con(CARPETA, 0b11, &[]), &[])),
+        caso("ojo RESALTADO apagado (tema CNC)", move |s, p| {
+            let mut d = con(CARPETA, 0b11, ENCIMA);
+            for e in [1, 4] {
+                assert!(d.encender(e, capa::RESALTADO, false));
+            }
+            dibujar_todos(s, p, &d, &[]);
+        }),
+        caso("r.icono(icono::CANGREJO)", move |s, p| dibujar_todos(s, p, &con(CANGREJO, 1, &[]), &[])),
+        caso("p.acento verde (la paleta)", move |s, p| dibujar_todos(s, &verde(p), &con(CARPETA, 0b11, &[]), &[])),
+    ]
+}
+
 /// Todas las fichas.
 pub fn todas_las_fichas(dir: &str, p: &Paleta, sufijo: &str) {
     todas(dir, p, sufijo, &ETIQUETA, &etiqueta_casos());
@@ -1079,4 +1166,5 @@ pub fn todas_las_fichas(dir: &str, p: &Paleta, sufijo: &str) {
     todas(dir, p, sufijo, &DESPLAZABLE, &desplazable_casos());
     todas(dir, p, sufijo, &CONTEXTUAL, &contextual_casos());
     todas(dir, p, sufijo, &BARRA, &barra_casos());
+    todas(dir, p, sufijo, &HERRAMIENTAS, &herramientas_casos());
 }

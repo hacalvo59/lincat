@@ -80,6 +80,13 @@ pub mod medida {
     /// y el ancho mínimo de la lista.
     pub const SEPARACION_BARRA: i64 = 3;
     pub const ANCHO_LISTA_BARRA: i64 = 180;
+    /// La ayuda del botón con ícono: entre el botón y la ayuda, el relleno del texto a cada
+    /// lado y su alto.
+    pub const SEPARACION_AYUDA: i64 = 6;
+    pub const RELLENO_AYUDA: i64 = 8;
+    pub const ALTO_AYUDA: i64 = 24;
+    /// La ayuda: el texto, a esa distancia del borde de arriba.
+    pub const ARRIBA_AYUDA: i64 = 4;
 }
 
 /// El riel de un deslizador en `lugar`: a la izquierda, con lugar a la derecha para su nombre
@@ -300,6 +307,9 @@ pub struct Director<'a, S, const R: usize, const O: usize> {
     /// Por entidad: su nodo en el plan y su destino.
     nodo_de: [u8; R],
     destino: [u16; R],
+    /// Por entidad: la condición que la habilita y la que la deja alternada.
+    si_de: [u16; R],
+    activo_de: [u16; R],
     /// Por opción: su destino, su condición, la de la opción que va en su lugar y su destino,
     /// y el texto de la app que muestra como atajo.
     op_destino: [u16; O],
@@ -349,6 +359,8 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             n_nodos: 0,
             nodo_de: [0; R],
             destino: [NINGUNO; R],
+            si_de: [NINGUNO; R],
+            activo_de: [NINGUNO; R],
             op_destino: [NINGUNO; O],
             op_si: [NINGUNO; O],
             op_alt_si: [NINGUNO; O],
@@ -393,6 +405,8 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         };
         self.nodo_de[e as usize] = i as u8;
         self.destino[e as usize] = buscar_nombre(fila.destino, app.funciones, TipoError::SinDestino, e)?;
+        self.si_de[e as usize] = buscar_nombre(fila.si, app.condiciones, TipoError::SinCondicion, e)?;
+        self.activo_de[e as usize] = buscar_nombre(fila.activo_si, app.condiciones, TipoError::SinCondicion, e)?;
         for (k, o) in self.rel.opciones_de(e).enumerate() {
             let j = fila.primera as usize + k;
             self.op_destino[j] = buscar_nombre(o.destino, app.funciones, TipoError::SinDestino, e)?;
@@ -429,6 +443,9 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             }
         }
         t.poner_bits(c0::RAYAS, rayas);
+        if fila.icono != 0 {
+            assert!(t.escribir(Dir::nueva(capa::CONTENIDO, cn::ICONO), Q64::de_entero(fila.icono as i64)));
+        }
         Ok(())
     }
 
@@ -462,9 +479,10 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         let se_pasa = |sobra: i64| ErrorCarga { nombre: fila.etiqueta, tiene: sobra as usize, ..ErrorCarga::nuevo(TipoError::NoEntraAdentro, e) };
         match fila.lugar {
             Lugar::Dentro { ancho, alto, .. } if matches!(def(afuera.widget).map(|w| w.contenedor), Some(Contenedor::Fila { .. })) => {
-                // En fila: de izquierda a derecha, pegados; a lo alto, todo menos `arriba` arriba y
-                // abajo. El título de la barra mide lo que su texto más el relleno.
-                let Some(Contenedor::Fila { izquierda, arriba }) = def(afuera.widget).map(|w| w.contenedor) else { unreachable!() };
+                // En fila: de izquierda a derecha, con `entre` entre uno y otro; a lo alto, todo
+                // menos `arriba` arriba y abajo. El título de la barra mide lo que su texto más el
+                // relleno.
+                let Some(Contenedor::Fila { izquierda, arriba, entre }) = def(afuera.widget).map(|w| w.contenedor) else { unreachable!() };
                 let tamano = def(fila.widget).expect("Relaciones solo acepta widgets del catálogo").tamano;
                 let ancho = match ancho.piso() {
                     0 if fila.widget == widget::TITULO => ancho_texto_con(fila.etiqueta, &Fuente::NORMAL) as i64 + 2 * medida::RELLENO,
@@ -477,7 +495,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                 if derecha > 0 || abajo > 0 {
                     return Err(se_pasa(derecha.max(abajo)));
                 }
-                self.apilado[de as usize] += ancho;
+                self.apilado[de as usize] += ancho + entre;
                 Ok([q(x), q(py + arriba), q(ancho), q(alto)])
             }
             Lugar::Dentro { ancho, alto, .. } => {
@@ -532,6 +550,12 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                     let [x, y, w, _] = r.map(|v| v.piso());
                     let m = (ALTO_CABECERA - medida::CERRAR) / 2;
                     t.poner_rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X), [q(x + w - m - medida::CERRAR), q(y + m), q(medida::CERRAR), q(medida::CERRAR)]);
+                }
+                if fila.widget == widget::HERRAMIENTA {
+                    // La ayuda, debajo del botón: la zona de su capa Contenido.
+                    let [x, y, _, h] = r.map(|v| v.piso());
+                    let ancho = ancho_texto_con(fila.etiqueta, &Fuente::PEQUENA) as i64 + 2 * medida::RELLENO_AYUDA;
+                    t.poner_rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X), [q(x), q(y + h + medida::SEPARACION_AYUDA), q(ancho), q(medida::ALTO_AYUDA)]);
                 }
                 if fila.widget == widget::DESLIZADOR {
                     // El riel es la zona de su capa Contenido: ahí lo busca DESLIZAR.
@@ -729,6 +753,8 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         // los costados) es del director, que mira a todos sus títulos a la vez (como el foco).
         self.pasar_de_titulo(&mut e_vuelta, &mut s);
         let abiertos_antes = self.titulos_abiertos();
+        // Un suceso del ratón que ya tomó uno de más arriba: los de abajo están tapados.
+        let mut tapado = false;
         // El de más arriba primero (el último declarado).
         for e in (0..self.n).rev() {
             let fila = *self.rel.fila(e as u8).expect("la fila existe");
@@ -749,6 +775,19 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             }
             t.poner_bits(c0::HABILITADOS, hab);
             t.poner_bits(c0::ALTERNAS, alt);
+            if tapado {
+                // El puntero está sobre otro, que lo tapa: este no lo tiene encima.
+                t.con_bits(c0::ESTADO, estado::ENCIMA, false);
+            }
+            // Apagado mientras no se cumpla su condición; alternado mientras se cumpla la otra.
+            let mut est = t.bits(c0::ESTADO) & !(estado::APAGADO | estado::ACTIVO);
+            if !cumple(self.si_de[e]) {
+                est |= estado::APAGADO;
+            }
+            if self.activo_de[e] != NINGUNO && cumple(self.activo_de[e]) {
+                est |= estado::ACTIVO;
+            }
+            t.poner_bits(c0::ESTADO, est);
             let i = self.nodo_de[e] as usize;
             for g in &self.plan[i][..self.largo[i] as usize] {
                 g(t, &e_vuelta);
@@ -775,8 +814,10 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                 }
             }
             if t.bits(c0::ESTADO) & estado::TOMADO != 0 && !s.tomado {
-                // Los de abajo ya no lo ven: les llega solo dónde está el puntero.
+                // Los de abajo ya no lo ven: les llega solo dónde está el puntero, y si era del
+                // ratón, quedan tapados.
                 s.tomado = true;
+                tapado = e_vuelta.suceso.de_raton();
                 e_vuelta.suceso = Suceso::Nada;
             }
         }
