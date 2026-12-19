@@ -20,11 +20,11 @@ entry!(run);
 
 /// Espera cuando no hay nada que dibujar.
 const REPOSO_NS: u64 = 1_000_000;
-/// Tamaños máximos.
-const EDITOR_BYTES: usize = 64 << 20;
+/// Tamaños máximos. Los editores piden además su memoria fija (historia y portapapeles).
+const EDITOR_BYTES: usize = componentes::editor::bytes_memoria(64 << 20);
 const DXF_BYTES: usize = 32 << 20;
 /// El código W de la ventana del cubo.
-const TEXTO_W_BYTES: usize = 4 << 20;
+const TEXTO_W_BYTES: usize = componentes::editor::bytes_memoria(4 << 20);
 const DXF_ELEMENTOS: usize = 100_000;
 const DXF_CONTORNOS: usize = 20_000;
 /// Celdas de la simulación con material (por el triple: material, pieza y choques).
@@ -227,6 +227,11 @@ fn run() -> i32 {
     let (w, h) = (d.width(), d.height());
     eprintln!("cam: pantalla {}x{} @ {} Hz", w, h, d.refresh_hz());
 
+    // El caché de las letras (la memoria la da main). Sin él se dibuja igual, más despacio.
+    if !reservar::<rustgraph_texto::Casilla>(rustgraph_texto::CASILLAS).is_some_and(rustgraph_texto::dar_cache) {
+        eprintln!("cam: sin caché de letras (no hubo memoria)");
+    }
+
     // ── Memoria grande ──
     let memoria = (|| {
         Some(Memoria {
@@ -247,6 +252,8 @@ fn run() -> i32 {
             material_color: reservar::<u32>(w as usize * h as usize)?,
             cubos: reservar::<u8>(cam_biblioteca::capas::bytes_memoria())?,
             texto_w: reservar::<u8>(TEXTO_W_BYTES)?,
+            archivos_nombres: reservar::<u8>(componentes::dialogo::BANCO_NOMBRES)?,
+            archivos_entradas: reservar::<componentes::dialogo::Entrada>(componentes::dialogo::MAX_ENTRADAS)?,
         })
     })();
     let Some(memoria) = memoria else {

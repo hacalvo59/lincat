@@ -83,6 +83,26 @@ const MAX_ESTADOS: usize = 4096;
 const OPS_HISTORIA: usize = 256;
 const BYTES_HISTORIA: usize = 32 * 1024;
 const BYTES_PORTAPAPELES: usize = 16 * 1024;
+/// Lo que el editor toma de la memoria que le dan, además del texto: los bytes de la historia
+/// (deshacer) y los del portapapeles propio.
+pub const MEMORIA_FIJA: usize = BYTES_HISTORIA + BYTES_PORTAPAPELES;
+
+/// Bytes que hay que darle a [`Editor::nuevo`] para un texto de hasta `texto` bytes.
+pub const fn bytes_memoria(texto: usize) -> usize {
+    texto + MEMORIA_FIJA
+}
+
+/// La memoria que se le dio al editor no alcanza (menos de [`MEMORIA_FIJA`] más un byte de texto).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct SinMemoria {
+    pub dada: usize,
+}
+
+impl SinMemoria {
+    pub const fn mensaje(&self) -> &'static str {
+        "la memoria del editor no alcanza: pedirla con editor::bytes_memoria(bytes del texto)"
+    }
+}
 /// Lo más largo que se busca (bytes): la búsqueda se guarda para resaltar sus coincidencias.
 pub const MAX_PATRON: usize = 128;
 /// Período de parpadeo del cursor.
@@ -209,9 +229,11 @@ pub struct Editor<'a> {
     n_hist: usize,
     /// Operaciones aplicadas (el resto, hasta `n_hist`, se pueden rehacer).
     pos_hist: usize,
-    hist_datos: [u8; BYTES_HISTORIA],
+    /// Los bytes de la historia (de la memoria que da quien llama).
+    hist_datos: &'a mut [u8],
     grupo: u32,
-    porta: [u8; BYTES_PORTAPAPELES],
+    /// El portapapeles propio (de la memoria que da quien llama).
+    porta: &'a mut [u8],
     n_porta: usize,
     /// El portapapeles compartido con los otros widgets y las otras apps (lo da la app). Sin él,
     /// el editor usa solo el suyo.
@@ -280,8 +302,16 @@ const fn es_continuacion(b: u8) -> bool {
 }
 
 impl<'a> Editor<'a> {
-    pub fn nuevo(almacen: &'a mut [u8]) -> Self {
-        Self {
+    /// Un editor vacío sobre `memoria`, que da quien llama: [`bytes_memoria`] de los bytes del
+    /// texto (el texto usa lo que sobra de [`MEMORIA_FIJA`]). Si no alcanza, lo dice.
+    pub fn nuevo(memoria: &'a mut [u8]) -> Result<Self, SinMemoria> {
+        let dada = memoria.len();
+        if dada <= MEMORIA_FIJA {
+            return Err(SinMemoria { dada });
+        }
+        let (almacen, fija) = memoria.split_at_mut(dada - MEMORIA_FIJA);
+        let (hist_datos, porta) = fija.split_at_mut(BYTES_HISTORIA);
+        Ok(Self {
             buf: almacen,
             n: 0,
             cur: 0,
@@ -311,9 +341,9 @@ impl<'a> Editor<'a> {
             hist: [OP_VACIA; OPS_HISTORIA],
             n_hist: 0,
             pos_hist: 0,
-            hist_datos: [0; BYTES_HISTORIA],
+            hist_datos,
             grupo: 0,
-            porta: [0; BYTES_PORTAPAPELES],
+            porta,
             n_porta: 0,
             compartido: None,
             error_portapapeles: None,
@@ -344,7 +374,7 @@ impl<'a> Editor<'a> {
             vim: false,
             estado_vim: Vim::nuevo(),
             vista_visual: None,
-        }
+        })
     }
 
     // ── Contenido ────────────────────────────────────────────────────
@@ -1874,7 +1904,7 @@ mod tests {
     use std::vec;
 
     pub(crate) fn editor<'b>(buf: &'b mut [u8], texto: &str) -> Editor<'b> {
-        let mut e = Editor::nuevo(buf);
+        let mut e = Editor::nuevo(buf).unwrap();
         e.cargar(texto.as_bytes()).unwrap();
         e.area = Rect::new(0, 0, 400, 10 * ALTO_LINEA as u32 + 2 * MARGEN as u32);
         e.poner_foco(true);
@@ -1894,7 +1924,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&c);
         std::fs::create_dir_all(&c).unwrap();
         let p = rustgraph_portapapeles::Portapapeles::en(c.as_bytes()).unwrap();
-        let (mut b1, mut b2) = (vec![0u8; 1024], vec![0u8; 1024]);
+        let (mut b1, mut b2) = (vec![0u8; crate::bytes_memoria(1024)], vec![0u8; crate::bytes_memoria(1024)]);
         let mut ide = editor(&mut b1, "G0 X0\nG1 X10 F800\n");
         let mut cam = editor(&mut b2, "");
         ide.compartido = Some(&p);
@@ -1919,7 +1949,7 @@ mod tests {
 
     #[test]
     fn las_teclas_muertas_escriben_acentos() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "");
         e.teclado.distribucion = rustgraph_teclado::Distribucion::Latinoamerica;
         // c a n c i ´ o n, espacio, ´ b → «canción ´b»: lo que no combina no se pierde.
@@ -1931,7 +1961,7 @@ mod tests {
 
     #[test]
     fn escribir_y_lineas() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "");
         assert!(e.insertar(b"G0 X0\nG1 X10"));
         assert_eq!(e.total_lineas(), 2);
@@ -1944,7 +1974,7 @@ mod tests {
 
     #[test]
     fn utf8_y_flechas() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "(año ñu)");
         e.ir_a(0, false);
         for _ in 0..3 {
@@ -1963,7 +1993,7 @@ mod tests {
 
     #[test]
     fn arriba_abajo_conserva_columna() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "G1 X100 Y200\nM3\nG0 Z5 F600");
         e.ir_a(9, false); // línea 1, columna 10
         tecla(&mut e, codigo::ABAJO);
@@ -1977,7 +2007,7 @@ mod tests {
 
     #[test]
     fn deshacer_rehacer_agrupa_escritura() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "G0\n");
         e.ir_a(e.texto().len(), false);
         let mut t = Teclado::nuevo(rustgraph_teclado::Distribucion::Us);
@@ -2003,7 +2033,7 @@ mod tests {
 
     #[test]
     fn copiar_pegar_y_buscar() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "G1 X1\nG1 X2\nG1 X3");
         assert!(e.buscar(b"X2"));
         assert_eq!(e.texto_seleccionado(), b"X2");
@@ -2024,7 +2054,7 @@ mod tests {
 
     #[test]
     fn distribucion_latinoamericana_escribe_comentarios() {
-        let mut b = vec![0u8; 256];
+        let mut b = vec![0u8; crate::bytes_memoria(256)];
         let mut e = editor(&mut b, "");
         e.teclado = Teclado::nuevo(rustgraph_teclado::Distribucion::Latinoamerica);
         tecla(&mut e, codigo::MAYUS_IZQ); // queda presionada hasta liberar
@@ -2039,7 +2069,7 @@ mod tests {
 
     #[test]
     fn almacen_lleno_y_solo_lectura() {
-        let mut b = vec![0u8; 8];
+        let mut b = vec![0u8; crate::bytes_memoria(8)];
         let mut e = editor(&mut b, "G0 X1");
         assert!(!e.insertar(b"2345"), "no entra");
         assert!(e.insertar(b"23"));
@@ -2054,7 +2084,7 @@ mod tests {
         for i in 0..100_000 {
             texto.push_str(&std::format!("N{i} G1 X{i}\n"));
         }
-        let mut b = vec![0u8; texto.len() + 64];
+        let mut b = vec![0u8; crate::bytes_memoria(texto.len() + 64)];
         let mut e = editor(&mut b, &texto);
         assert_eq!(e.total_lineas(), 100_001);
         e.resaltar_linea(Some(50_000));
@@ -2076,8 +2106,8 @@ mod tests {
         for i in 1..=200 {
             texto.push_str(&std::format!("N{i}\n"));
         }
-        let mut b = vec![0u8; 4096];
-        let mut e = Editor::nuevo(&mut b);
+        let mut b = vec![0u8; crate::bytes_memoria(4096)];
+        let mut e = Editor::nuevo(&mut b).unwrap();
         e.cargar(texto.as_bytes()).unwrap();
         e.resaltar_linea(Some(100));
         let (w, h) = (300u32, 220u32);
@@ -2090,7 +2120,7 @@ mod tests {
 
     #[test]
     fn clic_y_arrastre_seleccionan() {
-        let mut b = vec![0u8; 256];
+        let mut b = vec![0u8; crate::bytes_memoria(256)];
         let mut e = editor(&mut b, "G1 X100\nG1 Y200");
         let area = e.area;
         let celda = x_columna(&e.fuente, 1);
@@ -2108,7 +2138,7 @@ mod tests {
 
     #[test]
     fn dibuja_sin_salirse_del_area() {
-        let mut b = vec![0u8; 4096];
+        let mut b = vec![0u8; crate::bytes_memoria(4096)];
         let mut e = editor(&mut b, "G0 X0 (inicio)\nG1 X10 F600 ; corte\nM30");
         e.resaltar_linea(Some(2));
         let (w, h) = (500u32, 300u32);
@@ -2138,7 +2168,7 @@ mod tests {
 
     #[test]
     fn buscar_mayusculas_y_vuelta() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "G1 X10\ng1 X20\nG1 X30");
         e.ir_a(0, false);
         // Distinguiendo mayúsculas: solo las «G1».
@@ -2161,7 +2191,7 @@ mod tests {
 
     #[test]
     fn buscar_palabra_entera() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "X10 X1 X1_A X1\nñX1");
         e.ir_a(0, false);
         assert_eq!(e.contar(b"X1", MAY), 5);
@@ -2177,7 +2207,7 @@ mod tests {
 
     #[test]
     fn buscar_hacia_atras() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "ab ab ab");
         let atras = OpcionesBusqueda { atras: true, ..MAY };
         e.ir_a(8, false);
@@ -2194,7 +2224,7 @@ mod tests {
 
     #[test]
     fn reemplazar_uno_por_uno() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "F100 F100 F100");
         e.ir_a(0, false);
         // Sin selección: solo busca la primera.
@@ -2223,7 +2253,7 @@ mod tests {
 
     #[test]
     fn reemplazar_todo_un_solo_deshacer() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "G1 X1\ng1 X2\nG1 X3");
         e.ir_a(17, false);
         assert!(e.insertar(b"(fin)"));
@@ -2256,7 +2286,7 @@ mod tests {
 
     #[test]
     fn reemplazar_todo_palabra_mira_el_original() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         // En el original, «-a» entera está solo al principio (la segunda va pegada a una «a»).
         let mut e = editor(&mut b, "-a-a");
         assert_eq!(e.contar(b"-a", PALABRA), 1);
@@ -2265,7 +2295,7 @@ mod tests {
         assert_eq!(r.cuantos, 1);
         assert_eq!(txt(&e), "--a");
         // Y no se pierde una que sí estaba: «-» entera dos veces seguidas.
-        let mut b2 = vec![0u8; 1024];
+        let mut b2 = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b2, "--");
         assert_eq!(e.contar(b"-", PALABRA), 2);
         let r = e.reemplazar_todo(b"-", b"x", PALABRA);
@@ -2276,7 +2306,7 @@ mod tests {
     #[test]
     fn reemplazar_todo_sin_lugar_en_la_historia() {
         // 200 coincidencias = 400 operaciones: más que la historia. Se hace igual y lo dice.
-        let mut b = vec![0u8; 4096];
+        let mut b = vec![0u8; crate::bytes_memoria(4096)];
         let mut texto = std::string::String::new();
         for _ in 0..200 {
             texto.push_str("a ");
@@ -2290,7 +2320,7 @@ mod tests {
         // No queda nada a medias para deshacer.
         assert!(!e.deshacer());
         // El almacén lleno: se hace lo que entra y lo dice.
-        let mut b2 = vec![0u8; 8];
+        let mut b2 = vec![0u8; crate::bytes_memoria(8)];
         let mut e = editor(&mut b2, "a a a a");
         let r = e.reemplazar_todo(b"a", b"bb", MAY);
         assert!(r.sin_lugar);
@@ -2302,7 +2332,7 @@ mod tests {
 
     #[test]
     fn escribir_sobre_seleccion_y_seguir() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "X10");
         e.ir_a(1, false);
         e.ir_a(3, true);
@@ -2318,7 +2348,7 @@ mod tests {
 
     #[test]
     fn busqueda_resaltada_y_solo_lectura() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "G1 G1");
         assert!(e.fijar_busqueda(b"G1", MAY));
         assert!(!e.fijar_busqueda(&[b'a'; MAX_PATRON + 1], MAY));
@@ -2331,7 +2361,7 @@ mod tests {
 
     #[test]
     fn todo_encendido_dibuja_dentro_y_en_su_lugar() {
-        let mut b = vec![0u8; 4096];
+        let mut b = vec![0u8; crate::bytes_memoria(4096)];
         let mut e = editor(&mut b, "fn main() {\n    let x = (1);\n}\nG1 X10 ; corte");
         e.minimapa = true;
         e.margen_derecho = Some(10);
@@ -2378,7 +2408,7 @@ mod tests {
                 _ => texto.push_str("fn f() {}\n"),
             }
         }
-        let mut b = vec![0u8; 64 * 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(64 * 1024)];
         let mut e = editor(&mut b, &texto);
         e.poner_lenguaje(&lenguaje::RUST);
         assert_eq!(e.estado_en_linea(5), Estado::Normal);
@@ -2404,7 +2434,7 @@ mod tests {
 
     #[test]
     fn gcode_con_los_colores_del_tema() {
-        let mut b = vec![0u8; 4096];
+        let mut b = vec![0u8; crate::bytes_memoria(4096)];
         let mut e = editor(&mut b, "G1 M3 X5");
         let (w, h) = (500u32, 100u32);
         let mut px = vec![0u32; (w * h) as usize];
@@ -2433,8 +2463,8 @@ mod tests {
         for i in 0..100 {
             texto.push_str(&std::format!("linea {i}\n"));
         }
-        let mut b = vec![0u8; 4096];
-        let mut e = Editor::nuevo(&mut b);
+        let mut b = vec![0u8; crate::bytes_memoria(4096)];
+        let mut e = Editor::nuevo(&mut b).unwrap();
         e.cargar(texto.as_bytes()).unwrap();
         // Sin área todavía: ir a la línea 8 no corre la vista como si entrara una sola línea.
         e.ir_a_linea(8);
@@ -2446,8 +2476,8 @@ mod tests {
         e.dibujar(&s, &Paleta::oscura(), Rect::new(0, 0, w, h), 0);
         assert_eq!(e.primera, 0);
         // Y si no entra (la 80), queda a la vista.
-        let mut b2 = vec![0u8; 4096];
-        let mut e = Editor::nuevo(&mut b2);
+        let mut b2 = vec![0u8; crate::bytes_memoria(4096)];
+        let mut e = Editor::nuevo(&mut b2).unwrap();
         e.cargar(texto.as_bytes()).unwrap();
         e.ir_a_linea(80);
         e.dibujar(&s, &Paleta::oscura(), Rect::new(0, 0, w, h), 0);

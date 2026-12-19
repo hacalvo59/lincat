@@ -310,6 +310,10 @@ pub struct Memoria<'a> {
     pub cubos: &'a mut [u8],
     /// El texto del código W de la ventana del cubo.
     pub texto_w: &'a mut [u8],
+    /// Los nombres que lista el diálogo de archivos (`dialogo::BANCO_NOMBRES`).
+    pub archivos_nombres: &'a mut [u8],
+    /// Sus renglones (`dialogo::MAX_ENTRADAS`).
+    pub archivos_entradas: &'a mut [componentes::dialogo::Entrada],
 }
 
 /// Logo ya decodificado (píxeles 0xAARRGGBB).
@@ -422,7 +426,7 @@ pub struct App<'a> {
     pub ver_material: bool,
     /// El bloque de la vista lo puso el proceso (si no, se supone del recorrido).
     bloque_del_proceso: bool,
-    dialogo: DialogoArchivo,
+    dialogo: DialogoArchivo<'a>,
     /// Herramientas del taller y la activa.
     pub biblioteca: Biblioteca,
     ventana_herramientas: VentanaHerramientas,
@@ -554,12 +558,13 @@ fn tamano_legible(ruta: &Ruta, capacidad: usize) -> Result<(), Errno> {
 
 impl<'a> App<'a> {
     pub fn nueva(ancho: u32, alto: u32, config: Config, m: Memoria<'a>, logo: Option<Logo<'a>>, ahora_ns: u64) -> Self {
-        let mut editor = Editor::nuevo(m.editor);
+        // La memoria la pide main con editor::bytes_memoria: si no alcanza es un error del programa.
+        let mut editor = Editor::nuevo(m.editor).unwrap_or_else(|e| panic!("{}", e.mensaje()));
         editor.teclado = Teclado::nuevo(config.teclado);
         let mut vista = VistaTrayectoria::nueva(m.capa);
         vista.config = config.simulacion;
         vista.teclado = Teclado::nuevo(config.teclado);
-        let mut dialogo = DialogoArchivo::nuevo(ModoDialogo::Abrir, "Abrir");
+        let mut dialogo = DialogoArchivo::nuevo(ModoDialogo::Abrir, "Abrir", m.archivos_nombres, m.archivos_entradas);
         dialogo.teclado = Teclado::nuevo(config.teclado);
         if !config.inicio.esta_vacio() {
             dialogo.agregar_lugar("Inicio", config.inicio.como_bytes());
@@ -609,7 +614,7 @@ impl<'a> App<'a> {
             lista_editada: false,
             ventana_capas: capas::dialogo::VentanaCapas::nueva(Teclado::nuevo(config.teclado)),
             editor_w: {
-                let mut e = Editor::nuevo(m.texto_w);
+                let mut e = Editor::nuevo(m.texto_w).unwrap_or_else(|e| panic!("{}", e.mensaje()));
                 e.poner_lenguaje(&componentes::editor::lenguaje::CODIGO_W);
                 e.teclado = Teclado::nuevo(config.teclado);
                 e

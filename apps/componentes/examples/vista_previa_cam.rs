@@ -127,7 +127,7 @@ fn main() {
 
     // Editor con el programa; la simulación va por la mitad.
     let mut almacen = vec![0u8; 1 << 20];
-    let mut editor = Editor::nuevo(&mut almacen);
+    let mut editor = Editor::nuevo(&mut almacen).expect("la memoria alcanza");
     editor.cargar(programa.as_bytes()).unwrap();
     let area_editor = Rect::new(izq.x + 8, izq.y + 8, izq.w - 8, izq.h - 16);
 
@@ -172,7 +172,9 @@ fn main() {
 
     if con_dialogo {
         // Diálogo de guardar sobre el repositorio (carpeta real).
-        let mut d = DialogoArchivo::nuevo(ModoDialogo::Guardar, "Guardar programa");
+        let nombres = Vec::leak(vec![0u8; componentes::dialogo::BANCO_NOMBRES]);
+        let entradas = Vec::leak(vec![Default::default(); componentes::dialogo::MAX_ENTRADAS]);
+        let mut d = DialogoArchivo::nuevo(ModoDialogo::Guardar, "Guardar programa", nombres, entradas);
         d.extensiones = &["rs", "toml", "nc"];
         d.agregar_lugar("Raíz", b"/");
         d.agregar_lugar("Temporal", b"/tmp");

@@ -10,7 +10,7 @@
 
 use core::mem::MaybeUninit;
 use display::{Display, Salida};
-use ide::{App, Memoria, BYTES_ARCHIVO, BYTES_NOMBRES, CELDAS_TERMINAL, MAX_ARCHIVOS, MAX_NODOS};
+use ide::{App, Memoria, BYTES_ARCHIVO, BYTES_EDITOR, BYTES_NOMBRES, CELDAS_TERMINAL, MAX_ARCHIVOS, MAX_NODOS};
 use kernel::proceso::{self, Pty};
 use kernel::{self as k, Ruta};
 use rustgraph_teclado::Distribucion;
@@ -26,7 +26,7 @@ fn reservar<T>(n: usize) -> Option<&'static mut [T]> {
     let bytes = n.checked_mul(core::mem::size_of::<T>())?.max(1);
     let p = k::mmap_anon(bytes).ok()?;
     // SAFETY: memoria nueva, alineada a página, válida todo el programa. Los tipos que se piden
-    // en cero (u8, nodos, celdas, entradas del índice, filas de la búsqueda) aceptan ese valor; las ranuras (`MaybeUninit`) se inicializan
+    // en cero (u8, nodos, celdas, entradas del índice, filas de la búsqueda, casillas del caché de letras) aceptan ese valor; las ranuras (`MaybeUninit`) se inicializan
     // en `App::nueva`.
     Some(unsafe { core::slice::from_raw_parts_mut(p as *mut T, n) })
 }
@@ -437,16 +437,23 @@ fn run() -> i32 {
     let (w, h) = (d.width(), d.height());
     eprintln!("ide: salida {} · {}×{}", d.nombre_salida(), w, h);
 
+    // El caché de las letras (la memoria la da main). Sin él se dibuja igual, más despacio.
+    if !reservar::<rustgraph_texto::Casilla>(rustgraph_texto::CASILLAS).is_some_and(rustgraph_texto::dar_cache) {
+        eprintln!("ide: sin caché de letras (no hubo memoria)");
+    }
+
     // ── Memoria grande ──
     let memoria = (|| {
         Some(Memoria {
             editores: reservar::<MaybeUninit<ide::EditorRanura>>(MAX_ARCHIVOS)?,
-            textos: reservar::<u8>(MAX_ARCHIVOS * BYTES_ARCHIVO)?,
+            textos: reservar::<u8>(MAX_ARCHIVOS * BYTES_EDITOR)?,
             lectura: reservar::<u8>(BYTES_ARCHIVO)?,
             nodos: reservar(MAX_NODOS)?,
             nombres: reservar::<u8>(BYTES_NOMBRES)?,
             celdas: reservar(CELDAS_TERMINAL)?,
             archivos: &mut reservar::<MaybeUninit<ide::DialogoArchivo>>(1)?[0],
+            archivos_nombres: reservar::<u8>(rustgraph_interfaz::archivos::BANCO_NOMBRES)?,
+            archivos_entradas: reservar::<rustgraph_interfaz::archivos::Entrada>(rustgraph_interfaz::archivos::MAX_ENTRADAS)?,
             git: reservar::<u8>(ide::git::BYTES_GIT)?,
             indice_entradas: reservar::<ide::indice::Entrada>(ide::indice::MAX_ENTRADAS)?,
             indice_banco: reservar::<u8>(ide::indice::BYTES_INDICE)?,

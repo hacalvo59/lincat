@@ -13,6 +13,7 @@ use rustgraph_render::{Surface, Rgb};
 mod fuente;
 // Las letras viven en el módulo `fuente`; acá se dibujan.
 pub use fuente::dibujar as dibujar_texto_con;
+pub use fuente::{dar_cache, Casilla, CASILLAS};
 pub use ::fuente::{ancho as ancho_texto_con, ancho_celda, comandos_caracter, trazos_caracter, x_columna, Fuente};
 
 // ──────────────────────────────────────────────────────────────────────────────

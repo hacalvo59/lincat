@@ -356,7 +356,7 @@ mod tests {
 
     #[test]
     fn por_palabras() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "G1 X10.5 (corte)\nM30");
         e.ir_a(0, false);
         e.teclado.ctrl = true;
@@ -384,7 +384,7 @@ mod tests {
 
     #[test]
     fn doble_y_triple_clic() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "G1 X10.5\nM30");
         let area = e.area;
         let x = e.area.x + e.ancho_numeros() + super::super::MARGEN + rustgraph_texto::x_columna(&e.fuente, 4);
@@ -407,7 +407,7 @@ mod tests {
 
     #[test]
     fn ampliar_y_achicar() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "fn f() {\n    g(alfa, beta);\n}");
         e.ir_a(17, false); // dentro de «alfa»
         let pasos = [
@@ -439,7 +439,7 @@ mod tests {
 
     #[test]
     fn bloque_escribir_borrar_y_copiar() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "G1 X10 Y5\nG1 X20 Y6\nG1\nG1 X40 Y8");
         // Desde la columna 4 de la línea 1 hasta la columna 6 de la línea 4: «X10», «X20», nada, «X40».
         e.ir_a(3, false);

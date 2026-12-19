@@ -128,7 +128,7 @@ mod tests {
 
     #[test]
     fn ocupa_su_lugar_y_achica_el_texto() {
-        let mut b = vec![0u8; 64 * 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(64 * 1024)];
         let mut e = editor(&mut b, "G1");
         assert!(e.rect_minimapa().is_none());
         let sin = e.area.w as i32 - e.ancho_numeros() - e.ancho_derecho();
@@ -140,7 +140,7 @@ mod tests {
 
     #[test]
     fn la_zona_visible_queda_dentro() {
-        let mut b = vec![0u8; 64 * 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(64 * 1024)];
         let texto = texto_de(1000);
         let mut e = editor(&mut b, &texto);
         e.minimapa = true;
@@ -162,7 +162,7 @@ mod tests {
 
     #[test]
     fn clic_centra_la_vista() {
-        let mut b = vec![0u8; 64 * 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(64 * 1024)];
         let texto = texto_de(1000);
         let mut e = editor(&mut b, &texto);
         e.minimapa = true;
@@ -185,7 +185,7 @@ mod tests {
 
     #[test]
     fn dibuja_dentro_de_su_columna() {
-        let mut b = vec![0u8; 64 * 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(64 * 1024)];
         let texto = texto_de(300);
         let mut e = editor(&mut b, &texto);
         e.minimapa = true;

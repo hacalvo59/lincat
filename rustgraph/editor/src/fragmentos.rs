@@ -227,7 +227,7 @@ mod tests {
 
     #[test]
     fn huecos_con_tab() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "    si");
         e.ir_a(6, false);
         assert!(e.expandir_fragmento(4, &F));
@@ -257,7 +257,7 @@ mod tests {
 
     #[test]
     fn tab_despues_del_atajo_y_escape() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "");
         e.poner_lenguaje(&RUST);
         assert!(e.insertar(b"fn"));
@@ -268,7 +268,7 @@ mod tests {
         tecla(&mut e, codigo::ESC);
         assert!(!e.en_fragmento());
         // Sin atajo antes, Tab escribe un tabulador.
-        let mut b2 = vec![0u8; 1024];
+        let mut b2 = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b2, "");
         e.poner_lenguaje(&RUST);
         assert!(e.insertar(b"fnx"));
@@ -287,7 +287,7 @@ mod tests {
         let mut chico = [0u8; 4];
         assert_eq!(armar("abcdef", b"", &mut chico, &mut h), None);
         // Un fragmento que no entra en el almacén: no hace nada.
-        let mut b = vec![0u8; 8];
+        let mut b = vec![0u8; crate::bytes_memoria(8)];
         let mut e = editor(&mut b, "si");
         e.ir_a(2, false);
         assert!(!e.expandir_fragmento(0, &F));

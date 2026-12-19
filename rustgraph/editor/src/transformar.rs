@@ -498,14 +498,14 @@ mod tests {
             ("año_nuevo", EstiloNombre::Camello, "añoNuevo"),
         ];
         for (de, e, a) in casos {
-            let mut b = vec![0u8; 1024];
+            let mut b = vec![0u8; crate::bytes_memoria(1024)];
             let mut ed = editor(&mut b, de);
             ed.ir_a(2, false);
             assert!(ed.cambiar_nombres(e), "{de}");
             assert_eq!(txt(&ed), a, "{de} → {e:?}");
         }
         // En una selección: cada nombre, y lo demás igual (el «-» entre blancos es una resta).
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut ed = editor(&mut b, "let maxAvance = velocidadBase - 2;");
         ed.seleccionar_todo();
         assert!(ed.cambiar_nombres(EstiloNombre::Serpiente));
@@ -519,7 +519,7 @@ mod tests {
 
     #[test]
     fn ordenar_y_quitar_repetidas() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "inicio\nG1 X3\ng1 X1\nG1 X2\nG1 X3\nfin");
         // De la línea 2 a la 5.
         e.ir_a(7, false);
@@ -540,7 +540,7 @@ mod tests {
 
     #[test]
     fn comentar_y_descomentar() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "fn f() {\n    let a = 1;\n\n        let b = 2;\n}");
         e.poner_lenguaje(&RUST);
         e.ir_a(9, false);
@@ -553,14 +553,14 @@ mod tests {
         assert!(e.comentar());
         assert_eq!(txt(&e), "fn f() {\n    let a = 1;\n\n        let b = 2;\n}");
         // G-code: con «;».
-        let mut b2 = vec![0u8; 1024];
+        let mut b2 = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b2, "G0 X0\nG1 X10");
         e.poner_lenguaje(&GCODE);
         e.seleccionar_todo();
         assert!(e.comentar());
         assert_eq!(txt(&e), "; G0 X0\n; G1 X10");
         // Sin comentarios en el lenguaje: no hace nada.
-        let mut b3 = vec![0u8; 1024];
+        let mut b3 = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b3, "hola");
         e.poner_lenguaje(&crate::lenguaje::TEXTO);
         assert!(!e.comentar());
@@ -568,7 +568,7 @@ mod tests {
 
     #[test]
     fn volver_a_sangrar() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "fn f() {\nif x {\ny();\n}\n\n}");
         e.sangria_con_espacios = true;
         e.ir_a(9, false);
@@ -580,7 +580,7 @@ mod tests {
 
     #[test]
     fn cerrar_pares_y_rodear() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "");
         e.poner_lenguaje(&RUST);
         e.cerrar_pares = true;
@@ -619,7 +619,7 @@ mod tests {
     #[test]
     fn sin_lugar_no_cambia() {
         // Un almacén casi lleno: lo nuevo no entra en la cola.
-        let mut b = vec![0u8; 12];
+        let mut b = vec![0u8; crate::bytes_memoria(12)];
         let mut e = editor(&mut b, "aaa\nbbb\naaa");
         e.seleccionar_todo();
         assert!(!e.cambiar_nombres(EstiloNombre::Constante));

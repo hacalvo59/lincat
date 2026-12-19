@@ -13,12 +13,14 @@ fn memoria() -> Memoria {
     let leak = |n| Vec::leak(vec![0u8; n]);
     Memoria {
         editores: Vec::leak((0..MAX_ARCHIVOS).map(|_| MaybeUninit::uninit()).collect()),
-        textos: leak(MAX_ARCHIVOS * BYTES_ARCHIVO),
+        textos: leak(MAX_ARCHIVOS * BYTES_EDITOR),
         lectura: leak(BYTES_ARCHIVO),
         nodos: Vec::leak(vec![NODO_VACIO; MAX_NODOS]),
         nombres: leak(BYTES_NOMBRES),
         celdas: Vec::leak(vec![CELDA_VACIA; CELDAS_TERMINAL]),
         archivos: std::boxed::Box::leak(std::boxed::Box::new(MaybeUninit::uninit())),
+        archivos_nombres: leak(rustgraph_interfaz::archivos::BANCO_NOMBRES),
+        archivos_entradas: Vec::leak(vec![Default::default(); rustgraph_interfaz::archivos::MAX_ENTRADAS]),
         git: leak(git::BYTES_GIT),
         indice_entradas: Vec::leak(vec![indice::Entrada::default(); indice::MAX_ENTRADAS]),
         indice_banco: leak(indice::BYTES_INDICE),

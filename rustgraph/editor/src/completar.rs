@@ -441,14 +441,14 @@ mod tests {
 
     #[test]
     fn junta_del_lenguaje_y_del_texto() {
-        let mut b = vec![0u8; 4096];
+        let mut b = vec![0u8; crate::bytes_memoria(4096)];
         let mut e = editor(&mut b, "let velocidad_corte = 3;\nlet ve");
         e.poner_lenguaje(&RUST);
         e.ir_a(e.texto().len(), false);
         assert!(e.abrir_completar());
         assert_eq!(lista(&e), ["velocidad_corte"]);
         // «m» encuentra la clave, el fragmento y nada más.
-        let mut b2 = vec![0u8; 4096];
+        let mut b2 = vec![0u8; crate::bytes_memoria(4096)];
         let mut e = editor(&mut b2, "ma");
         e.poner_lenguaje(&RUST);
         e.ir_a(2, false);
@@ -477,7 +477,7 @@ mod tests {
 
     #[test]
     fn se_abre_sola_y_sigue_lo_escrito() {
-        let mut b = vec![0u8; 4096];
+        let mut b = vec![0u8; crate::bytes_memoria(4096)];
         let mut e = editor(&mut b, "AVANCE_MAXIMO\n");
         e.poner_lenguaje(&GCODE);
         e.completar_auto = true;
@@ -502,7 +502,7 @@ mod tests {
 
     #[test]
     fn el_fragmento_se_expande_y_el_tope() {
-        let mut b = vec![0u8; 4096];
+        let mut b = vec![0u8; crate::bytes_memoria(4096)];
         let mut e = editor(&mut b, "fi");
         e.poner_lenguaje(&GCODE);
         e.ir_a(2, false);
@@ -516,7 +516,7 @@ mod tests {
             texto.push_str(&std::format!("pal{i:02} "));
         }
         texto.push_str("pa");
-        let mut b2 = vec![0u8; 4096];
+        let mut b2 = vec![0u8; crate::bytes_memoria(4096)];
         let mut e = editor(&mut b2, &texto);
         e.ir_a(e.texto().len(), false);
         assert!(e.abrir_completar());
@@ -538,7 +538,7 @@ mod tests {
 
     #[test]
     fn la_fuente_da_palabras_con_explicacion_y_avisos() {
-        let mut b = vec![0u8; 4096];
+        let mut b = vec![0u8; crate::bytes_memoria(4096)];
         let mut e = editor(&mut b, "resal");
         e.poner_lenguaje(&RUST);
         e.ir_a(5, false);
@@ -561,7 +561,7 @@ mod tests {
         assert!(e.aceptar_sugerencia());
         assert_eq!(txt(&e), "RESALTADO");
         // El aviso aparece aunque la palabra esté escrita entera, y primero.
-        let mut b2 = vec![0u8; 4096];
+        let mut b2 = vec![0u8; crate::bytes_memoria(4096)];
         let mut e = editor(&mut b2, "Vec");
         e.poner_lenguaje(&RUST);
         e.ir_a(3, false);
@@ -569,7 +569,7 @@ mod tests {
         assert!(matches!(e.sugerencia(0).unwrap().1, OrigenSugerencia::Aviso(_)));
         assert!(e.detalle_sugerencia(0).starts_with("sin alloc"));
         // Muchas candidatas: sin repetidas y sin pisar copias.
-        let mut b3 = vec![0u8; 4096];
+        let mut b3 = vec![0u8; crate::bytes_memoria(4096)];
         let mut e = editor(&mut b3, "res");
         e.ir_a(3, false);
         assert!(e.con_fuente(&Prueba, |e| e.abrir_completar()));

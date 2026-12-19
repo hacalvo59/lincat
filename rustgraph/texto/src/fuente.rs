@@ -1,21 +1,23 @@
 //! El dibujo de las letras en pantalla (las letras son del módulo `fuente`): bordes
 //! suavizados, posicionamiento subpíxel y una caché de letras ya dibujadas.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 use fuente::{avance, glifo, trazar, Fuente, Trazado, CAJA, SUB};
 use rustgraph_render::{cobertura16, isqrt64, Rgb, Surface};
 
 // ──────────────────────────────────────────────────────────────────────────────
-// Caché de glifos: registro fijo de 256 casillas (sin alloc)
+// Caché de glifos: casillas fijas en la memoria que da main (sin alloc)
 // ──────────────────────────────────────────────────────────────────────────────
 
-const CASILLAS: usize = 256;
+/// Casillas que conviene darle al caché ([`dar_cache`]): 256 son unos 590 KB.
+pub const CASILLAS: usize = 256;
 const MASCARA_LADO: usize = 48;
 /// Fases subpíxel por píxel (posicionamiento horizontal a 1/4 px).
 const FASES: i64 = 4;
 
-/// Una casilla del caché: cobertura 0–255 del glifo ya rasterizado.
-struct Casilla {
+/// Una casilla del caché: cobertura 0–255 del glifo ya rasterizado. Sus campos son del caché;
+/// quien llama solo pide la memoria ([`dar_cache`]).
+pub struct Casilla {
     clave: u64,
     ox: i16,
     oy: i16,
@@ -24,23 +26,42 @@ struct Casilla {
     mascara: [u8; MASCARA_LADO * MASCARA_LADO],
 }
 
-struct Cache {
-    casillas: [Casilla; CASILLAS],
-}
-
 const CASILLA_VACIA: Casilla = Casilla { clave: u64::MAX, ox: 0, oy: 0, w: 0, h: 0, mascara: [0; MASCARA_LADO * MASCARA_LADO] };
 
-static mut CACHE: Cache = Cache { casillas: [CASILLA_VACIA; CASILLAS] };
+/// Las casillas que dio main (nulo: todavía ninguna, se dibuja sin caché).
+static CACHE: AtomicPtr<Casilla> = AtomicPtr::new(core::ptr::null_mut());
+static CACHE_N: AtomicUsize = AtomicUsize::new(0);
 /// Cerrojo del caché: si otro hilo lo está usando, se dibuja sin caché.
 static CACHE_OCUPADO: AtomicBool = AtomicBool::new(false);
+
+/// Da al dibujo de letras la memoria de su caché (lo pide main, p. ej. con `mmap`; [`CASILLAS`]
+/// conviene). Se da una sola vez: `false` si ya tenía una o si `casillas` está vacía. Sin caché
+/// las letras se dibujan igual, solo más despacio.
+pub fn dar_cache(casillas: &'static mut [Casilla]) -> bool {
+    if casillas.is_empty() || CACHE_OCUPADO.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        return false;
+    }
+    let dada = if CACHE.load(Ordering::Relaxed).is_null() {
+        for c in casillas.iter_mut() {
+            *c = CASILLA_VACIA;
+        }
+        CACHE_N.store(casillas.len(), Ordering::Relaxed);
+        CACHE.store(casillas.as_mut_ptr(), Ordering::Relaxed);
+        true
+    } else {
+        false
+    };
+    CACHE_OCUPADO.store(false, Ordering::Release);
+    dada
+}
 
 fn clave(c: char, alto: u32, semi: u16, fase: i64) -> u64 {
     (c as u64) | ((alto as u64 & 0xff) << 21) | ((semi as u64) << 29) | ((fase as u64) << 45)
 }
 
-fn indice(k: u64) -> usize {
+fn indice(k: u64, n: usize) -> usize {
     let h = k.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    (h >> 56) as usize % CASILLAS
+    (h >> 56) as usize % n
 }
 
 /// Dibuja `texto` con la esquina superior izquierda de la caja de línea en `(x, y)`.
@@ -50,7 +71,9 @@ pub fn dibujar(s: &Surface, x: i32, y: i32, texto: &str, f: &Fuente, color: Rgb)
     let semi = f.semi as i64;
     let k = CAJA * SUB;
     let mut t = Trazado::vacio();
-    let con_cache = CACHE_OCUPADO.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok();
+    let tomado = CACHE_OCUPADO.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok();
+    let (cache, n_cache) = (CACHE.load(Ordering::Relaxed), CACHE_N.load(Ordering::Relaxed));
+    let con_cache = tomado && !cache.is_null();
     // Pluma en subunidades desde `x`.
     let mut pluma: i64 = 0;
     for c in texto.chars() {
@@ -66,10 +89,11 @@ pub fn dibujar(s: &Surface, x: i32, y: i32, texto: &str, f: &Fuente, color: Rgb)
             let pluma_fase = fase * k / (FASES * alto);
             let mut hecho = false;
             if con_cache {
-                // SAFETY: solo se accede con `CACHE_OCUPADO` tomado (exclusión mutua).
-                let cache = unsafe { &mut *(&raw mut CACHE) };
+                // SAFETY: `cache` son `n_cache` casillas `'static` que dio `dar_cache`; solo se
+                // accede con `CACHE_OCUPADO` tomado (exclusión mutua).
+                let casillas = unsafe { core::slice::from_raw_parts_mut(cache, n_cache) };
                 let kc = clave(c, f.alto, f.semi, fase);
-                let cas = &mut cache.casillas[indice(kc)];
+                let cas = &mut casillas[indice(kc, n_cache)];
                 if cas.clave != kc {
                     trazar(&gl, &mut t);
                     hecho = !rasterizar_en_casilla(&t, pluma_fase, alto, semi, cas, kc);
@@ -94,7 +118,7 @@ pub fn dibujar(s: &Surface, x: i32, y: i32, texto: &str, f: &Fuente, color: Rgb)
         }
         pluma += avance(c, f);
     }
-    if con_cache { CACHE_OCUPADO.store(false, Ordering::Release); }
+    if tomado { CACHE_OCUPADO.store(false, Ordering::Release); }
 }
 
 /// Rasteriza en la casilla. Devuelve `false` si el glifo no entra (se dibuja directo).
@@ -215,6 +239,10 @@ mod tests {
         let mut b = vec![0u32; (w * h) as usize];
         let sa = unsafe { Surface::new(a.as_mut_ptr(), w, h, w, 16, 8, 0) };
         let sb = unsafe { Surface::new(b.as_mut_ptr(), w, h, w, 16, 8, 0) };
+        // La memoria del caché la da quien llama (aquí la prueba; en las apps, main).
+        let casillas = std::vec::Vec::leak((0..CASILLAS).map(|_| CASILLA_VACIA).collect());
+        assert!(dar_cache(casillas) || !CACHE.load(Ordering::Relaxed).is_null());
+        assert!(!dar_cache(std::vec::Vec::leak(std::vec![CASILLA_VACIA])), "se da una sola vez");
         dibujar(&sa, 3, 4, texto, &Fuente::NORMAL, Rgb::new(255, 255, 255)); // llena el caché
         dibujar(&sb, 3, 4, texto, &Fuente::NORMAL, Rgb::new(255, 255, 255)); // lee del caché
         assert_eq!(a, b);

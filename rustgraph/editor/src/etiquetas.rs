@@ -143,7 +143,7 @@ mod tests {
 
     #[test]
     fn siguen_a_su_texto() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "G1 X10 Q5");
         // «Q5» es un error.
         assert!(e.etiquetar(7, 9, TipoEtiqueta::Error));
@@ -174,7 +174,7 @@ mod tests {
 
     #[test]
     fn por_linea_y_columna_y_tope() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "G0 X0\nG1 Q7 F100\n");
         assert!(e.etiquetar_en(2, 4, TipoEtiqueta::Aviso));
         assert_eq!(&e.texto()[e.etiquetas()[0].de..e.etiquetas()[0].hasta], b"Q7");
@@ -198,7 +198,7 @@ mod tests {
 
     #[test]
     fn al_tope_lo_dice() {
-        let mut b = vec![0u8; 4096];
+        let mut b = vec![0u8; crate::bytes_memoria(4096)];
         let texto = "x".repeat(MAX_ETIQUETAS + 1);
         let mut e = editor(&mut b, &texto);
         for i in 0..MAX_ETIQUETAS {

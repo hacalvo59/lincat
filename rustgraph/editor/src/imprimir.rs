@@ -289,7 +289,7 @@ mod tests {
 
     #[test]
     fn un_pdf_bien_armado() {
-        let mut b = vec![0u8; 64 * 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(64 * 1024)];
         let mut texto = std::string::String::from("(año) \\ niño\tfin\n");
         for i in 0..100 {
             texto.push_str(&std::format!("G1 X{i}\n"));
@@ -298,7 +298,7 @@ mod tests {
         let e = editor(&mut b, &texto);
         // 102 líneas + 1 renglón de más por la línea larga = 103 renglones: 2 páginas.
         assert_eq!(e.paginas(), 2);
-        let mut salida = vec![0u8; 64 * 1024];
+        let mut salida = vec![0u8; crate::bytes_memoria(64 * 1024)];
         let n = e.a_pdf("programa.nc", &mut salida).unwrap();
         let pdf = &salida[..n];
         assert!(pdf.starts_with(b"%PDF-1.4"));
@@ -330,13 +330,13 @@ mod tests {
 
     #[test]
     fn sin_lugar_lo_dice() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let e = editor(&mut b, "G1 X1\nG1 X2");
         let mut chica = [0u8; 200];
         assert_eq!(e.a_pdf("x", &mut chica), Err(ErrorPdf::NoEntra));
-        let mut b2 = vec![0u8; 1024];
+        let mut b2 = vec![0u8; crate::bytes_memoria(1024)];
         let e = editor(&mut b2, "");
-        let mut salida = vec![0u8; 4096];
+        let mut salida = vec![0u8; crate::bytes_memoria(4096)];
         assert!(e.a_pdf("vacío", &mut salida).is_ok());
         assert_eq!(e.paginas(), 1);
     }

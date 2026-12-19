@@ -232,7 +232,7 @@ mod tests {
 
     #[test]
     fn plegar_y_moverse() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, CODIGO);
         assert_eq!(e.region_plegable(0), Some(2));
         assert_eq!(e.region_plegable(1), None);
@@ -255,7 +255,7 @@ mod tests {
 
     #[test]
     fn el_cursor_no_queda_escondido_y_las_ediciones() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, CODIGO);
         e.ir_a_linea(2);
         assert!(e.plegar(1));
@@ -277,7 +277,7 @@ mod tests {
 
     #[test]
     fn plegar_todo_y_el_margen() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, CODIGO);
         assert_eq!(e.plegar_todo(), 2);
         assert_eq!(e.filas_entre(0, 8), 5);

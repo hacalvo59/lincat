@@ -229,7 +229,7 @@ mod tests {
 
     #[test]
     fn siguen_a_su_linea_al_editar() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "a\nb\nc\nd");
         assert!(e.marcar(2, TipoMarca::Marcador)); // «b»
         assert!(e.marcar(4, TipoMarca::Error)); // «d»
@@ -260,7 +260,7 @@ mod tests {
 
     #[test]
     fn alternar_e_ir_a_la_siguiente() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "a\nb\nc\nd\ne");
         e.ir_a_linea(2);
         assert!(e.alternar_marcador());

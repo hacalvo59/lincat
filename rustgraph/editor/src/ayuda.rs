@@ -193,7 +193,7 @@ mod tests {
 
     #[test]
     fn ayuda_del_lenguaje_al_quedarse_quieto() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "G1 X10\nM30");
         let area = e.area;
         let p = punto(&e, 0, 1);
@@ -221,7 +221,7 @@ mod tests {
 
     #[test]
     fn la_app_da_su_ayuda() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "AVANCE_MAXIMO = 3000");
         let area = e.area;
         e.procesar(&Evento::MouseMove(punto(&e, 0, 4)), area);

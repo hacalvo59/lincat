@@ -62,7 +62,7 @@ fn main() {
     pestanas.marcar_modificada(0, true);
     pestanas.elegir(1);
     let mut almacen = vec![0u8; 64 * 1024];
-    let mut editor = Editor::nuevo(&mut almacen);
+    let mut editor = Editor::nuevo(&mut almacen).expect("la memoria alcanza");
     editor.cargar(CODIGO.as_bytes()).unwrap();
     editor.poner_lenguaje(&lenguaje::RUST);
     editor.minimapa = true;

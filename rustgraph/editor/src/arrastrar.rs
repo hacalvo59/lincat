@@ -144,7 +144,7 @@ mod tests {
 
     #[test]
     fn arrastrar_lleva_y_ctrl_copia() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "G1 X10\nG0 Z5\nM30");
         let area = e.area;
         // Seleccionar «X10» y llevarlo al final de la línea 2.
@@ -174,7 +174,7 @@ mod tests {
 
     #[test]
     fn un_clic_sin_moverse_y_soltar_desde_afuera() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "G1 X10\nM30");
         let area = e.area;
         e.ir_a(3, false);
@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn sin_lugar_no_se_mueve() {
-        let mut b = vec![0u8; 12];
+        let mut b = vec![0u8; crate::bytes_memoria(12)];
         let mut e = editor(&mut b, "abcdef\nghij");
         e.ir_a(0, false);
         e.ir_a(6, true);

@@ -14,7 +14,9 @@ use motor::{Point2D, Rect};
 use rustgraph_render::{Capa, Estilo, Lado, Pintura, Rgb, Surface, NORMAL};
 use rustgraph_texto::{ancho_texto_con, dibujar_texto_con, Fuente};
 
+/// Entradas que conviene darle (las que lista una carpeta grande).
 pub const MAX_ENTRADAS: usize = 2048;
+/// Bytes de nombres que conviene darle (48 bytes por entrada en promedio).
 pub const BANCO_NOMBRES: usize = 96 * 1024;
 const ALTO_FILA: i32 = 30;
 const ALTO_TITULO: i32 = 48;
@@ -68,14 +70,18 @@ impl Lugar {
 
 pub const MAX_LUGARES: usize = 8;
 
+/// Un renglón de la lista: dónde está su nombre en el banco y si es carpeta. Quien llama da
+/// cuántos quiere ([`MAX_ENTRADAS`] conviene); sus campos son del diálogo.
 #[derive(Copy, Clone, Debug, Default)]
-struct Entrada {
+pub struct Entrada {
     ini: u32,
     largo: u16,
     carpeta: bool,
 }
 
-pub struct DialogoArchivo {
+/// El diálogo. Los nombres y las entradas viven en la memoria que da quien llama
+/// ([`DialogoArchivo::nuevo`]); si una carpeta tiene más, la lista dice `truncado`.
+pub struct DialogoArchivo<'a> {
     pub modo: ModoDialogo,
     pub titulo: &'static str,
     /// Extensiones aceptadas sin punto ("nc"); vacío = todas.
@@ -83,9 +89,9 @@ pub struct DialogoArchivo {
     lugares: [Option<Lugar>; MAX_LUGARES],
     pub teclado: Teclado,
     carpeta: Ruta,
-    banco: [u8; BANCO_NOMBRES],
+    banco: &'a mut [u8],
     n_banco: usize,
-    entradas: [Entrada; MAX_ENTRADAS],
+    entradas: &'a mut [Entrada],
     n: usize,
     /// Hubo más entradas de las que entran.
     pub truncado: bool,
@@ -120,8 +126,10 @@ fn antes(banco: &[u8], a: &Entrada, b: &Entrada) -> bool {
     na.iter().map(|&c| minuscula(c)).lt(nb.iter().map(|&c| minuscula(c)))
 }
 
-impl DialogoArchivo {
-    pub fn nuevo(modo: ModoDialogo, titulo: &'static str) -> Self {
+impl<'a> DialogoArchivo<'a> {
+    /// `nombres` (bytes, [`BANCO_NOMBRES`] conviene) y `entradas` ([`MAX_ENTRADAS`] conviene) los
+    /// da quien llama: es lo grande del diálogo.
+    pub fn nuevo(modo: ModoDialogo, titulo: &'static str, nombres: &'a mut [u8], entradas: &'a mut [Entrada]) -> Self {
         Self {
             modo,
             titulo,
@@ -129,9 +137,9 @@ impl DialogoArchivo {
             lugares: [None; MAX_LUGARES],
             teclado: Teclado::default(),
             carpeta: Ruta::vacia(),
-            banco: [0; BANCO_NOMBRES],
+            banco: nombres,
             n_banco: 0,
-            entradas: [Entrada::default(); MAX_ENTRADAS],
+            entradas,
             n: 0,
             truncado: false,
             elegida: None,
@@ -200,11 +208,12 @@ impl DialogoArchivo {
         self.elegida = None;
         self.primera = 0;
         self.carpeta = nueva;
-        let mut entradas = [Entrada::default(); MAX_ENTRADAS];
+        let entradas = &mut *self.entradas;
+        let banco = &mut *self.banco;
+        let (max_entradas, max_banco) = (entradas.len(), banco.len());
         let mut n = 0;
         let mut n_banco = 0;
         let mut truncado = false;
-        let banco = &mut self.banco;
         let extensiones_ok = |nombre: &[u8]| -> bool {
             if self.extensiones.is_empty() {
                 return true;
@@ -223,7 +232,7 @@ impl DialogoArchivo {
             if !carpeta && !extensiones_ok(nombre) {
                 return;
             }
-            if n == MAX_ENTRADAS || n_banco + nombre.len() > BANCO_NOMBRES || nombre.len() > u16::MAX as usize {
+            if n == max_entradas || n_banco + nombre.len() > max_banco || nombre.len() > u16::MAX as usize {
                 truncado = true;
                 return;
             }
@@ -232,17 +241,16 @@ impl DialogoArchivo {
             n_banco += nombre.len();
             n += 1;
         });
-        // Orden por inserción (n ≤ 2048, una vez por carpeta).
+        // Orden por inserción (una vez por carpeta).
         for i in 1..n {
             let e = entradas[i];
             let mut j = i;
-            while j > 0 && antes(&self.banco, &e, &entradas[j - 1]) {
+            while j > 0 && antes(banco, &e, &entradas[j - 1]) {
                 entradas[j] = entradas[j - 1];
                 j -= 1;
             }
             entradas[j] = e;
         }
-        self.entradas = entradas;
         self.n = n;
         self.n_banco = n_banco;
         self.truncado = truncado;
@@ -581,6 +589,7 @@ mod tests {
     extern crate std;
     use super::*;
     use std::string::String;
+    use std::vec::Vec;
 
     struct Tmp(String);
     impl Drop for Tmp {
@@ -613,7 +622,7 @@ mod tests {
     #[test]
     fn lista_filtra_y_ordena() {
         let t = carpeta("lista");
-        let mut d = DialogoArchivo::nuevo(ModoDialogo::Abrir, "Abrir programa");
+        let mut d = DialogoArchivo::nuevo(ModoDialogo::Abrir, "Abrir programa", Vec::leak(std::vec![0u8; BANCO_NOMBRES]), Vec::leak(std::vec![Entrada::default(); MAX_ENTRADAS]));
         d.extensiones = EXT;
         d.abrir_en(t.0.as_bytes()).unwrap();
         assert_eq!(nombres(&d), ["archivo_viejo", "Programas", "brida.ngc", "pieza.NC", "Árbol.nc"]);
@@ -624,7 +633,7 @@ mod tests {
     #[test]
     fn navegar_y_abrir_con_teclado() {
         let t = carpeta("navegar");
-        let mut d = DialogoArchivo::nuevo(ModoDialogo::Abrir, "Abrir");
+        let mut d = DialogoArchivo::nuevo(ModoDialogo::Abrir, "Abrir", Vec::leak(std::vec![0u8; BANCO_NOMBRES]), Vec::leak(std::vec![Entrada::default(); MAX_ENTRADAS]));
         d.extensiones = EXT;
         d.abrir_en(t.0.as_bytes()).unwrap();
         // Bajar hasta "Programas" (la segunda) y entrar.
@@ -647,7 +656,7 @@ mod tests {
     #[test]
     fn guardar_agrega_extension_y_avisa_si_existe() {
         let t = carpeta("guardar");
-        let mut d = DialogoArchivo::nuevo(ModoDialogo::Guardar, "Guardar como");
+        let mut d = DialogoArchivo::nuevo(ModoDialogo::Guardar, "Guardar como", Vec::leak(std::vec![0u8; BANCO_NOMBRES]), Vec::leak(std::vec![Entrada::default(); MAX_ENTRADAS]));
         d.extensiones = EXT;
         d.abrir_en(t.0.as_bytes()).unwrap();
         d.fijar_nombre("nueva_pieza");
@@ -667,7 +676,7 @@ mod tests {
     #[test]
     fn doble_clic_y_dibujo_dentro_del_area() {
         let t = carpeta("clic");
-        let mut d = DialogoArchivo::nuevo(ModoDialogo::Abrir, "Abrir");
+        let mut d = DialogoArchivo::nuevo(ModoDialogo::Abrir, "Abrir", Vec::leak(std::vec![0u8; BANCO_NOMBRES]), Vec::leak(std::vec![Entrada::default(); MAX_ENTRADAS]));
         d.extensiones = EXT;
         d.abrir_en(t.0.as_bytes()).unwrap();
         d.area = area();
@@ -698,7 +707,7 @@ mod tests {
         std::fs::create_dir_all(std::format!("{}/lincat/src", t.0)).unwrap();
         std::fs::create_dir_all(std::format!("{}/otro", t.0)).unwrap();
         std::fs::write(std::format!("{}/notas.txt", t.0), b"x").unwrap();
-        let mut d = DialogoArchivo::nuevo(ModoDialogo::Carpeta, "Abrir carpeta de proyecto");
+        let mut d = DialogoArchivo::nuevo(ModoDialogo::Carpeta, "Abrir carpeta de proyecto", Vec::leak(std::vec![0u8; BANCO_NOMBRES]), Vec::leak(std::vec![Entrada::default(); MAX_ENTRADAS]));
         d.abrir_en(t.0.as_bytes()).unwrap();
         // Las carpetas primero; los archivos también se ven (apagados), pero no se eligen.
         let todos = nombres(&d);

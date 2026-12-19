@@ -433,13 +433,13 @@ mod tests {
 
     #[test]
     fn enter_copia_la_sangria() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "fn main() {\n\tif x {");
         e.ir_a(e.texto().len(), false);
         tecla(&mut e, codigo::ENTER);
         assert_eq!(txt(&e), "fn main() {\n\tif x {\n\t");
         // Dentro de la sangría: copia solo hasta el cursor.
-        let mut b2 = vec![0u8; 1024];
+        let mut b2 = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b2, "    G1 X1");
         e.ir_a(2, false);
         tecla(&mut e, codigo::ENTER);
@@ -454,7 +454,7 @@ mod tests {
 
     #[test]
     fn tab_y_mayus_tab_en_bloque() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "a\n\nb\nc");
         // Seleccionar de «a» hasta el comienzo de «c»: la línea de «c» no cuenta.
         e.ir_a(0, false);
@@ -476,7 +476,7 @@ mod tests {
         e.teclado.mayus = false;
         assert_eq!(txt(&e), "a\n\nb\nc");
         // Con espacios: hasta la próxima parada; Mayús+Tab saca un nivel en la línea del cursor.
-        let mut b2 = vec![0u8; 1024];
+        let mut b2 = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b2, "ab\n      x");
         e.sangria_con_espacios = true;
         e.ir_a(1, false);
@@ -495,7 +495,7 @@ mod tests {
 
     #[test]
     fn sangria_no_se_junta_con_lo_escrito() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "b");
         // Lo escrito termina justo donde empieza la línea de «b»: la sangría que va ahí no
         // debe sumarse a esa escritura.
@@ -511,7 +511,7 @@ mod tests {
 
     #[test]
     fn guias_cuentan_la_sangria() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let e = editor(&mut b, "\t  x\n        \n    y");
         assert_eq!(e.columnas_de_sangria(0, 4), 6);
         assert_eq!(e.columnas_de_sangria(5, 13), 0); // solo blancos
@@ -520,7 +520,7 @@ mod tests {
 
     #[test]
     fn pares_de_parentesis() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "f(a[1], {b}) (x");
         e.ir_a(1, false); // antes de «(»
         assert_eq!(e.par_del_cursor(), Some((1, 11)));
@@ -544,7 +544,7 @@ mod tests {
 
     #[test]
     fn mover_lineas_con_marcas_y_deshacer() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "uno\ndos\ntres");
         assert!(e.marcar(1, TipoMarca::Marcador));
         assert!(e.marcar(3, TipoMarca::Error));
@@ -574,7 +574,7 @@ mod tests {
 
     #[test]
     fn mover_un_bloque_hacia_arriba() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "a\nb\nc\nd");
         // Seleccionar «c» y «d».
         e.ir_a(4, false);
@@ -586,7 +586,7 @@ mod tests {
         assert_eq!(txt(&e), "c\nd\na\nb");
         assert!(!e.mover_lineas(false));
         // Selección hasta el comienzo de la línea siguiente, hacia abajo hasta el final.
-        let mut b2 = vec![0u8; 1024];
+        let mut b2 = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b2, "a\nb");
         e.ir_a(0, false);
         e.ir_a(2, true);
@@ -598,7 +598,7 @@ mod tests {
 
     #[test]
     fn mayusculas_y_minusculas() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = editor(&mut b, "g1 x10 (año ÷ ß ÿ)");
         e.seleccionar_todo();
         e.teclado.mayus = true;
@@ -622,7 +622,7 @@ mod tests {
     #[test]
     fn en_lugar_sin_lugar_en_la_historia() {
         // Más grande que la mitad de la historia: se hace, pero no se puede deshacer.
-        let mut b = vec![0u8; 64 * 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(64 * 1024)];
         let mut e = editor(&mut b, "");
         let mut t = std::string::String::new();
         for _ in 0..(BYTES_HISTORIA / 2 + 10) {
@@ -650,7 +650,7 @@ mod tests {
         let original = "G0 X0 Y0 {\n\tG1 X10 (año)\n  G1 Y10\n}\nM30 [\nfin\n]";
         let mut exactas = 0;
         for semilla in 1..=20u64 {
-            let mut b = vec![0u8; 4096];
+            let mut b = vec![0u8; crate::bytes_memoria(4096)];
             let mut e = editor(&mut b, original);
             assert!(e.marcar(2, TipoMarca::Marcador));
             let mut x = semilla;

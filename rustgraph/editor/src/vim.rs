@@ -781,7 +781,7 @@ mod tests {
 
     #[test]
     fn moverse() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = con_vim(&mut b, "G1 X10 Y20\n  M3 S1000\nM30");
         vim(&mut e, "w");
         assert_eq!(e.cur, 3);
@@ -813,7 +813,7 @@ mod tests {
 
     #[test]
     fn borrar_copiar_y_pegar() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = con_vim(&mut b, "uno\ndos\ntres\ncuatro");
         vim(&mut e, "dd");
         assert_eq!(txt(&e), "dos\ntres\ncuatro");
@@ -829,7 +829,7 @@ mod tests {
         vim(&mut e, "u");
         assert_eq!(txt(&e), "dos\nuno\ntres\ncuatro");
         // dw, D, y Ctrl+R rehace.
-        let mut b2 = vec![0u8; 1024];
+        let mut b2 = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = con_vim(&mut b2, "G1 X10 Y20");
         vim(&mut e, "wdw");
         assert_eq!(txt(&e), "G1 Y20");
@@ -841,7 +841,7 @@ mod tests {
         e.teclado.ctrl = false;
         assert_eq!(txt(&e), "G1 ");
         // dd en la última línea se lleva también el salto de antes.
-        let mut b3 = vec![0u8; 1024];
+        let mut b3 = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = con_vim(&mut b3, "a\nb");
         vim(&mut e, "jdd");
         assert_eq!(txt(&e), "a");
@@ -849,7 +849,7 @@ mod tests {
 
     #[test]
     fn insertar_cambiar_y_juntar() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = con_vim(&mut b, "G1 X10\nG0 Z5");
         vim(&mut e, "A F600<esc>");
         assert_eq!(txt(&e), "G1 X10 F600\nG0 Z5");
@@ -870,7 +870,7 @@ mod tests {
 
     #[test]
     fn visual() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = con_vim(&mut b, "uno dos tres\ncuatro\ncinco");
         vim(&mut e, "wvey");
         assert_eq!(&e.porta[..e.n_porta], b"dos");
@@ -885,7 +885,7 @@ mod tests {
 
     #[test]
     fn ordenes_y_busqueda() {
-        let mut b = vec![0u8; 1024];
+        let mut b = vec![0u8; crate::bytes_memoria(1024)];
         let mut e = con_vim(&mut b, "G1 X1\nG1 X2\nG1 X3");
         vim(&mut e, ":3<cr>");
         assert_eq!(e.linea_cursor(), 3);

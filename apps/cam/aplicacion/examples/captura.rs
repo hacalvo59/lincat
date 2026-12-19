@@ -52,6 +52,8 @@ fn main() {
         material_color: Vec::leak(vec![0u32; (w * h) as usize]),
         cubos: Vec::leak(vec![0u8; cam_biblioteca::capas::bytes_memoria()]),
         texto_w: Vec::leak(vec![0u8; 1 << 20]),
+        archivos_nombres: Vec::leak(vec![0u8; componentes::dialogo::BANCO_NOMBRES]),
+        archivos_entradas: Vec::leak(vec![Default::default(); componentes::dialogo::MAX_ENTRADAS]),
     };
     let mut app = App::nueva(w, h, cfg, m, logo, 0);
     let mut px = vec![0u32; (w * h) as usize];

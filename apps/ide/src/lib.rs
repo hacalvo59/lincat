@@ -33,6 +33,10 @@ use rustgraph_texto::{ancho_texto_con, dibujar_texto_con, Fuente};
 pub const MAX_ARCHIVOS: usize = 8;
 /// Lo más grande que se abre (4 MB por archivo).
 pub const BYTES_ARCHIVO: usize = 4 << 20;
+/// La memoria de cada editor: el texto de un archivo más la fija del editor (historia y
+/// portapapeles).
+pub const BYTES_EDITOR: usize = rustgraph_editor::bytes_memoria(BYTES_ARCHIVO);
+const _: () = assert!(BYTES_EDITOR > rustgraph_editor::MEMORIA_FIJA);
 /// Nodos y bytes de nombres del explorador.
 pub const MAX_NODOS: usize = 16 * 1024;
 pub const BYTES_NOMBRES: usize = 1 << 20;
@@ -57,7 +61,7 @@ pub const CELDAS_TERMINAL: usize = rustgraph_terminal::celdas_memoria(TERMINAL_C
 pub struct Memoria {
     /// `MAX_ARCHIVOS` ranuras para los editores.
     pub editores: &'static mut [MaybeUninit<Editor<'static>>],
-    /// `MAX_ARCHIVOS × BYTES_ARCHIVO` bytes: el texto de cada editor.
+    /// `MAX_ARCHIVOS × BYTES_EDITOR` bytes: la memoria de cada editor (su texto y su historia).
     pub textos: &'static mut [u8],
     /// `BYTES_ARCHIVO` bytes para leer del disco.
     pub lectura: &'static mut [u8],
@@ -67,7 +71,11 @@ pub struct Memoria {
     /// Las celdas de la terminal (`CELDAS_TERMINAL`).
     pub celdas: &'static mut [Celda],
     /// Lugar para el diálogo de archivos.
-    pub archivos: &'static mut MaybeUninit<DialogoArchivo>,
+    pub archivos: &'static mut MaybeUninit<DialogoArchivo<'static>>,
+    /// Los nombres que lista el diálogo de archivos (`archivos::BANCO_NOMBRES`).
+    pub archivos_nombres: &'static mut [u8],
+    /// Sus renglones (`archivos::MAX_ENTRADAS`).
+    pub archivos_entradas: &'static mut [rustgraph_interfaz::archivos::Entrada],
     /// `BYTES_GIT` bytes para la salida de git.
     pub git: &'static mut [u8],
     /// El índice para completar: `indice::MAX_ENTRADAS` entradas y `indice::BYTES_INDICE` bytes.
@@ -270,7 +278,7 @@ pub struct App {
     recientes_cambiados: bool,
     dialogo: Dialogo,
     pendiente: Pendiente,
-    archivos: &'static mut DialogoArchivo,
+    archivos: &'static mut DialogoArchivo<'static>,
     archivos_abierto: bool,
     pedido_carpeta: PedidoCarpeta,
     /// El formulario «Nuevo proyecto».
@@ -434,12 +442,13 @@ impl App {
     /// Arma el IDE en la memoria `m`. `inicio`: la carpeta personal ($HOME), para el diálogo.
     pub fn nueva(w: u32, h: u32, m: Memoria, inicio: Option<&[u8]>) -> App {
         // Las ranuras de los editores, cada una con su parte del texto.
-        let n = m.editores.len().min(MAX_ARCHIVOS).min(m.textos.len() / BYTES_ARCHIVO);
+        let n = m.editores.len().min(MAX_ARCHIVOS).min(m.textos.len() / BYTES_EDITOR);
         let mut resto: &'static mut [u8] = m.textos;
         for ranura in m.editores[..n].iter_mut() {
-            let (texto, r) = resto.split_at_mut(BYTES_ARCHIVO);
+            let (texto, r) = resto.split_at_mut(BYTES_EDITOR);
             resto = r;
-            let mut e = Editor::nuevo(texto);
+            // BYTES_EDITOR pasa de MEMORIA_FIJA (comprobado al compilar): siempre alcanza.
+            let Ok(mut e) = Editor::nuevo(texto) else { unreachable!() };
             e.poner_lenguaje(&lenguaje::TEXTO);
             ranura.write(e);
         }
@@ -448,7 +457,7 @@ impl App {
         let (linea_ia, conv_ia) = resto_ia.split_at_mut(ia::MAX_LINEA.min(resto_ia.len()));
         // SAFETY: las `n` primeras ranuras quedaron inicializadas arriba.
         let editores: &'static mut [Editor<'static>] = unsafe { core::slice::from_raw_parts_mut(m.editores.as_mut_ptr() as *mut Editor<'static>, n) };
-        let archivos = m.archivos.write(DialogoArchivo::nuevo(ModoDialogo::Carpeta, "Abrir carpeta de proyecto"));
+        let archivos = m.archivos.write(DialogoArchivo::nuevo(ModoDialogo::Carpeta, "Abrir carpeta de proyecto", m.archivos_nombres, m.archivos_entradas));
         // Los lugares rápidos del diálogo: la carpeta personal, el escritorio y la raíz.
         if let Some(i) = inicio {
             archivos.agregar_lugar("Inicio", i);

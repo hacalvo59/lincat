@@ -40,6 +40,17 @@ fn run() -> i32 {
     let (w, h) = (d.width(), d.height());
     eprintln!("rustgraph showroom: {}x{} @ {} Hz", w, h, d.refresh_hz());
 
+    // El caché de las letras (la memoria la da main). Sin él se dibuja igual, más despacio.
+    let bytes_cache = rustgraph_texto::CASILLAS * core::mem::size_of::<rustgraph_texto::Casilla>();
+    let cache = kernel::mmap_anon(bytes_cache).ok().map(|p| {
+        // SAFETY: memoria nueva, alineada a página, en cero (una casilla en cero es válida) y
+        // válida todo el programa.
+        unsafe { core::slice::from_raw_parts_mut(p as *mut rustgraph_texto::Casilla, rustgraph_texto::CASILLAS) }
+    });
+    if !cache.is_some_and(rustgraph_texto::dar_cache) {
+        eprintln!("rustgraph: sin caché de letras (no hubo memoria)");
+    }
+
     // Memoria grande: la capa de la ventana y los bloques de las capas.
     let (px_ventana, px_bloques, celdas) = Memoria::tamanos(w, h);
     let (Some(ventana), Some(bloques), Some(contenido)) = (reservar(px_ventana), reservar(px_bloques), reservar(celdas)) else {
