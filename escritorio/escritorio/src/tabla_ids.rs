@@ -2,7 +2,7 @@
 //!
 //! Un widget es un cubo de matrices fijas; cada matriz tiene una sola
 //! responsabilidad. Los números y los nombres de las capas se definen en el
-//! catálogo de Capas (`tabla::catalogo`, el único lugar de los ids); acá está
+//! catálogo de Capas (`rustgraph-catalogo`, el único lugar de los ids de RustGraph); acá está
 //! cómo se atiende cada una: el registro del bus lleva solo el número (campo
 //! matriz de la cabecera) y quien lo recibe busca aquí su orden y su ciclo,
 //! sin abrir la matriz.
@@ -23,7 +23,7 @@
 //! - `z`: orden al juntar las capas (la de número más alto queda encima).
 //!   `SIN_Z` = no se dibuja (la transformación mueve a las demás).
 
-use tabla::catalogo::{capa, CAPAS};
+use rustgraph_catalogo::{capa, CAPAS};
 
 /// Cantidad de tipos de matriz: uno por señal del byte de activación.
 pub const N_MATRICES: usize = capa::N;
@@ -36,7 +36,7 @@ pub const SIN_Z: u8 = u8::MAX;
 
 /// Ids de las matrices (el índice en la tabla y el bit en el byte de activación): los del
 /// catálogo de Capas.
-pub use tabla::catalogo::capa as id;
+pub use rustgraph_catalogo::capa as id;
 
 /// Una fila de la tabla: campos fijos, como un registro.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -121,7 +121,7 @@ mod tests {
 
     #[test]
     fn cada_matriz_es_su_capa_del_catalogo() {
-        use tabla::catalogo::{cat, nombre, Clave};
+        use rustgraph_catalogo::{cat, nombre, Clave};
         for d in &TABLA {
             assert_eq!(nombre(Clave::nueva(cat::CAPAS, d.id)), Some(d.nombre));
         }

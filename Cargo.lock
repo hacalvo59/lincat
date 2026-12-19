@@ -143,10 +143,10 @@ dependencies = [
  "bus",
  "motor",
  "rustgraph-aspecto",
+ "rustgraph-catalogo",
  "rustgraph-render",
  "rustgraph-texto",
  "rustgraph-widgets",
- "tabla",
 ]
 
 [[package]]
@@ -224,6 +224,10 @@ dependencies = [
  "motor",
  "rustgraph-render",
 ]
+
+[[package]]
+name = "rustgraph-catalogo"
+version = "0.1.0"
 
 [[package]]
 name = "rustgraph-dialecto"

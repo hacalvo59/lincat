@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 bus = { path = "../../bus/bus" }
-tabla = { path = "../../modulos/tabla" }
+rustgraph-catalogo = { path = "../../rustgraph/catalogo" }
 motor = { path = "../../modulos/motor" }
 rustgraph-render = { path = "../../rustgraph/render" }
 rustgraph-aspecto = { path = "../../rustgraph/aspecto" }

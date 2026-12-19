@@ -124,11 +124,14 @@ const fn de_casilla(q: Q64) -> i64 {
     q.0 as i64
 }
 
-/// El tensor: 7 matrices de 8 × 4. Tamaño fijo: 7 × 32 × 8 = 1792 bytes.
+/// El tensor: 7 matrices de 8 × 4. Tamaño fijo: 7 × 32 × 16 = 3584 bytes (casillas Q64).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Tensor {
     m: [Matriz; MATRICES],
 }
+
+// El tamaño anotado arriba, comprobado al compilar.
+const _: () = assert!(core::mem::size_of::<Tensor>() == MATRICES * CASILLAS * 16);
 
 impl Default for Tensor {
     fn default() -> Self {

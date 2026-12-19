@@ -1,8 +1,15 @@
-//! catalogo: los catálogos de ids de LINCAT, en un solo lugar (La norma, 7 bis, «Cerrado el
-//! 2026-12-19»).
+//! rustgraph-catalogo: los catálogos de ids de RustGraph, en un solo lugar (La norma, 7 bis,
+//! «Cerrado el 2026-12-19»).
 //!
 //! **Clave = catálogo + número.** Un byte dice el catálogo y otro el número dentro de él. Nadie
-//! más define ids: quien necesita uno lo busca acá.
+//! más define ids de RustGraph: quien necesita uno lo busca acá.
+//!
+//! Es solo de RustGraph (la gráfica). El tensor del CAM (las piezas) tiene su propia tabla en
+//! `modulos/tabla`: comparten la filosofía, el modelo, la regla y el principio, pero son cosas
+//! distintas y no se mezclan.
+//!
+//! **La lógica no vive en el tensor del widget:** está en el catálogo de Lógica (las recetas),
+//! y el widget se asocia a ella por su clave. Con la clave se llega a cada operación.
 //!
 //! - Una clave significa siempre lo mismo. Si un proceso cambia lo que hace, lleva un número
 //!   nuevo y el viejo queda como estaba. Si solo se mejora y da lo mismo, conserva su número.
@@ -12,7 +19,8 @@
 //!   (7 bits de la cabecera) dice *cuál* es («el botón Guardar de esta ventana»), o sea su fila
 //!   en la tabla de Relaciones.
 //!
-//! Widgets, Funciones, Recetas y Avisos se llenan en los pasos 2 y 3 de «Cómo se construye».
+//! Widgets, Funciones, Lógica y Avisos se llenan en los pasos 2 y 3 de «Cómo se construye».
+#![no_std]
 
 /// La versión de todos los catálogos juntos. Sube cuando se agrega un número; nunca se cambia
 /// lo que un número ya significa.
@@ -24,18 +32,16 @@ pub mod cat {
     pub const WIDGETS: u8 = 0;
     /// Cada proceso de la interfaz (resaltar, esconder…) y los nodos.
     pub const FUNCIONES: u8 = 1;
-    /// Cada receta de la Lógica: qué funciones, en qué orden.
-    pub const RECETAS: u8 = 2;
+    /// Cada nodo de lógica (receta): ante qué aviso, qué funciones, en qué orden.
+    pub const LOGICA: u8 = 2;
     /// Las 7 matrices del widget (transformación, contenido, sombra…).
     pub const CAPAS: u8 = 3;
-    /// Las funciones del tensor del CAM: posición × 16 + variante (`crate::id`).
-    pub const TENSOR: u8 = 4;
     /// Cada bit del aviso de un widget (tocado, cambió el valor…).
-    pub const AVISOS: u8 = 5;
+    pub const AVISOS: u8 = 4;
 }
 
 /// Cantidad de catálogos.
-pub const N_CATALOGOS: u8 = 6;
+pub const N_CATALOGOS: u8 = 5;
 
 /// Una clave: catálogo (byte alto) y número (byte bajo).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -112,16 +118,15 @@ pub const CAPAS: [Entrada; capa::N] = [
 /// Los catálogos que se llenan en los pasos 2 y 3.
 pub const WIDGETS: [Entrada; 0] = [];
 pub const FUNCIONES: [Entrada; 0] = [];
-pub const RECETAS: [Entrada; 0] = [];
+pub const LOGICA: [Entrada; 0] = [];
 pub const AVISOS: [Entrada; 0] = [];
 
-/// Las filas de un catálogo hecho de [`Entrada`] (`None` para Tensor, que tiene su propia
-/// tabla con el G-code, y para un catálogo que no existe).
+/// Las filas de un catálogo (`None` si el catálogo no existe).
 const fn filas(catalogo: u8) -> Option<&'static [Entrada]> {
     match catalogo {
         cat::WIDGETS => Some(&WIDGETS),
         cat::FUNCIONES => Some(&FUNCIONES),
-        cat::RECETAS => Some(&RECETAS),
+        cat::LOGICA => Some(&LOGICA),
         cat::CAPAS => Some(&CAPAS),
         cat::AVISOS => Some(&AVISOS),
         _ => None,
@@ -130,12 +135,6 @@ const fn filas(catalogo: u8) -> Option<&'static [Entrada]> {
 
 /// El nombre de una clave, o `None` si no existe.
 pub const fn nombre(c: Clave) -> Option<&'static str> {
-    if c.catalogo() == cat::TENSOR {
-        return match crate::de(c.numero()) {
-            Some(d) => Some(d.nombre),
-            None => None,
-        };
-    }
     let Some(f) = filas(c.catalogo()) else { return None };
     let mut i = 0;
     while i < f.len() {
@@ -154,9 +153,6 @@ pub const fn existe(c: Clave) -> bool {
 
 /// La clave de una palabra dentro de un catálogo (igual letra por letra), o `None`.
 pub fn buscar(catalogo: u8, palabra: &str) -> Option<Clave> {
-    if catalogo == cat::TENSOR {
-        return crate::TABLA.iter().find(|d| d.nombre == palabra).map(|d| Clave::nueva(catalogo, d.id));
-    }
     filas(catalogo)?.iter().find(|e| e.nombre == palabra).map(|e| Clave::nueva(catalogo, e.numero))
 }
 
@@ -167,15 +163,12 @@ mod tests {
 
     /// Todas las filas de un catálogo como (número, nombre).
     fn todas(catalogo: u8) -> std::vec::Vec<(u8, &'static str)> {
-        if catalogo == cat::TENSOR {
-            return crate::TABLA.iter().map(|d| (d.id, d.nombre)).collect();
-        }
         filas(catalogo).unwrap().iter().map(|e| (e.numero, e.nombre)).collect()
     }
 
     #[test]
     fn los_catalogos_son_distintos_y_estan_todos() {
-        let c = [cat::WIDGETS, cat::FUNCIONES, cat::RECETAS, cat::CAPAS, cat::TENSOR, cat::AVISOS];
+        let c = [cat::WIDGETS, cat::FUNCIONES, cat::LOGICA, cat::CAPAS, cat::AVISOS];
         assert_eq!(c.len(), N_CATALOGOS as usize);
         for (i, a) in c.iter().enumerate() {
             assert_eq!(*a as usize, i, "los catálogos van seguidos desde 0");
@@ -185,10 +178,10 @@ mod tests {
 
     #[test]
     fn la_clave_guarda_catalogo_y_numero() {
-        let k = Clave::nueva(cat::TENSOR, crate::id::CADENA);
-        assert_eq!((k.catalogo(), k.numero()), (cat::TENSOR, crate::id::CADENA));
+        let k = Clave::nueva(cat::CAPAS, capa::BRILLO);
+        assert_eq!((k.catalogo(), k.numero()), (cat::CAPAS, capa::BRILLO));
         assert_eq!(Clave::de_bits(k.bits()), k);
-        assert_ne!(Clave::nueva(cat::CAPAS, 1), Clave::nueva(cat::TENSOR, 1), "el mismo número en otro catálogo es otra clave");
+        assert_ne!(Clave::nueva(cat::CAPAS, 1), Clave::nueva(cat::AVISOS, 1), "el mismo número en otro catálogo es otra clave");
     }
 
     #[test]
@@ -219,10 +212,9 @@ mod tests {
     #[test]
     fn lo_que_no_existe_se_dice() {
         assert_eq!(nombre(Clave::nueva(cat::CAPAS, 7)), None);
-        assert_eq!(nombre(Clave::nueva(cat::TENSOR, 0x7E)), None);
         assert_eq!(nombre(Clave::nueva(N_CATALOGOS, 0)), None);
         assert!(!existe(Clave::nueva(cat::WIDGETS, 0)), "Widgets todavía está vacío");
         assert_eq!(buscar(cat::CAPAS, "Sombrero"), None);
-        assert_eq!(buscar(cat::TENSOR, "Cadena"), Some(Clave::nueva(cat::TENSOR, crate::id::CADENA)));
+        assert_eq!(buscar(cat::CAPAS, "Sombra"), Some(Clave::nueva(cat::CAPAS, capa::SOMBRA)));
     }
 }

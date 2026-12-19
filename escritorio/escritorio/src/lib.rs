@@ -6,7 +6,7 @@
 //! - `escritorio`: el director de orquesta (los objetos, los pedidos del bus, los cambios).
 //! - `objeto`: el objeto universal, la única pieza del escritorio (una pila de matrices).
 //! - `logica`: la tabla de lógica única que se ejecuta sobre el objeto destino.
-//! - `tabla_ids`: cómo se atiende cada capa (los ids, en el catálogo de `tabla`).
+//! - `tabla_ids`: cómo se atiende cada capa (los ids, en `rustgraph-catalogo`).
 #![no_std]
 
 pub mod contenido;
