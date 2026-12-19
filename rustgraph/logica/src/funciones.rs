@@ -390,11 +390,17 @@ fn aparecer_en_el_puntero(t: &mut TensorWidget, e: &Entrada) {
     t.con_bits(c0::ESTADO, estado::TOMADO, true);
 }
 
-/// `MARCAR_CON_FLECHAS`: a la vista, la flecha de abajo marca el renglón habilitado que sigue y
-/// la de arriba el anterior, dando la vuelta y salteando los apagados. Sin nada marcado (o con
-/// uno apagado), abajo marca el primero y arriba el último. Las toma.
+/// ¿Sus renglones se ven? A la vista y, si tiene lista (la zona de su capa Contenido), con la
+/// lista abierta. (El menú contextual no tiene lista: sus renglones son él mismo.)
+fn renglones_a_la_vista(t: &TensorWidget) -> bool {
+    t.visible() && (lista(t)[2] == Q64::CERO || esta(t, estado::ABIERTO))
+}
+
+/// `MARCAR_CON_FLECHAS`: con sus renglones a la vista, la flecha de abajo marca el renglón
+/// habilitado que sigue y la de arriba el anterior, dando la vuelta y salteando los apagados.
+/// Sin nada marcado (o con uno apagado), abajo marca el primero y arriba el último. Las toma.
 fn marcar_con_flechas(t: &mut TensorWidget, e: &Entrada) {
-    if !t.visible() {
+    if !renglones_a_la_vista(t) {
         return;
     }
     let baja = match e.suceso {
@@ -412,16 +418,20 @@ fn marcar_con_flechas(t: &mut TensorWidget, e: &Entrada) {
     t.con_bits(c0::ESTADO, estado::TOMADO, true);
 }
 
-/// `TOCAR_MARCADO_CON_ENTER`: a la vista, Enter elige el renglón marcado (si está habilitado)
-/// y avisa «tocado». Lo toma.
+/// `TOCAR_MARCADO_CON_ENTER`: con sus renglones a la vista, Enter elige el renglón marcado (si
+/// está habilitado) y avisa «tocado»; si tiene lista, la cierra (aunque no haya nada marcado).
+/// Lo toma.
 fn tocar_marcado_con_enter(t: &mut TensorWidget, e: &Entrada) {
-    if !(t.visible() && matches!(e.suceso, Suceso::Tecla(codigo::ENTER | codigo::KP_ENTER))) {
+    if !(renglones_a_la_vista(t) && matches!(e.suceso, Suceso::Tecla(codigo::ENTER | codigo::KP_ENTER))) {
         return;
     }
     let m = t.entero(c0::MARCADO);
     if t.habilitado(m) {
         t.poner_entero(c0::ELEGIDO, m);
         t.con_bits(c0::AVISO, 1 << aviso::TOCADO, true);
+    }
+    if lista(t)[2] > Q64::CERO {
+        cerrar(t);
     }
     t.con_bits(c0::ESTADO, estado::TOMADO, true);
 }

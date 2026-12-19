@@ -24,7 +24,7 @@
 
 /// La versión de todos los catálogos juntos. Sube cuando se agrega un número; nunca se cambia
 /// lo que un número ya significa.
-pub const VERSION: u16 = 4;
+pub const VERSION: u16 = 5;
 
 /// Los catálogos.
 pub mod cat {
@@ -185,10 +185,11 @@ pub mod funcion {
     /// Un clic derecho en la zona que lo llama: aparece donde está el puntero, sin salirse de
     /// esa zona (desde la versión 4).
     pub const APARECER_EN_EL_PUNTERO: u8 = 27;
-    /// A la vista, las flechas de arriba y abajo marcan el renglón habilitado de al lado, y
-    /// dan la vuelta (desde la versión 4).
+    /// A la vista (y, si tiene lista, con la lista abierta), las flechas de arriba y abajo
+    /// marcan el renglón habilitado de al lado, y dan la vuelta (desde la versión 4).
     pub const MARCAR_CON_FLECHAS: u8 = 28;
-    /// A la vista, Enter elige el renglón marcado y avisa «tocado» (desde la versión 4).
+    /// A la vista (y, si tiene lista, con la lista abierta), Enter elige el renglón marcado y
+    /// avisa «tocado»; la lista se cierra (desde la versión 4).
     pub const TOCAR_MARCADO_CON_ENTER: u8 = 29;
 }
 
@@ -265,9 +266,15 @@ pub mod widget {
     /// La lista de órdenes que aparece con el clic derecho donde está el puntero (desde la
     /// versión 4).
     pub const CONTEXTUAL: u8 = 12;
+    /// La franja de arriba que lleva los títulos de los menús, uno al lado del otro (desde la
+    /// versión 5).
+    pub const BARRA: u8 = 13;
+    /// Un título de la barra de menú; al tocarlo se abre la lista de sus órdenes (desde la
+    /// versión 5).
+    pub const TITULO: u8 = 14;
 }
 
-pub const WIDGETS: [Entrada; 12] = [
+pub const WIDGETS: [Entrada; 14] = [
     entrada(widget::CAJA, "caja"),
     entrada(widget::BOTON, "boton"),
     entrada(widget::ETIQUETA, "etiqueta"),
@@ -280,6 +287,8 @@ pub const WIDGETS: [Entrada; 12] = [
     entrada(widget::GRILLA, "grilla"),
     entrada(widget::DESPLAZABLE, "desplazable"),
     entrada(widget::CONTEXTUAL, "contextual"),
+    entrada(widget::BARRA, "barra"),
+    entrada(widget::TITULO, "titulo"),
 ];
 
 /// Las variantes de un widget: qué aspecto toma con el mismo código (la casilla `VARIANTE` de
@@ -325,9 +334,13 @@ pub mod logica {
     /// El del menú contextual: aparece con el clic derecho, se recorre con el puntero o las
     /// flechas, se elige y se esconde (desde la versión 4).
     pub const CONTEXTUAL: u8 = 11;
+    /// El del título de la barra de menú: se abre con el clic, se recorre con el puntero o las
+    /// flechas y cada orden lleva a su función. Pasar de un título a otro lo hace el director,
+    /// que mira a todos (desde la versión 5).
+    pub const TITULO: u8 = 12;
 }
 
-pub const LOGICA: [Entrada; 11] = [
+pub const LOGICA: [Entrada; 12] = [
     entrada(logica::CAJA, "caja"),
     entrada(logica::BOTON, "boton"),
     entrada(logica::ETIQUETA, "etiqueta"),
@@ -339,6 +352,7 @@ pub const LOGICA: [Entrada; 11] = [
     entrada(logica::VENTANA, "ventana"),
     entrada(logica::DESPLAZABLE, "desplazable"),
     entrada(logica::CONTEXTUAL, "contextual"),
+    entrada(logica::TITULO, "titulo"),
 ];
 
 /// Las filas de un catálogo (`None` si el catálogo no existe).

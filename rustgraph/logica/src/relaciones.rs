@@ -159,7 +159,7 @@ pub enum ErrorRelacion {
     ValorFueraDeRango,
     /// Va adentro de una entidad que no existe todavía (hay que declararla antes).
     ContenedorDesconocido(u8),
-    /// Va adentro de algo que no apila (solo el panel y la ventana).
+    /// Va adentro de algo que no apila (solo el panel, la ventana y la barra).
     NoApila,
     /// Va en una celda, o se reparte en celdas, algo que no es una grilla.
     NoEsGrilla,
@@ -187,7 +187,7 @@ impl ErrorRelacion {
             ErrorRelacion::RangoFijo => "el rango de este widget no se elige (la casilla va de 0 a 1; la desplegable, de la primera opción a la última); sacá el rango",
             ErrorRelacion::RangoAlReves => "el mínimo es más grande que el máximo; dalos vuelta",
             ErrorRelacion::ContenedorDesconocido(_) => "va adentro de una fila que todavía no existe; declará el panel, la ventana o la grilla antes que lo que lleva adentro",
-            ErrorRelacion::NoApila => "va adentro de algo que no apila; adentro se ponen cosas en un panel o una ventana (en una grilla, con Lugar::Celda)",
+            ErrorRelacion::NoApila => "va adentro de algo que no apila; adentro se ponen cosas en un panel, una ventana o una barra (en una grilla, con Lugar::Celda)",
             ErrorRelacion::NoEsGrilla => "las celdas son de una grilla; para un panel o una ventana usá Lugar::Dentro",
             ErrorRelacion::CeldaFuera => "esa celda no existe en la grilla; mirá sus filas y columnas (se cuentan desde 0) o agrandala con celdas",
             ErrorRelacion::CeldasDeMas => "una grilla va de 1 a 16 filas y columnas; repartila en dos",
@@ -259,7 +259,7 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
                     None => Contenedor::No,
                 };
                 match (lugar, c) {
-                    (Lugar::Dentro { .. }, Contenedor::Pila { .. }) => {}
+                    (Lugar::Dentro { .. }, Contenedor::Pila { .. } | Contenedor::Fila { .. }) => {}
                     (Lugar::Dentro { .. }, _) => return Err(ErrorRelacion::NoApila),
                     (Lugar::Celda { fila, columna, .. }, Contenedor::Grilla) => {
                         if fila >= afuera.filas || columna >= afuera.columnas {

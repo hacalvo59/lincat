@@ -39,12 +39,18 @@ pub enum Contenedor {
     Pila { arriba: i64 },
     /// Cada uno en su celda: filas y columnas iguales, con [`RELLENO`] entre ellas.
     Grilla,
+    /// Uno al lado del otro, de izquierda a derecha, pegados, desde `izquierda` píxeles del
+    /// borde y `arriba` del de arriba; a lo alto ocupan todo menos `arriba` arriba y abajo (los
+    /// títulos de la barra de menú).
+    Fila { izquierda: i64, arriba: i64 },
 }
 
 /// El relleno de los contenedores: entre el borde y lo de adentro, y entre uno y otro.
 pub const RELLENO: i64 = 10;
 /// El alto de la cabecera de la ventana.
 pub const ALTO_CABECERA: i64 = 46;
+/// El alto de la barra de menú.
+pub const ALTO_BARRA: i64 = 44;
 
 /// El valor de un widget.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -64,7 +70,7 @@ const fn bit(n: u8) -> u8 {
 }
 
 /// Los widgets, en el orden del catálogo.
-pub const WIDGETS: [DefWidget; 12] = [
+pub const WIDGETS: [DefWidget; 14] = [
     DefWidget {
         numero: widget::CAJA,
         logica: logica::CAJA,
@@ -214,6 +220,33 @@ pub const WIDGETS: [DefWidget; 12] = [
         activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::SOMBRA) | bit(capa::BORDE) | bit(capa::RESALTADO),
         max_opciones: MAX_RENGLONES,
         nace_vivo: false,
+        enfocable: false,
+        valor: Valor::Sin,
+        tamano: [0, 0],
+        contenedor: Contenedor::No,
+    },
+    // La barra de menú: su fondo, del color de la cabecera (Contenido), y la raya de abajo
+    // (Borde). Los títulos van adentro, en fila. Comparte el nodo de la etiqueta: no hace nada.
+    DefWidget {
+        numero: widget::BARRA,
+        logica: logica::ETIQUETA,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::BORDE),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: false,
+        valor: Valor::Sin,
+        tamano: [400, ALTO_BARRA],
+        contenedor: Contenedor::Fila { izquierda: 4, arriba: 3 },
+    },
+    // Un título de la barra: su texto (Contenido), resaltado si está abierto o con el puntero
+    // encima (Resaltado); su lista, la caja de los menús (Sombra, Contenido, Borde) con la orden
+    // bajo el puntero (Resaltado). Su ancho sale del texto.
+    DefWidget {
+        numero: widget::TITULO,
+        logica: logica::TITULO,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::SOMBRA) | bit(capa::BORDE) | bit(capa::RESALTADO),
+        max_opciones: MAX_RENGLONES,
+        nace_vivo: true,
         enfocable: false,
         valor: Valor::Sin,
         tamano: [0, 0],

@@ -23,7 +23,7 @@ use crate::entrada::{Entrada, Suceso};
 use crate::funciones::{funcion, Funcion};
 use crate::nodos::{nodo, MAX_FUNCIONES};
 use crate::relaciones::{Lugar, Relacion, Relaciones, MAX_ENTIDADES};
-use crate::tensor::{c0, estado, Dir, TensorWidget, ALTO_RAYA, CAMBIO, CASILLAS, MATRICES, VIVO};
+use crate::tensor::{self, c0, estado, Dir, TensorWidget, ALTO_RAYA, CAMBIO, CASILLAS, MATRICES, VIVO};
 use crate::widgets::{def, Contenedor, Valor, ALTO_CABECERA, RELLENO};
 use core::fmt::Write;
 use motor::q64::Q64;
@@ -76,6 +76,10 @@ pub mod medida {
     pub const MARGEN_CONTEXTUAL: i64 = 4;
     pub const RELLENO_CONTEXTUAL: i64 = 12;
     pub const EXTRA_CONTEXTUAL: i64 = 16;
+    /// La barra de menú: entre el título y su lista (lo que el título deja abajo en la barra),
+    /// y el ancho mínimo de la lista.
+    pub const SEPARACION_BARRA: i64 = 3;
+    pub const ANCHO_LISTA_BARRA: i64 = 180;
 }
 
 /// El riel de un deslizador en `lugar`: a la izquierda, con lugar a la derecha para su nombre
@@ -457,6 +461,25 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         let [px, py, pw, ph] = self.tensores.as_ref()[de as usize].rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso());
         let se_pasa = |sobra: i64| ErrorCarga { nombre: fila.etiqueta, tiene: sobra as usize, ..ErrorCarga::nuevo(TipoError::NoEntraAdentro, e) };
         match fila.lugar {
+            Lugar::Dentro { ancho, alto, .. } if matches!(def(afuera.widget).map(|w| w.contenedor), Some(Contenedor::Fila { .. })) => {
+                // En fila: de izquierda a derecha, pegados; a lo alto, todo menos `arriba` arriba y
+                // abajo. El título de la barra mide lo que su texto más el relleno.
+                let Some(Contenedor::Fila { izquierda, arriba }) = def(afuera.widget).map(|w| w.contenedor) else { unreachable!() };
+                let tamano = def(fila.widget).expect("Relaciones solo acepta widgets del catálogo").tamano;
+                let ancho = match ancho.piso() {
+                    0 if fila.widget == widget::TITULO => ancho_texto_con(fila.etiqueta, &Fuente::NORMAL) as i64 + 2 * medida::RELLENO,
+                    0 => tamano[0],
+                    a => a,
+                };
+                let alto = if alto == Q64::CERO { ph - 2 * arriba } else { alto.piso() };
+                let x = px + izquierda + self.apilado[de as usize];
+                let (derecha, abajo) = (x + ancho - (px + pw), arriba + alto - ph);
+                if derecha > 0 || abajo > 0 {
+                    return Err(se_pasa(derecha.max(abajo)));
+                }
+                self.apilado[de as usize] += ancho;
+                Ok([q(x), q(py + arriba), q(ancho), q(alto)])
+            }
             Lugar::Dentro { ancho, alto, .. } => {
                 let arriba = match def(afuera.widget).map(|w| w.contenedor) {
                     Some(Contenedor::Pila { arriba }) => arriba,
@@ -501,6 +524,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                 }
                 let pie = self.pantalla[1].piso();
                 let rayas = self.rayas(e);
+                let ancho_lista_titulo = if fila.widget == widget::TITULO { self.ancho_lista_titulo(e, &fila) } else { 0 };
                 let t = &mut self.tensores.as_mut()[e as usize];
                 t.poner_rect(Dir::c0(c0::LUGAR_X), r);
                 if fila.widget == widget::VENTANA {
@@ -512,6 +536,19 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                 if fila.widget == widget::DESLIZADOR {
                     // El riel es la zona de su capa Contenido: ahí lo busca DESLIZAR.
                     t.poner_rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X), riel_deslizador(r, fila.etiqueta, fila.max));
+                }
+                if fila.widget == widget::TITULO {
+                    // La lista, debajo del título (al pie de la barra): la zona de su capa Contenido.
+                    let ancho = ancho_lista_titulo;
+                    let [x, y, _, h] = r.map(|v| v.piso());
+                    let arriba = y + h + medida::SEPARACION_BARRA;
+                    let n = fila.opciones as i64;
+                    let alto = n * medida::ALTO_OPCION + 2 * medida::MARGEN + ALTO_RAYA * rayas;
+                    if arriba + alto > pie {
+                        let entran = ((pie - arriba - 2 * medida::MARGEN).max(0) / medida::ALTO_OPCION) as usize;
+                        return Err(ErrorCarga { nombre: fila.etiqueta, tiene: n as usize, entran, ..ErrorCarga::nuevo(TipoError::ListaNoEntra, e) });
+                    }
+                    t.poner_rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X), [q(x), q(arriba), q(ancho), q(alto)]);
                 }
                 if fila.widget == widget::DESPLEGABLE || fila.widget == widget::MENU {
                     // La lista, debajo de la cabeza: la zona de su capa Contenido.
@@ -567,6 +604,22 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             }
         }
         Ok(())
+    }
+
+    /// El ancho de la lista de un título de la barra: el texto más ancho con su atajo (en la
+    /// fuente chica, con tres rellenos antes), dos rellenos y 8; al menos 180.
+    fn ancho_lista_titulo(&self, e: u8, fila: &Relacion) -> i64 {
+        let mut ancho = 0;
+        for (k, o) in self.rel.opciones_de(e).enumerate() {
+            let atajo = match self.op_atajo_de[fila.primera as usize + k] {
+                NINGUNO if o.atajo.is_empty() => 0,
+                NINGUNO => ancho_texto_con(o.atajo, &Fuente::PEQUENA) as i64,
+                i => self.ancho_texto[i as usize],
+            };
+            let atajo = if atajo > 0 { atajo + 3 * medida::RELLENO } else { 0 };
+            ancho = ancho.max(ancho_texto_con(o.texto, &Fuente::NORMAL) as i64 + atajo);
+        }
+        (ancho + 2 * medida::RELLENO + 8).max(medida::ANCHO_LISTA_BARRA)
     }
 
     /// Cuántas de las opciones de `e` llevan una raya arriba.
@@ -672,6 +725,10 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             s.tomado = true;
             e_vuelta.suceso = Suceso::Nada;
         }
+        // La barra de menú: pasar de un título abierto a otro (con el puntero o las flechas de
+        // los costados) es del director, que mira a todos sus títulos a la vez (como el foco).
+        self.pasar_de_titulo(&mut e_vuelta, &mut s);
+        let abiertos_antes = self.titulos_abiertos();
         // El de más arriba primero (el último declarado).
         for e in (0..self.n).rev() {
             let fila = *self.rel.fila(e as u8).expect("la fila existe");
@@ -723,7 +780,80 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                 e_vuelta.suceso = Suceso::Nada;
             }
         }
+        // En una barra, a lo sumo un título abierto: si se abrió otro (con un clic), se cierra
+        // el que estaba.
+        let ahora = self.titulos_abiertos();
+        for e in 0..self.n {
+            if abiertos_antes & ahora & (1 << e) != 0 {
+                let de = self.barra_de(e);
+                if (0..self.n).any(|f| f != e && ahora & !abiertos_antes & (1 << f) != 0 && self.barra_de(f) == de) {
+                    self.abrir_titulo(e, false);
+                }
+            }
+        }
         s
+    }
+
+    /// ¿Hay otro título abierto en la barra del título `e`? (Lo lee el dibujo: con uno abierto,
+    /// el puntero sobre otro no lo resalta.)
+    pub fn otro_abierto_en_su_barra(&self, e: u8) -> bool {
+        let de = self.barra_de(e as usize);
+        de.is_some() && (0..self.n).any(|f| f != e as usize && self.barra_de(f) == de && self.titulos_abiertos() & (1 << f) != 0)
+    }
+
+    /// La barra donde va la entidad `e`, si es un título de una barra.
+    fn barra_de(&self, e: usize) -> Option<u8> {
+        let fila = self.rel.fila(e as u8)?;
+        match fila.lugar {
+            Lugar::Dentro { de, .. } if fila.widget == widget::TITULO => Some(de),
+            _ => None,
+        }
+    }
+
+    /// Los títulos abiertos: bit e = la entidad e.
+    fn titulos_abiertos(&self) -> u128 {
+        let mut b = 0;
+        for e in 0..self.n {
+            if self.barra_de(e).is_some() && self.tensores.as_ref()[e].bits(c0::ESTADO) & estado::ABIERTO != 0 {
+                b |= 1 << e;
+            }
+        }
+        b
+    }
+
+    /// Abre o cierra la lista de un título, sin nada marcado.
+    fn abrir_titulo(&mut self, e: usize, si: bool) {
+        let t = &mut self.tensores.as_mut()[e];
+        t.con_bits(c0::ESTADO, estado::ABIERTO, si);
+        t.poner_entero(c0::MARCADO, tensor::NINGUNO);
+        t.poner_rect(Dir::nueva(capa::RESALTADO, cn::ZONA_X), [Q64::CERO; 4]);
+    }
+
+    /// Con un título abierto: las flechas de los costados abren el de al lado (dando la vuelta)
+    /// y se toman; el puntero sobre otro título de la misma barra lo abre.
+    fn pasar_de_titulo(&mut self, entrada: &mut Entrada, s: &mut Salida) {
+        let Some(a) = (0..self.n).find(|&e| self.titulos_abiertos() & (1 << e) != 0) else { return };
+        let de = self.barra_de(a);
+        let hermano = |d: &Self, e: usize| e != a && d.barra_de(e) == de;
+        let b = match entrada.suceso {
+            Suceso::Tecla(codigo::DERECHA) => (1..self.n).map(|k| (a + k) % self.n).find(|&e| hermano(self, e)),
+            Suceso::Tecla(codigo::IZQUIERDA) => (1..self.n).map(|k| (a + self.n - k) % self.n).find(|&e| hermano(self, e)),
+            Suceso::Movio => (0..self.n).find(|&e| {
+                let [x, y, w, h] = self.tensores.as_ref()[e].rect(Dir::c0(c0::LUGAR_X));
+                hermano(self, e) && entrada.x >= x && entrada.x < x + w && entrada.y >= y && entrada.y < y + h
+            }),
+            _ => None,
+        };
+        let flecha = matches!(entrada.suceso, Suceso::Tecla(codigo::DERECHA | codigo::IZQUIERDA));
+        if flecha {
+            // Las flechas de los costados son de la barra mientras hay un título abierto.
+            s.tomado = true;
+            entrada.suceso = Suceso::Nada;
+        }
+        if let Some(b) = b {
+            self.abrir_titulo(a, false);
+            self.abrir_titulo(b, true);
+        }
     }
 
     /// Pasa el foco al widget enfocable que sigue al que lo tiene (o al primero). `false` si no

@@ -40,6 +40,8 @@ where
         Some(widget::DESPLAZABLE) => dibujar_desplazable_con(s, p, d, e, &estilo_panel(p)),
         Some(widget::VENTANA) => dibujar_ventana_con(s, p, d, e, &estilo_ventana(p)),
         Some(widget::CONTEXTUAL) => dibujar_contextual(s, p, d, e, textos),
+        Some(widget::BARRA) => dibujar_barra(s, p, d, e),
+        Some(widget::TITULO) => dibujar_titulo_partes(s, p, d, e, textos, true, true),
         _ => {}
     }
 }
@@ -56,6 +58,7 @@ where
             (Some(widget::DESPLEGABLE), Some(t)) => dibujar_desplegable_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), true, false),
             (Some(widget::MENU), Some(t)) => dibujar_menu_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), true, false),
             (Some(widget::CONTEXTUAL), _) => {}
+            (Some(widget::TITULO), _) => dibujar_titulo_partes(s, p, d, e, textos, true, false),
             _ => dibujar(s, p, d, e, textos),
         }
     }
@@ -63,6 +66,7 @@ where
         match (d.widget(e), d.tensor(e)) {
             (Some(widget::DESPLEGABLE), Some(t)) => dibujar_desplegable_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), false, true),
             (Some(widget::MENU), Some(t)) => dibujar_menu_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), false, true),
+            (Some(widget::TITULO), _) => dibujar_titulo_partes(s, p, d, e, textos, false, true),
             _ => {}
         }
     }
@@ -83,10 +87,56 @@ fn rect_renglon(t: &TensorWidget, caja: Rect, k: usize) -> Rect {
     Rect::new(caja.x + m, caja.y + m + k as i32 * alto + rayas * ALTO_RAYA as i32, caja.w.saturating_sub(2 * m as u32), alto as u32)
 }
 
-/// La raya fina arriba del renglón `r` si la lleva (separa dos grupos), al medio del hueco.
-fn raya_de(s: &Surface, p: &Paleta, t: &TensorWidget, caja: Rect, r: Rect, k: usize) {
+/// La raya fina arriba del renglón `r` si la lleva (separa dos grupos), al medio del hueco, a
+/// `adentro` píxeles de los costados de la caja.
+fn raya_de(s: &Surface, p: &Paleta, t: &TensorWidget, caja: Rect, r: Rect, k: usize, adentro: i32) {
     if k < 128 && t.bits(c0::RAYAS) & (1 << k) != 0 {
-        s.fill_rect(Rect::new(caja.x + 8, r.y - (ALTO_RAYA as i32 + 1) / 2, caja.w.saturating_sub(16), 1), p.borde());
+        s.fill_rect(Rect::new(caja.x + adentro, r.y - (ALTO_RAYA as i32 + 1) / 2, caja.w.saturating_sub(2 * adentro as u32), 1), p.borde());
+    }
+}
+
+// ── La barra de menú ────────────────────────────────────────────────────────
+
+/// La barra de la entidad `e`: el fondo del color de la cabecera (Contenido) y la raya de abajo
+/// (Borde). Los títulos son sus propias filas.
+pub fn dibujar_barra<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    let Some(t) = d.tensor(e) else { return };
+    let Some(r) = lugar_visible(t) else { return };
+    if t.encendida(capa::CONTENIDO) {
+        s.fill_rect(r, p.cabecera);
+    }
+    if t.encendida(capa::BORDE) {
+        s.fill_rect(Rect::new(r.x, r.bottom() as i32 - 1, r.w, 1), p.borde());
+    }
+}
+
+/// El título de la barra de la entidad `e`, con estas partes: la cabeza (el texto, resaltado
+/// si está abierto, o si tiene el puntero encima y no hay otro abierto) y la lista abierta (la
+/// caja de los menús con sus órdenes). La lista va al final del cuadro.
+pub fn dibujar_titulo_partes<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, textos: &[&str], con_cabeza: bool, con_lista: bool)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    let Some(t) = d.tensor(e) else { return };
+    let Some(r) = lugar_visible(t) else { return };
+    let abierto = t.bits(c0::ESTADO) & estado::ABIERTO != 0;
+    if con_cabeza {
+        if t.encendida(capa::CONTENIDO) {
+            let ty = r.y + (r.h as i32 - Fuente::NORMAL.alto as i32) / 2;
+            dibujar_texto_con(s, r.x + MARGEN_OPCION, ty, d.etiqueta(e).unwrap_or(""), &Fuente::NORMAL, p.texto);
+        }
+        let encima = t.bits(c0::ESTADO) & estado::ENCIMA != 0 && !d.otro_abierto_en_su_barra(e);
+        if t.encendida(capa::RESALTADO) && (abierto || encima) {
+            p.resaltar(s, r, 6);
+        }
+    }
+    if con_lista && abierto {
+        let caja = rect_de(t.rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X)));
+        pintar_caja_por_capas(s, p, caja, t.encendida(capa::SOMBRA), t.encendida(capa::CONTENIDO), t.encendida(capa::BORDE));
+        renglones_de_caja(s, p, d, e, t, caja, textos);
     }
 }
 
@@ -123,7 +173,7 @@ where
         for k in 0..t.entero(c0::RENGLONES).max(0) as usize {
             let Some(g) = d.renglon(e, k, textos) else { break };
             let r = rect_renglon(t, caja, k);
-            raya_de(s, p, t, caja, r, k);
+            raya_de(s, p, t, caja, r, k, 8);
             dibujar_texto_con(s, r.x + relleno, r.y + dy, g.texto, f, if g.habilitado { p.texto } else { p.texto_tenue });
             let wa = ancho_texto_con(g.atajo, f) as i32;
             dibujar_texto_con(s, r.x + r.w as i32 - relleno - wa, r.y + dy, g.atajo, f, p.texto_tenue);
@@ -414,7 +464,7 @@ where
             let Some(g) = d.renglon(e, k, &[]) else { break };
             let celda = rect_renglon(t, caja, k);
             let fy = celda.y;
-            raya_de(s, p, t, caja, celda, k);
+            raya_de(s, p, t, caja, celda, k, 8);
             if marcado == Some(k) {
                 s.fill_rounded_rect(celda, 6, p.seleccion());
                 Icono::Marca.dibujar(s, celda.x + celda.w as i32 - 24, fy + (alto - 16) / 2, 16, p.texto);
@@ -615,12 +665,22 @@ where
     // Cada capa, con su «ojo»: la sombra (capa 2), el fondo (capa 1, Contenido) y el borde
     // (capa 3). Los textos son contenido; el resaltado, su capa (4).
     pintar_caja_por_capas(s, p, caja, t.encendida(capa::SOMBRA), t.encendida(capa::CONTENIDO), t.encendida(capa::BORDE));
+    renglones_de_caja(s, p, d, e, t, caja, textos);
+}
+
+/// Los renglones de una caja de menú (la del borde, la lista de un título de la barra): el
+/// texto, el atajo en la fuente chica a la derecha (los apagados, tenues), las rayas entre
+/// grupos (Contenido) y el renglón bajo el puntero (Resaltado).
+fn renglones_de_caja<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, t: &TensorWidget, caja: Rect, textos: &[&str])
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
     let alto = medida::ALTO_OPCION as i32;
     let renglones = if t.encendida(capa::CONTENIDO) { t.entero(c0::RENGLONES).max(0) as usize } else { 0 };
     for k in 0..renglones {
         let Some(g) = d.renglon(e, k, textos) else { break };
         let r = rect_renglon(t, caja, k);
-        raya_de(s, p, t, caja, r, k);
+        raya_de(s, p, t, caja, r, k, medida::MARGEN as i32);
         let color = if g.habilitado { p.texto } else { p.texto_tenue };
         dibujar_texto_con(s, r.x + MARGEN_OPCION - 4, r.y + (alto - Fuente::NORMAL.alto as i32) / 2, g.texto, &Fuente::NORMAL, color);
         if !g.atajo.is_empty() {
@@ -1118,6 +1178,147 @@ mod tests {
         let cedro = rect_renglon(t, caja, 2);
         b.vuelta(&Entrada::en(cedro.x as i64 + 5, cedro.y as i64 + 5, Suceso::Clic), 0);
         assert_eq!(b.valor(0), Some(q(2)));
+    }
+
+    /// La barra de menú del tensor (la barra y sus títulos, cada uno su fila) da los mismos
+    /// píxeles que la `BarraMenu` de antes: cerrada, con el puntero sobre un título, abierta,
+    /// con el puntero sobre una orden (habilitada o apagada), pasando a otro título con el
+    /// puntero y con la flecha de la derecha.
+    #[test]
+    fn la_barra_del_tensor_es_la_de_siempre() {
+        use crate::menu::{BarraMenu, ItemMenu, Menu as MenuBarra, ALTO_BARRA};
+        use motor::Point2D;
+        use rustgraph_logica::Suceso;
+        use rustgraph_teclado::codigo;
+        const ARCHIVO: &[ItemMenu] = &[ItemMenu::nuevo("Abrir…", "Ctrl+O", 1), ItemMenu::nuevo("Guardar", "Ctrl+S", 2), ItemMenu::nuevo("Salir", "", 3).con_separador()];
+        const VER: &[ItemMenu] = &[ItemMenu::nuevo("Simulación", "", 10), ItemMenu::nuevo("Rejilla", "G", 11)];
+        const MENUS: &[MenuBarra] = &[MenuBarra { titulo: "Archivo", items: ARCHIVO }, MenuBarra { titulo: "Ver", items: VER }];
+        let q = Q64::de_entero;
+        let (ancho, alto) = (800u32, 400u32);
+        let area = Rect::new(0, 0, ancho, ALTO_BARRA);
+        let mut r: Relaciones<3, 5> = Relaciones::nueva();
+        r.agregar(widget::BARRA, "", Lugar::En([q(0), q(0), q(ancho as i64), q(ALTO_BARRA as i64)]), "").unwrap();
+        let dentro = Lugar::Dentro { de: 0, ancho: Q64::CERO, alto: Q64::CERO };
+        r.agregar(widget::TITULO, "Archivo", dentro, "").unwrap();
+        r.opcion(Opcion::nueva("Abrir…", "x").atajo("Ctrl+O")).unwrap();
+        r.opcion(Opcion::nueva("Guardar", "x").atajo("Ctrl+S").si("hay")).unwrap();
+        r.opcion(Opcion::nueva("Salir", "x").raya()).unwrap();
+        r.agregar(widget::TITULO, "Ver", dentro, "").unwrap();
+        r.opcion(Opcion::nueva("Simulación", "x")).unwrap();
+        r.opcion(Opcion::nueva("Rejilla", "x").atajo("G")).unwrap();
+        let app = Aplicacion { funciones: &["x"], condiciones: &["hay"], textos: &[], paneles: &[], pantalla: [q(ancho as i64), q(alto as i64)] };
+        let pintar = |p: &Paleta, f: &dyn Fn(&Surface)| {
+            let mut px = std::vec![0u32; (ancho * alto) as usize];
+            // SAFETY: el buffer mide ancho × alto y vive mientras se usa la vista.
+            let s = unsafe { Surface::new(px.as_mut_ptr(), ancho, alto, ancho, 16, 8, 0) };
+            s.fill_rect(Rect::new(0, 0, ancho, alto), p.vista);
+            f(&s);
+            px
+        };
+        // Lo mismo a las dos: un suceso en (x, y).
+        enum Paso { Mover(i32, i32), Clic(i32, i32), Tecla(u32) }
+        let casos: &[(&str, bool, &[Paso])] = &[
+            ("cerrada", false, &[]),
+            ("puntero sobre «Ver»", false, &[Paso::Mover(110, 20)]),
+            ("abierta", false, &[Paso::Clic(40, 20)]),
+            ("sobre «Guardar»", false, &[Paso::Clic(40, 20), Paso::Mover(60, 95)]),
+            ("sobre «Guardar» apagada", true, &[Paso::Clic(40, 20), Paso::Mover(60, 95)]),
+            ("sobre «Salir» (con raya)", false, &[Paso::Clic(40, 20), Paso::Mover(60, 135)]),
+            ("pasa a «Ver» con el puntero", false, &[Paso::Clic(40, 20), Paso::Mover(110, 20)]),
+            ("pasa a «Ver» con la flecha", false, &[Paso::Clic(40, 20), Paso::Tecla(codigo::DERECHA), Paso::Tecla(codigo::ABAJO)]),
+            ("vuelve a «Archivo» dando la vuelta", false, &[Paso::Clic(110, 20), Paso::Tecla(codigo::DERECHA), Paso::Tecla(codigo::ARRIBA)]),
+        ];
+        for p in [Paleta::oscura(), Paleta::clara()] {
+            for (nombre, apagada, pasos) in casos {
+                let cond = if *apagada { 0 } else { 1 };
+                let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo(), TensorWidget::nuevo(), TensorWidget::nuevo()]).unwrap();
+                let mut b = BarraMenu::nueva(MENUS);
+                if *apagada {
+                    assert!(b.fijar_habilitado(2, false));
+                }
+                let mut puntero = Point2D::new(0, 0);
+                for paso in pasos.iter() {
+                    let (ev, entrada) = match *paso {
+                        Paso::Mover(x, y) => (Evento::MouseMove(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::Movio)),
+                        Paso::Clic(x, y) => (Evento::MouseClick(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::Clic)),
+                        Paso::Tecla(k) => (Evento::TeclaPresionada(k), Entrada::en(puntero.x as i64, puntero.y as i64, Suceso::Tecla(k))),
+                    };
+                    if let Paso::Mover(x, y) | Paso::Clic(x, y) = *paso {
+                        puntero = Point2D::new(x, y);
+                    }
+                    b.procesar(&ev, area);
+                    d.vuelta(&entrada, cond);
+                }
+                let a = pintar(&p, &|s| dibujar_todos(s, &p, &d, &[]));
+                let b = core::cell::RefCell::new(b);
+                let v = pintar(&p, &|s| {
+                    b.borrow_mut().dibujar(s, &p, area);
+                    b.borrow().dibujar_desplegable(s, &p);
+                });
+                assert!(a == v, "{nombre}");
+            }
+        }
+    }
+
+    /// La barra: un clic en un título abre su lista y es suyo; una orden corre su función y
+    /// cierra; la apagada no; Esc cierra; con uno abierto, otro clic en otro título lo cambia y
+    /// queda uno solo abierto; las flechas de los costados son de la barra solo con uno
+    /// abierto; un título que no entra en la barra lo dice.
+    #[test]
+    fn la_barra_abre_elige_y_pasa() {
+        use rustgraph_logica::Suceso;
+        use rustgraph_teclado::codigo;
+        let q = Q64::de_entero;
+        let mut r: Relaciones<3, 3> = Relaciones::nueva();
+        r.agregar(widget::BARRA, "", Lugar::En([q(0), q(0), q(600), q(44)]), "").unwrap();
+        let dentro = Lugar::Dentro { de: 0, ancho: Q64::CERO, alto: Q64::CERO };
+        r.agregar(widget::TITULO, "Archivo", dentro, "").unwrap();
+        r.opcion(Opcion::nueva("Abrir", "abrir")).unwrap();
+        r.opcion(Opcion::nueva("Guardar", "guardar").si("hay")).unwrap();
+        r.agregar(widget::TITULO, "Ver", dentro, "").unwrap();
+        r.opcion(Opcion::nueva("Rejilla", "rejilla")).unwrap();
+        let app = Aplicacion { funciones: &["abrir", "guardar", "rejilla"], condiciones: &["hay"], textos: &[], paneles: &[], pantalla: [q(600), q(400)] };
+        let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo(), TensorWidget::nuevo(), TensorWidget::nuevo()]).unwrap();
+        let abierto = |d: &Director<[TensorWidget; 3], 3, 3>, e: u8| d.tensor(e).unwrap().bits(c0::ESTADO) & estado::ABIERTO != 0;
+        let lugar = |d: &Director<[TensorWidget; 3], 3, 3>, e: u8| d.tensor(e).unwrap().rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso());
+        // En fila: «Ver» empieza donde termina «Archivo».
+        let (a, v) = (lugar(&d, 1), lugar(&d, 2));
+        assert_eq!((a[0], a[1], a[3]), (4, 3, 38));
+        assert_eq!(v[0], a[0] + a[2]);
+        // Sin nada abierto, las flechas son de la app.
+        assert!(!d.vuelta(&Entrada::en(0, 0, Suceso::Tecla(codigo::DERECHA)), 1).tomado);
+        // Clic en «Archivo»: abre y es suyo.
+        assert!(d.vuelta(&Entrada::en(20, 20, Suceso::Clic), 1).tomado);
+        assert!(abierto(&d, 1));
+        // Clic en «Ver»: queda solo «Ver» abierto.
+        d.vuelta(&Entrada::en(v[0] as i64 + 5, 20, Suceso::Clic), 1);
+        assert!(!abierto(&d, 1) && abierto(&d, 2));
+        // La flecha de la izquierda: a «Archivo», y es de la barra.
+        assert!(d.vuelta(&Entrada::en(0, 0, Suceso::Tecla(codigo::IZQUIERDA)), 1).tomado);
+        assert!(abierto(&d, 1) && !abierto(&d, 2));
+        // «Guardar» apagada: abajo, abajo → «Abrir» (salteada y dando la vuelta); Enter corre.
+        d.vuelta(&Entrada::en(0, 0, Suceso::Tecla(codigo::ABAJO)), 0);
+        d.vuelta(&Entrada::en(0, 0, Suceso::Tecla(codigo::ABAJO)), 0);
+        let s = d.vuelta(&Entrada::en(0, 0, Suceso::Tecla(codigo::ENTER)), 0);
+        assert_eq!(s.funciones(), &[0]);
+        assert!(!abierto(&d, 1));
+        // Clic en «Guardar» habilitada: corre y cierra.
+        d.vuelta(&Entrada::en(20, 20, Suceso::Clic), 1);
+        let z = d.tensor(1).unwrap().rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X)).map(|v| v.piso());
+        assert_eq!(z[1], 44, "la lista, al pie de la barra");
+        let s = d.vuelta(&Entrada::en(z[0] + 20, z[1] + 6 + 30 + 10, Suceso::Clic), 1);
+        assert_eq!(s.funciones(), &[1]);
+        assert!(!abierto(&d, 1));
+        // Esc cierra.
+        d.vuelta(&Entrada::en(20, 20, Suceso::Clic), 1);
+        assert!(d.vuelta(&Entrada::en(0, 0, Suceso::Tecla(codigo::ESC)), 1).tomado);
+        assert!(!abierto(&d, 1));
+        // Un título que no entra en la barra lo dice.
+        let mut r2: Relaciones<2, 0> = Relaciones::nueva();
+        r2.agregar(widget::BARRA, "", Lugar::En([q(0), q(0), q(60), q(44)]), "").unwrap();
+        r2.agregar(widget::TITULO, "Herramientas", dentro, "").unwrap();
+        let app2 = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(600), q(400)] };
+        assert!(Director::cargar(&r2, &app2, [TensorWidget::nuevo(), TensorWidget::nuevo()]).is_err());
     }
 
     /// Un menú contextual que no entra en su zona lo dice al cargar.

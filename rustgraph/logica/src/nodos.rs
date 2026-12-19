@@ -20,7 +20,7 @@ pub struct Nodo {
 }
 
 /// Los nodos, en el orden del catálogo.
-pub const NODOS: [Nodo; 11] = [Nodo {
+pub const NODOS: [Nodo; 12] = [Nodo {
     numero: logica::CAJA,
     // Primero se mira dónde está el puntero; después lo que hace un clic o una tecla; después
     // aparecer o esconderse con el movimiento; al final lo que se ve (marcar y resaltar).
@@ -105,6 +105,22 @@ Nodo {
         f::ESCONDER_CON_ESC,
         f::APARECER_EN_EL_PUNTERO,
         f::MARCAR_RENGLON,
+        f::RESALTAR_MARCADO,
+    ],
+},
+Nodo {
+    numero: logica::TITULO,
+    // Como el menú: dónde está el puntero; si el suceso es suyo (encima o sobre la lista);
+    // elegir en la lista antes que abrir y cerrar; las flechas y Enter con la lista abierta; al
+    // final lo que se ve. Pasar a otro título lo hace el director.
+    funciones: &[
+        f::ENCIMA,
+        f::TOMAR_CON_LISTA,
+        f::ELEGIR_EN_LISTA,
+        f::ABRIR_Y_CERRAR,
+        f::MARCAR_CON_FLECHAS,
+        f::TOCAR_MARCADO_CON_ENTER,
+        f::MARCAR_EN_LISTA,
         f::RESALTAR_MARCADO,
     ],
 }];
