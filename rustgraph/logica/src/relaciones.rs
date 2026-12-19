@@ -12,7 +12,7 @@
 //! app al cargar (lo hace el director); acá se revisan los topes, y todo error se dice en
 //! castellano y con cómo arreglarlo.
 
-use crate::widgets::def;
+use crate::widgets::{def, DefWidget, Valor};
 use motor::q64::Q64;
 
 /// Filas a lo sumo: la entidad tiene 7 bits en la cabecera del bus.
@@ -43,6 +43,10 @@ pub struct Relacion {
     pub opciones: u16,
     /// Su variante (`rustgraph_catalogo::variante`): el mismo widget con otro aspecto.
     pub variante: u8,
+    /// Su valor y su rango, si lleva valor (la casilla, el deslizador); si no, cero.
+    pub valor: Q64,
+    pub min: Q64,
+    pub max: Q64,
 }
 
 /// Una opción de una caja (un renglón). Se arma por partes:
@@ -123,6 +127,16 @@ pub enum ErrorRelacion {
     VarianteSinWidget,
     /// No hay ninguna variante con ese número.
     VarianteDesconocida(u8),
+    /// Un valor o un rango sin un widget arriba.
+    ValorSinWidget,
+    /// El widget de arriba no lleva valor.
+    NoLlevaValor,
+    /// El rango de ese widget es siempre el mismo (la casilla: 0 o 1).
+    RangoFijo,
+    /// El mínimo es más grande que el máximo.
+    RangoAlReves,
+    /// El valor queda fuera del rango.
+    ValorFueraDeRango,
 }
 
 impl ErrorRelacion {
@@ -138,6 +152,11 @@ impl ErrorRelacion {
             ErrorRelacion::SinCondicionEnLugar => "la opción que va en lugar de otra necesita su condición (si …); sin ella no se sabe cuándo mostrarla",
             ErrorRelacion::VarianteSinWidget => "esta variante no tiene un widget arriba; escribí el widget primero y la variante después",
             ErrorRelacion::VarianteDesconocida(_) => "no hay ninguna variante con ese número; usá una de rustgraph_catalogo::variante",
+            ErrorRelacion::ValorSinWidget => "este valor no tiene un widget arriba; escribí el widget primero y el valor después",
+            ErrorRelacion::NoLlevaValor => "el widget de arriba no lleva valor; el valor va debajo de una casilla o un deslizador",
+            ErrorRelacion::RangoFijo => "el rango de este widget es siempre el mismo (la casilla va de 0 a 1); sacá el rango",
+            ErrorRelacion::RangoAlReves => "el mínimo es más grande que el máximo; dalos vuelta",
+            ErrorRelacion::ValorFueraDeRango => "el valor queda fuera del rango; da un valor entre el mínimo y el máximo (o el rango primero)",
         }
     }
 }
@@ -194,7 +213,11 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
         if self.n >= R || self.n >= MAX_ENTIDADES {
             return Err(ErrorRelacion::Llena);
         }
-        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0 });
+        let (min, max) = match def(widget) {
+            Some(DefWidget { valor: Valor::Fijo { min, max } | Valor::Libre { min, max }, .. }) => (Q64::de_entero(min), Q64::de_entero(max)),
+            _ => (Q64::CERO, Q64::CERO),
+        };
+        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max });
         self.n += 1;
         Ok((self.n - 1) as u8)
     }
@@ -247,6 +270,55 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
         Ok(())
     }
 
+    /// La última fila, para ponerle su valor o su rango: tiene que llevar valor.
+    const fn ultima_con_valor(&self) -> Result<(Relacion, Valor), ErrorRelacion> {
+        if self.n == 0 {
+            return Err(ErrorRelacion::ValorSinWidget);
+        }
+        let Some(fila) = self.filas[self.n - 1] else {
+            return Err(ErrorRelacion::ValorSinWidget);
+        };
+        match def(fila.widget) {
+            Some(DefWidget { valor: Valor::Sin, .. }) | None => Err(ErrorRelacion::NoLlevaValor),
+            Some(w) => Ok((fila, w.valor)),
+        }
+    }
+
+    /// Le da un rango al último widget declarado (el deslizador); su valor arranca en el
+    /// mínimo: `declarar(r.rango(Q64::de_entero(0), Q64::de_entero(255)))`.
+    pub const fn rango(&mut self, min: Q64, max: Q64) -> Result<(), ErrorRelacion> {
+        let (mut fila, v) = match self.ultima_con_valor() {
+            Ok(x) => x,
+            Err(e) => return Err(e),
+        };
+        if let Valor::Fijo { .. } = v {
+            return Err(ErrorRelacion::RangoFijo);
+        }
+        if min.0 > max.0 {
+            return Err(ErrorRelacion::RangoAlReves);
+        }
+        fila.min = min;
+        fila.max = max;
+        fila.valor = min;
+        self.filas[self.n - 1] = Some(fila);
+        Ok(())
+    }
+
+    /// Le da su valor de arranque al último widget declarado (la casilla marcada:
+    /// `Q64::UNO`). Tiene que quedar dentro de su rango.
+    pub const fn valor(&mut self, v: Q64) -> Result<(), ErrorRelacion> {
+        let (mut fila, _) = match self.ultima_con_valor() {
+            Ok(x) => x,
+            Err(e) => return Err(e),
+        };
+        if v.0 < fila.min.0 || v.0 > fila.max.0 {
+            return Err(ErrorRelacion::ValorFueraDeRango);
+        }
+        fila.valor = v;
+        self.filas[self.n - 1] = Some(fila);
+        Ok(())
+    }
+
     /// Cuántos widgets hay.
     pub const fn len(&self) -> usize {
         self.n
@@ -295,6 +367,30 @@ mod tests {
         r.variante(variante::SUGERIDO).unwrap();
         assert_eq!(r.fila(0).unwrap().variante, variante::SUGERIDO);
         assert_eq!(r.opcion(Opcion::nueva("x", "x")), Err(ErrorRelacion::NoLlevaOpciones), "el botón no lleva opciones");
+    }
+
+    #[test]
+    fn el_valor_y_el_rango_van_en_el_ultimo_y_lo_que_no_va_lo_dice() {
+        let q = Q64::de_entero;
+        let mut r: Relaciones<4, 0> = Relaciones::nueva();
+        assert_eq!(r.valor(q(1)), Err(ErrorRelacion::ValorSinWidget));
+        r.agregar(widget::BOTON, "Guardar", Lugar::En([Q64::CERO; 4]), "").unwrap();
+        assert_eq!(r.valor(q(1)), Err(ErrorRelacion::NoLlevaValor));
+        r.agregar(widget::CASILLA, "Rejilla", Lugar::En([Q64::CERO; 4]), "").unwrap();
+        assert_eq!((r.fila(1).unwrap().min, r.fila(1).unwrap().max, r.fila(1).unwrap().valor), (q(0), q(1), q(0)));
+        assert_eq!(r.rango(q(0), q(5)), Err(ErrorRelacion::RangoFijo));
+        assert_eq!(r.valor(q(2)), Err(ErrorRelacion::ValorFueraDeRango));
+        r.valor(Q64::UNO).unwrap();
+        assert_eq!(r.fila(1).unwrap().valor, Q64::UNO);
+        r.agregar(widget::DESLIZADOR, "Zoom", Lugar::En([Q64::CERO; 4]), "").unwrap();
+        assert_eq!((r.fila(2).unwrap().min, r.fila(2).unwrap().max), (q(0), q(100)), "el rango de la carcasa");
+        assert_eq!(r.rango(q(9), q(1)), Err(ErrorRelacion::RangoAlReves));
+        r.rango(q(10), q(400)).unwrap();
+        assert_eq!(r.fila(2).unwrap().valor, q(10), "arranca en el mínimo");
+        r.valor(q(100)).unwrap();
+        for e in [ErrorRelacion::ValorSinWidget, ErrorRelacion::NoLlevaValor, ErrorRelacion::RangoFijo, ErrorRelacion::RangoAlReves, ErrorRelacion::ValorFueraDeRango] {
+            assert!(e.mensaje().contains(';'), "{e:?}");
+        }
     }
 
     #[test]

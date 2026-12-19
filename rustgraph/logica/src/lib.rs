@@ -26,4 +26,4 @@ pub use funciones::{funcion, Funcion};
 pub use nodos::{nodo, Nodo};
 pub use relaciones::{declarar, EnLugar, ErrorRelacion, Lugar, Opcion, Relacion, Relaciones};
 pub use tensor::{Dir, TensorWidget};
-pub use widgets::{def, DefWidget};
+pub use widgets::{def, DefWidget, Valor};

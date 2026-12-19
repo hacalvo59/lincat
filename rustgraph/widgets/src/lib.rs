@@ -639,11 +639,24 @@ pub struct Slider {
     pub max: u32,
     pub hover: bool,
     pub focus: bool,
+    /// Se apretó encima y todavía no se soltó: mover el ratón lo arrastra.
+    pub arrastrando: bool,
 }
 
 impl Slider {
     pub const fn nuevo(nombre: &'static str, r: Rect, min: u32, max: u32) -> Self {
-        Self { obj: Objeto::nuevo(nombre, r), valor: min, min, max, hover: false, focus: false }
+        Self { obj: Objeto::nuevo(nombre, r), valor: min, min, max, hover: false, focus: false, arrastrando: false }
+    }
+
+    /// Pone el valor donde está `x` sobre el riel (sin salir del rango).
+    fn seguir(&mut self, x: i32) {
+        let (track_x, track_w) = self.riel(self.obj.rect_pantalla());
+        if track_w > 0 {
+            let rel = (x - track_x).clamp(0, track_w) as u64;
+            // En 64 bits: rango × ancho no entra en 32 con rangos grandes.
+            let rango = self.max.saturating_sub(self.min) as u64;
+            self.valor = self.min + (rango * rel / track_w as u64) as u32;
+        }
     }
     pub const fn con_transform(mut self, t: Transform) -> Self { self.obj.transform = t; self }
     pub const fn con_estilo(mut self, s: Caracteristicas) -> Self { self.obj.estilo = s; self }
@@ -691,21 +704,15 @@ impl Slider {
 impl Widget for Slider {
     fn rect(&self) -> Rect { self.obj.rect_pantalla() }
     fn update(&mut self, ev: &Evento) {
+        // Cambia con un clic encima o arrastrando lo apretado (aunque salga); pasar por
+        // encima sin apretar no lo cambia.
         match ev {
-            Evento::MouseClick(p) | Evento::MouseMove(p) => {
-                if self.contiene(*p) {
-                    let r = self.obj.rect_pantalla();
-                    let (track_x, track_w) = self.riel(r);
-                    let rel = p.x - track_x;
-                    if track_w > 0 {
-                        let ratio = rel as i64 * 1000 / track_w as i64;
-                        let ratio = ratio.clamp(0, 1000);
-                        // En 64 bits: rango × 1000 no entra en 32 con rangos grandes.
-                        let rango = self.max.saturating_sub(self.min) as u64;
-                        self.valor = self.min + (rango * ratio as u64 / 1000) as u32;
-                    }
-                }
+            Evento::MouseClick(p) if self.contiene(*p) => {
+                self.arrastrando = true;
+                self.seguir(p.x);
             }
+            Evento::MouseMove(p) if self.arrastrando => self.seguir(p.x),
+            Evento::MouseSuelto(_) => self.arrastrando = false,
             Evento::TeclaPresionada(k) if self.focus => {
                 // Un décimo del rango, y al menos 1 (con un rango chico, el décimo da 0).
                 let paso = (self.max.saturating_sub(self.min) / 10).max(1);
@@ -1644,6 +1651,22 @@ mod tests {
         assert_eq!(sl.valor, 120);
         sl.update(&Evento::MouseClick(Point2D::new(r.right() as i32 - 2, 10)));
         assert_eq!(sl.valor, 120);
+    }
+
+    #[test]
+    fn el_deslizador_cambia_con_el_clic_y_el_arrastre_no_al_pasar() {
+        let r = Rect::new(0, 0, 300, 28);
+        let mut sl = Slider::nuevo("s", r, 0, 100);
+        let (x, w) = sl.riel(r);
+        sl.update(&Evento::MouseMove(Point2D::new(x + w / 2, 10)));
+        assert_eq!(sl.valor, 0, "pasar por encima no lo cambia");
+        sl.update(&Evento::MouseClick(Point2D::new(x + w / 2, 10)));
+        assert_eq!(sl.valor, 50);
+        sl.update(&Evento::MouseMove(Point2D::new(x + w + 200, 90)));
+        assert_eq!(sl.valor, 100, "arrastrando sigue aunque salga");
+        sl.update(&Evento::MouseSuelto(Point2D::new(x + w + 200, 90)));
+        sl.update(&Evento::MouseMove(Point2D::new(x, 10)));
+        assert_eq!(sl.valor, 100, "soltado ya no lo sigue");
     }
 
     #[test]

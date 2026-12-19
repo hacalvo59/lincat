@@ -24,12 +24,13 @@ use crate::funciones::{funcion, Funcion};
 use crate::nodos::{nodo, MAX_FUNCIONES};
 use crate::relaciones::{Lugar, Relaciones, MAX_ENTIDADES};
 use crate::tensor::{c0, estado, Dir, TensorWidget, CAMBIO, CASILLAS, MATRICES, VIVO};
-use crate::widgets::def;
+use crate::widgets::{def, Valor};
 use core::fmt::Write;
 use motor::q64::Q64;
-use rustgraph_catalogo::{aviso, capa, cat, Clave};
+use crate::tensor::cn;
+use rustgraph_catalogo::{aviso, capa, cat, widget, Clave};
 use rustgraph_teclado::codigo;
-use rustgraph_texto::{ancho_texto_con, Fuente};
+use rustgraph_texto::{ancho_texto_con, i64_a_dec, Fuente};
 
 /// Nodos distintos a lo sumo en un plan.
 pub const MAX_NODOS: usize = 16;
@@ -56,6 +57,25 @@ pub mod medida {
     pub const SEPARACION: i64 = 8;
     /// El ancho de la franja del borde que la hace aparecer.
     pub const FRANJA: i64 = 24;
+    /// El deslizador: entre el borde y el riel, a cada lado.
+    pub const RIEL_MARGEN: i64 = 10;
+    /// El deslizador: entre el riel y su texto, y entre el nombre y el número.
+    pub const RIEL_TEXTO: i64 = 8;
+    pub const ENTRE_NOMBRE_Y_NUMERO: i64 = 6;
+}
+
+/// El riel de un deslizador en `lugar`: a la izquierda, con lugar a la derecha para su nombre
+/// (en la fuente normal o en negrita, la más ancha) y el número más largo (el máximo). Todo
+/// adentro del lugar. (x, y, ancho, alto).
+pub fn riel_deslizador(lugar: [Q64; 4], etiqueta: &str, max: Q64) -> [Q64; 4] {
+    let mut b = [0u8; 20];
+    let n = i64_a_dec(max.piso(), &mut b);
+    let numero = core::str::from_utf8(&b[..n]).unwrap_or("");
+    let nombre = ancho_texto_con(etiqueta, &Fuente::NORMAL).max(ancho_texto_con(etiqueta, &Fuente::NEGRITA)) as i64;
+    let texto = medida::RIEL_TEXTO + nombre + medida::ENTRE_NOMBRE_Y_NUMERO + ancho_texto_con(numero, &Fuente::NORMAL) as i64;
+    let [x, y, w, h] = lugar;
+    let ancho = (w.piso() - 2 * medida::RIEL_MARGEN - texto).max(0);
+    [x + Q64::de_entero(medida::RIEL_MARGEN), y, Q64::de_entero(ancho), h]
 }
 
 /// Los bytes que tiene que dar quien llama para `n` widgets.
@@ -363,6 +383,9 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         t.poner_bits(c0::ACTIVAS, w.activas as u128 | if w.nace_vivo { VIVO } else { 0 });
         assert!(t.poner_variante(capa::CONTENIDO, fila.variante));
         t.poner_bits(c0::LOGICA, Clave::nueva(cat::LOGICA, nd.numero).bits() as u128);
+        if w.valor != Valor::Sin {
+            assert!(t.poner_rango(fila.min, fila.max, fila.valor), "Relaciones revisa el rango y el valor");
+        }
         t.poner_entero(c0::RENGLONES, fila.opciones as i64);
         assert!(t.escribir(Dir::c0(c0::ALTO_RENGLON), Q64::de_entero(medida::ALTO_OPCION)));
         assert!(t.escribir(Dir::c0(c0::MARGEN), Q64::de_entero(medida::MARGEN)));
@@ -385,7 +408,12 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         let q = Q64::de_entero;
         match fila.lugar {
             Lugar::En(r) => {
-                self.tensores.as_mut()[e as usize].poner_rect(Dir::c0(c0::LUGAR_X), r);
+                let t = &mut self.tensores.as_mut()[e as usize];
+                t.poner_rect(Dir::c0(c0::LUGAR_X), r);
+                if fila.widget == widget::DESLIZADOR {
+                    // El riel es la zona de su capa Contenido: ahí lo busca DESLIZAR.
+                    t.poner_rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X), riel_deslizador(r, fila.etiqueta, fila.max));
+                }
             }
             Lugar::BordeDerecho(p) => {
                 let panel = self.paneles[..self.n_paneles].iter().find(|x| x.0 == p).map(|x| x.1).expect("revisado al unir");
@@ -517,7 +545,8 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             for g in &self.plan[i][..self.largo[i] as usize] {
                 g(t, &e_vuelta);
             }
-            if t.bits(c0::AVISO) & (1 << aviso::TOCADO) != 0 {
+            // Tocado (un botón, una opción) o cambiado (una casilla, un deslizador): a su destino.
+            if t.bits(c0::AVISO) & ((1 << aviso::TOCADO) | (1 << aviso::CAMBIADO)) != 0 {
                 let destino = if fila.opciones > 0 {
                     let k = t.entero(c0::ELEGIDO);
                     if k >= 0 && k < fila.opciones as i64 {
@@ -569,6 +598,26 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             t.con_bits(c0::ESTADO, estado::FOCO, e == entidad as usize);
         }
         true
+    }
+
+    /// El valor de una entidad (la casilla: 0 o 1; el deslizador: su número). `None` si no
+    /// existe o no lleva valor.
+    pub fn valor(&self, entidad: u8) -> Option<Q64> {
+        let w = self.rel.fila(entidad).and_then(|f| def(f.widget))?;
+        if w.valor == Valor::Sin {
+            return None;
+        }
+        self.tensor(entidad).map(|t| t.valor())
+    }
+
+    /// La app pone el valor de una entidad (no avisa «cambiado»: lo cambió ella). `false` si no
+    /// existe, no lleva valor o queda fuera de su rango.
+    #[must_use = "devuelve false si la entidad no lleva valor o queda fuera de su rango"]
+    pub fn poner_valor(&mut self, entidad: u8, v: Q64) -> bool {
+        if self.valor(entidad).is_none() {
+            return false;
+        }
+        self.tensores.as_mut()[entidad as usize].poner_valor(v)
     }
 
     /// La etiqueta de una entidad (el texto de su fila: «Guardar»).

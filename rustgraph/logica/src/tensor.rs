@@ -72,6 +72,11 @@ pub mod cn {
     pub const ZONA_Y: u8 = 2;
     pub const ZONA_ANCHO: u8 = 3;
     pub const ZONA_ALTO: u8 = 4;
+    /// En la capa Contenido de los widgets con valor (casilla, deslizador): el valor, el
+    /// mínimo y el máximo. La casilla va de 0 (sin marcar) a 1 (marcada).
+    pub const VALOR: u8 = 5;
+    pub const MIN: u8 = 6;
+    pub const MAX: u8 = 7;
 }
 
 /// Los bits del estado (casilla [`c0::ESTADO`]).
@@ -212,6 +217,34 @@ impl TensorWidget {
         capa != 0 && (capa as usize) < MATRICES && self.escribir(Dir::nueva(capa, cn::VARIANTE), Q64(v as i128))
     }
 
+    /// El valor del widget (casilla [`cn::VALOR`] de su capa Contenido).
+    pub const fn valor(&self) -> Q64 {
+        self.leer(Dir::nueva(capa::CONTENIDO, cn::VALOR))
+    }
+
+    /// El mínimo y el máximo de su valor.
+    pub const fn rango(&self) -> (Q64, Q64) {
+        (self.leer(Dir::nueva(capa::CONTENIDO, cn::MIN)), self.leer(Dir::nueva(capa::CONTENIDO, cn::MAX)))
+    }
+
+    /// Pone el valor. `false` (y no lo toca) si queda fuera de su rango.
+    #[must_use = "devuelve false si el valor queda fuera de su rango"]
+    pub fn poner_valor(&mut self, v: Q64) -> bool {
+        let (min, max) = self.rango();
+        v >= min && v <= max && self.escribir(Dir::nueva(capa::CONTENIDO, cn::VALOR), v)
+    }
+
+    /// Pone el rango y el valor juntos. `false` (y no toca nada) si el mínimo pasa al máximo o
+    /// el valor queda afuera.
+    #[must_use = "devuelve false si el rango está al revés o el valor queda afuera"]
+    pub fn poner_rango(&mut self, min: Q64, max: Q64, v: Q64) -> bool {
+        if min > max || v < min || v > max {
+            return false;
+        }
+        let c = capa::CONTENIDO;
+        self.escribir(Dir::nueva(c, cn::MIN), min) && self.escribir(Dir::nueva(c, cn::MAX), max) && self.escribir(Dir::nueva(c, cn::VALOR), v)
+    }
+
     /// Una casilla de la matriz 0 como 128 bits.
     pub const fn bits(&self, casilla: u8) -> u128 {
         self.leer(Dir::c0(casilla)).0 as u128
@@ -293,7 +326,20 @@ mod tests {
     fn el_control_de_la_matriz_0_no_pisa_la_transformacion() {
         assert!(c0::ESCALA < c0::LUGAR_X);
         assert!(c0::LLAMADA_ALTO < c0::LIBRE && (c0::LIBRE as usize) <= CASILLAS);
-        assert!(cn::ZONA_ALTO < CASILLAS as u8);
+        assert!(cn::ZONA_ALTO < cn::VALOR && cn::MAX < CASILLAS as u8);
+    }
+
+    #[test]
+    fn el_valor_no_sale_de_su_rango() {
+        let q = Q64::de_entero;
+        let mut t = TensorWidget::nuevo();
+        assert!(!t.poner_rango(q(5), q(1), q(3)), "al revés");
+        assert!(!t.poner_rango(q(0), q(10), q(11)), "el valor afuera");
+        assert!(t.poner_rango(q(0), q(10), q(4)));
+        assert_eq!((t.valor(), t.rango()), (q(4), (q(0), q(10))));
+        assert!(!t.poner_valor(q(-1)) && !t.poner_valor(q(11)));
+        assert_eq!(t.valor(), q(4), "lo que no entra no se toca");
+        assert!(t.poner_valor(q(10)));
     }
 
     #[test]

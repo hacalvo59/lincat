@@ -6,9 +6,10 @@
 use crate::menu::{pintar_caja_por_capas, MARGEN_OPCION};
 use motor::q64::Q64;
 use motor::Rect;
-use rustgraph_aspecto::{mezclar, Paleta};
+use rustgraph_aspecto::{mezclar, Icono, Paleta};
 use rustgraph_catalogo::{capa, variante, widget};
 use rustgraph_logica::director::medida;
+use rustgraph_texto::{dibujar_texto, i64_a_dec};
 use rustgraph_logica::tensor::{c0, cn, estado};
 use rustgraph_logica::{Dir, Director, TensorWidget};
 use rustgraph_render::{Capa, Estilo, Lado, Pintura, Rgb, Surface, FOCO, HOVER, NORMAL, PRESIONADO};
@@ -29,8 +30,154 @@ where
     match d.widget(e) {
         Some(widget::CAJA) => dibujar_caja(s, p, d, e, t, textos),
         Some(widget::BOTON) => dibujar_boton_con(s, p, d, e, &estilo_boton(p, t.variante(capa::CONTENIDO))),
+        Some(widget::ETIQUETA) => dibujar_etiqueta(s, p, d, e),
+        Some(widget::CASILLA) => dibujar_casilla_con(s, p, d, e, &estilo_casilla(p, false), &estilo_casilla(p, true)),
+        Some(widget::DESLIZADOR) => dibujar_deslizador_con(s, p, d, e, &estilo_riel(p), &estilo_pomo(p)),
         _ => {}
     }
+}
+
+/// El lugar del widget, si está a la vista y tiene tamaño.
+fn lugar_visible(t: &TensorWidget) -> Option<Rect> {
+    let r = rect_de(t.rect(Dir::c0(c0::LUGAR_X)));
+    (t.visible() && !r.is_empty()).then_some(r)
+}
+
+/// El anillo del foco: 2 px por fuera, del acento mezclado con el fondo.
+const fn anillo(p: &Paleta) -> Capa {
+    Capa::Borde { grosor: 2, pintura: Pintura::Solido(mezclar(p.acento, p.fondo, 150)), lado: Lado::Fuera }
+}
+
+/// En todos los estados.
+const SIEMPRE: u8 = NORMAL | HOVER | PRESIONADO | FOCO;
+
+// ── La etiqueta ─────────────────────────────────────────────────────────────
+
+/// La etiqueta: su texto arriba a la izquierda de su lugar. Es Contenido: con esa capa
+/// apagada no se ve.
+pub fn dibujar_etiqueta<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    let Some(t) = d.tensor(e) else { return };
+    let Some(r) = lugar_visible(t) else { return };
+    if t.encendida(capa::CONTENIDO) {
+        dibujar_texto(s, r.x, r.y, d.etiqueta(e).unwrap_or(""), p.texto);
+    }
+}
+
+// ── La casilla ──────────────────────────────────────────────────────────────
+
+/// El lado del cuadrito, a lo sumo.
+pub const LADO_CASILLA: u32 = 20;
+
+/// La pila de capas del cuadrito, sin marcar o marcado. Sin marcar: el contorno (Borde) y,
+/// con el puntero encima, un relleno suave (Contenido). Marcado: el relleno del acento,
+/// más claro con el puntero encima y más oscuro hundido. Los dos: el anillo del foco (Borde).
+pub const fn estilo_casilla(p: &Paleta, marcada: bool) -> Estilo {
+    if marcada {
+        return Estilo::vacio()
+            .con(Capa::Relleno(Pintura::Solido(p.acento)), NORMAL | FOCO)
+            .con(Capa::Relleno(Pintura::Solido(p.acento_hover())), HOVER)
+            .con(Capa::Relleno(Pintura::Solido(p.acento_presionado())), PRESIONADO)
+            .con(anillo(p), FOCO);
+    }
+    Estilo::vacio()
+        .con(Capa::Relleno(Pintura::Solido(p.control_hover())), HOVER | PRESIONADO)
+        .con(Capa::Borde { grosor: 2, pintura: Pintura::Solido(mezclar(p.texto, p.fondo, 90)), lado: Lado::Dentro }, SIEMPRE)
+        .con(anillo(p), FOCO)
+}
+
+/// La casilla de la entidad `e` con estas pilas de capas (sin marcar y marcada; las de
+/// siempre son [`estilo_casilla`]). El cuadrito a la izquierda, centrado a lo alto; marcada,
+/// la tilde encima; el texto a su derecha. Marcada es su valor en el máximo (1).
+pub fn dibujar_casilla_con<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, sin_marcar: &Estilo, marcada: &Estilo)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    let Some(t) = d.tensor(e) else { return };
+    let Some(r) = lugar_visible(t) else { return };
+    let lado = r.w.min(r.h).min(LADO_CASILLA);
+    let cuadro = Rect::new(r.x, r.y + (r.h as i32 - lado as i32) / 2, lado, lado);
+    let si = t.valor() == t.rango().1;
+    let estado = estado_del_tensor(t);
+    s.pintar_estilo(cuadro, lado / 4, &solo_encendidas(if si { marcada } else { sin_marcar }, t), estado);
+    if !t.encendida(capa::CONTENIDO) {
+        return;
+    }
+    if si {
+        Icono::Marca.dibujar(s, cuadro.x + 2, cuadro.y + 2, lado.saturating_sub(4), p.sobre_acento);
+    }
+    let ty = r.y + (r.h as i32 - alto_texto() as i32) / 2;
+    dibujar_texto(s, r.x + lado as i32 + 8, ty, d.etiqueta(e).unwrap_or(""), p.texto);
+}
+
+// ── El deslizador ───────────────────────────────────────────────────────────
+
+/// El diámetro del pomo.
+pub const POMO: u32 = 18;
+
+/// El riel: un relleno liso (Contenido).
+pub const fn estilo_riel(p: &Paleta) -> Estilo {
+    Estilo::vacio().con(Capa::Relleno(Pintura::Solido(p.riel())), SIEMPRE)
+}
+
+/// El pomo: su sombra (Sombra), el relleno claro (Contenido), un contorno fino (Borde) y el
+/// anillo del foco (Borde).
+pub const fn estilo_pomo(p: &Paleta) -> Estilo {
+    let negro = Rgb::new(0, 0, 0);
+    let pomo = if p.oscura { Rgb::new(236, 236, 240) } else { Rgb::new(255, 255, 255) };
+    Estilo::vacio()
+        .con(Capa::Sombra { dx: 0, dy: 1, blur: 3, spread: 0, color: negro, alpha: 90 }, SIEMPRE)
+        .con(Capa::Relleno(Pintura::Solido(pomo)), SIEMPRE)
+        .con(Capa::Borde { grosor: 1, pintura: Pintura::Solido(mezclar(negro, pomo, 30)), lado: Lado::Dentro }, SIEMPRE)
+        .con(anillo(p), FOCO)
+}
+
+/// Dónde va el pomo: `riel + (valor − mín) · ancho / rango`, en píxeles enteros.
+pub fn pomo_x(t: &TensorWidget) -> i32 {
+    let [x, _, w, _] = t.rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X));
+    let (min, max) = t.rango();
+    if max <= min {
+        return x.piso() as i32;
+    }
+    (x + Q64::de_entero((t.valor() - min).mul_div(w, max - min).piso())).piso() as i32
+}
+
+/// El deslizador de la entidad `e` con estas pilas de capas (las de siempre son
+/// [`estilo_riel`] y [`estilo_pomo`]). El riel es la zona de su capa Contenido (la puso el
+/// director al colocarlo); el tramo hasta el pomo, del acento; a la derecha, su nombre y su
+/// número.
+pub fn dibujar_deslizador_con<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, riel: &Estilo, pomo: &Estilo)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    let Some(t) = d.tensor(e) else { return };
+    let Some(r) = lugar_visible(t) else { return };
+    let z = rect_de(t.rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X)));
+    let tira = Rect::new(z.x, r.y + r.h as i32 / 2 - 2, z.w, 4);
+    let px = pomo_x(t);
+    let contenido = t.encendida(capa::CONTENIDO);
+    if contenido {
+        s.pintar_estilo(tira, 2, &solo_encendidas(riel, t), NORMAL);
+        let lleno = Rect::new(tira.x, tira.y, (px - tira.x).max(0) as u32, tira.h);
+        if !lleno.is_empty() {
+            s.fill_rounded_rect(lleno, 2, p.acento);
+        }
+    }
+    let bola = Rect::new(px - POMO as i32 / 2, r.y + (r.h as i32 - POMO as i32) / 2, POMO, POMO);
+    s.pintar_estilo(bola, POMO / 2, &solo_encendidas(pomo, t), estado_del_tensor(t));
+    if !contenido {
+        return;
+    }
+    let nombre = d.etiqueta(e).unwrap_or("");
+    let ty = r.y + (r.h as i32 - alto_texto() as i32) / 2;
+    let tx = z.x + z.w as i32 + 18;
+    dibujar_texto(s, tx, ty, nombre, p.texto);
+    let mut b = [0u8; 20];
+    let n = i64_a_dec(t.valor().piso(), &mut b);
+    let numero = core::str::from_utf8(&b[..n]).unwrap_or("");
+    dibujar_texto(s, tx + ancho_texto_con(nombre, &Fuente::NORMAL) as i32 + 6, ty, numero, p.texto_tenue);
 }
 
 // ── El botón ────────────────────────────────────────────────────────────────
@@ -314,6 +461,128 @@ mod tests {
         // Esc no es del botón: la app lo ve.
         let s = d.vuelta(&Entrada::en(150, 10, Suceso::Tecla(codigo::ESC)), 0);
         assert!(!s.tomado);
+    }
+
+    /// Pinta un widget del tensor y uno de antes sobre el mismo fondo: `true` si dan lo mismo.
+    fn iguales<S, const R: usize, const O: usize>(p: &Paleta, d: &Director<S, R, O>, viejo: &dyn Fn(&Surface)) -> bool
+    where
+        S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+    {
+        let (w, h) = (360u32, 80u32);
+        let mut a = std::vec![0u32; (w * h) as usize];
+        let mut b = std::vec![0u32; (w * h) as usize];
+        // SAFETY: los dos buffers miden w × h y viven mientras se usan las vistas.
+        let (sa, sb) = unsafe { (Surface::new(a.as_mut_ptr(), w, h, w, 16, 8, 0), Surface::new(b.as_mut_ptr(), w, h, w, 16, 8, 0)) };
+        sa.fill_rect(Rect::new(0, 0, w, h), p.fondo);
+        sb.fill_rect(Rect::new(0, 0, w, h), p.fondo);
+        dibujar(&sa, p, d, 0, &[]);
+        viejo(&sb);
+        a == b
+    }
+
+    /// La etiqueta, la casilla y el deslizador leídos del tensor dan los mismos píxeles que los
+    /// de `rustgraph-widgets`, en cada estado y con los dos temas.
+    #[test]
+    fn la_etiqueta_la_casilla_y_el_deslizador_del_tensor_son_los_de_siempre() {
+        use rustgraph_logica::Suceso;
+        use rustgraph_widgets::{Checkbox, Label, Slider, Theme, Widget};
+        let q = Q64::de_entero;
+        let app = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(360), q(80)] };
+        for tema in [Theme::plano_oscuro(), Theme::plano_claro()] {
+            let p = tema.paleta;
+            // La etiqueta.
+            let mut r: Relaciones<1, 1> = Relaciones::nueva();
+            r.agregar(widget::ETIQUETA, "Velocidad de avance", Lugar::En([q(12), q(20), q(200), q(20)]), "").unwrap();
+            let d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+            let l = Label::nuevo("l", Rect::new(12, 20, 200, 20), "Velocidad de avance");
+            assert!(iguales(&p, &d, &|s| l.draw(s, &tema)), "la etiqueta");
+            // La casilla: marcada o no, con el puntero encima o no, con el foco o no.
+            for (marcada, encima, foco) in [(false, false, false), (false, true, false), (true, false, false), (true, true, false), (false, false, true), (true, true, true)] {
+                let mut r: Relaciones<1, 1> = Relaciones::nueva();
+                r.agregar(widget::CASILLA, "Rejilla", Lugar::En([q(12), q(20), q(160), q(28)]), "").unwrap();
+                if marcada {
+                    r.valor(Q64::UNO).unwrap();
+                }
+                let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+                let (x, y) = if encima { (60, 30) } else { (300, 70) };
+                d.vuelta(&Entrada::en(x, y, Suceso::Movio), 0);
+                if foco {
+                    assert!(d.enfocar(0));
+                }
+                let mut c = Checkbox::nuevo("Rejilla", Rect::new(12, 20, 160, 28));
+                (c.marcado, c.hover, c.focus) = (marcada, encima, foco);
+                assert!(iguales(&p, &d, &|s| c.draw(s, &tema)), "la casilla: marcada {marcada}, encima {encima}, foco {foco}");
+            }
+            // El deslizador: en el mínimo, en el medio, en el máximo; con el puntero y el foco.
+            for (valor, encima, foco) in [(0u32, false, false), (37, false, false), (250, true, false), (250, false, true), (90, true, true)] {
+                let mut r: Relaciones<1, 1> = Relaciones::nueva();
+                r.agregar(widget::DESLIZADOR, "Zoom", Lugar::En([q(12), q(20), q(320), q(30)]), "").unwrap();
+                r.rango(q(0), q(250)).unwrap();
+                r.valor(q(valor as i64)).unwrap();
+                let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+                let (x, y) = if encima { (20, 35) } else { (350, 75) };
+                d.vuelta(&Entrada::en(x, y, Suceso::Movio), 0);
+                if foco {
+                    assert!(d.enfocar(0));
+                }
+                let mut v = Slider::nuevo("Zoom", Rect::new(12, 20, 320, 30), 0, 250);
+                (v.valor, v.hover, v.focus) = (valor, encima, foco);
+                assert!(iguales(&p, &d, &|s| v.draw(s, &tema)), "el deslizador: valor {valor}, encima {encima}, foco {foco}");
+                let riel = d.tensor(0).unwrap().rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X)).map(|v| v.piso());
+                assert_eq!((riel[0] as i32, riel[2] as i32), v.riel(Rect::new(12, 20, 320, 30)), "el mismo riel");
+            }
+        }
+    }
+
+    /// La casilla se da vuelta con un clic o con Espacio y avisa; el deslizador sigue al clic, al
+    /// arrastre (aunque salga) y a las flechas, sin salirse del rango; moverse sin apretar no lo
+    /// cambia.
+    #[test]
+    fn la_casilla_y_el_deslizador_cambian_y_avisan() {
+        use rustgraph_logica::Suceso;
+        use rustgraph_teclado::codigo;
+        let q = Q64::de_entero;
+        let mut r: Relaciones<2, 1> = Relaciones::nueva();
+        r.agregar(widget::CASILLA, "Rejilla", Lugar::En([q(0), q(0), q(160), q(28)]), "rejilla").unwrap();
+        r.agregar(widget::DESLIZADOR, "Zoom", Lugar::En([q(0), q(40), q(320), q(30)]), "zoom").unwrap();
+        r.rango(q(10), q(110)).unwrap();
+        let app = Aplicacion { funciones: &["rejilla", "zoom"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(400), q(100)] };
+        let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo(), TensorWidget::nuevo()]).unwrap();
+        // La casilla.
+        assert_eq!(d.valor(0), Some(q(0)));
+        d.vuelta(&Entrada::en(5, 10, Suceso::Movio), 0);
+        let s = d.vuelta(&Entrada::en(5, 10, Suceso::Clic), 0);
+        assert!(s.tomado);
+        assert_eq!((s.funciones(), d.valor(0)), (&[0u16][..], Some(q(1))), "un clic la marca y corre «rejilla»");
+        let s = d.vuelta(&Entrada::en(5, 10, Suceso::Tecla(codigo::ESPACIO)), 0);
+        assert!(!s.tomado && d.valor(0) == Some(q(1)), "sin el foco, Espacio es de la app");
+        assert!(d.enfocar(0));
+        let s = d.vuelta(&Entrada::en(5, 10, Suceso::Tecla(codigo::ESPACIO)), 0);
+        assert!(s.tomado && d.valor(0) == Some(q(0)) && s.funciones() == [0]);
+        let s = d.vuelta(&Entrada::en(5, 10, Suceso::Tecla(codigo::ENTER)), 0);
+        assert!(!s.tomado, "Enter no es de la casilla");
+        // El deslizador: el riel va de x = 10 a x = 10 + ancho.
+        let [rx, _, rw, _] = d.tensor(1).unwrap().rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X)).map(|v| v.piso());
+        d.vuelta(&Entrada::en(rx + rw / 2, 55, Suceso::Movio), 0);
+        assert_eq!(d.valor(1), Some(q(10)), "pasar por encima no lo cambia");
+        let s = d.vuelta(&Entrada::en(rx + rw / 2, 55, Suceso::Clic), 0);
+        assert_eq!((s.funciones(), d.valor(1)), (&[1u16][..], Some(q(10 + 100 * (rw / 2) / rw))));
+        // Arrastrar hasta afuera: llega al máximo y el suceso sigue siendo suyo.
+        let s = d.vuelta(&Entrada::en(rx + rw + 300, 99, Suceso::Movio), 0);
+        assert!(s.tomado && d.valor(1) == Some(q(110)));
+        d.vuelta(&Entrada::en(rx + rw + 300, 99, Suceso::Suelto), 0);
+        let s = d.vuelta(&Entrada::en(rx - 50, 99, Suceso::Movio), 0);
+        assert!(!s.tomado && d.valor(1) == Some(q(110)), "soltado, ya no lo sigue");
+        // Las flechas con el foco: de a un décimo del rango, sin pasarse.
+        assert!(d.enfocar(1));
+        d.vuelta(&Entrada::en(0, 0, Suceso::Tecla(codigo::DERECHA)), 0);
+        assert_eq!(d.valor(1), Some(q(110)), "en el máximo no sube");
+        let s = d.vuelta(&Entrada::en(0, 0, Suceso::Tecla(codigo::IZQUIERDA)), 0);
+        assert!(s.tomado && d.valor(1) == Some(q(100)) && s.funciones() == [1]);
+        // La app pone el valor: dentro del rango sí, afuera no; la etiqueta no lleva valor.
+        assert!(d.poner_valor(1, q(42)) && d.valor(1) == Some(q(42)));
+        assert!(!d.poner_valor(1, q(111)) && !d.poner_valor(0, q(2)));
+        assert!(!d.poner_valor(5, q(0)));
     }
 
     fn pintar_fondo(p: &Paleta) -> u32 {

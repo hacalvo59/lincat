@@ -20,7 +20,7 @@ pub struct Nodo {
 }
 
 /// Los nodos, en el orden del catálogo.
-pub const NODOS: [Nodo; 2] = [Nodo {
+pub const NODOS: [Nodo; 5] = [Nodo {
     numero: logica::CAJA,
     // Primero se mira dónde está el puntero; después lo que hace un clic o una tecla; después
     // aparecer o esconderse con el movimiento; al final lo que se ve (marcar y resaltar).
@@ -43,6 +43,22 @@ Nodo {
     // Primero dónde está el puntero; después si el suceso es suyo; soltar antes que presionar
     // (soltar encima de lo hundido es tocar, y recién después se levanta); al final, Enter.
     funciones: &[f::ENCIMA, f::TOMAR_ENCIMA_O_FOCO, f::TOCAR_AL_SOLTAR, f::PRESIONAR, f::TOCAR_CON_ENTER],
+},
+Nodo {
+    numero: logica::ETIQUETA,
+    // Una etiqueta no hace nada: solo sabe si el puntero está encima (para una ayuda, después).
+    funciones: &[f::ENCIMA],
+},
+Nodo {
+    numero: logica::CASILLA,
+    // Dónde está el puntero; si el suceso es suyo; y darse vuelta (con el clic o con Espacio).
+    funciones: &[f::ENCIMA, f::TOMAR_ENCIMA, f::ALTERNAR],
+},
+Nodo {
+    numero: logica::DESLIZADOR,
+    // Dónde está el puntero; si el suceso es suyo; hundirse (o levantarse al soltar); y
+    // deslizar: con el clic, arrastrando lo hundido o con las flechas.
+    funciones: &[f::ENCIMA, f::TOMAR_ENCIMA, f::PRESIONAR, f::DESLIZAR],
 }];
 
 /// El nodo de un número (`None` si no existe: lo dice el director al cargar).

@@ -24,7 +24,7 @@
 
 /// La versión de todos los catálogos juntos. Sube cuando se agrega un número; nunca se cambia
 /// lo que un número ya significa.
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 
 /// Los catálogos.
 pub mod cat {
@@ -150,9 +150,18 @@ pub mod funcion {
     pub const TOCAR_AL_SOLTAR: u8 = 14;
     /// Con el foco, Enter avisa «tocado» (desde la versión 2).
     pub const TOCAR_CON_ENTER: u8 = 15;
+    /// El suceso es para este widget si es del ratón sobre él (desde la versión 3). Las teclas
+    /// las toma la función que las usa.
+    pub const TOMAR_ENCIMA: u8 = 16;
+    /// Un clic encima, o Espacio con el foco, da vuelta el valor (0 ↔ 1) y avisa «cambió»
+    /// (desde la versión 3).
+    pub const ALTERNAR: u8 = 17;
+    /// Un clic en el riel, o arrastrar lo hundido, pone el valor donde está el puntero; las
+    /// flechas con el foco lo mueven un décimo del rango. Avisa «cambió» (desde la versión 3).
+    pub const DESLIZAR: u8 = 18;
 }
 
-pub const FUNCIONES: [Entrada; 15] = [
+pub const FUNCIONES: [Entrada; 18] = [
     entrada(funcion::ENCIMA, "puntero encima"),
     entrada(funcion::CERCA, "puntero cerca"),
     entrada(funcion::TOMAR, "tomar el suceso"),
@@ -168,15 +177,20 @@ pub const FUNCIONES: [Entrada; 15] = [
     entrada(funcion::PRESIONAR, "presionar"),
     entrada(funcion::TOCAR_AL_SOLTAR, "tocar al soltar"),
     entrada(funcion::TOCAR_CON_ENTER, "tocar con enter"),
+    entrada(funcion::TOMAR_ENCIMA, "tomar encima"),
+    entrada(funcion::ALTERNAR, "alternar"),
+    entrada(funcion::DESLIZAR, "deslizar"),
 ];
 
 /// Los bits del aviso de un widget: el número es el bit (se suman con OR sin perder nada).
 pub mod aviso {
     /// Tocaron el widget (o uno de sus renglones).
     pub const TOCADO: u8 = 0;
+    /// Cambió su valor (la casilla, el deslizador…; desde la versión 3).
+    pub const CAMBIADO: u8 = 1;
 }
 
-pub const AVISOS: [Entrada; 1] = [entrada(aviso::TOCADO, "tocado")];
+pub const AVISOS: [Entrada; 2] = [entrada(aviso::TOCADO, "tocado"), entrada(aviso::CAMBIADO, "cambiado")];
 
 /// Los widgets: cada palabra del dialecto. Lo que cada uno enciende y qué nodo usa está en
 /// `rustgraph-logica` (`widgets`).
@@ -185,9 +199,21 @@ pub mod widget {
     pub const CAJA: u8 = 1;
     /// Un rectángulo con un texto que hace algo al tocarlo (desde la versión 2).
     pub const BOTON: u8 = 2;
+    /// Un texto quieto (desde la versión 3).
+    pub const ETIQUETA: u8 = 3;
+    /// Un cuadrito que se marca y se desmarca, con su texto al lado (desde la versión 3).
+    pub const CASILLA: u8 = 4;
+    /// Un riel con un pomo que elige un número entre un mínimo y un máximo (desde la versión 3).
+    pub const DESLIZADOR: u8 = 5;
 }
 
-pub const WIDGETS: [Entrada; 2] = [entrada(widget::CAJA, "caja"), entrada(widget::BOTON, "boton")];
+pub const WIDGETS: [Entrada; 5] = [
+    entrada(widget::CAJA, "caja"),
+    entrada(widget::BOTON, "boton"),
+    entrada(widget::ETIQUETA, "etiqueta"),
+    entrada(widget::CASILLA, "casilla"),
+    entrada(widget::DESLIZADOR, "deslizador"),
+];
 
 /// Las variantes de un widget: qué aspecto toma con el mismo código (la casilla `VARIANTE` de
 /// su capa Contenido). El número es el lugar en esta lista; desde la versión 2.
@@ -211,9 +237,21 @@ pub mod logica {
     pub const CAJA: u8 = 1;
     /// El del botón: se hunde, se suelta y avisa; Enter con el foco (desde la versión 2).
     pub const BOTON: u8 = 2;
+    /// El de la etiqueta: solo sabe si el puntero está encima (desde la versión 3).
+    pub const ETIQUETA: u8 = 3;
+    /// El de la casilla: se da vuelta con un clic o con Espacio (desde la versión 3).
+    pub const CASILLA: u8 = 4;
+    /// El del deslizador: se hunde, se arrastra y se mueve con las flechas (desde la versión 3).
+    pub const DESLIZADOR: u8 = 5;
 }
 
-pub const LOGICA: [Entrada; 2] = [entrada(logica::CAJA, "caja"), entrada(logica::BOTON, "boton")];
+pub const LOGICA: [Entrada; 5] = [
+    entrada(logica::CAJA, "caja"),
+    entrada(logica::BOTON, "boton"),
+    entrada(logica::ETIQUETA, "etiqueta"),
+    entrada(logica::CASILLA, "casilla"),
+    entrada(logica::DESLIZADOR, "deslizador"),
+];
 
 /// Las filas de un catálogo (`None` si el catálogo no existe).
 const fn filas(catalogo: u8) -> Option<&'static [Entrada]> {

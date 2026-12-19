@@ -19,7 +19,7 @@ pub fn funcion(numero: u8) -> Option<Funcion> {
 }
 
 /// Número → función, en el orden del catálogo.
-const TABLA: [(u8, Funcion); 15] = [
+const TABLA: [(u8, Funcion); 18] = [
     (f::ENCIMA, encima),
     (f::CERCA, cerca),
     (f::TOMAR, tomar),
@@ -35,6 +35,9 @@ const TABLA: [(u8, Funcion); 15] = [
     (f::PRESIONAR, presionar),
     (f::TOCAR_AL_SOLTAR, tocar_al_soltar),
     (f::TOCAR_CON_ENTER, tocar_con_enter),
+    (f::TOMAR_ENCIMA, tomar_encima),
+    (f::ALTERNAR, alternar),
+    (f::DESLIZAR, deslizar),
 ];
 
 // ── Lo que comparten ──
@@ -202,6 +205,75 @@ fn tocar_con_enter(t: &mut TensorWidget, e: &Entrada) {
     if t.visible() && e.suceso == Suceso::Tecla(codigo::ENTER) && esta(t, estado::FOCO) {
         t.con_bits(c0::AVISO, 1 << aviso::TOCADO, true);
     }
+}
+
+/// `TOMAR_ENCIMA`: el suceso es para el widget si está a la vista y es del ratón sobre él. Las
+/// teclas no: las toma la función que las usa (así una tecla que el widget no usa le llega a la
+/// app).
+fn tomar_encima(t: &mut TensorWidget, e: &Entrada) {
+    let si = t.visible() && e.suceso.de_raton() && esta(t, estado::ENCIMA);
+    t.con_bits(c0::ESTADO, estado::TOMADO, si);
+}
+
+/// Pone el valor y, si cambió, avisa «cambiado».
+fn cambiar_valor(t: &mut TensorWidget, v: Q64) {
+    if v != t.valor() && t.poner_valor(v) {
+        t.con_bits(c0::AVISO, 1 << aviso::CAMBIADO, true);
+    }
+}
+
+/// `ALTERNAR`: un clic encima, o Espacio con el foco, da vuelta el valor (el mínimo ↔ el
+/// máximo: en la casilla, 0 ↔ 1) y avisa «cambiado». Espacio lo toma.
+fn alternar(t: &mut TensorWidget, e: &Entrada) {
+    if !t.visible() {
+        return;
+    }
+    let clic = e.suceso == Suceso::Clic && esta(t, estado::ENCIMA);
+    let espacio = e.suceso == Suceso::Tecla(codigo::ESPACIO) && esta(t, estado::FOCO);
+    if clic || espacio {
+        let (min, max) = t.rango();
+        cambiar_valor(t, if t.valor() == max { min } else { max });
+    }
+    if espacio {
+        t.con_bits(c0::ESTADO, estado::TOMADO, true);
+    }
+}
+
+/// `DESLIZAR`: el riel es la zona de la capa Contenido. Un clic encima, o mover lo hundido
+/// (arrastrar, aunque el puntero salga), pone el valor donde está el puntero:
+/// `mín + ⌊rango · (x − riel) / ancho del riel⌋`, siempre adentro del rango. Las flechas con el
+/// foco lo mueven un décimo del rango (al menos 1). Va de a enteros. Avisa «cambiado»; mientras
+/// arrastra y con las flechas, el suceso es suyo.
+fn deslizar(t: &mut TensorWidget, e: &Entrada) {
+    if !t.visible() {
+        return;
+    }
+    let (min, max) = t.rango();
+    let rango = max - min;
+    let hundido = esta(t, estado::PRESIONADO);
+    if (e.suceso == Suceso::Clic && esta(t, estado::ENCIMA)) || (e.suceso == Suceso::Movio && hundido) {
+        let [x, _, w, _] = t.rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X));
+        if w > Q64::CERO {
+            let rel = (e.x - x).clamp(Q64::CERO, w);
+            cambiar_valor(t, min + Q64::de_entero(rango.mul_div(rel, w).piso()));
+        }
+        if hundido {
+            t.con_bits(c0::ESTADO, estado::TOMADO, true);
+        }
+        return;
+    }
+    if !esta(t, estado::FOCO) {
+        return;
+    }
+    let paso = Q64::de_entero(rango.div_entero(10).piso().max(1));
+    let v = t.valor();
+    let nuevo = match e.suceso {
+        Suceso::Tecla(codigo::DERECHA | codigo::ARRIBA) => (v + paso).min(max),
+        Suceso::Tecla(codigo::IZQUIERDA | codigo::ABAJO) => (v - paso).max(min),
+        _ => return,
+    };
+    cambiar_valor(t, nuevo);
+    t.con_bits(c0::ESTADO, estado::TOMADO, true);
 }
 
 #[cfg(test)]

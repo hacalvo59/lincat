@@ -20,6 +20,19 @@ pub struct DefWidget {
     pub nace_vivo: bool,
     /// Puede tener el foco (Tab lo recorre).
     pub enfocable: bool,
+    /// Si lleva un valor (en su capa Contenido) y entre qué números.
+    pub valor: Valor,
+}
+
+/// El valor de un widget.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Valor {
+    /// No lleva valor (la caja, el botón, la etiqueta).
+    Sin,
+    /// Lleva un valor entre estos dos, siempre los mismos (la casilla: 0 o 1).
+    Fijo { min: i64, max: i64 },
+    /// Lleva un valor; el rango es este si la fila no dice otro (el deslizador).
+    Libre { min: i64, max: i64 },
 }
 
 const fn bit(n: u8) -> u8 {
@@ -27,7 +40,7 @@ const fn bit(n: u8) -> u8 {
 }
 
 /// Los widgets, en el orden del catálogo.
-pub const WIDGETS: [DefWidget; 2] = [
+pub const WIDGETS: [DefWidget; 5] = [
     DefWidget {
         numero: widget::CAJA,
         logica: logica::CAJA,
@@ -35,6 +48,7 @@ pub const WIDGETS: [DefWidget; 2] = [
         max_opciones: MAX_RENGLONES,
         nace_vivo: false,
         enfocable: false,
+        valor: Valor::Sin,
     },
     // El botón: el relleno y el texto (Contenido), la sombra, el borde y el anillo del foco
     // (Borde) y el resplandor (Brillo). No lleva opciones: su texto y su destino son los de su fila.
@@ -45,6 +59,39 @@ pub const WIDGETS: [DefWidget; 2] = [
         max_opciones: 0,
         nace_vivo: true,
         enfocable: true,
+        valor: Valor::Sin,
+    },
+    // La etiqueta: solo su texto (Contenido).
+    DefWidget {
+        numero: widget::ETIQUETA,
+        logica: logica::ETIQUETA,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: false,
+        valor: Valor::Sin,
+    },
+    // La casilla: el relleno, la tilde y el texto (Contenido); el contorno del cuadrito y el
+    // anillo del foco (Borde). Su valor: 0 sin marcar, 1 marcada.
+    DefWidget {
+        numero: widget::CASILLA,
+        logica: logica::CASILLA,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::BORDE),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: true,
+        valor: Valor::Fijo { min: 0, max: 1 },
+    },
+    // El deslizador: el riel, el tramo recorrido, el pomo y los textos (Contenido); la sombra
+    // del pomo (Sombra); su contorno y el anillo del foco (Borde). De 0 a 100 si no dice otro.
+    DefWidget {
+        numero: widget::DESLIZADOR,
+        logica: logica::DESLIZADOR,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::SOMBRA) | bit(capa::BORDE),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: true,
+        valor: Valor::Libre { min: 0, max: 100 },
     },
 ];
 
@@ -73,6 +120,9 @@ mod tests {
             assert!(nodo(w.logica).is_some(), "«{}» apunta a un nodo que no existe", e.nombre);
             assert_eq!(w.activas & 0x80, 0, "«{}»: el bit 7 lo pone su lógica", e.nombre);
             assert!(w.max_opciones <= MAX_RENGLONES);
+            if let Valor::Fijo { min, max } | Valor::Libre { min, max } = w.valor {
+                assert!(min <= max, "«{}»: el rango al revés", e.nombre);
+            }
         }
         for w in &WIDGETS {
             assert!(CATALOGO.iter().any(|e| e.numero == w.numero));

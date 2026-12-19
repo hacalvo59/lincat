@@ -280,6 +280,37 @@ pub const fn alto_texto_bitmap() -> u32 {
     GLIFO_ALTO
 }
 
+/// Escribe `n` en decimal, con su signo si es negativo, en `buf` y devuelve la cantidad de
+/// bytes escritos (0 si no entra: 20 bytes alcanzan para cualquiera).
+pub fn i64_a_dec(n: i64, buf: &mut [u8]) -> usize {
+    let mut cifras = [0u8; 20];
+    let mut m = n.unsigned_abs();
+    let mut k = 0;
+    loop {
+        cifras[k] = b'0' + (m % 10) as u8;
+        k += 1;
+        m /= 10;
+        if m == 0 {
+            break;
+        }
+    }
+    let largo = k + (n < 0) as usize;
+    if largo > buf.len() {
+        return 0;
+    }
+    let mut i = 0;
+    if n < 0 {
+        buf[0] = b'-';
+        i = 1;
+    }
+    while k > 0 {
+        k -= 1;
+        buf[i] = cifras[k];
+        i += 1;
+    }
+    largo
+}
+
 /// Escribe `n` en decimal en `buf` y devuelve la cantidad de bytes escritos.
 /// No usa alloc; `buf` debe tener al menos 10 bytes (suficiente para u32::MAX).
 pub fn u32_a_dec(mut n: u32, buf: &mut [u8]) -> usize {
@@ -317,6 +348,16 @@ mod tests {
 
     fn surf(buf: &mut Vec<u32>, w: u32, h: u32) -> Surface {
         unsafe { Surface::new(buf.as_mut_ptr(), w, h, w, 16, 8, 0) }
+    }
+
+    #[test]
+    fn enteros_con_signo_en_decimal() {
+        let mut b = [0u8; 20];
+        for (n, t) in [(0i64, "0"), (7, "7"), (-42, "-42"), (i64::MIN, "-9223372036854775808"), (i64::MAX, "9223372036854775807")] {
+            let k = i64_a_dec(n, &mut b);
+            assert_eq!(core::str::from_utf8(&b[..k]).unwrap(), t);
+        }
+        assert_eq!(i64_a_dec(-42, &mut [0u8; 2]), 0, "lo que no entra lo dice");
     }
 
     #[test]
