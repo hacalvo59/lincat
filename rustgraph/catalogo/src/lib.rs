@@ -24,7 +24,7 @@
 
 /// La versión de todos los catálogos juntos. Sube cuando se agrega un número; nunca se cambia
 /// lo que un número ya significa.
-pub const VERSION: u16 = 7;
+pub const VERSION: u16 = 8;
 
 /// Los catálogos.
 pub mod cat {
@@ -209,9 +209,26 @@ pub mod funcion {
     pub const CORRER_PESTANAS_CON_LA_RUEDA: u8 = 35;
     /// Corre las pestañas lo justo para que la elegida se vea (desde la versión 7).
     pub const TRAER_LA_ELEGIDA: u8 = 36;
+    /// Cuando el puntero se mueve, marca la fila que está bajo el puntero (desde la versión 8).
+    pub const MARCAR_FILA: u8 = 37;
+    /// Un clic adentro le da el foco; uno afuera se lo saca (desde la versión 8).
+    pub const ENFOCAR_CON_CLIC: u8 = 38;
+    /// Un clic en una fila la elige y avisa «tocado»; dos seguidos en la misma, «abrir» (desde
+    /// la versión 8).
+    pub const ELEGIR_FILA: u8 = 39;
+    /// Un clic derecho adentro avisa «menú», con la fila que está debajo si hay (y la elige;
+    /// desde la versión 8).
+    pub const MENU_DE_LA_FILA: u8 = 40;
+    /// Con el puntero adentro, la rueda corre las filas de a tres (desde la versión 8).
+    pub const CORRER_FILAS_CON_LA_RUEDA: u8 = 41;
+    /// Con el foco: las flechas, Inicio, Fin y las de página eligen otra fila; Enter avisa
+    /// «abrir» (desde la versión 8).
+    pub const ELEGIR_FILA_CON_TECLAS: u8 = 42;
+    /// Nunca se corre más de lo que hace falta para ver la última fila (desde la versión 8).
+    pub const NO_CORRER_DE_MAS: u8 = 43;
 }
 
-pub const FUNCIONES: [Entrada; 36] = [
+pub const FUNCIONES: [Entrada; 43] = [
     entrada(funcion::ENCIMA, "puntero encima"),
     entrada(funcion::CERCA, "puntero cerca"),
     entrada(funcion::TOMAR, "tomar el suceso"),
@@ -248,6 +265,13 @@ pub const FUNCIONES: [Entrada; 36] = [
     entrada(funcion::ARRASTRAR_PESTANA, "arrastrar la pestaña"),
     entrada(funcion::CORRER_PESTANAS_CON_LA_RUEDA, "correr las pestañas con la rueda"),
     entrada(funcion::TRAER_LA_ELEGIDA, "traer la elegida"),
+    entrada(funcion::MARCAR_FILA, "marcar la fila"),
+    entrada(funcion::ENFOCAR_CON_CLIC, "enfocar con el clic"),
+    entrada(funcion::ELEGIR_FILA, "elegir la fila"),
+    entrada(funcion::MENU_DE_LA_FILA, "menú de la fila"),
+    entrada(funcion::CORRER_FILAS_CON_LA_RUEDA, "correr las filas con la rueda"),
+    entrada(funcion::ELEGIR_FILA_CON_TECLAS, "elegir la fila con las teclas"),
+    entrada(funcion::NO_CORRER_DE_MAS, "no correr de más"),
 ];
 
 /// Los bits del aviso de un widget: el número es el bit (se suman con OR sin perder nada).
@@ -265,16 +289,19 @@ pub mod aviso {
     /// Pidieron el menú de uno de sus renglones (clic derecho; desde la versión 7). Cuál, en
     /// `PEDIDO`.
     pub const MENU: u8 = 4;
+    /// Pidieron abrir el renglón elegido (doble clic o Enter en una lista; desde la versión 8).
+    pub const ABRIR: u8 = 5;
     /// Cuántos hay.
-    pub const N: u8 = 5;
+    pub const N: u8 = 6;
 }
 
-pub const AVISOS: [Entrada; 5] = [
+pub const AVISOS: [Entrada; 6] = [
     entrada(aviso::TOCADO, "tocado"),
     entrada(aviso::CAMBIADO, "cambiado"),
     entrada(aviso::CERRAR, "cerrar"),
     entrada(aviso::MOVIDO, "movido"),
     entrada(aviso::MENU, "menu"),
+    entrada(aviso::ABRIR, "abrir"),
 ];
 
 /// Los widgets: cada palabra del dialecto. Lo que cada uno enciende y qué nodo usa está en
@@ -324,9 +351,11 @@ pub mod widget {
     /// Las pestañas de lo abierto (los archivos de un editor): elegir, cerrar, mover y correr;
     /// los títulos los da la app (desde la versión 7).
     pub const PESTANAS: u8 = 18;
+    /// Filas de texto para elegir una y abrirla; las filas las da la app (desde la versión 8).
+    pub const LISTA: u8 = 19;
 }
 
-pub const WIDGETS: [Entrada; 18] = [
+pub const WIDGETS: [Entrada; 19] = [
     entrada(widget::CAJA, "caja"),
     entrada(widget::BOTON, "boton"),
     entrada(widget::ETIQUETA, "etiqueta"),
@@ -345,6 +374,7 @@ pub const WIDGETS: [Entrada; 18] = [
     entrada(widget::HERRAMIENTA, "herramienta"),
     entrada(widget::SEPARADOR, "separador"),
     entrada(widget::PESTANAS, "pestanas"),
+    entrada(widget::LISTA, "lista"),
 ];
 
 /// Los íconos: el número va en la casilla `ICONO` de la capa Contenido de un widget, y el
@@ -466,9 +496,12 @@ pub mod logica {
     /// El de las pestañas: se eligen, se cierran, se arrastran y se corren; la elegida siempre
     /// se ve (desde la versión 7).
     pub const PESTANAS: u8 = 13;
+    /// El de la lista: se elige con el clic o las teclas, se abre con doble clic o Enter, se
+    /// corre con la rueda (desde la versión 8).
+    pub const LISTA: u8 = 14;
 }
 
-pub const LOGICA: [Entrada; 13] = [
+pub const LOGICA: [Entrada; 14] = [
     entrada(logica::CAJA, "caja"),
     entrada(logica::BOTON, "boton"),
     entrada(logica::ETIQUETA, "etiqueta"),
@@ -482,6 +515,7 @@ pub const LOGICA: [Entrada; 13] = [
     entrada(logica::CONTEXTUAL, "contextual"),
     entrada(logica::TITULO, "titulo"),
     entrada(logica::PESTANAS, "pestanas"),
+    entrada(logica::LISTA, "lista"),
 ];
 
 /// Las filas de un catálogo (`None` si el catálogo no existe).

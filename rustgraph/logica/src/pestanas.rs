@@ -133,13 +133,21 @@ fn px(e: &Entrada) -> (i64, i64) {
     (e.x.piso(), e.y.piso())
 }
 
-/// `MARCAR_PESTANA`: cuando el puntero se mueve, marca la pestaña bajo el puntero (o ninguna)
-/// y si el puntero está sobre su «×» (`SOBRE_CERRAR`).
+/// `MARCAR_PESTANA`: cuando el puntero se mueve, guarda dónde quedó y marca la pestaña que está
+/// debajo (o ninguna) y si está sobre su «×» (`SOBRE_CERRAR`). Al final de la vuelta se vuelve
+/// a marcar ([`traer_la_elegida`]), por si las pestañas se corrieron debajo del puntero.
 pub(crate) fn marcar_pestana(t: &mut TensorWidget, e: &Entrada) {
     if e.suceso != Suceso::Movio {
         return;
     }
-    let (x, y) = px(e);
+    t.poner_entero_cn(cn::PUNTERO_X, e.x.piso());
+    t.poner_entero_cn(cn::PUNTERO_Y, e.y.piso());
+    remarcar(t);
+}
+
+/// Marca la pestaña que está debajo de donde quedó el puntero.
+fn remarcar(t: &mut TensorWidget) {
+    let (x, y) = (t.entero_cn(cn::PUNTERO_X), t.entero_cn(cn::PUNTERO_Y));
     let (k, cerrar) = match en(t, x, y) {
         Some((k, l)) => (k as i64, adentro(x, y, cerrar_de(l))),
         None => (NINGUNO, false),
@@ -271,9 +279,11 @@ pub(crate) fn correr_pestanas_con_la_rueda(t: &mut TensorWidget, e: &Entrada) {
     }
 }
 
-/// `TRAER_LA_ELEGIDA`: corre las pestañas lo justo para que la elegida se vea.
+/// `TRAER_LA_ELEGIDA`: corre las pestañas lo justo para que la elegida se vea, y vuelve a
+/// marcar la que quedó bajo el puntero.
 pub(crate) fn traer_la_elegida(t: &mut TensorWidget, _e: &Entrada) {
     traer(t);
+    remarcar(t);
 }
 
 /// Que la elegida se vea (lo hace también el director al recibir los renglones).

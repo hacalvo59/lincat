@@ -43,7 +43,7 @@ pub use puntero::dibujar_puntero;
 pub use pestanas::{AccionPestana, Pestanas, ALTO_PESTANAS, MAX_PESTANAS};
 
 /// Cuánto puede pasar entre dos clics para que sean un doble clic.
-pub const DOBLE_CLIC_NS: u64 = 450_000_000;
+pub const DOBLE_CLIC_NS: u64 = rustgraph_logica::entrada::DOBLE_CLIC_NS;
 /// Cuántos píxeles hay que moverse con el botón apretado para que sea un arrastre.
 pub const UMBRAL_ARRASTRE: i32 = 4;
 

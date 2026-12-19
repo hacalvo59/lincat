@@ -5,6 +5,7 @@
 //! - `entrada`: lo que trajo el bus en la vuelta (el puntero y el suceso).
 //! - `funciones`: las funciones de la interfaz, una por número del catálogo de Funciones
 //!   (`rustgraph-catalogo`), todas con la misma firma.
+//! - `lista`: la geometría y las funciones de la lista (sus filas las da la app).
 //! - `nodos`: los nodos de lógica: qué funciones corren y en qué orden.
 //! - `pestanas`: la geometría y las funciones de las pestañas (sus títulos los da la app).
 //! - `widgets`: la carcasa de cada widget: qué enciende, qué nodo usa, cuántas opciones lleva.
@@ -16,6 +17,7 @@
 pub mod director;
 pub mod entrada;
 pub mod funciones;
+pub mod lista;
 pub mod nodos;
 pub mod pestanas;
 pub mod relaciones;

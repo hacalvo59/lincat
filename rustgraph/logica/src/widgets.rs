@@ -70,7 +70,7 @@ const fn bit(n: u8) -> u8 {
 }
 
 /// Los widgets, en el orden del catálogo.
-pub const WIDGETS: [DefWidget; 18] = [
+pub const WIDGETS: [DefWidget; 19] = [
     DefWidget {
         numero: widget::CAJA,
         logica: logica::CAJA,
@@ -304,6 +304,20 @@ pub const WIDGETS: [DefWidget; 18] = [
         enfocable: false,
         valor: Valor::Sin,
         tamano: [600, crate::pestanas::ALTO_PESTANAS],
+        contenedor: Contenedor::No,
+    },
+    // La lista: el fondo, la fila elegida (del color de la selección con el foco, tenue sin
+    // él), los textos y la barrita que dice cuánto se corrió (Contenido); la fila bajo el
+    // puntero (Resaltado). Las filas las da la app.
+    DefWidget {
+        numero: widget::LISTA,
+        logica: logica::LISTA,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::RESALTADO),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: true,
+        valor: Valor::Sin,
+        tamano: [200, 5 * crate::lista::ALTO_FILA],
         contenedor: Contenedor::No,
     },
 ];

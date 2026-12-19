@@ -236,7 +236,7 @@ impl ErrorCarga {
             TipoError::MuyAncha => write!(w, "la lista de «{n}» no entra a lo ancho en su lugar (el panel de la caja, la zona del menú contextual); acortá los textos de sus opciones"),
             TipoError::FaltanTensores => write!(w, "hay {t} widgets y diste lugar para {e}; da más lugar (bytes_memoria)"),
             TipoError::DemasiadosRenglones => write!(w, "diste {t} renglones a «{n}» y lleva {e}; cerrá algunos antes de abrir otro"),
-            TipoError::NoLlevaRenglones => write!(w, "el widget de la fila {} no lleva renglones de la app (los llevan las pestañas)", self.entidad),
+            TipoError::NoLlevaRenglones => write!(w, "el widget de la fila {} no lleva renglones de la app (los llevan las pestañas, con poner_renglones, y la lista, con poner_cuantos)", self.entidad),
             TipoError::OtraVersion => write!(w, "las relaciones son de la versión {t} de los catálogos y este RustGraph tiene la {e}; actualizá RustGraph"),
         }
     }
@@ -456,12 +456,23 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             }
         }
         t.poner_bits(c0::RAYAS, rayas);
+        if fila.widget == widget::LISTA {
+            // Sin filas: ninguna elegida, ningún clic antes.
+            t.poner_entero(c0::ELEGIDO, tensor::NINGUNO);
+            t.poner_entero_cn(cn::PEDIDO, tensor::NINGUNO);
+            t.poner_entero_cn(cn::ULTIMO, tensor::NINGUNO);
+            t.poner_entero_cn(cn::PUNTERO_X, tensor::SIN_PUNTERO);
+            t.poner_entero_cn(cn::PUNTERO_Y, tensor::SIN_PUNTERO);
+            assert!(t.escribir(Dir::c0(c0::ALTO_RENGLON), Q64::de_entero(crate::lista::ALTO_FILA)));
+        }
         if fila.widget == widget::PESTANAS {
             // Sin pestañas: ninguna elegida, ninguna apretada.
             t.poner_entero(c0::ELEGIDO, tensor::NINGUNO);
             pestanas::poner(t, cn::APRETADA, tensor::NINGUNO);
             pestanas::poner(t, cn::PEDIDO, tensor::NINGUNO);
             pestanas::poner(t, cn::DE, tensor::NINGUNO);
+            t.poner_entero_cn(cn::PUNTERO_X, tensor::SIN_PUNTERO);
+            t.poner_entero_cn(cn::PUNTERO_Y, tensor::SIN_PUNTERO);
         }
         if fila.icono != 0 {
             assert!(t.escribir(Dir::nueva(capa::CONTENIDO, cn::ICONO), Q64::de_entero(fila.icono as i64)));
@@ -772,6 +783,29 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         let desde = pestanas::entero(t, cn::DESDE).min((n - 1).max(0));
         pestanas::poner(t, cn::DESDE, desde);
         pestanas::traer(t);
+        Ok(())
+    }
+
+    /// Cuántas filas tiene la lista `e` (las da la app: sus textos van al dibujar) y cuál va
+    /// elegida. Si la elegida ya no está, queda la última. Si el widget no es una lista, lo dice
+    /// (y no cambia nada).
+    pub fn poner_cuantos(&mut self, e: u8, n: usize, elegido: Option<usize>) -> Result<(), ErrorCarga> {
+        if self.rel.fila(e).map(|f| f.widget) != Some(widget::LISTA) {
+            return Err(ErrorCarga::nuevo(TipoError::NoLlevaRenglones, e));
+        }
+        let t = &mut self.tensores.as_mut()[e as usize];
+        let n = n.min(i64::MAX as usize) as i64;
+        t.poner_entero(c0::RENGLONES, n);
+        let el = match elegido {
+            Some(k) if (k as i64) < n => k as i64,
+            Some(_) => n - 1,
+            None => tensor::NINGUNO,
+        };
+        t.poner_entero(c0::ELEGIDO, el);
+        if t.entero(c0::MARCADO) >= n {
+            t.poner_entero(c0::MARCADO, tensor::NINGUNO);
+        }
+        crate::lista::ajustar(t);
         Ok(())
     }
 

@@ -96,7 +96,18 @@ pub mod cn {
     pub const DE: u8 = 14;
     /// El ancho de cada pestaña, un byte por pestaña: casillas 16 a 19 (64 pestañas).
     pub const ANCHOS: u8 = 16;
+    /// En la capa Contenido de la lista (desde la versión 8; `DESDE` y `PEDIDO` como en las
+    /// pestañas): la fila del último clic y en qué momento (para el doble clic).
+    pub const ULTIMO: u8 = 20;
+    pub const ULTIMO_NS: u8 = 21;
+    /// Dónde quedó el puntero la última vez que se movió (las pestañas y la lista: lo marcado
+    /// se vuelve a calcular al final de cada vuelta, por si corrieron las filas debajo de él).
+    pub const PUNTERO_X: u8 = 22;
+    pub const PUNTERO_Y: u8 = 23;
 }
+
+/// Un puntero que todavía no se movió (lejos de todo).
+pub const SIN_PUNTERO: i64 = -1_000_000;
 
 /// Los bits del estado (casilla [`c0::ESTADO`]).
 pub mod estado {
@@ -225,6 +236,18 @@ impl TensorWidget {
     /// Borra las señales de cambio (lo hace el director después de mandarlas).
     pub fn limpiar_cambios(&mut self) {
         self.control = [[0; CASILLAS]; MATRICES];
+    }
+
+    // ── Atajos de las capas de apariencia ──
+
+    /// Un entero de la capa Contenido (guardado como Q64 entero).
+    pub const fn entero_cn(&self, casilla: u8) -> i64 {
+        self.leer(Dir::nueva(capa::CONTENIDO, casilla)).piso()
+    }
+
+    /// Pone un entero en la capa Contenido.
+    pub fn poner_entero_cn(&mut self, casilla: u8, v: i64) {
+        assert!(self.escribir(Dir::nueva(capa::CONTENIDO, casilla), Q64::de_entero(v)), "la casilla existe");
     }
 
     // ── Atajos de la matriz 0 (enteros y bits guardados crudos, sin escala) ──

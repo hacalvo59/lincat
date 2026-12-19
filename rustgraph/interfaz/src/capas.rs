@@ -90,6 +90,7 @@ where
     for e in 0..d.len() as u8 {
         match (d.widget(e), d.tensor(e)) {
             (Some(widget::PESTANAS), _) => dibujar_pestanas(s, p, d, e, renglones),
+            (Some(widget::LISTA), _) => dibujar_lista_app(s, p, d, e, renglones),
             // La desplegable y el menú, sin su lista (va al final).
             (Some(widget::DESPLEGABLE), Some(t)) => dibujar_desplegable_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), true, false),
             (Some(widget::MENU), Some(t)) => dibujar_menu_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), true, false),
@@ -129,6 +130,52 @@ fn rect_renglon(t: &TensorWidget, caja: Rect, k: usize) -> Rect {
 fn raya_de(s: &Surface, p: &Paleta, t: &TensorWidget, caja: Rect, r: Rect, k: usize, adentro: i32) {
     if k < 128 && t.bits(c0::RAYAS) & (1 << k) != 0 {
         s.fill_rect(Rect::new(caja.x + adentro, r.y - (ALTO_RAYA as i32 + 1) / 2, caja.w.saturating_sub(2 * adentro as u32), 1), p.borde());
+    }
+}
+
+// ── La lista ────────────────────────────────────────────────────────────────
+
+/// La lista de la entidad `e`, leída del tensor; los textos de las filas los da la app
+/// (`renglones`). Contenido: el fondo, la fila elegida (del color de la selección con el foco;
+/// sin él, tenue), los textos y, si no entran todas, la barrita que dice cuánto se corrió.
+/// Resaltado: la fila bajo el puntero (si no es la elegida).
+pub fn dibujar_lista_app<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, renglones: &dyn Renglones)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    use rustgraph_logica::lista as li;
+    let Some(t) = d.tensor(e) else { return };
+    let Some(area) = lugar_visible(t) else { return };
+    let (contenido, resaltado) = (t.encendida(capa::CONTENIDO), t.encendida(capa::RESALTADO));
+    let s = &s.con_recorte(area);
+    if contenido {
+        s.fill_rect(area, p.vista);
+    }
+    let fuente = Fuente::NORMAL;
+    let alto = li::alto_fila(t) as i32;
+    let (n, v, desde) = (li::cuantas(t), li::visibles(t), li::desde(t));
+    let elegida = t.entero(c0::ELEGIDO);
+    let marcada = t.entero(c0::MARCADO);
+    let foco = t.bits(c0::ESTADO) & estado::FOCO != 0;
+    let dy = (alto - fuente.alto as i32) / 2;
+    for i in desde..(desde + v).min(n) {
+        let y = area.y + (i - desde) as i32 * alto;
+        let r = Rect::new(area.x, y, area.w, alto as u32);
+        if contenido {
+            if elegida == i {
+                s.fill_rect(r, if foco { p.seleccion() } else { mezclar(p.texto, p.vista, 30) });
+            }
+            dibujar_texto_con(s, area.x + 8, y + dy, renglones.texto(e, i as usize), &fuente, p.texto);
+        }
+        if resaltado && elegida != i && marcada == i {
+            p.resaltar(s, r, 0);
+        }
+    }
+    if contenido && n > v {
+        let (h, v, n, desde) = (area.h as u64, v as u64, n as u64, desde as u64);
+        let barra = ((h * v / n) as u32).max(16).min(area.h);
+        let y = area.y + ((area.h - barra) as u64 * desde / (n - v)) as i32;
+        s.fill_rect(Rect::new(area.x + area.w as i32 - 6, y, 4, barra), mezclar(p.texto, p.vista, 70));
     }
 }
 
@@ -1808,7 +1855,110 @@ mod tests {
         assert_eq!(d.elegido(0), Some(1));
         let mut r2: Relaciones<1, 0> = Relaciones::nueva();
         r2.agregar(widget::PESTANAS, "", Lugar::En([q(0), q(0), q(600), q(30)]), "").unwrap();
-        assert!(r2.al(0, "x").is_err() && r2.al(5, "x").is_err(), "tocado va al destino; el 5 no existe");
+        assert!(r2.al(0, "x").is_err() && r2.al(rustgraph_catalogo::aviso::N, "x").is_err(), "tocado va al destino; uno de más no existe");
+    }
+
+    /// La lista leída del tensor da los mismos píxeles y pide lo mismo que la `Lista` de antes,
+    /// con los dos temas: quieta, con el puntero encima, elegir, el doble clic, perder el foco,
+    /// las teclas, la rueda, el menú, pocas filas.
+    #[test]
+    fn la_lista_del_tensor_es_la_de_siempre() {
+        use crate::lista::{AccionLista, Lista, ALTO_FILA_LISTA};
+        use motor::Point2D;
+        use rustgraph_logica::Suceso;
+        use rustgraph_teclado::codigo;
+        let q = Q64::de_entero;
+        let (ancho, alto) = (400u32, 160u32);
+        let area = Rect::new(10, 10, 200, 5 * ALTO_FILA_LISTA as u32);
+        let mut r: Relaciones<1, 0> = Relaciones::nueva();
+        r.agregar(widget::LISTA, "Herramientas", Lugar::En([q(10), q(10), q(200), q(5 * ALTO_FILA_LISTA as i64)]), "elegir").unwrap();
+        r.al(rustgraph_catalogo::aviso::ABRIR, "abrir").unwrap();
+        r.al(rustgraph_catalogo::aviso::MENU, "menu").unwrap();
+        let app = Aplicacion { funciones: &["elegir", "abrir", "menu"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(ancho as i64), q(alto as i64)] };
+        let pintar = |p: &Paleta, f: &dyn Fn(&Surface)| {
+            let mut px = std::vec![0u32; (ancho * alto) as usize];
+            // SAFETY: el buffer mide ancho × alto y vive mientras se usa la vista.
+            let s = unsafe { Surface::new(px.as_mut_ptr(), ancho, alto, ancho, 16, 8, 0) };
+            s.fill_rect(Rect::new(0, 0, ancho, alto), p.escritorio);
+            f(&s);
+            px
+        };
+        let filas: std::vec::Vec<std::string::String> = (0..20).map(|k| std::format!("Fila {k}")).collect();
+        let textos: std::vec::Vec<&str> = filas.iter().map(|x| x.as_str()).collect();
+        #[derive(Copy, Clone)]
+        enum Paso { Mover(i32, i32), Clic(i32, i32, u64), Derecho(i32, i32), Tecla(u32), Rueda(i32) }
+        // (nombre, cuántas filas, pasos). Fila k: y de 10 + 24·k a 10 + 24·(k + 1).
+        let casos: &[(&str, usize, &[Paso])] = &[
+            ("quieta", 20, &[]),
+            ("puntero sobre la fila 1", 20, &[Paso::Mover(50, 40)]),
+            ("clic en la fila 1", 20, &[Paso::Mover(50, 40), Paso::Clic(50, 40, 1_000_000_000)]),
+            ("doble clic en la fila 1", 20, &[Paso::Clic(50, 40, 1_000_000_000), Paso::Clic(50, 40, 1_200_000_000)]),
+            ("dos clics lentos", 20, &[Paso::Clic(50, 40, 1_000_000_000), Paso::Clic(50, 40, 2_000_000_000)]),
+            ("tres clics: el tercero elige", 20, &[Paso::Clic(50, 40, 1_000_000_000), Paso::Clic(50, 40, 1_100_000_000), Paso::Clic(50, 40, 1_200_000_000)]),
+            ("clic afuera: sin foco", 20, &[Paso::Clic(50, 40, 1_000_000_000), Paso::Clic(300, 40, 1_100_000_000)]),
+            ("Fin y la trae", 20, &[Paso::Clic(50, 40, 1_000_000_000), Paso::Tecla(codigo::FIN)]),
+            ("Fin y Re Pág", 20, &[Paso::Clic(50, 40, 1_000_000_000), Paso::Tecla(codigo::FIN), Paso::Tecla(codigo::RE_PAG)]),
+            ("abajo, arriba, Av Pág, Enter", 20, &[Paso::Clic(50, 40, 1_000_000_000), Paso::Tecla(codigo::ABAJO), Paso::Tecla(codigo::ARRIBA), Paso::Tecla(codigo::AV_PAG), Paso::Tecla(codigo::ENTER)]),
+            ("teclas sin foco: nada", 20, &[Paso::Tecla(codigo::FIN)]),
+            ("la rueda", 20, &[Paso::Mover(50, 40), Paso::Rueda(-2)]),
+            ("la rueda de más", 20, &[Paso::Mover(50, 40), Paso::Rueda(-9), Paso::Rueda(1)]),
+            ("menú en la fila 2", 20, &[Paso::Mover(50, 65), Paso::Derecho(50, 65)]),
+            ("tres filas, menú abajo", 3, &[Paso::Derecho(50, 120)]),
+            ("tres filas: clic abajo y flecha", 3, &[Paso::Clic(50, 120, 1_000_000_000), Paso::Tecla(codigo::ABAJO)]),
+        ];
+        for p in [Paleta::oscura(), Paleta::clara()] {
+            for (nombre, n, pasos) in casos {
+                let mut v = Lista::nueva();
+                let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+                d.poner_cuantos(0, *n, None).unwrap();
+                let mut ahora = 0u64;
+                let borrador = |v: &mut Lista, ns: u64| {
+                    let mut px = std::vec![0u32; (ancho * alto) as usize];
+                    // SAFETY: el buffer mide ancho × alto y vive mientras se usa la vista.
+                    let s = unsafe { Surface::new(px.as_mut_ptr(), ancho, alto, ancho, 16, 8, 0) };
+                    v.dibujar(&s, &p, area, ns, *n, |i| textos[i]);
+                };
+                let mut puntero = (0i64, 0i64);
+                for &paso in pasos.iter() {
+                    if let Paso::Clic(_, _, ns) = paso {
+                        ahora = ns;
+                    }
+                    borrador(&mut v, ahora);
+                    let (ev, entrada) = match paso {
+                        Paso::Mover(x, y) => (Evento::MouseMove(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::Movio)),
+                        Paso::Clic(x, y, _) => (Evento::MouseClick(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::Clic)),
+                        Paso::Derecho(x, y) => (Evento::MouseAuxClick(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::ClicDerecho)),
+                        Paso::Tecla(k) => (Evento::TeclaPresionada(k), Entrada::en(puntero.0, puntero.1, Suceso::Tecla(k))),
+                        Paso::Rueda(k) => (Evento::Rueda(k), Entrada::en(puntero.0, puntero.1, Suceso::Rueda(k))),
+                    };
+                    if let Paso::Mover(x, y) | Paso::Clic(x, y, _) | Paso::Derecho(x, y) = paso {
+                        puntero = (x as i64, y as i64);
+                    }
+                    let antes = v.procesar(&ev, area, *n).1;
+                    let s = d.vuelta(&entrada.en_momento(ahora), 0);
+                    let ahora_pide = s.funciones().first().map(|&f| match f {
+                        0 => AccionLista::Elegir(d.elegido(0).unwrap()),
+                        1 => AccionLista::Abrir(d.elegido(0).unwrap()),
+                        _ => AccionLista::Menu { fila: d.pedido(0), punto: Point2D::new(puntero.0 as i32, puntero.1 as i32) },
+                    });
+                    assert_eq!(antes, ahora_pide, "{nombre}");
+                }
+                let a = pintar(&p, &|s| dibujar_todos_con(s, &p, &d, &[], &textos.as_slice()));
+                let v = core::cell::RefCell::new(v);
+                let b = pintar(&p, &|s| v.borrow_mut().dibujar(s, &p, area, ahora, *n, |i| textos[i]));
+                if a != b {
+                    let difs: std::vec::Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+                    std::eprintln!("{nombre}: {} distintos, primero en ({}, {}): {:x} vs {:x}", difs.len(), difs[0] % ancho as usize, difs[0] / ancho as usize, a[difs[0]], b[difs[0]]);
+                }
+                assert!(a == b, "{nombre}");
+            }
+        }
+        // Lo que no es una lista no lleva cuántas.
+        let mut r2: Relaciones<1, 0> = Relaciones::nueva();
+        r2.agregar(widget::ETIQUETA, "x", Lugar::En([q(0), q(0), q(50), q(20)]), "").unwrap();
+        let app2 = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(100), q(100)] };
+        let mut d2 = Director::cargar(&r2, &app2, [TensorWidget::nuevo()]).unwrap();
+        assert!(d2.poner_cuantos(0, 3, None).is_err());
     }
 
     /// Un menú contextual que no entra en su zona lo dice al cargar.

@@ -5,6 +5,7 @@
 //! ni quién las llama: el nodo de lógica dice cuáles corren y en qué orden.
 
 use crate::entrada::{Entrada, Suceso};
+use crate::lista;
 use crate::pestanas;
 use crate::tensor::{c0, cn, estado, Dir, TensorWidget, ALTO_RAYA, NINGUNO, VIVO};
 use motor::q64::Q64;
@@ -20,7 +21,7 @@ pub fn funcion(numero: u8) -> Option<Funcion> {
 }
 
 /// Número → función, en el orden del catálogo.
-const TABLA: [(u8, Funcion); 36] = [
+const TABLA: [(u8, Funcion); 43] = [
     (f::ENCIMA, encima),
     (f::CERCA, cerca),
     (f::TOMAR, tomar),
@@ -57,6 +58,13 @@ const TABLA: [(u8, Funcion); 36] = [
     (f::ARRASTRAR_PESTANA, pestanas::arrastrar_pestana),
     (f::CORRER_PESTANAS_CON_LA_RUEDA, pestanas::correr_pestanas_con_la_rueda),
     (f::TRAER_LA_ELEGIDA, pestanas::traer_la_elegida),
+    (f::MARCAR_FILA, lista::marcar_fila),
+    (f::ENFOCAR_CON_CLIC, lista::enfocar_con_clic),
+    (f::ELEGIR_FILA, lista::elegir_fila),
+    (f::MENU_DE_LA_FILA, lista::menu_de_la_fila),
+    (f::CORRER_FILAS_CON_LA_RUEDA, lista::correr_filas_con_la_rueda),
+    (f::ELEGIR_FILA_CON_TECLAS, lista::elegir_fila_con_teclas),
+    (f::NO_CORRER_DE_MAS, lista::no_correr_de_mas),
 ];
 
 // ── Lo que comparten ──

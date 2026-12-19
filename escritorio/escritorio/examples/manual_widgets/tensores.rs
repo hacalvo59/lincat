@@ -182,6 +182,11 @@ fn tabla(s: &Surface, p: &Paleta, x: i32, mut y: i32, d: &D, f: &Ficha) {
             }
             if c == capa::CONTENIDO {
                 lineas.push(format!("VARIANTE (casilla 0) = {}", t.variante(capa::CONTENIDO)));
+                if d.widget(f.ent) == Some(widget::LISTA) {
+                    lineas.push(format!("DESDE (9) = {} · PEDIDO (13) = {}", t.entero_cn(cn::DESDE), t.entero_cn(cn::PEDIDO)));
+                    lineas.push(format!("ULTIMO (20) = {} · ULTIMO_NS (21) = {} (el último clic, para el doble)", t.entero_cn(cn::ULTIMO), t.entero_cn(cn::ULTIMO_NS)));
+                    lineas.push(format!("PUNTERO (22, 23) = {} {} (dónde quedó el puntero)", t.entero_cn(cn::PUNTERO_X), t.entero_cn(cn::PUNTERO_Y)));
+                }
                 if d.widget(f.ent) == Some(widget::PESTANAS) {
                     use rustgraph_logica::pestanas as ps;
                     let anchos: Vec<String> = (0..ps::cuantas(t)).map(|k| ps::ancho(t, k).to_string()).collect();
@@ -1261,6 +1266,82 @@ pub fn pestanas_casos() -> Vec<Caso> {
     ]
 }
 
+// ── La lista ────────────────────────────────────────────────────────────────
+
+const ORDENES_LISTA: &[&str] = &["elegir", "abrir", "menu"];
+const FILAS: &[&str] = &["Fresa 6 mm", "Fresa 3 mm", "Broca 5 mm", "Broca 8 mm", "V 60°", "V 90°", "Bola 4 mm", "Bola 6 mm", "Plana 10 mm", "Planeadora 25 mm"];
+
+/// La lista (entidad 0) en (x, y), de 220 × 120 (cinco filas), con las primeras `n` filas de
+/// [`FILAS`] (las da la app) y la elegida.
+fn lista_con(x: i64, y: i64, n: usize, elegida: Option<usize>) -> D {
+    use rustgraph_catalogo::aviso;
+    let mut d = armar_con(ORDENES_LISTA, &[], |r| {
+        r.agregar(widget::LISTA, "Herramientas", en(x, y, 220, 120), "elegir").unwrap();
+        r.al(aviso::ABRIR, "abrir").unwrap();
+        r.al(aviso::MENU, "menu").unwrap();
+    });
+    d.poner_cuantos(0, n, elegida).unwrap();
+    d
+}
+
+fn armar_lista(x: i64, y: i64) -> D {
+    lista_con(x, y, FILAS.len(), None)
+}
+
+pub const LISTA: Ficha = Ficha {
+    archivo: "lista",
+    ent: 0,
+    renglones: FILAS,
+    nombre: "La lista",
+    funciones: ORDENES_LISTA,
+    armar: armar_lista,
+    tam: (250, 140),
+    en: (10, 10),
+    pinta: ["", "el fondo, la fila elegida, los textos y la barrita de cuánto se corrió", "", "", "la fila bajo el puntero", "", ""],
+    preparar: |d, x, y| {
+        vuelta(d, x + 50, y + 60, Suceso::Clic);
+        vuelta(d, x + 50, y + 108, Suceso::Movio);
+    },
+    marcas: &[((-40, -50), (0, 0), 0), ((290, 20), (100, 60), 1), ((290, 60), (216, 40), 1), ((290, 110), (150, 108), 4)],
+    vueltas: &[
+        ("cargada: nada elegido", (-12, -12), Suceso::Nada),
+        ("el puntero sobre «Fresa 3 mm»", (50, 36), Suceso::Movio),
+        ("clic: la elige y toma el foco", (50, 36), Suceso::Clic),
+        ("otro clic enseguida: «abrir»", (50, 36), Suceso::Clic),
+        ("flecha abajo", (50, 36), Suceso::Tecla(codigo::ABAJO)),
+        ("Fin: la última, y la trae", (50, 36), Suceso::Tecla(codigo::FIN)),
+        ("la rueda hacia arriba", (50, 36), Suceso::Rueda(1)),
+        ("clic derecho: «menú»", (50, 84), Suceso::ClicDerecho),
+    ],
+};
+
+pub fn lista_casos() -> Vec<Caso> {
+    let (x, y) = LISTA.en;
+    let con = move |n: usize, elegida: Option<usize>, pasos: &'static [(i64, i64, Suceso)]| {
+        let mut d = lista_con(x, y, n, elegida);
+        for &(px, py, su) in pasos {
+            vuelta(&mut d, x + px, y + py, su);
+        }
+        d
+    };
+    const FOCO: &[(i64, i64, Suceso)] = &[(50, 60, Suceso::Clic)];
+    const ENCIMA: &[(i64, i64, Suceso)] = &[(50, 60, Suceso::Clic), (50, 108, Suceso::Movio)];
+    const FIN: &[(i64, i64, Suceso)] = &[(50, 60, Suceso::Clic), (50, 60, Suceso::Tecla(codigo::FIN))];
+    vec![
+        caso("la de siempre: sin foco", move |s, p| dibujar_todos_con(s, p, &con(FILAS.len(), Some(2), &[]), &[], &FILAS)),
+        caso("un clic: el foco", move |s, p| dibujar_todos_con(s, p, &con(FILAS.len(), None, FOCO), &[], &FILAS)),
+        caso("el puntero encima", move |s, p| dibujar_todos_con(s, p, &con(FILAS.len(), None, ENCIMA), &[], &FILAS)),
+        caso("Fin: corrida al final", move |s, p| dibujar_todos_con(s, p, &con(FILAS.len(), None, FIN), &[], &FILAS)),
+        caso("poner_cuantos(0, 3, …): sin barrita", move |s, p| dibujar_todos_con(s, p, &con(3, None, ENCIMA), &[], &FILAS)),
+        caso("ojo RESALTADO apagado (tema CNC)", move |s, p| {
+            let mut d = con(FILAS.len(), None, ENCIMA);
+            assert!(d.encender(0, capa::RESALTADO, false));
+            dibujar_todos_con(s, p, &d, &[], &FILAS);
+        }),
+        caso("p.acento verde (la selección)", move |s, p| dibujar_todos_con(s, &verde(p), &con(FILAS.len(), None, ENCIMA), &[], &FILAS)),
+    ]
+}
+
 /// Todas las fichas.
 pub fn todas_las_fichas(dir: &str, p: &Paleta, sufijo: &str) {
     todas(dir, p, sufijo, &ETIQUETA, &etiqueta_casos());
@@ -1276,4 +1357,5 @@ pub fn todas_las_fichas(dir: &str, p: &Paleta, sufijo: &str) {
     todas(dir, p, sufijo, &BARRA, &barra_casos());
     todas(dir, p, sufijo, &HERRAMIENTAS, &herramientas_casos());
     todas(dir, p, sufijo, &PESTANAS, &pestanas_casos());
+    todas(dir, p, sufijo, &LISTA, &lista_casos());
 }
