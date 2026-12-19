@@ -146,6 +146,7 @@ dependencies = [
  "rustgraph-render",
  "rustgraph-texto",
  "rustgraph-widgets",
+ "tabla",
 ]
 
 [[package]]

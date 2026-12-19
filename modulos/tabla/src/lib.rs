@@ -8,6 +8,9 @@
 //! tensor: son las funciones de carga (llenan datos, no corren en el tick).
 #![no_std]
 
+/// Los catálogos de ids de LINCAT (clave = catálogo + número), en un solo lugar.
+pub mod catalogo;
+
 /// Las posiciones del tensor (decididas el 2026-11-30).
 pub mod pos {
     /// Control o dirección: no tiene medidas. Dice qué id lleva cada posición, qué está

@@ -1,10 +1,11 @@
-//! Tabla propia de ids de las matrices de un widget.
+//! Cómo se atiende cada matriz (capa) de un widget.
 //!
 //! Un widget es un cubo de matrices fijas; cada matriz tiene una sola
-//! responsabilidad. Esta tabla es el único lugar donde se define qué es cada
-//! id: el registro de 64 bits del bus lleva solo el id (campo ID_MATRIZ) y
-//! quien lo recibe busca aquí su propósito, su orden y su ciclo, sin abrir la
-//! matriz.
+//! responsabilidad. Los números y los nombres de las capas se definen en el
+//! catálogo de Capas (`tabla::catalogo`, el único lugar de los ids); acá está
+//! cómo se atiende cada una: el registro del bus lleva solo el número (campo
+//! matriz de la cabecera) y quien lo recibe busca aquí su orden y su ciclo,
+//! sin abrir la matriz.
 //!
 //! Cada widget tiene un byte de activación de 7 señales + 1 de control:
 //!
@@ -22,8 +23,10 @@
 //! - `z`: orden al juntar las capas (la de número más alto queda encima).
 //!   `SIN_Z` = no se dibuja (la transformación mueve a las demás).
 
+use tabla::catalogo::{capa, CAPAS};
+
 /// Cantidad de tipos de matriz: uno por señal del byte de activación.
-pub const N_MATRICES: usize = 7;
+pub const N_MATRICES: usize = capa::N;
 /// Bit de control del byte de activación.
 pub const CONTROL: u8 = 1 << 7;
 /// Las 7 señales del byte de activación.
@@ -31,23 +34,9 @@ pub const SENALES: u8 = !CONTROL;
 /// La matriz no se dibuja.
 pub const SIN_Z: u8 = u8::MAX;
 
-/// Ids de las matrices (el índice en la tabla y el bit en el byte de activación).
-pub mod id {
-    /// Posición, rotación (cuaternión) y escala: 4×4 fija.
-    pub const TRANSFORMACION: u8 = 0;
-    /// Lo que el widget es: fondo, texto, ícono.
-    pub const CONTENIDO: u8 = 1;
-    /// Sombra debajo del contenido.
-    pub const SOMBRA: u8 = 2;
-    /// Borde o contorno.
-    pub const BORDE: u8 = 3;
-    /// Resaltado al pasar o apretar.
-    pub const RESALTADO: u8 = 4;
-    /// Brillo o reflejo encima de todo.
-    pub const BRILLO: u8 = 5;
-    /// Libre para lo que haga falta después.
-    pub const RESERVA: u8 = 6;
-}
+/// Ids de las matrices (el índice en la tabla y el bit en el byte de activación): los del
+/// catálogo de Capas.
+pub use tabla::catalogo::capa as id;
 
 /// Una fila de la tabla: campos fijos, como un registro.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -59,19 +48,20 @@ pub struct DefMatriz {
     pub z: u8,
 }
 
-const fn fila(id: u8, nombre: &'static str, jerarquia: u8, ciclo: u8, z: u8) -> DefMatriz {
-    DefMatriz { id, nombre, jerarquia, ciclo, z }
+/// El nombre sale del catálogo: no se escribe dos veces.
+const fn fila(id: u8, jerarquia: u8, ciclo: u8, z: u8) -> DefMatriz {
+    DefMatriz { id, nombre: CAPAS[id as usize].nombre, jerarquia, ciclo, z }
 }
 
 /// La tabla. El índice es el id.
 pub const TABLA: [DefMatriz; N_MATRICES] = [
-    fila(id::TRANSFORMACION, "Transformación", 0, 1, SIN_Z),
-    fila(id::CONTENIDO, "Contenido", 1, 1, 1),
-    fila(id::SOMBRA, "Sombra", 3, 2, 0),
-    fila(id::BORDE, "Borde", 2, 1, 2),
-    fila(id::RESALTADO, "Resaltado", 2, 1, 3),
-    fila(id::BRILLO, "Brillo", 4, 4, 4),
-    fila(id::RESERVA, "Reserva", 5, 4, 5),
+    fila(id::TRANSFORMACION, 0, 1, SIN_Z),
+    fila(id::CONTENIDO, 1, 1, 1),
+    fila(id::SOMBRA, 3, 2, 0),
+    fila(id::BORDE, 2, 1, 2),
+    fila(id::RESALTADO, 2, 1, 3),
+    fila(id::BRILLO, 4, 4, 4),
+    fila(id::RESERVA, 5, 4, 5),
 ];
 
 /// La fila de un id (`None` si no existe).
@@ -126,6 +116,14 @@ mod tests {
             assert!(d.id as u32 <= bus::evento_registro::MATRIZ_MASK);
             let ev = bus::evento_registro::Evento::cambio_capa(5, d.id);
             assert_eq!(ev.matriz(), d.id);
+        }
+    }
+
+    #[test]
+    fn cada_matriz_es_su_capa_del_catalogo() {
+        use tabla::catalogo::{cat, nombre, Clave};
+        for d in &TABLA {
+            assert_eq!(nombre(Clave::nueva(cat::CAPAS, d.id)), Some(d.nombre));
         }
     }
 
