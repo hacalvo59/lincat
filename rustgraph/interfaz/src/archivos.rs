@@ -176,9 +176,10 @@ impl<'a> DialogoArchivo<'a> {
         self.existe
     }
 
-    /// Nombre propuesto (al guardar).
-    pub fn fijar_nombre(&mut self, nombre: &str) {
-        self.nombre.fijar(nombre);
+    /// Nombre propuesto (al guardar). `false` si no entró entero en el campo (255 bytes): queda
+    /// lo que entra.
+    pub fn fijar_nombre(&mut self, nombre: &str) -> bool {
+        self.nombre.fijar(nombre)
     }
 
     pub fn nombre_entrada(&self, i: usize) -> &[u8] {

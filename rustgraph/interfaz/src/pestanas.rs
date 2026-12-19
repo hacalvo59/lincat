@@ -111,12 +111,20 @@ impl Pestanas {
         if i >= self.n {
             return;
         }
-        let mut n = titulo.len().min(MAX_TITULO);
+        if titulo.len() <= MAX_TITULO {
+            self.p[i].titulo[..titulo.len()].copy_from_slice(titulo.as_bytes());
+            self.p[i].n = titulo.len() as u8;
+            return;
+        }
+        // No entra: lo que entra y «…» al final, para que se vea que falta algo.
+        const PUNTOS: &str = "…";
+        let mut n = MAX_TITULO - PUNTOS.len();
         while !titulo.is_char_boundary(n) {
             n -= 1;
         }
         self.p[i].titulo[..n].copy_from_slice(&titulo.as_bytes()[..n]);
-        self.p[i].n = n as u8;
+        self.p[i].titulo[n..n + PUNTOS.len()].copy_from_slice(PUNTOS.as_bytes());
+        self.p[i].n = (n + PUNTOS.len()) as u8;
     }
 
     pub fn titulo(&self, i: usize) -> &str {
@@ -365,10 +373,11 @@ mod tests {
             let r = t.agregar("x", k as u32);
             assert_eq!(r.is_some(), k < MAX_PESTANAS - 2);
         }
-        // Un título largo se corta sin romper caracteres.
+        // Un título largo se corta sin romper caracteres y con «…» al final: 30 «ñ» (60 bytes)
+        // y los 3 bytes de «…» entran en 64.
         let mut u = Pestanas::nuevas();
         u.agregar(&"ñ".repeat(40), 0);
-        assert_eq!(u.titulo(0).chars().count(), 32);
+        assert_eq!(u.titulo(0), std::format!("{}…", "ñ".repeat(30)));
     }
 
     #[test]
@@ -402,5 +411,18 @@ mod tests {
         let antes = m.desde;
         m.procesar(&Evento::MouseClick(Point2D::new(600 - 2 * ANCHO_FLECHA + 5, 10)), area());
         assert_eq!(m.desde, antes - 1);
+    }
+
+    #[test]
+    fn un_titulo_largo_se_corta_con_puntos() {
+        let mut p = Pestanas::nuevas();
+        let largo = "un_nombre_de_archivo_muy_largo_que_no_entra_en_la_pestana_ñandú.rs";
+        assert!(largo.len() > MAX_TITULO);
+        let i = p.agregar(largo, 0).unwrap();
+        let t = p.titulo(i);
+        assert!(t.len() <= MAX_TITULO && t.ends_with('…'), "se ve que falta algo: {t}");
+        assert!(largo.starts_with(t.trim_end_matches('…')));
+        p.poner_titulo(i, "corto.rs");
+        assert_eq!(p.titulo(i), "corto.rs");
     }
 }

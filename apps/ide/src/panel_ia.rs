@@ -182,13 +182,17 @@ pub struct PanelIa {
     /// Desde dónde se ve la conversación (píxeles desde arriba) y si sigue al final.
     desde: i32,
     seguir: bool,
+    /// La caja ya no entra en su panel (lo dijo el director: quedó donde estaba).
+    no_entra: bool,
+    /// Pasó a no entrar y todavía no se avisó.
+    avisar_no_entra: bool,
 }
 
 impl PanelIa {
     pub fn nuevo(pantalla: Rect) -> Self {
         let mut pregunta = CampoLinea::nuevo();
         pregunta.con_barra = true;
-        PanelIa { pregunta, caja: cargar_caja(pantalla), area_caja: pantalla, desde: 0, seguir: true }
+        PanelIa { pregunta, caja: cargar_caja(pantalla), area_caja: pantalla, desde: 0, seguir: true, no_entra: false, avisar_no_entra: false }
     }
 
     /// Las condiciones de la caja en este momento (bit n = `CONDICIONES[n]`).
@@ -198,13 +202,24 @@ impl PanelIa {
     }
 
     /// Acomoda la caja a su panel y al texto del modelo (solo si cambiaron). Si en el panel
-    /// nuevo ya no entra, el director lo dice y la caja queda donde estaba.
+    /// nuevo ya no entra, el director lo dice y la caja queda donde estaba: se anota para
+    /// avisarlo una vez ([`tomar_no_entra`](Self::tomar_no_entra)).
     fn acomodar_caja(&mut self, area: Rect, modelo: &str) {
+        let mut entra = true;
         if area != self.area_caja {
             self.area_caja = area;
-            let _ = self.caja.poner_panel("IA", q4(area));
+            entra &= self.caja.poner_panel("IA", q4(area)).is_ok();
         }
-        let _ = self.caja.poner_textos(&[modelo]);
+        entra &= self.caja.poner_textos(&[modelo]).is_ok();
+        if !entra && !self.no_entra {
+            self.avisar_no_entra = true;
+        }
+        self.no_entra = !entra;
+    }
+
+    /// `true` una vez, cuando la caja pasó a no entrar en su panel: la app lo avisa.
+    pub fn tomar_no_entra(&mut self) -> bool {
+        core::mem::take(&mut self.avisar_no_entra)
     }
 
     /// Un evento para la caja (antes que nadie). Devuelve si lo tomó (nadie más lo ve), lo que
@@ -421,5 +436,20 @@ mod tests {
         let antes = pi.desde;
         pi.dibujar(&s, &Paleta::oscura(), area, &c, true, "", true);
         assert!(pi.desde < antes + 1 && !pi.seguir, "subió con la rueda y no lo arrastra");
+    }
+
+    #[test]
+    fn si_la_caja_no_entra_se_avisa_una_vez() {
+        let grande = Rect::new(0, 0, 900, 600);
+        let mut pi = PanelIa::nuevo(grande);
+        let p = Point2D::new(10, 10);
+        pi.caja_evento(&Evento::MouseMove(p), p, grande, false, false, "qwen 7b");
+        assert!(!pi.tomar_no_entra());
+        // Un panel petiso: las 6 opciones ya no entran a lo alto.
+        let chico = Rect::new(0, 0, 900, 40);
+        pi.caja_evento(&Evento::MouseMove(p), p, chico, false, false, "qwen 7b");
+        assert!(pi.tomar_no_entra(), "lo dice");
+        pi.caja_evento(&Evento::MouseMove(p), p, chico, false, false, "qwen 7b");
+        assert!(!pi.tomar_no_entra(), "una vez, no en cada evento");
     }
 }

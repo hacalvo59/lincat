@@ -500,3 +500,14 @@ fn en_un_plano_se_ve_igual_y_moverlo_no_dania_la_pantalla() {
     c.poner_en_plano(7, false);
     assert!(!c.esta_en_plano(7));
 }
+
+#[test]
+fn un_id_fuera_de_la_tabla_no_pisa_al_ultimo() {
+    let mut c = compositor(320, 200, 16);
+    let ultimo = Cuadro::nuevo((MAX_IDS - 1) as u8, 40, 30, 50, 50, Rgb::new(200, 0, 0));
+    let afuera = Cuadro::nuevo(MAX_IDS as u8 + 10, 40, 30, 200, 120, Rgb::new(0, 200, 0));
+    c.tomar_danio(&ultimo);
+    c.tomar_danio(&afuera);
+    let (antes, _) = c.tomar_danio(&ultimo);
+    assert_eq!(antes, c.area(&ultimo), "lo guardado del último sigue siendo suyo");
+}

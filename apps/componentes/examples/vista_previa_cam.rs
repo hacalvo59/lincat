@@ -110,11 +110,11 @@ fn main() {
     s.clear(paleta.fondo);
 
     let mut menu = BarraMenu::nueva(MENUS);
-    menu.fijar_habilitado(10, false);
+    assert!(menu.fijar_habilitado(10, false));
     menu.dibujar(&s, &paleta, Rect::new(0, 0, w, ALTO_BARRA));
 
     let mut barra = BarraHerramientas::nueva(BOTONES);
-    barra.fijar_activo(30, true);
+    assert!(barra.fijar_activo(30, true));
     let y_barra = ALTO_BARRA as i32;
     barra.dibujar(&s, &paleta, Rect::new(0, y_barra, w, ALTO_HERRAMIENTAS));
 

@@ -3,7 +3,7 @@
 //! están habilitados. Acá no se decide nada: lo decidieron sus funciones en la vuelta; acá solo
 //! se pintan sus capas.
 
-use crate::menu::{pintar_caja, MARGEN_OPCION};
+use crate::menu::{pintar_caja_por_capas, MARGEN_OPCION};
 use motor::q64::Q64;
 use motor::Rect;
 use rustgraph_aspecto::{mezclar, Paleta};
@@ -47,11 +47,12 @@ where
         return;
     }
     let caja = rect_de(t.rect(Dir::c0(c0::LUGAR_X)));
-    if t.encendida(capa::CONTENIDO) {
-        pintar_caja(s, p, caja);
-    }
+    // Cada capa, con su «ojo»: la sombra (capa 2), el fondo (capa 1, Contenido) y el borde
+    // (capa 3). Los textos son contenido; el resaltado, su capa (4).
+    pintar_caja_por_capas(s, p, caja, t.encendida(capa::SOMBRA), t.encendida(capa::CONTENIDO), t.encendida(capa::BORDE));
     let (m, alto) = (medida::MARGEN as i32, medida::ALTO_OPCION as i32);
-    for k in 0..t.entero(c0::RENGLONES).max(0) as usize {
+    let renglones = if t.encendida(capa::CONTENIDO) { t.entero(c0::RENGLONES).max(0) as usize } else { 0 };
+    for k in 0..renglones {
         let Some(g) = d.renglon(e, k, textos) else { break };
         let r = Rect::new(caja.x + m, caja.y + m + k as i32 * alto, caja.w.saturating_sub(2 * m as u32), alto as u32);
         let color = if g.habilitado { p.texto } else { p.texto_tenue };
@@ -61,8 +62,10 @@ where
             dibujar_texto_con(s, r.right() as i32 - MARGEN_OPCION - w, r.y + (alto - Fuente::PEQUENA.alto as i32) / 2, g.atajo, &Fuente::PEQUENA, p.texto_tenue);
         }
     }
-    if t.encendida(capa::RESALTADO) {
-        p.resaltar(s, rect_de(t.rect(Dir::nueva(capa::RESALTADO, cn::ZONA_X))), 6);
+    // El resaltado: si su capa está encendida (el tema) y la lógica dejó una zona.
+    let zona = rect_de(t.rect(Dir::nueva(capa::RESALTADO, cn::ZONA_X)));
+    if t.encendida(capa::RESALTADO) && zona.w > 0 {
+        p.resaltar(s, zona, 6);
     }
 }
 
@@ -104,6 +107,22 @@ mod tests {
         }
         let px = pintar(&d);
         assert!(!fondo(&px, 900, 530) && !fondo(&px, 900, 590), "abierta: la caja con sus renglones");
+        // Capa por capa: debajo de la caja está su sombra; con la capa Sombra apagada, no.
+        let caja = rect_de(d.tensor(0).unwrap().rect(Dir::c0(c0::LUGAR_X)));
+        let (x, y) = ((caja.x + caja.w as i32 / 2) as usize, (caja.bottom() as i32 + 4) as usize);
+        assert!(!fondo(&px, x, y), "con la capa Sombra encendida, la sombra se ve");
+        assert!(d.encender(0, capa::SOMBRA, false));
+        let px = pintar(&d);
+        assert!(fondo(&px, x, y), "con la capa Sombra apagada, no se pinta");
+        assert!(!fondo(&px, 900, 530), "y la caja sigue ahí");
+        assert!(!d.encender(0, capa::TRANSFORMACION, false), "la transformación no se apaga");
+        assert!(!d.encender(5, capa::SOMBRA, false), "una entidad que no existe lo dice");
+        // El ojo es del tema: apagado el Resaltado, la lógica escribe su zona pero no lo prende.
+        assert!(d.encender(0, capa::RESALTADO, false));
+        for ev in [Evento::MouseMove(Point2D::new(900, 540)), Evento::MouseMove(Point2D::new(900, 570))] {
+            d.vuelta(&Entrada::de_evento(&ev, Point2D::new(0, 0)), 0);
+        }
+        assert!(!d.tensor(0).unwrap().encendida(capa::RESALTADO), "la lógica no pisa al tema");
     }
 
     fn pintar_fondo(p: &Paleta) -> u32 {

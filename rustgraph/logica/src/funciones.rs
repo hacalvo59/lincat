@@ -158,16 +158,13 @@ fn marcar_renglon(t: &mut TensorWidget, e: &Entrada) {
     }
 }
 
-/// `RESALTAR_MARCADO`: enciende la capa Resaltado sobre el renglón marcado si está
-/// habilitado; si no, la apaga.
+/// `RESALTAR_MARCADO`: escribe en la capa Resaltado la zona del renglón marcado (si está habilitado), o la borra
+/// (ancho cero). No toca el «ojo» de la capa: ese es del tema (el de CNC la apaga y la lógica no
+/// la vuelve a prender).
 fn resaltar_marcado(t: &mut TensorWidget, _e: &Entrada) {
     let n = t.entero(c0::MARCADO);
-    let si = t.visible() && t.habilitado(n);
-    t.con_bits(c0::ACTIVAS, 1 << capa::RESALTADO, si);
-    if si {
-        let r = rect_renglon(t, n);
-        t.poner_rect(Dir::nueva(capa::RESALTADO, cn::ZONA_X), r);
-    }
+    let r = if t.visible() && t.habilitado(n) { rect_renglon(t, n) } else { [Q64::CERO; 4] };
+    t.poner_rect(Dir::nueva(capa::RESALTADO, cn::ZONA_X), r);
 }
 
 #[cfg(test)]
@@ -233,13 +230,13 @@ mod tests {
         let (x, y) = centro(0);
         assert!(vuelta(&mut t, x, y, Suceso::Movio), "sobre la caja, el suceso es suyo");
         assert_eq!(t.entero(c0::MARCADO), 0);
-        assert!(t.encendida(capa::RESALTADO));
         let q = Q64::de_entero;
+        let ancho_resaltado = |t: &TensorWidget| t.rect(Dir::nueva(capa::RESALTADO, cn::ZONA_X))[2];
         assert_eq!(t.rect(Dir::nueva(capa::RESALTADO, cn::ZONA_X)), [q(818), q(514), q(168), q(28)]);
         // El apagado no se resalta ni se elige, pero el clic es de la caja.
         let (x, y) = centro(1);
         vuelta(&mut t, x, y, Suceso::Movio);
-        assert!(!t.encendida(capa::RESALTADO));
+        assert_eq!(ancho_resaltado(&t), Q64::CERO, "el apagado no se resalta");
         assert!(vuelta(&mut t, x, y, Suceso::Clic));
         assert_eq!(tocado(&t), None);
         assert!(t.visible());
@@ -247,7 +244,7 @@ mod tests {
         let (x, y) = centro(2);
         assert!(vuelta(&mut t, x, y, Suceso::Clic));
         assert_eq!(tocado(&t), Some(2));
-        assert!(!t.visible() && !t.encendida(capa::RESALTADO));
+        assert!(!t.visible() && ancho_resaltado(&t) == Q64::CERO);
         // El aviso dura una vuelta.
         vuelta(&mut t, x, y, Suceso::Nada);
         assert_eq!(tocado(&t), None);

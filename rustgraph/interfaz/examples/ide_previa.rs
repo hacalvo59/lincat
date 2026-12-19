@@ -86,7 +86,7 @@ fn main() {
     d.paneles(pantalla, |id, r| match id {
         EXPLORADOR => {
             arbol.dibujar(&s, &p, r, 0);
-            menu.abrir(MENU, Point2D::new(r.x + 90, r.y + 4 * 24 + 10));
+            assert!(menu.abrir(MENU, Point2D::new(r.x + 90, r.y + 4 * 24 + 10)));
         }
         EDITOR => {
             let (barra, resto) = (Rect::new(r.x, r.y, r.w, ALTO_PESTANAS as u32), Rect::new(r.x, r.y + ALTO_PESTANAS, r.w, r.h - ALTO_PESTANAS as u32));

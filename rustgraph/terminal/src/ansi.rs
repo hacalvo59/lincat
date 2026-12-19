@@ -179,9 +179,21 @@ impl Terminal<'_> {
         if let Some(p) = t.iter().position(|&b| b == b';') {
             if &t[..p] == b"0" || &t[..p] == b"2" {
                 let titulo = &t[p + 1..];
-                let n = titulo.len().min(MAX_TITULO);
                 let mut copia = [0u8; MAX_TITULO];
-                copia[..n].copy_from_slice(&titulo[..n]);
+                let n = if titulo.len() <= MAX_TITULO {
+                    copia[..titulo.len()].copy_from_slice(titulo);
+                    titulo.len()
+                } else {
+                    // No entra: lo que entra, sin partir una letra UTF-8, y «…» (se ve que falta).
+                    const PUNTOS: &[u8] = "…".as_bytes();
+                    let mut n = MAX_TITULO - PUNTOS.len();
+                    while n > 0 && titulo[n] & 0xC0 == 0x80 {
+                        n -= 1;
+                    }
+                    copia[..n].copy_from_slice(&titulo[..n]);
+                    copia[n..n + PUNTOS.len()].copy_from_slice(PUNTOS);
+                    n + PUNTOS.len()
+                };
                 self.titulo[..n].copy_from_slice(&copia[..n]);
                 self.n_titulo = n;
             }
@@ -467,6 +479,7 @@ fn decimal(v: u32, s: &mut [u8]) -> usize {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use crate::pruebas::{fila, memoria};
     use crate::{estilo, Color, Terminal};
 
@@ -565,5 +578,17 @@ mod tests {
         // Una orden desconocida no rompe nada.
         t.recibir(b"\x1b[?2004h\x1b[5;7;9zok");
         assert_eq!(fila(&t, 2), "ñ\u{FFFD}xok");
+    }
+
+    #[test]
+    fn un_titulo_largo_no_parte_letras() {
+        let mut m = memoria(10, 4, 0);
+        let mut t = Terminal::nueva(&mut m, 10, 4).unwrap();
+        let mut orden = std::vec::Vec::from(&b"\x1b]0;"[..]);
+        orden.extend("ñ".repeat(40).as_bytes());
+        orden.push(7);
+        t.recibir(&orden);
+        let titulo = core::str::from_utf8(t.titulo()).expect("sigue siendo UTF-8");
+        assert_eq!(titulo, std::format!("{}…", "ñ".repeat(30)));
     }
 }

@@ -17,12 +17,25 @@ use rustgraph_texto::{ancho_texto_con, dibujar_texto_con, Fuente};
 /// La caja flotante de los menús (sombra, fondo y borde): la usan también otras cajas que se
 /// abren encima (la del borde, la del lanzador…), para que todo se vea igual.
 pub fn pintar_caja(s: &Surface, p: &Paleta, d: Rect) {
+    pintar_caja_por_capas(s, p, d, true, true, true);
+}
+
+/// La misma caja, capa por capa: la sombra, el fondo y el borde solo si su capa está encendida
+/// (así un widget con la capa Sombra apagada, como en el tema de CNC, no la pinta). Con las tres
+/// encendidas es igual a [`pintar_caja`], píxel por píxel.
+pub fn pintar_caja_por_capas(s: &Surface, p: &Paleta, d: Rect, sombra: bool, fondo: bool, borde: bool) {
     let negro = Rgb::new(0, 0, 0);
-    let fondo = if p.oscura { mezclar(Rgb::new(255, 255, 255), p.fondo, 14) } else { p.vista };
-    let caja = Estilo::vacio()
-        .con(Capa::Sombra { dx: 0, dy: 3, blur: 12, spread: 0, color: negro, alpha: if p.oscura { 150 } else { 70 } }, NORMAL)
-        .con(Capa::Relleno(Pintura::Solido(fondo)), NORMAL)
-        .con(Capa::Borde { grosor: 1, pintura: Pintura::Solido(p.borde()), lado: Lado::Dentro }, NORMAL);
+    let color_fondo = if p.oscura { mezclar(Rgb::new(255, 255, 255), p.fondo, 14) } else { p.vista };
+    let mut caja = Estilo::vacio();
+    if sombra {
+        caja = caja.con(Capa::Sombra { dx: 0, dy: 3, blur: 12, spread: 0, color: negro, alpha: if p.oscura { 150 } else { 70 } }, NORMAL);
+    }
+    if fondo {
+        caja = caja.con(Capa::Relleno(Pintura::Solido(color_fondo)), NORMAL);
+    }
+    if borde {
+        caja = caja.con(Capa::Borde { grosor: 1, pintura: Pintura::Solido(p.borde()), lado: Lado::Dentro }, NORMAL);
+    }
     s.pintar_estilo(d, 10, &caja, NORMAL);
 }
 
@@ -50,7 +63,10 @@ pub struct ItemMenu {
 }
 
 impl ItemMenu {
+    /// Un ítem con su número. El número va de 0 a [`MAX_ID`] − 1: en una constante, otro no
+    /// compila (la barra guarda un bit por número).
     pub const fn nuevo(texto: &'static str, atajo: &'static str, id: u16) -> Self {
+        assert!(id < MAX_ID, "el número de un ítem de menú va de 0 a 255 (MAX_ID)");
         Self { texto, atajo, id, separador: false }
     }
     pub const fn con_separador(mut self) -> Self {
@@ -86,12 +102,16 @@ impl BarraMenu {
         self.abierto.is_some()
     }
 
-    pub fn fijar_habilitado(&mut self, id: u16, si: bool) {
-        if id >= MAX_ID {
-            return;
+    /// Habilita o apaga el ítem `id`. `false` si ningún menú de la barra tiene ese ítem (no
+    /// cambia nada).
+    #[must_use = "devuelve false si la barra no tiene ese ítem"]
+    pub fn fijar_habilitado(&mut self, id: u16, si: bool) -> bool {
+        if id >= MAX_ID || !self.menus.iter().any(|m| m.items.iter().any(|it| it.id == id)) {
+            return false;
         }
         let (i, b) = ((id / 64) as usize, 1u64 << (id % 64));
         if si { self.deshabilitados[i] &= !b } else { self.deshabilitados[i] |= b }
+        true
     }
 
     pub fn habilitado(&self, id: u16) -> bool {
@@ -316,7 +336,7 @@ mod tests {
     #[test]
     fn deshabilitado_no_se_elige_y_clic_afuera_cierra() {
         let mut b = BarraMenu::nueva(MENUS);
-        b.fijar_habilitado(2, false);
+        assert!(b.fijar_habilitado(2, false));
         b.procesar(&Evento::MouseClick(b.rect_titulo(0).centro()), area());
         let (_, id) = b.procesar(&Evento::MouseClick(b.rect_item(1).centro()), area());
         assert_eq!(id, None);
@@ -328,7 +348,7 @@ mod tests {
     #[test]
     fn teclado_salta_deshabilitados() {
         let mut b = BarraMenu::nueva(MENUS);
-        b.fijar_habilitado(2, false);
+        assert!(b.fijar_habilitado(2, false));
         b.procesar(&Evento::MouseClick(b.rect_titulo(0).centro()), area());
         b.procesar(&Evento::TeclaPresionada(codigo::ABAJO), area());
         b.procesar(&Evento::TeclaPresionada(codigo::ABAJO), area());
@@ -338,5 +358,16 @@ mod tests {
         b.procesar(&Evento::TeclaPresionada(codigo::DERECHA), area());
         b.procesar(&Evento::TeclaPresionada(codigo::ABAJO), area());
         assert_eq!(b.procesar(&Evento::TeclaPresionada(codigo::ENTER), area()).1, Some(10));
+    }
+
+    #[test]
+    fn un_item_que_no_esta_lo_dice() {
+        static I: [ItemMenu; 1] = [ItemMenu::nuevo("Nuevo", "", 7)];
+        static M: [Menu; 1] = [Menu { titulo: "Archivo", items: &I }];
+        let mut b = BarraMenu::nueva(&M);
+        assert!(!b.fijar_habilitado(8, false));
+        assert!(b.habilitado(8));
+        assert!(b.fijar_habilitado(7, false));
+        assert!(!b.habilitado(7));
     }
 }

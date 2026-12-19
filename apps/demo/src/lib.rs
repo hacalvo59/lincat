@@ -609,8 +609,9 @@ impl App {
                             self.bajar_plano();
                         }
                     }
-                    tecla::KEY_KPPLUS | tecla::KEY_EQUAL => v.escalar(ESCALA_PASO),
-                    tecla::KEY_KPMINUS | tecla::KEY_MINUS => v.escalar(ESCALA_PASO_INV),
+                    // En 1/8 u 8 la escala ya no cambia: se ve en la pantalla.
+                    tecla::KEY_KPPLUS | tecla::KEY_EQUAL => { v.escalar(ESCALA_PASO); }
+                    tecla::KEY_KPMINUS | tecla::KEY_MINUS => { v.escalar(ESCALA_PASO_INV); }
                     tecla::KEY_M => {
                         if v.esta_minimizado() { v.restaurar() } else { v.minimizar() }
                     }

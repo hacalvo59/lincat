@@ -546,6 +546,19 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         if (entidad as usize) < self.n { Some(&self.tensores.as_ref()[entidad as usize]) } else { None }
     }
 
+    /// Enciende o apaga la capa `capa` (1 a 6: Contenido … Reserva) de una entidad: el «ojo» de
+    /// la capa. Es lo que cambia un tema (el de CNC apaga Sombra, Resaltado y Brillo); el widget y
+    /// su lógica no cambian. `false` si no existe la entidad o la capa (la 0, la transformación,
+    /// siempre está; el bit 7, «a la vista», lo pone su lógica).
+    #[must_use = "devuelve false si la entidad o la capa no existen"]
+    pub fn encender(&mut self, entidad: u8, capa: u8, si: bool) -> bool {
+        if entidad as usize >= self.n || capa == 0 || capa as usize >= MATRICES {
+            return false;
+        }
+        self.tensores.as_mut()[entidad as usize].con_bits(c0::ACTIVAS, 1 << capa, si);
+        true
+    }
+
     /// Qué matrices de una entidad cambiaron desde la última vez (bit n = la matriz n), y
     /// borra las señales: es lo que se manda por el bus como aviso de capa.
     pub fn tomar_cambios(&mut self, entidad: u8) -> u8 {

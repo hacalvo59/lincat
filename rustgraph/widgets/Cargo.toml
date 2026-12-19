@@ -11,3 +11,4 @@ rustgraph-dialecto = { path = "../../rustgraph/dialecto" }
 bus = { path = "../../bus/bus" }
 rustgraph-texto = { path = "../../rustgraph/texto" }
 rustgraph-aspecto = { path = "../../rustgraph/aspecto" }
+rustgraph-teclado = { path = "../../rustgraph/teclado" }

@@ -735,12 +735,14 @@ impl App {
     /// Los ítems del menú Git, según haya repositorio o no.
     fn habilitar_menus(&mut self) {
         let hay = self.proyecto.is_some();
-        self.barra.fijar_habilitado(id::GIT_INICIAR, hay && self.git_visto && !self.git.es_repo && !self.tarea_corriendo);
-        self.barra.fijar_habilitado(id::GIT_ACTUALIZAR, hay);
+        // Los ítems son de la barra del IDE: si uno faltara, las pruebas en debug lo dicen.
+        let mut todos = self.barra.fijar_habilitado(id::GIT_INICIAR, hay && self.git_visto && !self.git.es_repo && !self.tarea_corriendo);
+        todos &= self.barra.fijar_habilitado(id::GIT_ACTUALIZAR, hay);
         let repo = hay && self.git.es_repo && !self.tarea_corriendo;
         for i in [id::GIT_CONFIRMAR, id::GIT_SUBIR, id::GIT_BAJAR] {
-            self.barra.fijar_habilitado(i, repo);
+            todos &= self.barra.fijar_habilitado(i, repo);
         }
+        debug_assert!(todos, "un ítem de git no está en la barra del IDE");
     }
 
     /// Al cambiar de proyecto: lo de git era del otro (si la orden sigue corriendo, lo que traiga
@@ -2512,6 +2514,9 @@ impl App {
                 let (corriendo, m, hay_codigo) = self.estado_ia();
                 let (tomado, accion, cambio) = self.panel_ia.caja_evento(ev, self.raton, Self::area_abajo(r), corriendo, hay_codigo, texto_de(&m.0[..m.1]));
                 self.sucio |= cambio;
+                if self.panel_ia.tomar_no_entra() {
+                    self.avisar("Las opciones de la IA no entran en el panel: agrandalo (quedaron donde estaban)", true);
+                }
                 if let Some(a) = accion {
                     self.accion_ia(a);
                 }
@@ -2595,7 +2600,8 @@ impl App {
                     (_, Some(AccionArbol::Alternar(n))) => self.cargar_carpeta(n),
                     (_, Some(AccionArbol::Menu { nodo, punto })) => {
                         self.menu_nodo = nodo;
-                        self.menu.abrir(MENU_EXPLORADOR, punto);
+                        let abierto = self.menu.abrir(MENU_EXPLORADOR, punto);
+                        debug_assert!(abierto, "el menú del explorador entra en MAX_ITEMS");
                         self.menu.apagar(id::PEGAR, self.copiado.is_none());
                         let raiz = nodo.is_none_or(|n| self.arbol.padre(n).is_none());
                         for a in [id::RENOMBRAR, id::ELIMINAR, id::COPIAR] {

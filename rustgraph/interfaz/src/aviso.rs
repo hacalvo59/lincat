@@ -43,7 +43,8 @@ impl Reposo {
 }
 
 /// Dibuja un aviso con `texto` junto al punto `p` (abajo; si no entra, arriba), sin salirse de
-/// `limite`. Corta en renglones de hasta 48 caracteres.
+/// `limite`. Corta en renglones de hasta 48 caracteres; si el texto no entra en 6 renglones, el
+/// último termina en «…» (se ve que falta algo).
 pub fn dibujar_aviso(s: &Surface, p: &Paleta, punto: Point2D, texto: &str, limite: Rect, fuente: &Fuente) {
     let mut r = [(0usize, 0usize); RENGLONES];
     let mut n = 0;
@@ -72,6 +73,11 @@ pub fn dibujar_aviso(s: &Surface, p: &Paleta, punto: Point2D, texto: &str, limit
     if n == 0 {
         return;
     }
+    // Si quedó texto afuera, el último renglón lleva «…»: la caja lo incluye.
+    if !resto.is_empty() {
+        let (a, b) = r[n - 1];
+        ancho = ancho.max((ancho_texto_con(&texto[a..b], fuente) + ancho_texto_con("…", fuente)) as i32);
+    }
     let w = ancho + 16;
     let h = n as i32 * ALTO + 8;
     let x = punto.x.min(limite.x + limite.w as i32 - w).max(limite.x);
@@ -83,6 +89,11 @@ pub fn dibujar_aviso(s: &Surface, p: &Paleta, punto: Point2D, texto: &str, limit
     let dy = (ALTO - fuente.alto as i32) / 2;
     for (k, &(a, b)) in r[..n].iter().enumerate() {
         dibujar_texto_con(&s, x + 8, y + 4 + k as i32 * ALTO + dy, &texto[a..b], fuente, p.texto);
+    }
+    if !resto.is_empty() {
+        let (a, b) = r[n - 1];
+        let xf = x + 8 + ancho_texto_con(&texto[a..b], fuente) as i32;
+        dibujar_texto_con(&s, xf, y + 4 + (n as i32 - 1) * ALTO + dy, "…", fuente, p.texto);
     }
 }
 

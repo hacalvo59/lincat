@@ -63,6 +63,8 @@ pub enum ErrorArbol {
     SinNodos,
     /// No hay más lugar para textos.
     SinTexto,
+    /// El texto pasa de 65 535 bytes (el largo de un nodo es un `u16`).
+    TextoLargo,
     /// El padre no existe o no es carpeta.
     PadreMalo,
 }
@@ -167,7 +169,10 @@ impl<'a> Arbol<'a> {
         if antes.is_some_and(|a| self.nodo(a).is_none_or(|x| x.padre != padre_n)) {
             return Err(ErrorArbol::PadreMalo);
         }
-        let largo = texto.len().min(u16::MAX as usize);
+        if texto.len() > u16::MAX as usize {
+            return Err(ErrorArbol::TextoLargo);
+        }
+        let largo = texto.len();
         // Un lugar libre: primero uno cuyo texto alcance (se reusa también el texto).
         let (mut previo, mut h, mut elegido) = (NADA, self.libre, None);
         while h != NADA {

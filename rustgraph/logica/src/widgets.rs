@@ -26,7 +26,7 @@ const fn bit(n: u8) -> u8 {
 pub const WIDGETS: [DefWidget; 1] = [DefWidget {
     numero: widget::CAJA,
     logica: logica::CAJA,
-    activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::SOMBRA) | bit(capa::BORDE),
+    activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::SOMBRA) | bit(capa::BORDE) | bit(capa::RESALTADO),
     max_opciones: MAX_RENGLONES,
 }];
 

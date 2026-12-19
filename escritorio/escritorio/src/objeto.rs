@@ -292,13 +292,16 @@ impl ObjetoUniversal {
         self.marcar(CAPA_TRANSFORMACION);
     }
 
-    /// Multiplica la escala. Se acota a [1/8, 8].
-    pub fn escalar(&mut self, factor: Q64) {
-        let e = (self.transformacion.escala * factor).clamp(Q64::de_fraccion(1, 8), Q64::de_entero(8));
+    /// Multiplica la escala, acotada a [1/8, 8]. Devuelve `false` si llegó al tope (la escala
+    /// quedó en 1/8 u 8, no en la pedida): la app puede decirlo.
+    pub fn escalar(&mut self, factor: Q64) -> bool {
+        let pedida = self.transformacion.escala * factor;
+        let e = pedida.clamp(Q64::de_fraccion(1, 8), Q64::de_entero(8));
         if e != self.transformacion.escala {
             self.transformacion.escala = e;
             self.marcar(CAPA_TRANSFORMACION);
         }
+        e == pedida
     }
 
     // ── Capas 1..=N: contenido ───────────────────────────────────────
@@ -1346,6 +1349,9 @@ mod tests {
         o.tomar_cambios();
         o.escalar(Q64::UNO);
         assert_eq!(o.cambios(), 0);
+        // El tope se dice: de 2 a 16 no se puede (queda en 8).
+        assert!(!o.escalar(Q64::de_entero(8)));
+        assert!(o.escalar(Q64::de_fraccion(1, 2)), "de 8 a 4 sí");
     }
 
     #[test]

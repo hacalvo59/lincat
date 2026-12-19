@@ -455,8 +455,9 @@ impl VentanaOperacion {
             let Some(a) = self.altura(k) else { continue };
             let v = if a.modo == ModoAltura::Asociativo { z[k] } else { Some(a.valor) };
             match v {
-                Some(v) => self.campos[4 + k].fijar(q(v).como_str()),
-                None => self.campos[4 + k].fijar("pasante"),
+                // Un número escrito o «pasante»: siempre entra en el campo.
+                Some(v) => { self.campos[4 + k].fijar(q(v).como_str()); }
+                None => { self.campos[4 + k].fijar("pasante"); }
             }
         }
     }
@@ -1238,7 +1239,7 @@ impl VentanaOperacion {
                         let ops = self.grupo.ops();
                         let anterior = (0..self.indice).rev().find(|&j| ops[j].op.tipo == TipoOperacion::Vaciado).map(|j| ops[j].op.herramienta);
                         match anterior.and_then(|t| bib.buscar(t)) {
-                            Some(f) => self.campos[41].fijar(q(f.herramienta.diametro).como_str()),
+                            Some(f) => { self.campos[41].fijar(q(f.herramienta.diametro).como_str()); }
                             None => self.error = TextoFijo::de("No hay una cajera antes de esta en el gestor: escribí el diámetro de la herramienta anterior."),
                         }
                     }

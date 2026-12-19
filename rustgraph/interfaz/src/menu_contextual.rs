@@ -39,13 +39,18 @@ impl MenuContextual {
         Self { items: &[], abierto: false, punto: Point2D::new(0, 0), apagadas: 0, marcado: None, teclado: Teclado::nuevo(rustgraph_teclado::Distribucion::Us), fuente: Fuente::NORMAL }
     }
 
-    /// Abre el menú con `items` en el punto `p` (hasta [`MAX_ITEMS`]).
-    pub fn abrir(&mut self, items: &'static [ItemMenu], p: Point2D) {
-        self.items = &items[..items.len().min(MAX_ITEMS)];
+    /// Abre el menú con `items` en el punto `p`. Con más de [`MAX_ITEMS`] no se abre y devuelve
+    /// `false` (no se corta callado).
+    #[must_use = "devuelve false si hay más ítems que MAX_ITEMS y no se abrió"]
+    pub fn abrir(&mut self, items: &'static [ItemMenu], p: Point2D) -> bool {
+        if items.len() > MAX_ITEMS {
+            return false;
+        }
+        self.items = items;
         self.punto = p;
         self.abierto = true;
         self.apagadas = 0;
-        self.marcado = None;
+        self.marcado = None;        true
     }
 
     pub fn cerrar(&mut self) {
@@ -202,19 +207,19 @@ mod tests {
     #[test]
     fn elegir_con_raton_y_teclado() {
         let mut m = MenuContextual::nuevo();
-        m.abrir(ITEMS, Point2D::new(100, 100));
+        assert!(m.abrir(ITEMS, Point2D::new(100, 100)));
         let caja = m.caja(PANTALLA);
         let r = m.rect_item(caja, 1);
         assert_eq!(m.procesar(&Evento::MouseClick(Point2D::new(r.x + 5, r.y + 5)), PANTALLA).1, Some(2));
         assert!(!m.abierto());
         // Con «Copiar» apagada, las flechas la saltan.
-        m.abrir(ITEMS, Point2D::new(100, 100));
+        assert!(m.abrir(ITEMS, Point2D::new(100, 100)));
         m.apagar(2, true);
         m.procesar(&Evento::TeclaPresionada(codigo::ABAJO), PANTALLA);
         m.procesar(&Evento::TeclaPresionada(codigo::ABAJO), PANTALLA);
         assert_eq!(m.procesar(&Evento::TeclaPresionada(codigo::ENTER), PANTALLA).1, Some(3));
         // Un clic en una apagada no hace nada; afuera, cierra.
-        m.abrir(ITEMS, Point2D::new(100, 100));
+        assert!(m.abrir(ITEMS, Point2D::new(100, 100)));
         m.apagar(2, true);
         let r = m.rect_item(m.caja(PANTALLA), 1);
         assert_eq!(m.procesar(&Evento::MouseClick(Point2D::new(r.x + 5, r.y + 5)), PANTALLA).1, None);
@@ -226,8 +231,17 @@ mod tests {
     #[test]
     fn no_se_sale_de_la_pantalla() {
         let mut m = MenuContextual::nuevo();
-        m.abrir(ITEMS, Point2D::new(790, 590));
+        assert!(m.abrir(ITEMS, Point2D::new(790, 590)));
         let c = m.caja(PANTALLA);
         assert!(c.x + c.w as i32 <= 800 && c.y + c.h as i32 <= 600 && c.x >= 0 && c.y >= 0);
+    }
+
+    #[test]
+    fn con_demasiados_items_no_se_abre() {
+        static MUCHOS: [ItemMenu; MAX_ITEMS + 1] = [ItemMenu::nuevo("x", "", 1); MAX_ITEMS + 1];
+        let mut m = MenuContextual::nuevo();
+        assert!(!m.abrir(&MUCHOS, Point2D::new(0, 0)));
+        assert!(!m.abierto);
+        assert!(m.abrir(&MUCHOS[..MAX_ITEMS], Point2D::new(0, 0)));
     }
 }

@@ -195,13 +195,21 @@ impl Editor<'_> {
         let c = &mut self.completar;
         c.copias[k][..t.len()].copy_from_slice(t);
         c.n_copia[k] = t.len() as u8;
-        // La explicación, cortada en un límite de carácter.
-        let mut m = explicacion.len().min(MAX_EXPLICACION);
-        while !explicacion.is_char_boundary(m) {
-            m -= 1;
+        // La explicación; si no entra, cortada en un límite de carácter y con «…» al final (se
+        // ve que falta algo).
+        if explicacion.len() <= MAX_EXPLICACION {
+            c.explicaciones[k][..explicacion.len()].copy_from_slice(explicacion.as_bytes());
+            c.n_explicacion[k] = explicacion.len() as u8;
+        } else {
+            const PUNTOS: &str = "…";
+            let mut m = MAX_EXPLICACION - PUNTOS.len();
+            while !explicacion.is_char_boundary(m) {
+                m -= 1;
+            }
+            c.explicaciones[k][..m].copy_from_slice(&explicacion.as_bytes()[..m]);
+            c.explicaciones[k][m..m + PUNTOS.len()].copy_from_slice(PUNTOS.as_bytes());
+            c.n_explicacion[k] = (m + PUNTOS.len()) as u8;
         }
-        c.explicaciones[k][..m].copy_from_slice(&explicacion.as_bytes()[..m]);
-        c.n_explicacion[k] = m as u8;
         let origen = if aviso { OrigenSugerencia::Aviso(k as u8) } else { OrigenSugerencia::Fuente(k as u8) };
         c.sug.copy_within(lugar..quedan, lugar + 1);
         c.sug[lugar] = Sugerencia { palabra: Palabra::Copia(k as u8), origen, puntaje: p };

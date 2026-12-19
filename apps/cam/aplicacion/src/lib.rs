@@ -3399,8 +3399,10 @@ impl<'a> App<'a> {
             self.sucio = true;
         }
         // Estado de los botones.
-        self.menu.fijar_habilitado(id::DESHACER, true);
-        self.menu.fijar_habilitado(id::ENVIAR_RED, self.config.red_ip.is_some());
+        // Los dos ítems son de la barra del CAM: si uno faltara, las pruebas en debug lo dicen.
+        let deshacer = self.menu.fijar_habilitado(id::DESHACER, true);
+        let red = self.menu.fijar_habilitado(id::ENVIAR_RED, self.config.red_ip.is_some());
+        debug_assert!(deshacer && red, "un ítem no está en la barra del CAM");
         if !self.sucio {
             return false;
         }

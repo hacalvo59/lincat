@@ -388,6 +388,7 @@ dependencies = [
  "rustgraph-aspecto",
  "rustgraph-dialecto",
  "rustgraph-render",
+ "rustgraph-teclado",
  "rustgraph-texto",
 ]
 

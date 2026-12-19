@@ -179,7 +179,8 @@ impl Evento {
     }
 
     /// Aviso de sistema «la capa `capa` del objeto `entidad` cambió» (capa 0 =
-    /// transformación, 1..=7 = las demás). El dato lleva la máscara de la capa,
+    /// transformación, 1..=6 = las demás; la 7 entra en la cabecera, pero un objeto tiene 7
+    /// capas, de la 0 a la 6). El dato lleva la máscara de la capa,
     /// así varios avisos del mismo objeto se pueden sumar con un OR sin perder nada.
     /// Una capa de 8 en adelante no entra en la cabecera: da un evento nulo (no válido).
     pub const fn cambio_capa(entidad: u8, capa: u8) -> Self {

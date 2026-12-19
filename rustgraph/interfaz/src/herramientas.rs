@@ -39,26 +39,36 @@ pub struct BarraHerramientas {
 }
 
 impl BarraHerramientas {
+    /// La barra con sus botones: hasta 64 (un bit por botón para apagado y activo). En una
+    /// constante, más no compila.
     pub const fn nueva(botones: &'static [BotonHerramienta]) -> Self {
+        assert!(botones.len() <= 64, "una barra de herramientas lleva hasta 64 botones");
         Self { botones, hover: None, presionado: None, deshabilitados: 0, activos: 0, area: Rect::new(0, 0, 0, 0) }
     }
 
+    /// El bit del botón `id` (son hasta 64: cada uno el suyo). 0 si no hay ese botón.
     fn bit(&self, id: u16) -> u64 {
-        self.botones.iter().position(|b| b.id == id).map_or(0, |i| 1 << (i % 64))
+        self.botones.iter().position(|b| b.id == id).map_or(0, |i| 1 << i)
     }
 
-    pub fn fijar_habilitado(&mut self, id: u16, si: bool) {
+    /// Habilita o apaga el botón `id`. `false` si la barra no lo tiene (no cambia nada).
+    #[must_use = "devuelve false si la barra no tiene ese botón"]
+    pub fn fijar_habilitado(&mut self, id: u16, si: bool) -> bool {
         let b = self.bit(id);
         if si { self.deshabilitados &= !b } else { self.deshabilitados |= b }
+        b != 0
     }
 
-    pub fn fijar_activo(&mut self, id: u16, si: bool) {
+    /// Deja el botón `id` alternado (activo) o no. `false` si la barra no lo tiene.
+    #[must_use = "devuelve false si la barra no tiene ese botón"]
+    pub fn fijar_activo(&mut self, id: u16, si: bool) -> bool {
         let b = self.bit(id);
         if si { self.activos |= b } else { self.activos &= !b }
+        b != 0
     }
 
     fn habilitado_i(&self, i: usize) -> bool {
-        self.deshabilitados & (1 << (i % 64)) == 0
+        self.deshabilitados & (1 << i) == 0
     }
 
     fn rect_boton(&self, i: usize) -> Rect {
@@ -116,7 +126,7 @@ impl BarraHerramientas {
                 continue;
             }
             let hab = self.habilitado_i(i);
-            let activo = self.activos & (1 << (i % 64)) != 0;
+            let activo = self.activos & (1 << i) != 0;
             let fondo = if !hab {
                 None
             } else if self.presionado == Some(i) {
@@ -264,7 +274,7 @@ mod tests {
         // Soltar fuera del botón cancela.
         b.procesar(&Evento::MouseClick(c), area);
         assert_eq!(b.procesar(&Evento::MouseSuelto(Point2D::new(500, 20)), area).1, None);
-        b.fijar_habilitado(2, false);
+        assert!(b.fijar_habilitado(2, false));
         let g = b.rect_boton(1).centro();
         b.procesar(&Evento::MouseClick(g), area);
         assert_eq!(b.procesar(&Evento::MouseSuelto(g), area).1, None);
@@ -285,5 +295,15 @@ mod tests {
         assert_eq!(d.posicion, 100);
         d.procesar(&Evento::MouseSuelto(Point2D::new(0, 0)), area);
         assert!(!d.procesar(&Evento::MouseMove(Point2D::new(700, 60)), area));
+    }
+
+    #[test]
+    fn un_boton_que_no_esta_lo_dice() {
+        static B: [BotonHerramienta; 2] = [BotonHerramienta::nuevo(Icono::Carpeta, 1, "a"), BotonHerramienta::nuevo(Icono::Buscar, 2, "b")];
+        let mut b = BarraHerramientas::nueva(&B);
+        assert!(!b.fijar_habilitado(9, false));
+        assert!(!b.fijar_activo(9, true));
+        assert!(b.fijar_activo(2, true));
+        assert_eq!(b.activos, 0b10, "cada botón con su bit");
     }
 }

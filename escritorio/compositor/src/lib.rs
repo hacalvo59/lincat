@@ -515,7 +515,12 @@ impl<'a> Compositor<'a> {
     /// Después de llamarla, «donde estaba» pasa a ser «donde está».
     pub fn tomar_danio<W: Widget + ?Sized>(&mut self, w: &W) -> (Rect, Rect) {
         let ahora = self.area(w);
-        let oid = (w.id() as usize).min(MAX_IDS - 1);
+        let oid = w.id() as usize;
+        // Un id fuera de la tabla no se compone (como en `pintar` y `aviso`): no se guarda nada.
+        // Antes se llevaba al último lugar y pisaba lo del objeto 127.
+        if oid >= MAX_IDS {
+            return (ahora, ahora);
+        }
         let antes = core::mem::replace(&mut self.pintado[oid], ahora);
         (antes, ahora)
     }

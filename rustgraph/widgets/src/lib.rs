@@ -14,6 +14,7 @@ use rustgraph_render::{Surface, Rgb, Estilo, Capa, Pintura, Lado, NORMAL, HOVER,
 use rustgraph_dialecto::{Objeto, Caracteristicas, Transform};
 use bus::Evento;
 use rustgraph_texto::{dibujar_texto, ancho_texto, alto_texto, u32_a_dec, dibujar_texto_con, ancho_texto_con, Fuente};
+use rustgraph_teclado::codigo;
 
 /// Cuántos widgets de cada tipo lleva un panel (y opciones un combo o un menú).
 pub const MAX_POR_TIPO: usize = 8;
@@ -216,7 +217,7 @@ impl Theme {
                 .con(Self::anillo(foco), FOCO),
             paleta: p,
             plano: true,
-            alto_cabecera: 46,
+            alto_cabecera: ALTO_CABECERA,
             radio_ventana: 12,
             boton_sugerido: Self::estilo_plano(p.acento, p.acento_hover(), p.acento_presionado(), foco),
             boton_destructivo: Self::estilo_plano(
@@ -245,6 +246,15 @@ impl Theme {
     pub const fn plano_claro() -> Self { Self::plano(Paleta::clara()) }
     /// Tema plano oscuro.
     pub const fn plano_oscuro() -> Self { Self::plano(Paleta::oscura()) }
+
+    /// La paleta de un tema clásico con su propio acento (y el color del texto encima): así el
+    /// botón sugerido, la casilla marcada y el anillo van del color del tema y no con el naranja de
+    /// la paleta común.
+    const fn con_acento(mut p: Paleta, acento: Rgb, sobre_acento: Rgb) -> Paleta {
+        p.acento = acento;
+        p.sobre_acento = sobre_acento;
+        p
+    }
 
     /// Campos nuevos para los temas clásicos: mantienen su dibujo por capas.
     const fn clasico(p: Paleta, radio: u32) -> Self {
@@ -291,7 +301,7 @@ impl Theme {
                 Rgb::new(255, 255, 255), Rgb::new(38, 42, 54),
                 Rgb::new(92, 102, 122), Rgb::new(255, 215, 0),
             ),
-            ..Self::clasico(Paleta::oscura(), 3)
+            ..Self::clasico(Self::con_acento(Paleta::oscura(), Rgb::new(90, 130, 220), Rgb::new(255, 255, 255)), 3)
         }
     }
 
@@ -331,7 +341,7 @@ impl Theme {
                 Rgb::new(235, 242, 252), Rgb::new(10, 14, 24),
                 Rgb::new(72, 92, 122), Rgb::new(100, 180, 255),
             ),
-            ..Self::clasico(Paleta::oscura(), 3)
+            ..Self::clasico(Self::con_acento(Paleta::oscura(), Rgb::new(60, 120, 240), Rgb::new(255, 255, 255)), 3)
         }
     }
 
@@ -371,7 +381,7 @@ impl Theme {
                 Rgb::new(255, 255, 255), Rgb::new(110, 125, 140),
                 Rgb::new(112, 128, 146), Rgb::new(60, 160, 60),
             ),
-            ..Self::clasico(Paleta::clara(), 3)
+            ..Self::clasico(Self::con_acento(Paleta::clara(), Rgb::new(60, 150, 60), Rgb::new(255, 255, 255)), 3)
         }
     }
 
@@ -503,7 +513,7 @@ impl Widget for Button {
         if let Evento::MouseClick(p) = ev { if self.contiene(*p) { self.presionado = true; } }
         // El click fuente (BTN_LEFT release) despresiona siempre, esté dentro o fuera.
         if let Evento::MouseSuelto(_) = ev { self.presionado = false; }
-        if self.focus { if let Evento::TeclaPresionada(k) = ev { if *k == 28 { self.presionado = true; } } }
+        if self.focus { if let Evento::TeclaPresionada(k) = ev { if *k == codigo::ENTER { self.presionado = true; } } }
     }
     fn draw(&self, s: &Surface, theme: &Theme) {
         let r = self.rect();
@@ -572,7 +582,7 @@ impl Widget for Checkbox {
     fn rect(&self) -> Rect { self.obj.rect_pantalla() }
     fn update(&mut self, ev: &Evento) {
         if let Evento::MouseClick(p) = ev { if self.contiene(*p) { self.marcado = !self.marcado; } }
-        if self.focus { if let Evento::TeclaPresionada(k) = ev { if *k == 57 { self.marcado = !self.marcado; } } }
+        if self.focus { if let Evento::TeclaPresionada(k) = ev { if *k == codigo::ESPACIO { self.marcado = !self.marcado; } } }
     }
     fn draw(&self, s: &Surface, theme: &Theme) {
         let r = self.rect();
@@ -649,12 +659,12 @@ impl Slider {
 
     /// El riel en `r` (el rectángulo en pantalla): `(x, ancho)`. El texto va a su derecha, todo
     /// adentro de `r`.
-    fn riel(&self, r: Rect) -> (i32, i32) {
+    pub fn riel(&self, r: Rect) -> (i32, i32) {
         (r.x + 10, (r.w as i32 - 20 - self.ancho_texto()).max(0))
     }
 
     /// Dónde va el pomo en `r`.
-    fn thumb_x(&self, r: Rect) -> i32 {
+    pub fn thumb_x(&self, r: Rect) -> i32 {
         let (x, w) = self.riel(r);
         if self.max == self.min { return x; }
         let rango = (self.max - self.min) as i64;
@@ -690,16 +700,18 @@ impl Widget for Slider {
                     if track_w > 0 {
                         let ratio = rel as i64 * 1000 / track_w as i64;
                         let ratio = ratio.clamp(0, 1000);
-                        let rango = self.max.saturating_sub(self.min);
-                        self.valor = self.min + (rango * ratio as u32 / 1000);
+                        // En 64 bits: rango × 1000 no entra en 32 con rangos grandes.
+                        let rango = self.max.saturating_sub(self.min) as u64;
+                        self.valor = self.min + (rango * ratio as u64 / 1000) as u32;
                     }
                 }
             }
             Evento::TeclaPresionada(k) if self.focus => {
-                let paso = (self.max.saturating_sub(self.min)).max(1) / 10;
+                // Un décimo del rango, y al menos 1 (con un rango chico, el décimo da 0).
+                let paso = (self.max.saturating_sub(self.min) / 10).max(1);
                 match k {
-                    0x4F | 0x52 => { self.valor = self.valor.saturating_add(paso).min(self.max); }
-                    0x50 | 0x51 => { self.valor = self.valor.saturating_sub(paso).max(self.min); }
+                    &codigo::DERECHA | &codigo::ARRIBA => { self.valor = self.valor.saturating_add(paso).min(self.max); }
+                    &codigo::IZQUIERDA | &codigo::ABAJO => { self.valor = self.valor.saturating_sub(paso).max(self.min); }
                     _ => {}
                 }
             }
@@ -780,6 +792,10 @@ pub struct Panel {
     pub ancho_usado: u32,
     pub focus_idx: Option<usize>,
 }
+
+/// Alto de la cabecera de la ventana en los temas planos (los clásicos usan 24): la ventana lo
+/// reserva para que lo que se acomoda solo no quede debajo del título.
+pub const ALTO_CABECERA: u32 = 46;
 
 /// El tamaño de un widget que se acomoda solo: el suyo, o el de siempre si vino en cero.
 const fn tamano(r: Rect, w: u32, h: u32) -> (u32, u32) {
@@ -974,7 +990,7 @@ impl Widget for Panel {
     fn rect(&self) -> Rect { self.obj.rect_pantalla() }
     fn update(&mut self, ev: &Evento) {
         if let Evento::MouseMove(p) = ev { self.actualizar_hover(*p); }
-        if let Evento::TeclaPresionada(k) = ev { if *k == 15 { self.enfocar_siguiente(); } }
+        if let Evento::TeclaPresionada(k) = ev { if *k == codigo::TAB { self.enfocar_siguiente(); } }
         for i in 0..self.n_botones { if let Some(ref mut b) = self.botones[i] { b.update(ev); } }
         for i in 0..self.n_labels { if let Some(ref mut l) = self.labels[i] { l.update(ev); } }
         for i in 0..self.n_checkboxes { if let Some(ref mut c) = self.checkboxes[i] { c.update(ev); } }
@@ -1143,7 +1159,7 @@ impl Widget for Grid {
     fn rect(&self) -> Rect { self.obj.rect_pantalla() }
     fn update(&mut self, ev: &Evento) {
         if let Evento::MouseMove(p) = ev { self.actualizar_hover(*p); }
-        if let Evento::TeclaPresionada(k) = ev { if *k == 15 { self.enfocar_siguiente(); } }
+        if let Evento::TeclaPresionada(k) = ev { if *k == codigo::TAB { self.enfocar_siguiente(); } }
         for fila in 0..8 { for col in 0..8 {
             if let Some(ref mut celda) = self.celdas[fila][col] {
                 match celda {
@@ -1184,8 +1200,12 @@ pub struct Ventana {
 }
 
 impl Ventana {
+    /// Lo que se acomoda solo (`agregar_*_auto`) empieza debajo de la cabecera: se reserva la
+    /// más alta de los temas ([`ALTO_CABECERA`]), así sirve con cualquiera.
     pub fn nuevo(nombre: &'static str, r: Rect, titulo: &'static str) -> Self {
-        Self { panel: Panel::nuevo(nombre, r), titulo }
+        let mut panel = Panel::nuevo(nombre, r);
+        panel.alto_usado = ALTO_CABECERA;
+        Self { panel, titulo }
     }
     #[must_use = "devuelve false si no entró: 8 por tipo, o no hay lugar"]
     pub fn agregar_boton(&mut self, b: Button) -> bool { self.panel.agregar_boton(b) }
@@ -1322,8 +1342,8 @@ impl Widget for ScrollArea {
             Evento::MouseMove(p) => { self.hover = self.contiene(*p); }
             Evento::TeclaPresionada(k) if self.hover => {
                 match k {
-                    0x52 => { self.scroll_arriba(20); }
-                    0x51 => { self.scroll_abajo(20); }
+                    &codigo::ARRIBA => { self.scroll_arriba(20); }
+                    &codigo::ABAJO => { self.scroll_abajo(20); }
                     _ => {}
                 }
             }
@@ -1337,9 +1357,12 @@ impl Widget for ScrollArea {
         if self.contenido_alto > self.obj.rect.h {
             let barra_x = r.x + r.w as i32 - 10;
             let barra_w = 8;
-            let barra_h = (self.obj.rect.h as u64 * self.obj.rect.h as u64 / self.contenido_alto as u64) as u32;
-            let barra_y = r.y + (self.scroll_y as u64 * (self.obj.rect.h as u64 - barra_h as u64) / (self.contenido_alto as u64 - self.obj.rect.h as u64)) as i32;
-            let barra = Rect::new(barra_x, barra_y, barra_w, barra_h.max(10));
+            // El largo, con su mínimo de 10 px ya puesto: el lugar se calcula con el largo que se
+            // dibuja (si no, con un contenido muy alto la barra se salía por abajo).
+            let alto = self.obj.rect.h as u64;
+            let barra_h = (alto * alto / self.contenido_alto as u64).max(10).min(alto);
+            let barra_y = r.y + (self.scroll_y as u64 * (alto - barra_h) / (self.contenido_alto as u64 - alto)) as i32;
+            let barra = Rect::new(barra_x, barra_y, barra_w, barra_h as u32);
             if theme.plano {
                 // Píldora fina, sin borde.
                 let fina = Rect::new(barra.x + 2, barra.y + 2, 6, barra.h.saturating_sub(4));
@@ -1436,8 +1459,8 @@ impl Widget for ComboBox {
             }
             Evento::TeclaPresionada(k) if self.focus => {
                 match k {
-                    0x52 => { if self.seleccionada > 0 { self.seleccionada -= 1; } }
-                    0x51 => { if self.seleccionada + 1 < self.n_opciones { self.seleccionada += 1; } }
+                    &codigo::ARRIBA => { if self.seleccionada > 0 { self.seleccionada -= 1; } }
+                    &codigo::ABAJO => { if self.seleccionada + 1 < self.n_opciones { self.seleccionada += 1; } }
                     _ => {}
                 }
             }
@@ -1523,7 +1546,7 @@ impl Widget for Menu {
             }
             Evento::TeclaPresionada(k) if self.focus => {
                 match k {
-                    0x28 => { self.abierta = !self.abierta; }
+                    &codigo::ENTER => { self.abierta = !self.abierta; }
                     _ => {}
                 }
             }
@@ -1624,6 +1647,19 @@ mod tests {
     }
 
     #[test]
+    fn la_ventana_acomoda_debajo_de_la_cabecera() {
+        let r = Rect::new(10, 20, 300, 200);
+        let mut v = Ventana::nuevo("v", r, "Ajustes");
+        assert!(v.agregar_label_auto(Label::nuevo("l", Rect::new(0, 0, 0, 0), "Medidas")));
+        let l = v.panel.labels[0].as_ref().unwrap();
+        assert!(l.obj.rect.y >= r.y + ALTO_CABECERA as i32, "el texto no va encima del título");
+        assert_eq!(Theme::plano_oscuro().alto_cabecera, ALTO_CABECERA);
+        // Lo que no entra debajo de la cabecera lo dice.
+        let mut chica = Ventana::nuevo("c", Rect::new(0, 0, 200, 60), "Chica");
+        assert!(!chica.agregar_boton_auto(Button::nuevo("No entra", Rect::new(0, 0, 100, 40))));
+    }
+
+    #[test]
     fn estado_de_compone_bits() {
         assert_eq!(estado_de(false, false, false), NORMAL);
         assert_eq!(estado_de(false, true, false), HOVER);
@@ -1671,5 +1707,52 @@ mod tests {
         assert_eq!(a.border_width, 1);
         assert_eq!(n_capas(&a.boton), n_capas(&p.boton));
         assert_eq!(n_capas(&a.panel), n_capas(&p.panel));
+    }
+
+    #[test]
+    fn las_teclas_son_las_de_linux() {
+        // El teclado manda los códigos de evdev (flecha derecha = 106): con otros números el
+        // deslizador, la lista y el desplazable no respondían.
+        let tecla = |k| Evento::TeclaPresionada(k);
+        let mut sl = Slider::nuevo("s", Rect::new(0, 0, 300, 28), 0, 5);
+        sl.focus = true;
+        sl.update(&tecla(codigo::DERECHA));
+        assert_eq!(sl.valor, 1, "con un rango de 5 el paso es 1, no 0");
+        sl.update(&tecla(codigo::ARRIBA));
+        sl.update(&tecla(codigo::IZQUIERDA));
+        assert_eq!(sl.valor, 1);
+        let mut c = ComboBox::nuevo("c", Rect::new(0, 0, 100, 30), &["a", "b"]).unwrap();
+        c.focus = true;
+        c.update(&tecla(codigo::ABAJO));
+        assert_eq!(c.seleccionada, 1);
+        let mut m = Menu::nuevo("m", Rect::new(0, 0, 100, 30), "M", &["x"]).unwrap();
+        m.focus = true;
+        m.update(&tecla(codigo::ENTER));
+        assert!(m.abierta);
+        let mut sa = ScrollArea::nuevo("sa", Rect::new(0, 0, 100, 100), 400);
+        sa.hover = true;
+        sa.update(&tecla(codigo::ABAJO));
+        assert_eq!(sa.scroll_y, 20);
+        let mut cb = Checkbox::nuevo("k", Rect::new(0, 0, 20, 20));
+        cb.focus = true;
+        cb.update(&tecla(codigo::ESPACIO));
+        assert!(cb.marcado);
+    }
+
+    #[test]
+    fn el_deslizador_no_desborda_con_un_rango_grande() {
+        let mut sl = Slider::nuevo("s", Rect::new(0, 0, 300, 28), 0, 4_000_000_000);
+        let r = sl.obj.rect_pantalla();
+        let (x, w) = sl.riel(r);
+        sl.update(&Evento::MouseClick(Point2D::new(x + w, 10)));
+        assert_eq!(sl.valor, 4_000_000_000);
+    }
+
+    #[test]
+    fn los_temas_clasicos_usan_su_propio_acento() {
+        // El sugerido y la casilla marcada van del color del tema, no del naranja común.
+        assert_eq!(Theme::oscuro_azul().paleta.acento, Rgb::new(60, 120, 240));
+        assert_eq!(Theme::claro_verde().paleta.acento, Rgb::new(60, 150, 60));
+        assert_eq!(Theme::plano_oscuro().paleta.acento, Paleta::oscura().acento);
     }
 }

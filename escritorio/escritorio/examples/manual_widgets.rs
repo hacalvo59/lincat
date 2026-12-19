@@ -247,6 +247,9 @@ fn combo_y_menu(dir: &str, t: &Theme, sufijo: &str) {
     let mut m = Menu::nuevo("m", Rect::new(520, 110, 140, 34), "Archivo", &["Nuevo", "Abrir…", "Guardar", "Salir"]).expect("4 ítems");
     m.update(&Evento::MouseClick(Point2D::new(530, 120)));
     m.draw(&s, t);
+    marca(&s, &p, (180, 150), (185, 77), 1); // la flecha: abre la lista
+    marca(&s, &p, (470, 230), (398, 150), 2); // la elegida, resaltada y con la tilde
+    marca(&s, &p, (700, 80), (535, 128), 3); // el ícono del menú
     l.guardar(dir, &format!("combo-menu{sufijo}"));
 }
 
@@ -313,7 +316,11 @@ fn arbol_ui(dir: &str, t: &Theme, sufijo: &str) {
     let mut l = Lienzo::nuevo(760, 460, t.fondo_app);
     let s = l.s();
     a.dibujar(&s, t, 0);
-    let _ = p;
+    marca(&s, &p, (250, 40), (150, 42), 1); // el título de la tarjeta
+    marca(&s, &p, (600, 125), (500, 80), 2); // el campo llena lo que sobra de la fila
+    marca(&s, &p, (300, 154), (200, 154), 3); // el interruptor
+    marca(&s, &p, (300, 210), (205, 215), 4); // el progreso
+    marca(&s, &p, (420, 430), (500, 404), 5); // el espaciador empuja los botones a la derecha
     l.guardar(dir, &format!("arbol-ui{sufijo}"));
 }
 
@@ -344,6 +351,10 @@ fn campo(dir: &str, t: &Theme, sufijo: &str) {
         c.dibujar(&s, &p, Rect::new(x, y + 18, 330, 34), 0, "Nombre de la pieza");
         rotulo(&s, &p, x, y, nombre);
     }
+    marca(&s, &p, (250, 48), (180, 86), 1); // el marcador, tenue
+    marca(&s, &p, (200, 112), (108, 145), 2); // el cursor
+    marca(&s, &p, (620, 210), (478, 162), 3); // la selección
+    marca(&s, &p, (250, 190), (86, 222), 4); // la contraseña: asteriscos
     l.guardar(dir, &format!("campo{sufijo}"));
 }
 
@@ -385,6 +396,50 @@ fn caja_logica(dir: &str, p: &Paleta, sufijo: &str) {
     }
 }
 
+/// La misma caja abierta con distintas capas encendidas: qué pone cada capa en la pantalla.
+fn caja_capas(dir: &str, p: &Paleta, sufijo: &str) {
+    use rustgraph_catalogo::capa;
+    use rustgraph_logica::{declarar, Aplicacion, Director, Entrada, Lugar, Opcion, Relaciones, Suceso, TensorWidget};
+    static CAJA: Relaciones<1, 3> = {
+        let mut r = Relaciones::nueva();
+        declarar(r.agregar(rustgraph_catalogo::widget::CAJA, "", Lugar::BordeDerecho("P"), ""));
+        declarar(r.opcion(Opcion::nueva("Explicar", "explicar")));
+        declarar(r.opcion(Opcion::nueva("Revisar", "revisar")));
+        declarar(r.opcion(Opcion::nueva("Nueva", "nueva").atajo("Ctrl+N")));
+        r
+    };
+    let q = Q64::de_entero;
+    let casos: [(&str, &[u8]); 6] = [
+        ("1 todas: la de siempre", &[]),
+        ("2 sin Sombra (capa 2)", &[capa::SOMBRA]),
+        ("3 sin Borde (capa 3)", &[capa::BORDE]),
+        ("4 sin Resaltado (capa 4)", &[capa::RESALTADO]),
+        ("5 sin Contenido (capa 1)", &[capa::CONTENIDO]),
+        ("6 CNC: solo Contenido", &[capa::SOMBRA, capa::BORDE, capa::RESALTADO]),
+    ];
+    let (cw, ch) = (300i32, 260i32);
+    let mut l = Lienzo::nuevo(cw as u32 * 3, ch as u32 * 2 + 40, p.fondo);
+    let s = l.s();
+    titulo(&s, p, 20, 10, "La misma caja: cada capa encendida o apagada (el «ojo» de la capa)");
+    for (i, (nombre, apagar)) in casos.iter().enumerate() {
+        let (ox, oy) = ((i as i32 % 3) * cw, 40 + (i as i32 / 3) * ch);
+        let panel = [q(ox as i64), q(oy as i64 + 24), q(cw as i64 - 10), q(ch as i64 - 30)];
+        let app = Aplicacion { funciones: &["explicar", "revisar", "nueva"], condiciones: &[], textos: &[], paneles: &[("P", panel)], pantalla: [q(cw as i64 * 3), q(ch as i64 * 2 + 40)] };
+        let mut d = Director::cargar(&CAJA, &app, [TensorWidget::nuevo()]).expect("la caja carga");
+        let borde = (ox + cw - 14) as i64;
+        d.vuelta(&Entrada::en(borde, (oy + ch / 2) as i64, Suceso::Movio), 0);
+        let caja = d.tensor(0).unwrap().rect(rustgraph_logica::Dir::c0(rustgraph_logica::tensor::c0::LUGAR_X));
+        d.vuelta(&Entrada::en((caja[0] + q(30)).piso(), (caja[1] + q(50)).piso(), Suceso::Movio), 0);
+        for &c in *apagar {
+            assert!(d.encender(0, c, false));
+        }
+        s.fill_rect(Rect::new(ox, oy + 24, cw as u32 - 10, ch as u32 - 30), p.vista);
+        rotulo(&s, p, ox + 8, oy + 4, nombre);
+        rustgraph_interfaz::capas::dibujar(&s, p, &d, 0, &[]);
+    }
+    l.guardar(dir, &format!("caja-capas{sufijo}"));
+}
+
 fn menus_y_barras(dir: &str, p: &Paleta, sufijo: &str) {
     use rustgraph_interfaz::herramientas::{BarraHerramientas, BotonHerramienta};
     use rustgraph_interfaz::{BarraMenu, ItemMenu, Menu as MenuBarra, MenuContextual};
@@ -397,15 +452,15 @@ fn menus_y_barras(dir: &str, p: &Paleta, sufijo: &str) {
     let s = l.s();
     let barra = Rect::new(0, 0, 760, 34);
     let mut bm = BarraMenu::nueva(&MENUS);
-    bm.fijar_habilitado(3, false);
+    assert!(bm.fijar_habilitado(3, false));
     bm.dibujar(&s, p, barra);
     bm.procesar(&Evento::MouseClick(Point2D::new(20, 16)), barra);
     bm.dibujar(&s, p, barra);
     let mut bh = BarraHerramientas::nueva(&HERRAMIENTAS);
-    bh.fijar_activo(3, true);
+    assert!(bh.fijar_activo(3, true));
     bh.dibujar(&s, p, Rect::new(300, 0, 460, 34));
     let mut mc = MenuContextual::nuevo();
-    mc.abrir(&CONTEXTUAL, Point2D::new(460, 150));
+    assert!(mc.abrir(&CONTEXTUAL, Point2D::new(460, 150)));
     mc.dibujar(&s, p, Rect::new(0, 0, 760, 360));
     bm.dibujar_desplegable(&s, p);
     marca(&s, p, (260, 120), (100, 125), 1); // deshabilitado
@@ -461,6 +516,11 @@ fn dialogos(dir: &str, p: &Paleta, sufijo: &str) {
         let mut l = Lienzo::nuevo(760, 360, p.escritorio);
         let s = l.s();
         d.dibujar(&s, p, pantalla, 0);
+        if nombre == "dialogo-pregunta" {
+            marca(&s, p, (120, 60), (189, 103), 1); // el ícono del tipo
+            marca(&s, p, (640, 260), (540, 186), 2); // el sugerido, a la derecha
+            marca(&s, p, (640, 60), (578, 93), 3); // cerrar = cancelar
+        }
         l.guardar(dir, &format!("{nombre}{sufijo}"));
     }
 }
@@ -486,6 +546,10 @@ fn archivos(dir: &str, p: &Paleta, sufijo: &str) {
     let mut l = Lienzo::nuevo(860, 520, p.escritorio);
     let s = l.s();
     d.dibujar(&s, p, Rect::new(0, 0, 860, 520));
+    marca(&s, p, (60, 200), (40, 104), 1); // los lugares
+    marca(&s, p, (150, 110), (186, 68), 2); // subir a la carpeta de arriba
+    marca(&s, p, (400, 300), (260, 223), 3); // solo los .nc (notas.txt no se ve)
+    marca(&s, p, (800, 90), (797, 30), 4); // el botón sugerido
     l.guardar(dir, &format!("dialogo-archivos{sufijo}"));
     let _ = std::fs::remove_dir_all(&carpeta);
 }
@@ -532,6 +596,12 @@ fn editor_y_terminal(dir: &str, p: &Paleta, sufijo: &str) {
     let s = l.s();
     e.dibujar(&s, p, Rect::new(0, 0, 860, 300), 0);
     term.dibujar(&s, p, Rect::new(0, 304, 860, 156), &Fuente::MONO);
+    marca(&s, p, (30, 250), (4, 116), 1); // la marca del renglón (marcador)
+    marca(&s, p, (90, 250), (54, 116), 2); // plegar el bloque
+    marca(&s, p, (620, 160), (560, 116), 3); // el renglón del cursor
+    marca(&s, p, (720, 60), (815, 14), 4); // el minimapa
+    marca(&s, p, (560, 60), (462, 96), 5); // los colores del lenguaje
+    marca(&s, p, (600, 380), (360, 336), 6); // la terminal con sus colores
     l.guardar(dir, &format!("editor-terminal{sufijo}"));
 }
 
@@ -545,7 +615,445 @@ fn objeto_universal(dir: &str, p: &Paleta, sufijo: &str) {
     let mut activa = ObjetoUniversal::ventana(1, Rect::new(40, 40, 420, 240), "Activa (encima)");
     activa.poner_estado(ACTIVO, true);
     activa.dibujar(&s, p, &Contenido::vacio());
+    marca(&s, p, (250, 20), (250, 62), 1); // la activa: título claro, encima
+    marca(&s, p, (560, 110), (520, 153), 2); // la inactiva: título tenue
+    marca(&s, p, (520, 30), (437, 63), 3); // minimizar y cerrar
+    marca(&s, p, (200, 330), (300, 280), 4); // la sombra la separa de la de atrás
     l.guardar(dir, &format!("objeto-universal{sufijo}"));
+}
+
+// ── Cómo se arma, paso a paso ────────────────────────────────────────────────
+//
+// Cada tira repite, en orden, lo mismo que hace el `draw` del widget: una celda por paso, cada
+// una con todo lo anterior más lo suyo. Un `Estilo` se abre en sus capas (las que su «cuándo»
+// enciende en ese estado). La última celda es el widget de verdad (su `draw`), y antes de guardar
+// se comprueba que el último paso y el `draw` den los mismos píxeles: si el código del widget
+// cambia y la tira no, el ejemplo se detiene y lo dice.
+
+/// Un paso: su nombre, lo que pinta y una guía (líneas de puntos) que se ve solo en su celda.
+struct Paso<'a> {
+    nombre: String,
+    /// 0 = suelto. Los pasos de un mismo `Estilo` comparten grupo: cada uno lo pinta entero
+    /// hasta su capa, así que solo se dibuja el último del grupo que ya llegó.
+    grupo: u32,
+    dibujar: Box<dyn Fn(&Surface) + 'a>,
+    guia: Option<Box<dyn Fn(&Surface) + 'a>>,
+}
+
+impl<'a> Paso<'a> {
+    fn nuevo(nombre: &str, dibujar: impl Fn(&Surface) + 'a) -> Self {
+        Paso { nombre: nombre.into(), grupo: 0, dibujar: Box::new(dibujar), guia: None }
+    }
+    fn guia(nombre: &str, guia: impl Fn(&Surface) + 'a) -> Self {
+        Paso { nombre: nombre.into(), grupo: 0, dibujar: Box::new(|_| {}), guia: Some(Box::new(guia)) }
+    }
+}
+
+/// Pinta los pasos `0..=hasta` (y la guía del último, si se pide).
+fn armar(s: &Surface, pasos: &[Paso], hasta: usize, guias: bool) {
+    for i in 0..=hasta {
+        let g = pasos[i].grupo;
+        if i < hasta && g != 0 && pasos[i + 1].grupo == g {
+            continue;
+        }
+        (pasos[i].dibujar)(s);
+    }
+    if guias {
+        if let Some(g) = &pasos[hasta].guia {
+            g(s);
+        }
+    }
+}
+
+/// El nombre de una capa de un estilo, para el rótulo.
+fn nombre_capa(c: &Capa) -> &'static str {
+    match c {
+        Capa::Sombra { .. } => "sombra",
+        Capa::Relleno(Pintura::Solido(_)) => "relleno",
+        Capa::Relleno(Pintura::Vertical(..)) => "relleno degradado",
+        Capa::SombraInterior { .. } => "sombra interior",
+        Capa::Biselado { .. } => "biselado",
+        Capa::Borde { lado: Lado::Fuera, .. } => "anillo (borde afuera)",
+        Capa::Borde { .. } => "borde",
+        Capa::Resplandor { .. } => "resplandor",
+        Capa::Ruido { .. } => "ruido",
+    }
+}
+
+/// Un paso por cada capa de `e` que se pinta en `estado` (como `pintar_estilo`, de abajo arriba).
+fn pasos_estilo<'a>(v: &mut Vec<Paso<'a>>, grupo: u32, quien: &str, r: Rect, radio: u32, e: Estilo, estado: u8) {
+    for (i, c) in e.capas.iter().enumerate() {
+        let Some(c) = c else { continue };
+        if c.cuando & estado == 0 {
+            continue;
+        }
+        let mut parcial = e;
+        for j in i + 1..parcial.capas.len() {
+            parcial.capas[j] = None;
+        }
+        v.push(Paso {
+            nombre: format!("{quien}: {}", nombre_capa(&c.capa)),
+            grupo,
+            dibujar: Box::new(move |s| s.pintar_estilo(r, radio, &parcial, estado)),
+            guia: None,
+        });
+    }
+}
+
+/// Un rectángulo de puntos naranjas: dónde va algo (no es parte del widget).
+fn puntos(s: &Surface, r: Rect) {
+    let c = Rgb::new(245, 130, 30);
+    let (x1, y1) = (r.x + r.w as i32 - 1, r.y + r.h as i32 - 1);
+    for x in (r.x..=x1).step_by(3) {
+        s.set_pixel(x, r.y, c);
+        s.set_pixel(x, y1, c);
+    }
+    for y in (r.y..=y1).step_by(3) {
+        s.set_pixel(r.x, y, c);
+        s.set_pixel(x1, y, c);
+    }
+}
+
+impl Lienzo {
+    /// Una vista de una parte del lienzo, con su propio (0, 0).
+    fn parte(&mut self, x: i32, y: i32, w: u32, h: u32) -> Surface {
+        assert!(x >= 0 && y >= 0 && x as u32 + w <= self.w && y as u32 + h <= self.h);
+        let i = (y as u32 * self.w + x as u32) as usize;
+        // SAFETY: la parte cae dentro de `px` (lo comprueba el assert) y el paso de fila es el ancho entero.
+        unsafe { Surface::new(self.px.as_mut_ptr().add(i), w, h, self.w, 16, 8, 0) }
+    }
+}
+
+/// La tira: una celda por nombre (de a `cols` por fila), cada una pintada por `celda(s, i)` en
+/// su zona de `cw × ch`. Con `igual`, la última celda (el widget de verdad) lleva «=» en vez de número.
+#[allow(clippy::too_many_arguments)]
+fn tira(dir: &str, archivo: &str, p: &Paleta, fondo: Rgb, zona: Rgb, titulo_txt: &str, (cw, ch): (u32, u32), cols: usize, nombres: &[String], igual: bool, celda: &dyn Fn(&Surface, usize)) {
+    let filas = nombres.len().div_ceil(cols);
+    let (sep, banda) = (14i32, 24i32);
+    let w = 20 + cols as u32 * (cw + sep as u32);
+    let h = 50 + filas as u32 * (ch + banda as u32 + sep as u32);
+    let mut l = Lienzo::nuevo(w, h, fondo);
+    {
+        let s = l.s();
+        titulo(&s, p, 20, 14, titulo_txt);
+    }
+    for (i, n) in nombres.iter().enumerate() {
+        let x = 20 + (i % cols) as i32 * (cw as i32 + sep);
+        let y = 50 + (i / cols) as i32 * (ch as i32 + banda + sep);
+        {
+            let s = l.s();
+            let ultimo = igual && i + 1 == nombres.len();
+            let f = Fuente::PEQUENA.negrita();
+            let num = if ultimo { "=".to_string() } else { (i + 1).to_string() };
+            dibujar_texto_con(&s, x, y + 4, &num, &f, Rgb::new(245, 130, 30));
+            let wn = rustgraph_texto::ancho_texto_con(&num, &f) as i32;
+            rotulo(&s, p, x + wn + 6, y + 4, n);
+        }
+        let s = l.parte(x, y + banda, cw, ch);
+        s.clear(zona);
+        celda(&s, i);
+    }
+    l.guardar(dir, archivo);
+}
+
+/// La tira de unos pasos, más el widget de verdad al final; antes comprueba que sean iguales.
+#[allow(clippy::too_many_arguments)]
+fn tira_pasos(dir: &str, archivo: &str, t: &Theme, titulo_txt: &str, tam: (u32, u32), cols: usize, pasos: &[Paso], real: &dyn Fn(&Surface)) {
+    let (cw, ch) = tam;
+    let mut a = Lienzo::nuevo(cw, ch, t.fondo_panel);
+    let mut b = Lienzo::nuevo(cw, ch, t.fondo_panel);
+    armar(&a.s(), pasos, pasos.len() - 1, false);
+    real(&b.s());
+    assert!(a.px == b.px, "{archivo}: los pasos ya no dan lo mismo que el draw del widget: hay que poner la tira al día");
+    let mut nombres: Vec<String> = pasos.iter().map(|p| p.nombre.clone()).collect();
+    nombres.push("el widget de verdad: su draw()".into());
+    let n = pasos.len();
+    tira(dir, archivo, &t.paleta, t.fondo_app, t.fondo_panel, titulo_txt, tam, cols, &nombres, true, &|s, i| {
+        if i < n {
+            armar(s, pasos, i, true)
+        } else {
+            real(s)
+        }
+    });
+}
+
+fn negrita(s: &Surface, x: i32, y: i32, t: &str, c: Rgb) {
+    dibujar_texto_con(s, x, y, t, &Fuente::NEGRITA, c);
+}
+
+fn ancho_negrita(t: &str) -> i32 {
+    rustgraph_texto::ancho_texto_con(t, &Fuente::NEGRITA) as i32
+}
+
+/// El botón, paso a paso: el mismo orden que `Button::draw`.
+fn boton_pasos(dir: &str, t: &Theme, archivo: &str, variante: Variante, hover: bool, foco: bool) {
+    let r = Rect::new(30, 26, 140, 40);
+    let estado = estado_de(false, hover, foco);
+    let (estilo, color) = match variante {
+        Variante::Sugerido => (t.boton_sugerido, t.paleta.sobre_acento),
+        Variante::Destructivo => (t.boton_destructivo, t.paleta.sobre_acento),
+        _ => (t.boton, t.texto),
+    };
+    let mut v = vec![Paso::guia("el lugar: rect()", move |s| puntos(s, r))];
+    pasos_estilo(&mut v, 1, "estilo", r, t.corner_radius, estilo, estado);
+    let plano = t.plano;
+    v.push(Paso::nuevo(if plano { "texto en negrita, centrado" } else { "texto, centrado" }, move |s| {
+        let ht = rustgraph_texto::alto_texto() as i32;
+        let ty = r.y + (r.h as i32 - ht) / 2;
+        if plano {
+            negrita(s, r.x + (r.w as i32 - ancho_negrita("Guardar")) / 2, ty, "Guardar", color);
+        } else {
+            let w = rustgraph_texto::ancho_texto("Guardar") as i32;
+            rustgraph_texto::dibujar_texto(s, r.x + (r.w as i32 - w) / 2, ty, "Guardar", color);
+        }
+    }));
+    let real = move |s: &Surface| {
+        let mut b = Button::nuevo("Guardar", r).con_variante(variante);
+        b.hover = hover;
+        b.focus = foco;
+        b.draw(s, t);
+    };
+    let que = match (hover, foco) {
+        (true, true) => "puntero encima y foco",
+        (_, true) => "con foco",
+        (true, _) => "con el puntero encima",
+        _ => "en reposo",
+    };
+    tira_pasos(dir, archivo, t, &format!("Cómo se arma un botón ({que}), paso a paso"), (200, 92), 4, &v, &real);
+}
+
+fn casilla_pasos(dir: &str, t: &Theme, sufijo: &str) {
+    let r = Rect::new(20, 30, 170, 20);
+    let lado = r.w.min(r.h).min(20);
+    let caja = Rect::new(r.x, r.y + (r.h as i32 - lado as i32) / 2, lado, lado);
+    let estado = estado_de(false, false, true);
+    let p = t.paleta;
+    let mut v = vec![Paso::guia("el lugar y la caja (20 × 20)", move |s| {
+        puntos(s, Rect::new(r.x - 2, r.y - 2, r.w + 4, r.h + 4));
+        puntos(s, caja);
+    })];
+    pasos_estilo(&mut v, 1, "estilo marcada", caja, lado / 4, t.casilla_marcada, estado);
+    v.push(Paso::nuevo("la tilde (ícono Marca)", move |s| Icono::Marca.dibujar(s, caja.x + 2, caja.y + 2, lado - 4, p.sobre_acento)));
+    let texto = t.texto;
+    v.push(Paso::nuevo("el nombre, 8 px a la derecha", move |s| {
+        let ty = r.y + (r.h as i32 - rustgraph_texto::alto_texto() as i32) / 2;
+        rustgraph_texto::dibujar_texto(s, r.x + lado as i32 + 8, ty, "Mostrar malla", texto);
+    }));
+    let real = move |s: &Surface| {
+        let mut c = Checkbox::nuevo("Mostrar malla", r);
+        c.marcado = true;
+        c.focus = true;
+        c.draw(s, t);
+    };
+    tira_pasos(dir, &format!("casilla-pasos{sufijo}"), t, "Cómo se arma una casilla (marcada, con foco), paso a paso", (210, 80), 4, &v, &real);
+}
+
+fn deslizador_pasos(dir: &str, t: &Theme, sufijo: &str) {
+    let r = Rect::new(14, 26, 330, 28);
+    let mut sl = Slider::nuevo("Paso", r, 0, 120);
+    sl.valor = 60;
+    sl.focus = true;
+    let (rx, rw) = sl.riel(r);
+    let tx = sl.thumb_x(r);
+    let track = Rect::new(rx, r.y + r.h as i32 / 2 - 2, rw as u32, 4);
+    let d = 18u32;
+    let pomo = Rect::new(tx - d as i32 / 2, r.y + (r.h as i32 - d as i32) / 2, d, d);
+    let p = t.paleta;
+    let texto_x = rx + rw + 18;
+    let ty = r.y + (r.h as i32 - rustgraph_texto::alto_texto() as i32) / 2;
+    let mut v = vec![Paso::guia("el lugar; riel() aparta el texto", move |s| {
+        puntos(s, r);
+        puntos(s, Rect::new(rx, r.y + 4, rw as u32, r.h - 8));
+    })];
+    pasos_estilo(&mut v, 1, "riel (4 px)", track, 2, t.slider_riel, NORMAL);
+    v.push(Paso::nuevo("tramo hecho, con el acento", move |s| {
+        s.fill_rounded_rect(Rect::new(track.x, track.y, (tx - track.x).max(0) as u32, track.h), 2, p.acento)
+    }));
+    pasos_estilo(&mut v, 2, "pomo", pomo, d / 2, t.slider_pomo, estado_de(false, false, true));
+    let texto = t.texto;
+    v.push(Paso::nuevo("el nombre", move |s| rustgraph_texto::dibujar_texto(s, texto_x, ty, "Paso", texto)));
+    v.push(Paso::nuevo("el valor, tenue", move |s| {
+        let w = rustgraph_texto::ancho_texto("Paso") as i32;
+        rustgraph_texto::dibujar_texto(s, texto_x + w + 6, ty, "60", p.texto_tenue)
+    }));
+    let real = move |s: &Surface| sl.draw(s, t);
+    tira_pasos(dir, &format!("deslizador-pasos{sufijo}"), t, "Cómo se arma un deslizador (valor 60 de 0 a 120, con foco), paso a paso", (360, 80), 3, &v, &real);
+}
+
+fn panel_pasos(dir: &str, t: &Theme, sufijo: &str) {
+    let r = Rect::new(16, 14, 250, 150);
+    let mut panel = Panel::nuevo("ajustes", r);
+    assert!(panel.agregar_label_auto(Label::nuevo("t", Rect::new(0, 0, 0, 0), "Ajustes de la pieza")));
+    assert!(panel.agregar_checkbox_auto(Checkbox::nuevo("Mostrar malla", Rect::new(0, 0, 0, 0))));
+    assert!(panel.agregar_boton_auto(Button::nuevo("Aceptar", Rect::new(0, 0, 120, 34)).con_variante(Variante::Sugerido)));
+    let panel = &panel;
+    let mut v = vec![Paso::guia("el lugar del panel", move |s| puntos(s, r))];
+    pasos_estilo(&mut v, 1, "estilo del panel", r, t.radio_ventana, t.panel, NORMAL);
+    v.push(Paso::nuevo("los botones", move |s| panel.botones.iter().flatten().for_each(|b| b.draw(s, t))));
+    v.push(Paso::nuevo("las etiquetas", move |s| panel.labels.iter().flatten().for_each(|l| l.draw(s, t))));
+    v.push(Paso::nuevo("las casillas (y deslizadores)", move |s| panel.checkboxes.iter().flatten().for_each(|c| c.draw(s, t))));
+    let real = move |s: &Surface| panel.draw(s, t);
+    tira_pasos(dir, &format!("panel-pasos{sufijo}"), t, "Cómo se arma un panel: su estilo y después cada hijo, por tipo", (282, 180), 4, &v, &real);
+}
+
+fn ventana_pasos(dir: &str, t: &Theme, sufijo: &str) {
+    let r = Rect::new(18, 16, 300, 200);
+    let mut ve = Ventana::nuevo("v", r, "Ajustes");
+    assert!(ve.agregar_label_auto(Label::nuevo("t", Rect::new(0, 0, 0, 0), "Medidas de la pieza")));
+    assert!(ve.agregar_checkbox_auto(Checkbox::nuevo("Mostrar malla", Rect::new(0, 0, 0, 0))));
+    let p = t.paleta;
+    let hc = t.alto_cabecera.min(r.h);
+    let rad = t.radio_ventana;
+    let mut forma = t.ventana;
+    for c in forma.capas.iter_mut().flatten() {
+        if let Capa::Relleno(_) = c.capa {
+            c.capa = Capa::Relleno(Pintura::Solido(p.cabecera));
+        }
+    }
+    let mut v = vec![Paso::guia("el lugar y la cabecera (46 px)", move |s| {
+        puntos(s, r);
+        puntos(s, Rect::new(r.x + 2, r.y + 2, r.w - 4, hc - 4));
+    })];
+    pasos_estilo(&mut v, 1, "forma entera", r, rad, forma, NORMAL);
+    v.push(Paso::nuevo("el cuerpo, color fondo", move |s| {
+        let cuerpo = Rect::new(r.x + 1, r.y + hc as i32, r.w.saturating_sub(2), r.h - hc - 1);
+        s.fill_rect(Rect::new(cuerpo.x, cuerpo.y, cuerpo.w, rad.min(cuerpo.h)), p.fondo);
+        let solo = Estilo::vacio().con(Capa::Relleno(Pintura::Solido(p.fondo)), NORMAL);
+        s.pintar_estilo(cuerpo, rad.saturating_sub(1), &solo, NORMAL);
+    }));
+    v.push(Paso::nuevo("la raya bajo la cabecera", move |s| s.fill_rect(Rect::new(r.x + 1, r.y + hc as i32 - 1, r.w.saturating_sub(2), 1), p.borde())));
+    v.push(Paso::nuevo("el título, negrita y al medio", move |s| {
+        let tx = r.x + (r.w as i32 - ancho_negrita("Ajustes")) / 2;
+        negrita(s, tx, r.y + (hc as i32 - rustgraph_texto::alto_texto() as i32) / 2, "Ajustes", p.texto);
+    }));
+    let bc = ve.rect_cerrar(t);
+    let boton = t.boton;
+    v.push(Paso::nuevo("cerrar: botón redondo", move |s| s.pintar_estilo(bc, bc.w / 2, &boton, NORMAL)));
+    v.push(Paso::nuevo("cerrar: ícono X", move |s| Icono::Cerrar.dibujar(s, bc.x + 4, bc.y + 4, 16, p.texto)));
+    let ve = &ve;
+    v.push(Paso::nuevo("el contenido (sus hijos)", move |s| {
+        ve.panel.labels.iter().flatten().for_each(|l| l.draw(s, t));
+        ve.panel.checkboxes.iter().flatten().for_each(|c| c.draw(s, t));
+    }));
+    let real = move |s: &Surface| ve.draw(s, t);
+    tira_pasos(dir, &format!("ventana-pasos{sufijo}"), t, "Cómo se arma una ventana, paso a paso", (336, 236), 4, &v, &real);
+}
+
+fn combo_pasos(dir: &str, t: &Theme, sufijo: &str) {
+    let r = Rect::new(14, 14, 200, 34);
+    let opciones = ["Desbaste", "Acabado", "Ranurado"];
+    let mut cb = ComboBox::nuevo("op", r, &opciones).expect("entran");
+    cb.seleccionada = 1;
+    cb.abierta = true;
+    let p = t.paleta;
+    let ht = rustgraph_texto::alto_texto() as i32;
+    let li = if r.h >= 28 { 16 } else { r.h.saturating_sub(8).max(10) };
+    let (fila, pad) = (30i32, 6i32);
+    let lista = Rect::new(r.x, r.y + r.h as i32 + 4, r.w.max(120), (opciones.len() as i32 * fila + pad * 2) as u32);
+    let celda = move |i: usize| Rect::new(lista.x + pad, lista.y + pad + i as i32 * fila, lista.w - pad as u32 * 2, fila as u32);
+    let mut v = vec![Paso::guia("el lugar", move |s| puntos(s, r))];
+    pasos_estilo(&mut v, 1, "estilo (abierta = presionado)", r, t.corner_radius, t.boton, PRESIONADO);
+    v.push(Paso::nuevo("la opción elegida", move |s| rustgraph_texto::dibujar_texto(s, r.x + 10, r.y + (r.h as i32 - ht) / 2, "Acabado", p.texto)));
+    v.push(Paso::nuevo("la flecha (ícono Abajo)", move |s| {
+        Icono::Abajo.dibujar(s, r.x + r.w as i32 - li as i32 - 8, r.y + (r.h as i32 - li as i32) / 2, li, p.texto)
+    }));
+    v.push(Paso::guia("la lista: 4 px abajo, 30 por fila", move |s| puntos(s, lista)));
+    pasos_estilo(&mut v, 2, "lista emergente", lista, t.radio_ventana, t.emergente, NORMAL);
+    v.push(Paso::nuevo("la fila elegida: fondo y tilde", move |s| {
+        let c = celda(1);
+        s.fill_rounded_rect(c, 6, p.seleccion());
+        Icono::Marca.dibujar(s, c.x + c.w as i32 - 24, c.y + (fila - 16) / 2, 16, p.texto);
+    }));
+    v.push(Paso::nuevo("los textos de las filas", move |s| {
+        for (i, o) in opciones.iter().enumerate() {
+            let c = celda(i);
+            rustgraph_texto::dibujar_texto(s, c.x + 10, c.y + (fila - ht) / 2, o, p.texto);
+        }
+    }));
+    let real = move |s: &Surface| cb.draw(s, t);
+    tira_pasos(dir, &format!("combo-pasos{sufijo}"), t, "Cómo se arma una lista desplegable (abierta), paso a paso", (232, 172), 4, &v, &real);
+}
+
+/// El campo de texto: los dos pases de su dibujo, mostrados por estados (es el mismo `dibujar`).
+fn campo_pasos(dir: &str, t: &Theme, sufijo: &str) {
+    use rustgraph_entrada_texto::{Campo, PARPADEO_NS};
+    let p = t.paleta;
+    let r = Rect::new(14, 24, 300, 34);
+    // (rótulo, texto, foco, seleccionar todo, momento: 0 = cursor a la vista)
+    let casos: [(&str, &str, bool, bool, u64); 6] = [
+        ("pase 1 sin foco: borde fino y relleno", "", false, false, 0),
+        ("pase 2: el marcador (vacío, sin foco)", "", false, false, 0),
+        ("con foco: borde de acento y resplandor", "", true, false, PARPADEO_NS),
+        ("pase 2: el texto (recortado a la caja)", "tapa lateral", true, false, PARPADEO_NS),
+        ("pase 2: + el cursor (parpadea)", "tapa lateral", true, false, 0),
+        ("pase 2: la selección, debajo del texto", "tapa lateral", true, true, 0),
+    ];
+    let nombres: Vec<String> = casos.iter().map(|c| c.0.to_string()).collect();
+    tira(dir, &format!("campo-pasos{sufijo}"), &p, t.fondo_app, t.fondo_panel, "Cómo se arma un campo de texto: dos pases, el marco y después el contenido", (330, 80), 3, &nombres, false, &|s, i| {
+        let (_, texto, foco, todo, momento) = casos[i];
+        let mut c = Campo::nuevo();
+        c.con_texto(texto).expect("entra");
+        c.poner_foco(foco);
+        if todo {
+            c.seleccionar_todo();
+        }
+        let marcador = if i == 0 { "" } else { "Nombre de la pieza" };
+        c.dibujar(s, &p, r, momento, marcador);
+        if i == 0 {
+            puntos(s, Rect::new(r.x + 2, r.y + 2, r.w - 4, r.h - 4));
+        }
+    });
+}
+
+/// La caja de la lógica, encendiendo sus capas de a una con el «ojo» (`Director::encender`).
+fn caja_pasos(dir: &str, p: &Paleta, sufijo: &str) {
+    use rustgraph_catalogo::capa;
+    use rustgraph_logica::tensor::c0;
+    use rustgraph_logica::{declarar, Aplicacion, Director, Dir, Entrada, Lugar, Opcion, Relaciones, Suceso, TensorWidget};
+    static CAJA: Relaciones<1, 3> = {
+        let mut r = Relaciones::nueva();
+        declarar(r.agregar(rustgraph_catalogo::widget::CAJA, "", Lugar::BordeDerecho("P"), ""));
+        declarar(r.opcion(Opcion::nueva("Explicar", "explicar")));
+        declarar(r.opcion(Opcion::nueva("Revisar", "revisar")));
+        declarar(r.opcion(Opcion::nueva("Nueva", "nueva").atajo("Ctrl+N")));
+        r
+    };
+    let q = Q64::de_entero;
+    let (cw, ch) = (280u32, 200u32);
+    let todas: &[u8] = &[capa::SOMBRA, capa::CONTENIDO, capa::BORDE, capa::RESALTADO];
+    // (rótulo, abierta, capas encendidas)
+    let casos: [(&str, bool, &[u8]); 7] = [
+        ("escondida: la marca en el borde", false, todas),
+        ("abierta: colocar() le dio su lugar", true, &[]),
+        ("+ capa 2, Sombra", true, &[capa::SOMBRA]),
+        ("+ capa 1, Contenido: fondo y renglones", true, &[capa::SOMBRA, capa::CONTENIDO]),
+        ("+ capa 3, Borde", true, &[capa::SOMBRA, capa::CONTENIDO, capa::BORDE]),
+        ("+ capa 4, Resaltado (el puntero)", true, todas),
+        ("la de siempre: capas::dibujar()", true, todas),
+    ];
+    let nombres: Vec<String> = casos.iter().map(|c| c.0.to_string()).collect();
+    tira(dir, &format!("caja-pasos{sufijo}"), p, p.fondo, p.vista, "Cómo se arma la caja de la lógica: su lugar y sus capas, de a una", (cw, ch), 4, &nombres, true, &|s, i| {
+        let (_, abierta, encendidas) = casos[i];
+        let panel = [q(0), q(0), q(cw as i64), q(ch as i64)];
+        let app = Aplicacion { funciones: &["explicar", "revisar", "nueva"], condiciones: &[], textos: &[], paneles: &[("P", panel)], pantalla: [q(cw as i64), q(ch as i64)] };
+        let mut d = Director::cargar(&CAJA, &app, [TensorWidget::nuevo()]).expect("la caja carga");
+        if abierta {
+            d.vuelta(&Entrada::en(cw as i64 - 4, ch as i64 / 2, Suceso::Movio), 0);
+            let caja = d.tensor(0).unwrap().rect(Dir::c0(c0::LUGAR_X));
+            d.vuelta(&Entrada::en((caja[0] + q(30)).piso(), (caja[1] + q(50)).piso(), Suceso::Movio), 0);
+        }
+        for c in [capa::CONTENIDO, capa::SOMBRA, capa::BORDE, capa::RESALTADO] {
+            assert!(d.encender(0, c, encendidas.contains(&c)));
+        }
+        rustgraph_interfaz::capas::dibujar(s, p, &d, 0, &[]);
+        let t = d.tensor(0).unwrap();
+        let de = |r: [Q64; 4]| Rect::new(r[0].piso() as i32, r[1].piso() as i32, r[2].piso().max(0) as u32, r[3].piso().max(0) as u32);
+        if i == 0 {
+            puntos(s, de(t.rect(Dir::c0(c0::LLAMADA_X))));
+        } else if i == 1 {
+            puntos(s, de(t.rect(Dir::c0(c0::LUGAR_X))));
+        }
+    });
 }
 
 fn main() {
@@ -562,6 +1070,7 @@ fn main() {
         arbol_ui(&dir, &t, sufijo);
         campo(&dir, &t, sufijo);
         caja_logica(&dir, &p, sufijo);
+        caja_capas(&dir, &p, sufijo);
         menus_y_barras(&dir, &p, sufijo);
         pestanas_lista_arbol(&dir, &p, sufijo);
         dialogos(&dir, &p, sufijo);
@@ -569,6 +1078,17 @@ fn main() {
         avisos_y_divisor(&dir, &p, sufijo);
         editor_y_terminal(&dir, &p, sufijo);
         objeto_universal(&dir, &p, sufijo);
+        boton_pasos(&dir, &t, &format!("boton-pasos{sufijo}"), Variante::Sugerido, false, true);
+        boton_pasos(&dir, &t, &format!("boton-pasos-hover{sufijo}"), Variante::Normal, true, false);
+        casilla_pasos(&dir, &t, sufijo);
+        deslizador_pasos(&dir, &t, sufijo);
+        panel_pasos(&dir, &t, sufijo);
+        ventana_pasos(&dir, &t, sufijo);
+        combo_pasos(&dir, &t, sufijo);
+        campo_pasos(&dir, &t, sufijo);
+        caja_pasos(&dir, &p, sufijo);
     }
+    // El mismo botón con un tema clásico: su estilo tiene más capas (sombra, degradado, bisel…).
+    boton_pasos(&dir, &Theme::por_defecto(), "boton-pasos-clasico", Variante::Normal, true, true);
     temas(&dir);
 }

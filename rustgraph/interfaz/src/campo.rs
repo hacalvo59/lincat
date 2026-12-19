@@ -55,8 +55,9 @@ impl CampoLinea {
         core::str::from_utf8(&self.b[..self.n]).unwrap_or("")
     }
 
-    /// Reemplaza el texto (se corta en un límite de carácter si no entra).
-    pub fn fijar(&mut self, t: &str) {
+    /// Reemplaza el texto. Si no entra en [`CAP_CAMPO`] bytes, pone lo que entra (cortado en un
+    /// límite de carácter) y devuelve `false`.
+    pub fn fijar(&mut self, t: &str) -> bool {
         let mut n = t.len().min(CAP_CAMPO);
         while !t.is_char_boundary(n) {
             n -= 1;
@@ -64,6 +65,7 @@ impl CampoLinea {
         self.b[..n].copy_from_slice(&t.as_bytes()[..n]);
         self.n = n;
         self.cur = n;
+        n == t.len()
     }
 
     pub fn insertar(&mut self, c: char) -> bool {
@@ -214,5 +216,14 @@ mod tests {
             c.tecla(k, &t);
         }
         assert_eq!(c.texto(), "camión");
+    }
+
+    #[test]
+    fn fijar_dice_si_se_corto() {
+        let mut c = CampoLinea::nuevo();
+        assert!(c.fijar("pieza.nc"));
+        let largo = [b'a'; CAP_CAMPO + 1];
+        assert!(!c.fijar(core::str::from_utf8(&largo).unwrap()));
+        assert_eq!(c.texto().len(), CAP_CAMPO);
     }
 }
