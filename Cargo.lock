@@ -286,6 +286,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustgraph-logica"
+version = "0.1.0"
+dependencies = [
+ "motor",
+ "rustgraph-catalogo",
+ "rustgraph-teclado",
+]
+
+[[package]]
 name = "rustgraph-png"
 version = "0.1.0"
 dependencies = [

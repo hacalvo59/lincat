@@ -1,0 +1,282 @@
+//! El tensor del widget: 7 matrices de 8 × 4 casillas (La norma, 7 bis, «El tensor del
+//! widget»). Es de RustGraph, para la gráfica: no es el tensor del CAM.
+//!
+//! Cada casilla lleva un dato de 128 bits (Q64) y un byte de control, lo mismo que viaja en el
+//! registro del bus: lo que entra, lo que se guarda y lo que sale miden igual. La dirección de
+//! una casilla es la del bus: matriz (3 bits) y casilla (5 bits), en un byte ([`Dir`]).
+//!
+//! Las matrices son las capas del catálogo (`rustgraph_catalogo::capa`). La matriz 0 es la
+//! Transformación y el control del widget ([`c0`]); las demás llevan en su casilla 0 el id de
+//! su variante (qué efecto dibujan) y después sus parámetros ([`cn`]). La lógica no vive acá:
+//! solo la clave de su nodo.
+
+use motor::q64::Q64;
+use rustgraph_catalogo::capa;
+
+/// Matrices del tensor: una por capa.
+pub const MATRICES: usize = capa::N;
+/// Casillas de cada matriz (8 × 4): las que alcanza el campo casilla del bus (5 bits).
+pub const CASILLAS: usize = 32;
+
+/// Las casillas de la matriz 0: la transformación (0 a 7) y el control del widget (8 a 31).
+pub mod c0 {
+    /// Transformación: centro, z, giro (cuaternión w, x, y, z) y escala.
+    pub const CENTRO_X: u8 = 0;
+    pub const CENTRO_Y: u8 = 1;
+    pub const Z: u8 = 2;
+    pub const GIRO: u8 = 3;
+    pub const ESCALA: u8 = 7;
+    /// El lugar y el tamaño del widget, en píxeles.
+    pub const LUGAR_X: u8 = 8;
+    pub const LUGAR_Y: u8 = 9;
+    pub const ANCHO: u8 = 10;
+    pub const ALTO: u8 = 11;
+    /// Las capas encendidas: bit n = la capa n; bit 7 = vivo (se ve y se compone).
+    pub const ACTIVAS: u8 = 12;
+    /// La clave de su nodo de lógica (catálogo Lógica).
+    pub const LOGICA: u8 = 13;
+    /// El aviso: un bit por aviso del catálogo (dura una vuelta del ciclo T).
+    pub const AVISO: u8 = 14;
+    /// El estado: bits de [`super::estado`].
+    pub const ESTADO: u8 = 15;
+    /// El renglón marcado ([`super::NINGUNO`] si ninguno).
+    pub const MARCADO: u8 = 16;
+    /// El último renglón elegido (lo lee la app junto con el aviso).
+    pub const ELEGIDO: u8 = 17;
+    /// Cuántos renglones tiene (hasta [`super::MAX_RENGLONES`]).
+    pub const RENGLONES: u8 = 18;
+    /// El alto de un renglón, en píxeles.
+    pub const ALTO_RENGLON: u8 = 19;
+    /// El margen entre el borde y los renglones, en píxeles.
+    pub const MARGEN: u8 = 20;
+    /// Los renglones habilitados: bit n = el renglón n.
+    pub const HABILITADOS: u8 = 21;
+    /// La zona que lo llama (aparece cuando llega el puntero): x, y, ancho, alto.
+    pub const LLAMADA_X: u8 = 22;
+    pub const LLAMADA_Y: u8 = 23;
+    pub const LLAMADA_ANCHO: u8 = 24;
+    pub const LLAMADA_ALTO: u8 = 25;
+    /// Casillas 26 a 31: libres.
+    pub const LIBRE: u8 = 26;
+}
+
+/// Las casillas de las matrices 1 a 6 (las capas de apariencia).
+pub mod cn {
+    /// El id de la variante: qué efecto dibuja la capa.
+    pub const VARIANTE: u8 = 0;
+    /// Dónde se dibuja, si no es todo el widget (el resaltado de un renglón): x, y, ancho, alto.
+    pub const ZONA_X: u8 = 1;
+    pub const ZONA_Y: u8 = 2;
+    pub const ZONA_ANCHO: u8 = 3;
+    pub const ZONA_ALTO: u8 = 4;
+}
+
+/// Los bits del estado (casilla [`c0::ESTADO`]).
+pub mod estado {
+    /// El puntero está sobre el widget.
+    pub const ENCIMA: u128 = 1 << 0;
+    /// El puntero está en la zona que lo llama.
+    pub const CERCA: u128 = 1 << 1;
+    /// El suceso de esta vuelta es para el widget: nadie más lo ve.
+    pub const TOMADO: u128 = 1 << 2;
+}
+
+/// Ningún renglón.
+pub const NINGUNO: i64 = -1;
+/// Renglones a lo sumo: un bit por renglón en [`c0::HABILITADOS`].
+pub const MAX_RENGLONES: i64 = 128;
+
+/// El bit vivo de las capas encendidas (7 señales + 1 de control).
+pub const VIVO: u128 = 1 << 7;
+
+/// El byte de control de una casilla: la señal de que cambió (para que el director lo mande
+/// por el bus). El bit 7 es el del bus («sigue otro paquete de la tanda»).
+pub const CAMBIO: u8 = 1 << 0;
+
+/// La dirección de una casilla, igual que en la cabecera del bus: matriz (3 bits) y casilla
+/// (5 bits).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Dir(u8);
+
+impl Dir {
+    pub const fn nueva(matriz: u8, casilla: u8) -> Dir {
+        Dir(((matriz & 0x7) << 5) | (casilla & 0x1F))
+    }
+
+    /// Una casilla de la matriz 0.
+    pub const fn c0(casilla: u8) -> Dir {
+        Dir::nueva(0, casilla)
+    }
+
+    pub const fn matriz(self) -> u8 {
+        self.0 >> 5
+    }
+
+    pub const fn casilla(self) -> u8 {
+        self.0 & 0x1F
+    }
+
+    /// ¿Existe en el tensor? (la matriz 7 no: el campo tiene lugar, el tensor no).
+    pub const fn valida(self) -> bool {
+        (self.matriz() as usize) < MATRICES
+    }
+}
+
+/// El tensor del widget. Tamaño fijo: 7 × 32 × 16 bytes de datos + 7 × 32 de control.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TensorWidget {
+    dato: [[Q64; CASILLAS]; MATRICES],
+    control: [[u8; CASILLAS]; MATRICES],
+}
+
+impl Default for TensorWidget {
+    fn default() -> Self {
+        Self::nuevo()
+    }
+}
+
+impl TensorWidget {
+    /// Todo en cero, sin renglón marcado, apagado.
+    pub const fn nuevo() -> Self {
+        let mut t = TensorWidget { dato: [[Q64::CERO; CASILLAS]; MATRICES], control: [[0; CASILLAS]; MATRICES] };
+        t.dato[0][c0::MARCADO as usize] = Q64(NINGUNO as i128);
+        t.dato[0][c0::ELEGIDO as usize] = Q64(NINGUNO as i128);
+        t.dato[0][c0::ESCALA as usize] = Q64::UNO;
+        t
+    }
+
+    /// El dato de una casilla (cero si la dirección no existe).
+    pub const fn leer(&self, d: Dir) -> Q64 {
+        if !d.valida() {
+            return Q64::CERO;
+        }
+        self.dato[d.matriz() as usize][d.casilla() as usize]
+    }
+
+    /// Escribe una casilla; si el dato cambia, levanta [`CAMBIO`] en su byte de control.
+    /// Devuelve `false` si la dirección no existe.
+    pub fn escribir(&mut self, d: Dir, v: Q64) -> bool {
+        if !d.valida() {
+            return false;
+        }
+        let (m, c) = (d.matriz() as usize, d.casilla() as usize);
+        if self.dato[m][c] != v {
+            self.dato[m][c] = v;
+            self.control[m][c] |= CAMBIO;
+        }
+        true
+    }
+
+    /// El byte de control de una casilla.
+    pub const fn control(&self, d: Dir) -> u8 {
+        if !d.valida() {
+            return 0;
+        }
+        self.control[d.matriz() as usize][d.casilla() as usize]
+    }
+
+    /// Borra las señales de cambio (lo hace el director después de mandarlas).
+    pub fn limpiar_cambios(&mut self) {
+        self.control = [[0; CASILLAS]; MATRICES];
+    }
+
+    // ── Atajos de la matriz 0 (enteros y bits guardados crudos, sin escala) ──
+
+    /// Una casilla de la matriz 0 como entero crudo (cuentas, renglones).
+    pub const fn entero(&self, casilla: u8) -> i64 {
+        self.leer(Dir::c0(casilla)).0 as i64
+    }
+
+    pub fn poner_entero(&mut self, casilla: u8, v: i64) {
+        self.escribir(Dir::c0(casilla), Q64(v as i128));
+    }
+
+    /// Una casilla de la matriz 0 como 128 bits.
+    pub const fn bits(&self, casilla: u8) -> u128 {
+        self.leer(Dir::c0(casilla)).0 as u128
+    }
+
+    pub fn poner_bits(&mut self, casilla: u8, v: u128) {
+        self.escribir(Dir::c0(casilla), Q64(v as i128));
+    }
+
+    /// Prende o apaga bits de una casilla de la matriz 0.
+    pub fn con_bits(&mut self, casilla: u8, bits: u128, si: bool) {
+        let v = self.bits(casilla);
+        self.poner_bits(casilla, if si { v | bits } else { v & !bits });
+    }
+
+    /// ¿Está vivo (se ve y se compone)?
+    pub const fn visible(&self) -> bool {
+        self.bits(c0::ACTIVAS) & VIVO != 0
+    }
+
+    /// ¿La capa `n` está encendida?
+    pub const fn encendida(&self, n: u8) -> bool {
+        n < 7 && self.bits(c0::ACTIVAS) & (1 << n) != 0
+    }
+
+    /// ¿El renglón `n` está habilitado?
+    pub const fn habilitado(&self, n: i64) -> bool {
+        n >= 0 && n < MAX_RENGLONES && n < self.entero(c0::RENGLONES) && self.bits(c0::HABILITADOS) & (1 << n) != 0
+    }
+
+    /// Un rectángulo guardado en cuatro casillas seguidas desde `d`: (x, y, ancho, alto).
+    pub const fn rect(&self, d: Dir) -> [Q64; 4] {
+        let (m, c) = (d.matriz(), d.casilla());
+        [self.leer(Dir::nueva(m, c)), self.leer(Dir::nueva(m, c + 1)), self.leer(Dir::nueva(m, c + 2)), self.leer(Dir::nueva(m, c + 3))]
+    }
+
+    pub fn poner_rect(&mut self, d: Dir, r: [Q64; 4]) {
+        let (m, c) = (d.matriz(), d.casilla());
+        for (i, v) in r.into_iter().enumerate() {
+            self.escribir(Dir::nueva(m, c + i as u8), v);
+        }
+    }
+}
+
+// Tamaño anotado arriba, comprobado al compilar.
+const _: () = assert!(core::mem::size_of::<TensorWidget>() == MATRICES * CASILLAS * 16 + MATRICES * CASILLAS);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn la_direccion_es_la_del_bus() {
+        let d = Dir::nueva(4, 31);
+        assert_eq!((d.matriz(), d.casilla()), (4, 31));
+        assert!(d.valida());
+        assert!(!Dir::nueva(7, 0).valida(), "la matriz 7 no existe en el tensor");
+        assert_eq!(CASILLAS, 32, "5 bits de casilla en la cabecera del bus");
+    }
+
+    #[test]
+    fn escribir_marca_el_cambio_solo_si_cambia() {
+        let mut t = TensorWidget::nuevo();
+        let d = Dir::c0(c0::LUGAR_X);
+        t.escribir(d, Q64::CERO);
+        assert_eq!(t.control(d), 0, "el mismo dato no es un cambio");
+        t.escribir(d, Q64::UNO);
+        assert_eq!(t.control(d) & CAMBIO, CAMBIO);
+        t.limpiar_cambios();
+        assert_eq!(t.control(d), 0);
+        assert!(!t.escribir(Dir::nueva(7, 0), Q64::UNO), "lo que no existe se dice");
+    }
+
+    #[test]
+    fn el_control_de_la_matriz_0_no_pisa_la_transformacion() {
+        assert!(c0::ESCALA < c0::LUGAR_X);
+        assert!(c0::LLAMADA_ALTO < c0::LIBRE && (c0::LIBRE as usize) <= CASILLAS);
+        assert!(cn::ZONA_ALTO < CASILLAS as u8);
+    }
+
+    #[test]
+    fn renglones_habilitados() {
+        let mut t = TensorWidget::nuevo();
+        t.poner_entero(c0::RENGLONES, 3);
+        t.poner_bits(c0::HABILITADOS, 0b101);
+        assert!(t.habilitado(0) && !t.habilitado(1) && t.habilitado(2));
+        assert!(!t.habilitado(3) && !t.habilitado(NINGUNO));
+    }
+}

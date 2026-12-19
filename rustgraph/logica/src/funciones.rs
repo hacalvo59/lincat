@@ -1,0 +1,289 @@
+//! Las funciones de la interfaz: un número del catálogo de Funciones, un proceso
+//! (`rustgraph_catalogo::funcion`). **Todas con la misma firma** ([`Funcion`]): leen las
+//! casillas del widget y lo que trajo el bus en la vuelta, y dejan su resultado en casillas.
+//! No dibujan: las capas leen esas casillas (la regla de la lectura). No saben qué widget son
+//! ni quién las llama: el nodo de lógica dice cuáles corren y en qué orden.
+
+use crate::entrada::{Entrada, Suceso};
+use crate::tensor::{c0, cn, estado, Dir, TensorWidget, NINGUNO, VIVO};
+use motor::q64::Q64;
+use rustgraph_catalogo::{aviso, capa, funcion as f};
+use rustgraph_teclado::codigo;
+
+/// La firma de todas las funciones.
+pub type Funcion = fn(&mut TensorWidget, &Entrada);
+
+/// La función de un número del catálogo (`None` si no existe: lo dice el director al cargar).
+pub fn funcion(numero: u8) -> Option<Funcion> {
+    TABLA.iter().find(|(n, _)| *n == numero).map(|(_, g)| *g)
+}
+
+/// Número → función, en el orden del catálogo.
+const TABLA: [(u8, Funcion); 11] = [
+    (f::ENCIMA, encima),
+    (f::CERCA, cerca),
+    (f::TOMAR, tomar),
+    (f::TOCAR, tocar),
+    (f::ESCONDER_AL_TOCAR, esconder_al_tocar),
+    (f::ESCONDER_CLIC_AFUERA, esconder_clic_afuera),
+    (f::ESCONDER_CON_ESC, esconder_con_esc),
+    (f::APARECER_CERCA, aparecer_cerca),
+    (f::ESCONDER_LEJOS, esconder_lejos),
+    (f::MARCAR_RENGLON, marcar_renglon),
+    (f::RESALTAR_MARCADO, resaltar_marcado),
+];
+
+// ── Lo que comparten ──
+
+/// ¿(x, y) está dentro de (rx, ry, ancho, alto)? (el borde derecho y el de abajo, afuera).
+fn dentro(x: Q64, y: Q64, r: [Q64; 4]) -> bool {
+    x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]
+}
+
+/// El rectángulo del widget.
+fn lugar(t: &TensorWidget) -> [Q64; 4] {
+    t.rect(Dir::c0(c0::LUGAR_X))
+}
+
+/// El rectángulo del renglón `n`: dentro del lugar, con el margen.
+fn rect_renglon(t: &TensorWidget, n: i64) -> [Q64; 4] {
+    let [x, y, w, _] = lugar(t);
+    let m = t.leer(Dir::c0(c0::MARGEN));
+    let alto = t.leer(Dir::c0(c0::ALTO_RENGLON));
+    [x + m, y + m + Q64(alto.0 * n as i128), w - m - m, alto]
+}
+
+/// El renglón bajo (x, y), o [`NINGUNO`]. Una división entera de los crudos: exacta.
+fn renglon_en(t: &TensorWidget, x: Q64, y: Q64) -> i64 {
+    let n = t.entero(c0::RENGLONES);
+    let alto = t.leer(Dir::c0(c0::ALTO_RENGLON));
+    if n <= 0 || alto <= Q64::CERO {
+        return NINGUNO;
+    }
+    let primero = rect_renglon(t, 0);
+    let todos = [primero[0], primero[1], primero[2], Q64(alto.0 * n as i128)];
+    if !dentro(x, y, todos) {
+        return NINGUNO;
+    }
+    ((y - primero[1]).0 / alto.0) as i64
+}
+
+fn esta(t: &TensorWidget, bit: u128) -> bool {
+    t.bits(c0::ESTADO) & bit != 0
+}
+
+/// Se esconde: deja de estar vivo y olvida lo marcado.
+fn esconder(t: &mut TensorWidget) {
+    t.con_bits(c0::ACTIVAS, VIVO, false);
+    t.poner_entero(c0::MARCADO, NINGUNO);
+}
+
+// ── Las funciones ──
+
+/// `ENCIMA`: el puntero sobre el lugar del widget (solo con sucesos del ratón).
+fn encima(t: &mut TensorWidget, e: &Entrada) {
+    if e.suceso.de_raton() {
+        let si = dentro(e.x, e.y, lugar(t));
+        t.con_bits(c0::ESTADO, estado::ENCIMA, si);
+    }
+}
+
+/// `CERCA`: el puntero en la zona que lo llama (solo con sucesos del ratón).
+fn cerca(t: &mut TensorWidget, e: &Entrada) {
+    if e.suceso.de_raton() {
+        let si = dentro(e.x, e.y, t.rect(Dir::c0(c0::LLAMADA_X)));
+        t.con_bits(c0::ESTADO, estado::CERCA, si);
+    }
+}
+
+/// `TOMAR`: el suceso es para el widget si está a la vista y es del ratón sobre él, o es Esc.
+fn tomar(t: &mut TensorWidget, e: &Entrada) {
+    let si = t.visible() && ((e.suceso.de_raton() && esta(t, estado::ENCIMA)) || e.suceso == Suceso::Tecla(codigo::ESC));
+    t.con_bits(c0::ESTADO, estado::TOMADO, si);
+}
+
+/// `TOCAR`: un clic sobre un renglón habilitado lo elige y avisa «tocado».
+fn tocar(t: &mut TensorWidget, e: &Entrada) {
+    if !(t.visible() && e.suceso == Suceso::Clic && esta(t, estado::ENCIMA)) {
+        return;
+    }
+    let n = renglon_en(t, e.x, e.y);
+    if t.habilitado(n) {
+        t.poner_entero(c0::ELEGIDO, n);
+        t.con_bits(c0::AVISO, 1 << aviso::TOCADO, true);
+    }
+}
+
+/// `ESCONDER_AL_TOCAR`: con el aviso «tocado» puesto, se esconde.
+fn esconder_al_tocar(t: &mut TensorWidget, _e: &Entrada) {
+    if t.visible() && t.bits(c0::AVISO) & (1 << aviso::TOCADO) != 0 {
+        esconder(t);
+    }
+}
+
+/// `ESCONDER_CLIC_AFUERA`: un clic fuera del widget lo esconde.
+fn esconder_clic_afuera(t: &mut TensorWidget, e: &Entrada) {
+    if t.visible() && e.suceso == Suceso::Clic && !esta(t, estado::ENCIMA) {
+        esconder(t);
+    }
+}
+
+/// `ESCONDER_CON_ESC`: Esc lo esconde.
+fn esconder_con_esc(t: &mut TensorWidget, e: &Entrada) {
+    if t.visible() && e.suceso == Suceso::Tecla(codigo::ESC) {
+        esconder(t);
+    }
+}
+
+/// `APARECER_CERCA`: escondido, aparece cuando el puntero llega a la zona que lo llama.
+fn aparecer_cerca(t: &mut TensorWidget, e: &Entrada) {
+    if !t.visible() && e.suceso == Suceso::Movio && esta(t, estado::CERCA) {
+        t.con_bits(c0::ACTIVAS, VIVO, true);
+        t.poner_entero(c0::MARCADO, NINGUNO);
+    }
+}
+
+/// `ESCONDER_LEJOS`: a la vista, se esconde cuando el puntero sale de él y de la zona.
+fn esconder_lejos(t: &mut TensorWidget, e: &Entrada) {
+    if t.visible() && e.suceso == Suceso::Movio && !esta(t, estado::ENCIMA) && !esta(t, estado::CERCA) {
+        esconder(t);
+    }
+}
+
+/// `MARCAR_RENGLON`: con el puntero encima, marca el renglón que está debajo.
+fn marcar_renglon(t: &mut TensorWidget, e: &Entrada) {
+    if t.visible() && e.suceso == Suceso::Movio && esta(t, estado::ENCIMA) {
+        let n = renglon_en(t, e.x, e.y);
+        t.poner_entero(c0::MARCADO, n);
+    }
+}
+
+/// `RESALTAR_MARCADO`: enciende la capa Resaltado sobre el renglón marcado si está
+/// habilitado; si no, la apaga.
+fn resaltar_marcado(t: &mut TensorWidget, _e: &Entrada) {
+    let n = t.entero(c0::MARCADO);
+    let si = t.visible() && t.habilitado(n);
+    t.con_bits(c0::ACTIVAS, 1 << capa::RESALTADO, si);
+    if si {
+        let r = rect_renglon(t, n);
+        t.poner_rect(Dir::nueva(capa::RESALTADO, cn::ZONA_X), r);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustgraph_catalogo::FUNCIONES;
+
+    #[test]
+    fn cada_numero_del_catalogo_tiene_su_funcion_y_al_reves() {
+        for e in &FUNCIONES {
+            assert!(funcion(e.numero).is_some(), "«{}» no tiene función", e.nombre);
+        }
+        for (n, _) in &TABLA {
+            assert!(FUNCIONES.iter().any(|e| e.numero == *n), "la función {n} no está en el catálogo");
+        }
+        assert!(funcion(0).is_none());
+    }
+
+    /// La caja del borde de `rustgraph-interfaz` con las mismas medidas: un panel de
+    /// 1000 × 200 en (0, 500), la franja de 24 a la derecha y 3 renglones de 28 con margen 6.
+    fn caja() -> TensorWidget {
+        let mut t = TensorWidget::nuevo();
+        let q = Q64::de_entero;
+        t.poner_rect(Dir::c0(c0::LUGAR_X), [q(812), q(508), q(180), q(96)]);
+        t.poner_rect(Dir::c0(c0::LLAMADA_X), [q(976), q(500), q(24), q(200)]);
+        t.poner_entero(c0::RENGLONES, 3);
+        t.escribir(Dir::c0(c0::ALTO_RENGLON), q(28));
+        t.escribir(Dir::c0(c0::MARGEN), q(6));
+        t.poner_bits(c0::HABILITADOS, 0b101);
+        t
+    }
+
+    /// El orden en que las corre el nodo de la caja (lo dará el nodo de lógica del paso 3). El
+    /// director borra el aviso al empezar cada vuelta.
+    const FILA: [u8; 11] = [
+        f::ENCIMA, f::CERCA, f::TOMAR, f::TOCAR, f::ESCONDER_AL_TOCAR, f::ESCONDER_CLIC_AFUERA,
+        f::ESCONDER_CON_ESC, f::APARECER_CERCA, f::ESCONDER_LEJOS, f::MARCAR_RENGLON, f::RESALTAR_MARCADO,
+    ];
+
+    fn vuelta(t: &mut TensorWidget, x: i64, y: i64, s: Suceso) -> bool {
+        t.poner_bits(c0::AVISO, 0);
+        let e = Entrada::en(x, y, s);
+        for n in FILA {
+            funcion(n).unwrap()(t, &e);
+        }
+        t.bits(c0::ESTADO) & estado::TOMADO != 0
+    }
+
+    fn tocado(t: &TensorWidget) -> Option<i64> {
+        (t.bits(c0::AVISO) & (1 << aviso::TOCADO) != 0).then(|| t.entero(c0::ELEGIDO))
+    }
+
+    /// El centro del renglón `n`.
+    fn centro(n: i64) -> (i64, i64) {
+        (812 + 90, 508 + 6 + 28 * n + 14)
+    }
+
+    #[test]
+    fn la_caja_del_borde_hecha_con_funciones() {
+        let mut t = caja();
+        // Lejos del borde: nada.
+        assert!(!vuelta(&mut t, 500, 600, Suceso::Movio));
+        assert!(!t.visible());
+        // En el borde derecho aparece.
+        vuelta(&mut t, 990, 600, Suceso::Movio);
+        assert!(t.visible());
+        assert_eq!(t.entero(c0::MARCADO), NINGUNO);
+        // Recorrerla marca el renglón bajo el puntero y lo resalta.
+        let (x, y) = centro(0);
+        assert!(vuelta(&mut t, x, y, Suceso::Movio), "sobre la caja, el suceso es suyo");
+        assert_eq!(t.entero(c0::MARCADO), 0);
+        assert!(t.encendida(capa::RESALTADO));
+        let q = Q64::de_entero;
+        assert_eq!(t.rect(Dir::nueva(capa::RESALTADO, cn::ZONA_X)), [q(818), q(514), q(168), q(28)]);
+        // El apagado no se resalta ni se elige, pero el clic es de la caja.
+        let (x, y) = centro(1);
+        vuelta(&mut t, x, y, Suceso::Movio);
+        assert!(!t.encendida(capa::RESALTADO));
+        assert!(vuelta(&mut t, x, y, Suceso::Clic));
+        assert_eq!(tocado(&t), None);
+        assert!(t.visible());
+        // El habilitado se elige, avisa «tocado» y se esconde.
+        let (x, y) = centro(2);
+        assert!(vuelta(&mut t, x, y, Suceso::Clic));
+        assert_eq!(tocado(&t), Some(2));
+        assert!(!t.visible() && !t.encendida(capa::RESALTADO));
+        // El aviso dura una vuelta.
+        vuelta(&mut t, x, y, Suceso::Nada);
+        assert_eq!(tocado(&t), None);
+        // Al salir de la caja (y del borde) se esconde sola; en el borde sigue.
+        vuelta(&mut t, 995, 690, Suceso::Movio);
+        assert!(t.visible());
+        vuelta(&mut t, 300, 600, Suceso::Movio);
+        assert!(!t.visible());
+    }
+
+    #[test]
+    fn esc_y_clic_afuera_la_esconden() {
+        let mut t = caja();
+        vuelta(&mut t, 990, 600, Suceso::Movio);
+        assert!(vuelta(&mut t, 990, 600, Suceso::Tecla(codigo::ESC)), "Esc es de la caja");
+        assert!(!t.visible());
+        assert!(!vuelta(&mut t, 990, 600, Suceso::Tecla(codigo::ESC)), "escondida, Esc no es suyo");
+        vuelta(&mut t, 990, 600, Suceso::Movio);
+        assert!(!vuelta(&mut t, 100, 100, Suceso::Clic), "el clic afuera sigue para los demás");
+        assert!(!t.visible());
+    }
+
+    #[test]
+    fn mismo_mapa_mismo_resultado() {
+        let pasos = [(990, 600, Suceso::Movio), (902, 528, Suceso::Movio), (902, 584, Suceso::Clic), (995, 690, Suceso::Movio)];
+        let (mut a, mut b) = (caja(), caja());
+        for (x, y, s) in pasos {
+            vuelta(&mut a, x, y, s);
+            vuelta(&mut b, x, y, s);
+        }
+        assert_eq!(a, b, "las mismas entradas dan el mismo tensor, casilla por casilla");
+    }
+}

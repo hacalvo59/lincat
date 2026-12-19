@@ -115,11 +115,59 @@ pub const CAPAS: [Entrada; capa::N] = [
     entrada(capa::RESERVA, "Reserva"),
 ];
 
-/// Los catálogos que se llenan en los pasos 2 y 3.
+/// Las funciones de la interfaz: un número, un proceso. Todas con la misma firma (leen las
+/// casillas del widget y lo que trajo el bus en la vuelta; dejan su resultado en casillas). El
+/// código de cada una está en `rustgraph-logica`.
+pub mod funcion {
+    /// ¿El puntero está sobre el lugar del widget?
+    pub const ENCIMA: u8 = 1;
+    /// ¿El puntero está en la zona que lo llama?
+    pub const CERCA: u8 = 2;
+    /// El suceso es para este widget (que no lo vea nadie más).
+    pub const TOMAR: u8 = 3;
+    /// Un clic sobre un renglón habilitado: lo elige y avisa «tocado».
+    pub const TOCAR: u8 = 4;
+    /// Se esconde después de tocar.
+    pub const ESCONDER_AL_TOCAR: u8 = 5;
+    /// Se esconde con un clic afuera.
+    pub const ESCONDER_CLIC_AFUERA: u8 = 6;
+    /// Se esconde con Esc.
+    pub const ESCONDER_CON_ESC: u8 = 7;
+    /// Aparece cuando el puntero llega a la zona que lo llama.
+    pub const APARECER_CERCA: u8 = 8;
+    /// Se esconde cuando el puntero sale de él y de la zona que lo llama.
+    pub const ESCONDER_LEJOS: u8 = 9;
+    /// Marca el renglón que está bajo el puntero.
+    pub const MARCAR_RENGLON: u8 = 10;
+    /// Enciende el resaltado sobre el renglón marcado (si está habilitado).
+    pub const RESALTAR_MARCADO: u8 = 11;
+}
+
+pub const FUNCIONES: [Entrada; 11] = [
+    entrada(funcion::ENCIMA, "puntero encima"),
+    entrada(funcion::CERCA, "puntero cerca"),
+    entrada(funcion::TOMAR, "tomar el suceso"),
+    entrada(funcion::TOCAR, "tocar"),
+    entrada(funcion::ESCONDER_AL_TOCAR, "esconder al tocar"),
+    entrada(funcion::ESCONDER_CLIC_AFUERA, "esconder con clic afuera"),
+    entrada(funcion::ESCONDER_CON_ESC, "esconder con esc"),
+    entrada(funcion::APARECER_CERCA, "aparecer cerca"),
+    entrada(funcion::ESCONDER_LEJOS, "esconder lejos"),
+    entrada(funcion::MARCAR_RENGLON, "marcar el renglón"),
+    entrada(funcion::RESALTAR_MARCADO, "resaltar lo marcado"),
+];
+
+/// Los bits del aviso de un widget: el número es el bit (se suman con OR sin perder nada).
+pub mod aviso {
+    /// Tocaron el widget (o uno de sus renglones).
+    pub const TOCADO: u8 = 0;
+}
+
+pub const AVISOS: [Entrada; 1] = [entrada(aviso::TOCADO, "tocado")];
+
+/// Los catálogos que se llenan en el paso 3.
 pub const WIDGETS: [Entrada; 0] = [];
-pub const FUNCIONES: [Entrada; 0] = [];
 pub const LOGICA: [Entrada; 0] = [];
-pub const AVISOS: [Entrada; 0] = [];
 
 /// Las filas de un catálogo (`None` si el catálogo no existe).
 const fn filas(catalogo: u8) -> Option<&'static [Entrada]> {
@@ -210,10 +258,17 @@ mod tests {
     }
 
     #[test]
+    fn los_avisos_entran_en_la_casilla() {
+        // Una casilla lleva 128 bits: a lo sumo 128 avisos.
+        assert!(AVISOS.iter().all(|a| a.numero < 128));
+    }
+
+    #[test]
     fn lo_que_no_existe_se_dice() {
         assert_eq!(nombre(Clave::nueva(cat::CAPAS, 7)), None);
         assert_eq!(nombre(Clave::nueva(N_CATALOGOS, 0)), None);
         assert!(!existe(Clave::nueva(cat::WIDGETS, 0)), "Widgets todavía está vacío");
+        assert!(!existe(Clave::nueva(cat::FUNCIONES, 0)), "las funciones empiezan en 1: el 0 es «ninguna»");
         assert_eq!(buscar(cat::CAPAS, "Sombrero"), None);
         assert_eq!(buscar(cat::CAPAS, "Sombra"), Some(Clave::nueva(cat::CAPAS, capa::SOMBRA)));
     }
