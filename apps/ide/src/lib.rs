@@ -256,6 +256,7 @@ pub struct App {
     ver_explorador: bool,
     ver_terminal: bool,
     arbol: Arbol<'static>,
+    explorador: explorador::Explorador,
     editores: &'static mut [Editor<'static>],
     /// La ruta de cada ranura de editor (None = libre).
     rutas: [Option<Ruta>; MAX_ARCHIVOS],
@@ -511,9 +512,9 @@ impl App {
             arbol: {
                 let mut a = Arbol::nuevo(m.nodos, m.nombres);
                 a.icono_de = Some(icono_archivo);
-                a.un_clic = true;
                 a
             },
+            explorador: explorador::Explorador::nuevo(),
             editores,
             rutas: [const { None }; MAX_ARCHIVOS],
             pestanas: pestanas::PestanasIde::nuevas(),
@@ -823,7 +824,6 @@ impl App {
             e.teclado.distribucion = d;
         }
         self.terminal.teclado.distribucion = d;
-        self.arbol.teclado.distribucion = d;
         self.archivos.teclado.distribucion = d;
     }
 
@@ -2569,7 +2569,6 @@ impl App {
         }
         if (a_todos || destino == Some(EXPLORADOR)) && self.lateral == Lateral::Explorador {
             if let Some(r) = r_explorador {
-                self.arbol.foco = self.foco == Foco::Explorador;
                 // Las teclas del explorador: F2, Supr, Ctrl+C y Ctrl+V.
                 if let (Evento::TeclaPresionada(t), Foco::Explorador) = (*ev, self.foco) {
                     let elegido = self.arbol.elegido();
@@ -2585,10 +2584,14 @@ impl App {
                         return;
                     }
                 }
-                match self.arbol.procesar(ev, Self::area_arbol(r)) {
-                    (_, Some(AccionArbol::Abrir(n))) => self.abrir_nodo(n),
-                    (_, Some(AccionArbol::Alternar(n))) => self.cargar_carpeta(n),
-                    (_, Some(AccionArbol::Menu { nodo, punto })) => {
+                let accion = self.explorador.procesar(&mut self.arbol, ev, Self::area_arbol(r), self.raton, &self.teclado, self.foco == Foco::Explorador);
+                if self.explorador.hay_que_avisar() {
+                    self.avisar("Hay más carpetas abiertas de las que entran en el explorador: cerrá alguna", true);
+                }
+                match accion {
+                    Some(AccionArbol::Abrir(n)) => self.abrir_nodo(n),
+                    Some(AccionArbol::Alternar(n)) => self.cargar_carpeta(n),
+                    Some(AccionArbol::Menu { nodo, punto }) => {
                         self.menu_nodo = nodo;
                         let raiz = nodo.is_none_or(|n| self.arbol.padre(n).is_none());
                         let abierto = self.menu.abrir(punto, self.pantalla_rect(), self.copiado.is_some(), raiz);
@@ -2866,8 +2869,7 @@ impl App {
                         let buscado = b.patron() == self.panel_buscar.buscar().bytes() && b.op == self.panel_buscar.opciones() && !b.patron().is_empty();
                         self.panel_buscar.dibujar(s, p, Self::area_arbol(r), b, buscado, foco == Foco::Explorador);
                     } else {
-                        self.arbol.foco = foco == Foco::Explorador;
-                        self.arbol.dibujar(s, p, Self::area_arbol(r), ahora);
+                        self.explorador.dibujar(&self.arbol, s, p, Self::area_arbol(r), ahora, foco == Foco::Explorador);
                     }
                 }
                 EDITOR => {
@@ -3033,6 +3035,7 @@ pub mod busqueda;
 pub mod contextual;
 pub mod conversacion;
 pub mod dialogos;
+pub mod explorador;
 pub mod form_git;
 pub mod git;
 pub mod ia;
