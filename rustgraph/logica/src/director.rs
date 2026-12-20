@@ -1193,6 +1193,18 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         self.widget(e).is_some_and(|w| es_dialogo(w) || w == widget::ARCHIVOS) && self.tensor(e).is_some_and(|t| t.visible())
     }
 
+    /// Cierra el diálogo `e` sin elegir nada y sin avisar (la app lo cierra por su cuenta: al
+    /// salir, o cuando lo que preguntaba ya no hace falta). `false` si no es un diálogo o si ya
+    /// estaba cerrado.
+    #[must_use = "devuelve false si no es un diálogo o si ya estaba cerrado"]
+    pub fn cerrar_dialogo(&mut self, e: u8) -> bool {
+        if !self.widget(e).is_some_and(es_dialogo) || !self.dialogo_abierto(e) {
+            return false;
+        }
+        self.tensores.as_mut()[e as usize].con_bits(c0::ACTIVAS, VIVO, false);
+        true
+    }
+
     /// Abre o cierra el diálogo de archivos `e` (lo que muestra lo prepara la app en su módulo:
     /// `abrir_en`). `false` si no es un diálogo de archivos.
     #[must_use = "devuelve false si no es un diálogo de archivos"]

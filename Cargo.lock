@@ -193,6 +193,7 @@ dependencies = [
  "rustgraph-aspecto",
  "rustgraph-catalogo",
  "rustgraph-editor",
+ "rustgraph-entrada-texto",
  "rustgraph-interfaz",
  "rustgraph-logica",
  "rustgraph-png",

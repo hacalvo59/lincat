@@ -31,6 +31,7 @@ rustgraph-terminal = { path = "../../rustgraph/terminal" }
 rustgraph-interfaz = { path = "../../rustgraph/interfaz" }
 rustgraph-catalogo = { path = "../../rustgraph/catalogo" }
 rustgraph-logica = { path = "../../rustgraph/logica" }
+rustgraph-entrada-texto = { path = "../../rustgraph/entrada_texto" }
 rustgraph-portapapeles = { path = "../../rustgraph/portapapeles" }
 
 [dev-dependencies]

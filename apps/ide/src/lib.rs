@@ -21,7 +21,7 @@ use rustgraph_aspecto::{Icono, Paleta};
 use rustgraph_editor::{lenguaje, Editor};
 use rustgraph_interfaz::menu::{BarraMenu, ItemMenu, Menu, ALTO_BARRA};
 use rustgraph_interfaz::{AccionLanzador, Lanzador, MenuContextual};
-use rustgraph_interfaz::{AccionArbol, AccionPestana, Arbol, Dialogo, Distribucion, Marca, ModoDialogo, NodoArbol, Pestanas, Respuesta, RespuestaDialogo, TipoDialogo, ALTO_PESTANAS};
+use rustgraph_interfaz::{AccionArbol, AccionPestana, Arbol, Distribucion, Marca, ModoDialogo, NodoArbol, Pestanas, Respuesta, RespuestaDialogo, ALTO_PESTANAS};
 use rustgraph_render::{Rgb, Surface};
 use rustgraph_teclado::{codigo, Teclado};
 use rustgraph_terminal::{medida_para, Celda, Terminal};
@@ -276,7 +276,7 @@ pub struct App {
     proyecto: Option<Ruta>,
     recientes: [Option<Ruta>; MAX_RECIENTES],
     recientes_cambiados: bool,
-    dialogo: Dialogo,
+    dialogos: dialogos::Dialogos,
     pendiente: Pendiente,
     archivos: &'static mut DialogoArchivo<'static>,
     archivos_abierto: bool,
@@ -532,7 +532,7 @@ impl App {
             proyecto: None,
             recientes: [const { None }; MAX_RECIENTES],
             recientes_cambiados: false,
-            dialogo: Dialogo::nuevo(),
+            dialogos: dialogos::Dialogos::nuevo(),
             pendiente: Pendiente::Nada,
             archivos,
             archivos_abierto: false,
@@ -841,7 +841,6 @@ impl App {
         self.arbol.teclado.distribucion = d;
         self.archivos.teclado.distribucion = d;
         self.menu.teclado.distribucion = d;
-        self.dialogo.teclado.distribucion = d;
     }
 
     /// Los proyectos recientes, uno por línea (lo que `main` guarda en su archivo).
@@ -1225,7 +1224,7 @@ impl App {
         if self.hay_cambios() {
             self.proyecto_siguiente = Some(r);
             self.pendiente = Pendiente::CambiarProyecto;
-            let abierto = self.dialogo.abrir(TipoDialogo::Pregunta, "Cambios sin guardar", "Hay archivos con cambios sin guardar.", &["Guardar todo", "Descartar", "Cancelar"]);
+            let abierto = self.dialogos.abrir(dialogos::CAMBIOS, "Hay archivos con cambios sin guardar.", self.pantalla_rect());
             self.si_no_abrio(abierto);
             return;
         }
@@ -1270,7 +1269,7 @@ impl App {
     fn cerrar_proyecto(&mut self) {
         if self.hay_cambios() {
             self.pendiente = Pendiente::CerrarProyecto;
-            let abierto = self.dialogo.abrir(TipoDialogo::Pregunta, "Cambios sin guardar", "Hay archivos con cambios sin guardar.", &["Guardar todo", "Descartar", "Cancelar"]);
+            let abierto = self.dialogos.abrir(dialogos::CAMBIOS, "Hay archivos con cambios sin guardar.", self.pantalla_rect());
             self.si_no_abrio(abierto);
             return;
         }
@@ -1365,12 +1364,12 @@ impl App {
         match accion {
             id::NUEVO_ARCHIVO => {
                 self.pendiente = Pendiente::NuevoArchivo(carpeta);
-                let abierto = self.dialogo.entrada("Nuevo archivo", "Nombre del archivo:", "nuevo.rs");
+                let abierto = self.dialogos.pedir(dialogos::NUEVO_ARCHIVO, "Nombre del archivo:", "nuevo.rs", self.pantalla_rect());
                 self.si_no_abrio(abierto);
             }
             id::NUEVA_CARPETA => {
                 self.pendiente = Pendiente::NuevaCarpeta(carpeta);
-                let abierto = self.dialogo.entrada("Nueva carpeta", "Nombre de la carpeta:", "nueva");
+                let abierto = self.dialogos.pedir(dialogos::NUEVA_CARPETA, "Nombre de la carpeta:", "nueva", self.pantalla_rect());
                 self.si_no_abrio(abierto);
             }
             id::RENOMBRAR if !raiz => {
@@ -1380,7 +1379,7 @@ impl App {
                 let l = t.len().min(255);
                 actual[..l].copy_from_slice(&t[..l]);
                 self.pendiente = Pendiente::Renombrar(n);
-                let abierto = self.dialogo.entrada("Renombrar", "Nombre nuevo:", texto_de(&actual[..l]));
+                let abierto = self.dialogos.pedir(dialogos::RENOMBRAR, "Nombre nuevo:", texto_de(&actual[..l]), self.pantalla_rect());
                 self.si_no_abrio(abierto);
             }
             id::ELIMINAR if !raiz => {
@@ -1391,7 +1390,7 @@ impl App {
                 } else {
                     "¿Mandar el archivo a la papelera? Se puede recuperar desde ahí."
                 };
-                let abierto = self.dialogo.abrir(TipoDialogo::Pregunta, "Eliminar", texto, &["A la papelera", "Cancelar"]);
+                let abierto = self.dialogos.abrir(dialogos::ELIMINAR, texto, self.pantalla_rect());
                 self.si_no_abrio(abierto);
             }
             id::COPIAR if !raiz => {
@@ -1723,7 +1722,7 @@ impl App {
         let Some(ranura) = self.pestanas.dato(p).map(|d| d as usize) else { return };
         if self.editores[ranura].modificado() {
             self.pendiente = Pendiente::CerrarCambios(ranura);
-            let abierto = self.dialogo.abrir(TipoDialogo::Pregunta, "Cambios sin guardar", "El archivo tiene cambios sin guardar.", &["Guardar", "No guardar", "Cancelar"]);
+            let abierto = self.dialogos.abrir(dialogos::CAMBIOS_ARCHIVO, "El archivo tiene cambios sin guardar.", self.pantalla_rect());
             self.si_no_abrio(abierto);
             return;
         }
@@ -1870,7 +1869,7 @@ impl App {
             id::SALIR => {
                 if self.hay_cambios() {
                     self.pendiente = Pendiente::SalirCambios;
-                    let abierto = self.dialogo.abrir(TipoDialogo::Pregunta, "Salir", "Hay archivos con cambios sin guardar.", &["Guardar todo", "Salir sin guardar", "Cancelar"]);
+                    let abierto = self.dialogos.abrir(dialogos::SALIR, "Hay archivos con cambios sin guardar.", self.pantalla_rect());
                     self.si_no_abrio(abierto);
                 } else {
                     self.salir = true;
@@ -1941,14 +1940,15 @@ impl App {
                 self.marcar_git();
             }
             id::ATAJOS => {
-                let abierto = self.dialogo.mensaje(
-                "Atajos de teclado",
+                let abierto = self.dialogos.abrir(
+                dialogos::ATAJOS,
                 "Ctrl+O abrir carpeta · Ctrl+Mayús+N nuevo proyecto · Ctrl+S guardar · Ctrl+Mayús+S guardar todo · Ctrl+W cerrar pestaña · Ctrl+Tab otra pestaña · Ctrl+B explorador · Ctrl+J terminal (y pasar el foco) · Ctrl+Q salir. En la terminal, Ctrl+Mayús+V pega.",
+                self.pantalla_rect(),
                 );
                 self.si_no_abrio(abierto);
             }
             id::ACERCA => {
-                let abierto = self.dialogo.mensaje("IDE de RustGraph", "Hecho entero con RustGraph: sin escritorio gráfico, sin memoria dinámica y sin libc. Software libre (GPLv3).");
+                let abierto = self.dialogos.abrir(dialogos::ACERCA, "Hecho entero con RustGraph: sin escritorio gráfico, sin memoria dinámica y sin libc. Software libre (GPLv3).", self.pantalla_rect());
                 self.si_no_abrio(abierto);
             }
             _ => {}
@@ -1965,7 +1965,8 @@ impl App {
         match (p, boton) {
             (Pendiente::NuevoArchivo(c) | Pendiente::NuevaCarpeta(c), Some(0)) => {
                 let mut nombre = [0u8; 255];
-                let t = self.dialogo.texto_escrito().trim();
+                let escrito = self.dialogos.escrito(if matches!(p, Pendiente::NuevoArchivo(_)) { dialogos::NUEVO_ARCHIVO } else { dialogos::NUEVA_CARPETA });
+                let t = escrito.texto().trim();
                 let n = t.len().min(255);
                 nombre[..n].copy_from_slice(&t.as_bytes()[..n]);
                 let nombre = &nombre[..n];
@@ -1992,7 +1993,8 @@ impl App {
             }
             (Pendiente::Renombrar(nodo), Some(0)) => {
                 let mut nombre = [0u8; 255];
-                let t = self.dialogo.texto_escrito().trim();
+                let escrito = self.dialogos.escrito(dialogos::RENOMBRAR);
+                let t = escrito.texto().trim();
                 let n = t.len().min(255);
                 nombre[..n].copy_from_slice(&t.as_bytes()[..n]);
                 let nombre = &nombre[..n];
@@ -2099,7 +2101,7 @@ impl App {
                 );
                 let n = w.n;
                 self.pendiente = Pendiente::ReemplazarProyecto;
-                let abierto = self.dialogo.abrir(TipoDialogo::Pregunta, "Reemplazar en el proyecto", texto_de(&t[..n]), &["Reemplazar", "Cancelar"]);
+                let abierto = self.dialogos.abrir(dialogos::REEMPLAZAR, texto_de(&t[..n]), self.pantalla_rect());
                 self.si_no_abrio(abierto);
             }
         }
@@ -2207,7 +2209,13 @@ impl App {
     #[cfg(test)]
     fn responder_con_texto(&mut self, texto: &str) {
         let p = self.pendiente;
-        assert!(self.dialogo.entrada("", "", texto), "la respuesta de la prueba entra");
+        let e = match p {
+            Pendiente::NuevoArchivo(_) => dialogos::NUEVO_ARCHIVO,
+            Pendiente::NuevaCarpeta(_) => dialogos::NUEVA_CARPETA,
+            _ => dialogos::RENOMBRAR,
+        };
+        assert!(self.dialogos.pedir(e, "", texto, self.pantalla_rect()), "la respuesta de la prueba entra");
+        self.dialogos.cerrar();
         self.pendiente = p;
         self.responder(Respuesta::Boton(0));
     }
@@ -2396,8 +2404,8 @@ impl App {
             }
             return;
         }
-        if self.dialogo.abierto() {
-            if let (_, Some(r)) = self.dialogo.procesar(ev, self.pantalla_rect()) {
+        if self.dialogos.abierto() {
+            if let Some(r) = self.dialogos.procesar(ev, self.raton, &self.teclado) {
                 self.responder(r);
             }
             return;
@@ -2724,6 +2732,10 @@ impl App {
             self.parpadeo = fase;
             self.sucio = true;
         }
+        // El del campo del diálogo que pide un nombre, también.
+        if self.dialogos.momento(ahora_ns) {
+            self.sucio = true;
+        }
         self.ajustar_terminal();
         if !self.sucio {
             return false;
@@ -2781,10 +2793,7 @@ impl App {
             s.velar(self.pantalla_rect(), Rgb::new(0, 0, 0), 140);
             self.archivos.dibujar(s, &p, a);
         }
-        if self.dialogo.abierto() {
-            let pant = self.pantalla_rect();
-            self.dialogo.dibujar(s, &p, pant, ahora);
-        }
+        self.dialogos.dibujar(s, &p);
         // La caja de las opciones de la IA, encima de todo (puede salirse del panel).
         if self.abajo == Abajo::Ia && self.ver_terminal && self.pantalla == Pantalla::Trabajo {
             if let Some(r) = self.dist.rect_de(TERMINAL, self.rect_trabajo()) {
@@ -3048,6 +3057,7 @@ impl core::fmt::Write for Escritor<'_> {
 /// El formulario «Nuevo proyecto».
 pub mod busqueda;
 pub mod conversacion;
+pub mod dialogos;
 pub mod form_git;
 pub mod git;
 pub mod ia;

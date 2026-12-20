@@ -133,7 +133,7 @@ fn cerrar_con_cambios_pregunta() {
     let rn = a.ranura_activa().unwrap();
     a.editores[rn].insertar(b"# cambio\n");
     a.ejecutar(id::CERRAR_PESTANA);
-    assert!(a.dialogo.abierto(), "pregunta si guarda");
+    assert!(a.dialogos.abierto(), "pregunta si guarda");
     a.responder(Respuesta::Boton(2)); // Cancelar
     assert_eq!(a.pestanas.cantidad(), 1);
     a.ejecutar(id::CERRAR_PESTANA);
@@ -145,7 +145,7 @@ fn cerrar_con_cambios_pregunta() {
     let rn = a.ranura_activa().unwrap();
     a.editores[rn].insertar(b"# otro\n");
     a.ejecutar(id::SALIR);
-    assert!(!a.quiere_salir() && a.dialogo.abierto());
+    assert!(!a.quiere_salir() && a.dialogos.abierto());
     a.responder(Respuesta::Boton(0));
     assert!(a.quiere_salir());
     assert!(std::fs::read_to_string(std::format!("{}/Cargo.toml", t.0)).unwrap().starts_with("# otro"));
@@ -329,7 +329,7 @@ fn el_menu_del_explorador_crea_renombra_copia_pega_y_manda_a_la_papelera() {
     let docs = nodo(&a, "docs");
     // Nueva carpeta y nuevo archivo dentro de «docs».
     a.accion_explorador(id::NUEVA_CARPETA, Some(docs));
-    a.dialogo.cerrar();
+    a.dialogos.cerrar();
     a.pendiente = Pendiente::NuevaCarpeta(docs);
     a.responder_con_texto("planos");
     assert!(std::path::Path::new(&std::format!("{}/docs/planos", t.0)).is_dir());
@@ -368,7 +368,7 @@ fn el_menu_del_explorador_crea_renombra_copia_pega_y_manda_a_la_papelera() {
     // Eliminar: a la papelera (con su ficha), y la pestaña se cierra.
     let tapa = nodo(&a, "tapa.nc");
     a.accion_explorador(id::ELIMINAR, Some(tapa));
-    assert!(a.dialogo.abierto(), "pregunta antes");
+    assert!(a.dialogos.abierto(), "pregunta antes");
     a.responder(Respuesta::Boton(0));
     assert!(!std::path::Path::new(&std::format!("{}/docs/tapa.nc", t.0)).exists());
     let papelera = std::format!("{casa}/.local/share/Trash");
@@ -377,9 +377,9 @@ fn el_menu_del_explorador_crea_renombra_copia_pega_y_manda_a_la_papelera() {
     assert!(ficha.starts_with("[Trash Info]\nPath=") && ficha.contains("/docs/tapa.nc\nDeletionDate=20"), "{ficha}");
     assert_eq!(a.pestanas.cantidad(), 0, "la pestaña del archivo eliminado se cerró");
     // La raíz no se renombra ni se elimina.
-    a.dialogo.cerrar();
+    a.dialogos.cerrar();
     a.accion_explorador(id::ELIMINAR, None);
-    assert!(!a.dialogo.abierto() && a.aviso_error);
+    assert!(!a.dialogos.abierto() && a.aviso_error);
 }
 
 #[test]
@@ -1002,4 +1002,45 @@ fn la_ventana_de_un_archivo_largo_toma_lineas_enteras() {
     let v = ventana(t, 10, 12);
     assert!(v.len() <= 12 && v.ends_with(b"\n"), "{:?}", String::from_utf8_lossy(v));
     assert!(v.starts_with(b"dos") || v.starts_with(b"tres"), "{:?}", String::from_utf8_lossy(v));
+}
+
+#[test]
+fn los_dialogos_del_catalogo_se_contestan_con_el_teclado() {
+    use rustgraph_teclado::codigo;
+    let t = proyecto("dialogos");
+    let mut a = app();
+    a.abrir_proyecto(t.0.as_bytes());
+    // Los mensajes: los dos textos entran; Enter y Escape los cierran.
+    a.ejecutar(id::ATAJOS);
+    assert_eq!(a.dialogos.cual(), Some(dialogos::ATAJOS), "el texto de los atajos entra");
+    tecla(&mut a, codigo::ENTER);
+    assert!(!a.dialogos.abierto());
+    a.ejecutar(id::ACERCA);
+    assert_eq!(a.dialogos.cual(), Some(dialogos::ACERCA));
+    tecla(&mut a, codigo::ESC);
+    assert!(!a.dialogos.abierto());
+    // Cerrar con cambios: Tab, Tab y Enter es «Cancelar»; Tab y Enter, «No guardar».
+    a.abrir_archivo(std::format!("{}/Cargo.toml", t.0).as_bytes());
+    let rn = a.ranura_activa().unwrap();
+    a.editores[rn].insertar(b"# cambio\n");
+    a.ejecutar(id::CERRAR_PESTANA);
+    assert_eq!(a.dialogos.cual(), Some(dialogos::CAMBIOS_ARCHIVO));
+    for k in [codigo::TAB, codigo::TAB, codigo::ENTER] {
+        tecla(&mut a, k);
+    }
+    assert!(!a.dialogos.abierto() && a.pestanas.cantidad() == 1, "cancelado: la pestaña sigue");
+    a.ejecutar(id::CERRAR_PESTANA);
+    for k in [codigo::TAB, codigo::ENTER] {
+        tecla(&mut a, k);
+    }
+    assert_eq!(a.pestanas.cantidad(), 0, "no guardar: se cerró");
+    // Un archivo nuevo con acento, con el teclado latinoamericano (tecla muerta y vocal).
+    a.fijar_teclado(rustgraph_teclado::Distribucion::Latinoamerica);
+    a.accion_explorador(id::NUEVO_ARCHIVO, None);
+    assert_eq!(a.dialogos.cual(), Some(dialogos::NUEVO_ARCHIVO));
+    for k in [26, 30, 49, 52, 19, 31, codigo::ENTER] {
+        tecla(&mut a, k);
+    }
+    assert!(!a.dialogos.abierto());
+    assert!(std::path::Path::new(&std::format!("{}/án.rs", t.0)).exists(), "se creó «án.rs»");
 }
