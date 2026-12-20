@@ -14,7 +14,7 @@ use rustgraph_editor::OpcionesBusqueda;
 use motor::q64::Q64;
 use rustgraph_catalogo::{aviso, widget};
 use rustgraph_interfaz::campo::{CampoLinea, ALTO_CAMPO};
-use rustgraph_interfaz::Lineas;
+use rustgraph_interfaz::LineasFijas;
 use rustgraph_logica::{declarar, Lugar, Relaciones};
 use rustgraph_render::Surface;
 use rustgraph_teclado::{codigo, Teclado};
@@ -62,7 +62,7 @@ enum Parte {
 
 pub struct PanelBuscar {
     /// «Buscar» y «Reemplazar»: los lleva el director.
-    campos: Lineas<2>,
+    campos: LineasFijas<2>,
     pub mayusculas: bool,
     pub palabra: bool,
     /// Qué tiene el teclado (Buscar, Reemplazar o la lista).
@@ -81,7 +81,7 @@ impl Default for PanelBuscar {
 
 impl PanelBuscar {
     pub fn nuevo() -> Self {
-        let mut campos = Lineas::cargar(&CAMPOS);
+        let mut campos = LineasFijas::cargar(&CAMPOS);
         // Los dos aceptan la «/» (las rutas); vacíos, siempre entran.
         let mut c = CampoLinea::nuevo();
         c.con_barra = true;

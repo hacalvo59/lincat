@@ -12,7 +12,7 @@ use rustgraph_aspecto::{Icono, Paleta};
 use motor::q64::Q64;
 use rustgraph_catalogo::{aviso, widget};
 use rustgraph_interfaz::campo::{CampoLinea, ALTO_CAMPO};
-use rustgraph_interfaz::Lineas;
+use rustgraph_interfaz::LineasFijas;
 use rustgraph_logica::{declarar, Lugar, Relaciones};
 use rustgraph_render::Surface;
 use rustgraph_teclado::{codigo, Teclado};
@@ -55,7 +55,7 @@ pub struct FormNuevo {
     pub abierta: bool,
     pub ubicacion: Ruta,
     /// El nombre: lo lleva el director.
-    campos: Lineas<1>,
+    campos: LineasFijas<1>,
     pub libreria: bool,
     /// `None`: la ubicación no es un workspace; `Some(si)`: lo es, y si se agrega a sus miembros.
     pub workspace: Option<bool>,
@@ -67,7 +67,7 @@ pub struct FormNuevo {
 
 impl FormNuevo {
     pub fn nuevo() -> Self {
-        FormNuevo { abierta: false, ubicacion: Ruta::vacia(), campos: Lineas::cargar(&CAMPOS), libreria: false, workspace: None, error: "", raton: Point2D::new(0, 0), area: Rect::new(0, 0, 0, 0) }
+        FormNuevo { abierta: false, ubicacion: Ruta::vacia(), campos: LineasFijas::cargar(&CAMPOS), libreria: false, workspace: None, error: "", raton: Point2D::new(0, 0), area: Rect::new(0, 0, 0, 0) }
     }
 
     /// Abre el formulario en la ubicación `ubicacion`.

@@ -18,7 +18,8 @@
 //!     declarar(r.al(aviso::ACEPTAR, "aceptar"));
 //!     r
 //! };
-//! let mut l = Lineas::cargar(&CAMPOS);
+//! let mut l = LineasFijas::cargar(&CAMPOS);      // pocos: sus tensores, adentro
+//! let mut m = Lineas::cargar_en(&MUCHOS, memoria); // muchos: en la memoria que da `main`
 //! l.colocar(0, rect_buscar);
 //! let en = l.evento(&ev, puntero, &teclado);   // en.aceptado == Some(0): Enter en «Buscar»
 //! l.dibujar(s, p, 0);
@@ -49,23 +50,44 @@ pub struct EnLasLineas {
     pub foco: Option<u8>,
 }
 
-/// `N` campos de una línea, cargados por el director (sus tensores, adentro).
-pub struct Lineas<const N: usize> {
-    d: Director<'static, [TensorWidget; N], N, 0>,
+/// `N` campos de una línea, cargados por el director. Sus tensores (unos 4 KB cada uno) van en
+/// `S`: adentro si son pocos ([`LineasFijas`]), o en la memoria que da `main` (`&mut
+/// [TensorWidget]`, al menos `N`) si son muchos.
+pub struct Lineas<S, const N: usize> {
+    d: Director<'static, S, N, 0>,
 }
 
-impl<const N: usize> Lineas<N> {
-    /// Carga los campos. Las relaciones son fijas (las prueban las pruebas de quien las
-    /// declara): si no se pueden cargar es una falla del programa, no del usuario.
+/// Pocos campos, con sus tensores adentro.
+pub type LineasFijas<const N: usize> = Lineas<[TensorWidget; N], N>;
+
+impl<const N: usize> LineasFijas<N> {
+    /// Carga los campos con sus tensores adentro.
     ///
     /// # Panics
     ///
-    /// Si las relaciones no son solo campos de una línea de lugar fijo que llevan a «aceptar».
+    /// Como [`Lineas::cargar_en`].
     pub fn cargar(rel: &'static Relaciones<N, 0>) -> Self {
+        Self::cargar_en(rel, core::array::from_fn(|_| TensorWidget::nuevo()))
+    }
+}
+
+impl<S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const N: usize> Lineas<S, N> {
+    /// Carga los campos en `tensores` (al menos `N`; los deja como nuevos). Las relaciones son
+    /// fijas (las prueban las pruebas de quien las declara): si no se pueden cargar es una falla
+    /// del programa, no del usuario.
+    ///
+    /// # Panics
+    ///
+    /// Si las relaciones no son solo campos de una línea de lugar fijo que llevan a «aceptar», o
+    /// si faltan tensores.
+    pub fn cargar_en(rel: &'static Relaciones<N, 0>, mut tensores: S) -> Self {
+        for t in tensores.as_mut().iter_mut() {
+            *t = TensorWidget::nuevo();
+        }
         // Todo lo que hace falta: la función de Enter. Sin paneles ni textos.
         let grande = Q64::de_entero(1 << 20);
         let app = Aplicacion { funciones: &FUNCIONES, condiciones: &[], textos: &[], paneles: &[], pantalla: [grande, grande] };
-        match Director::cargar(rel, &app, core::array::from_fn(|_| TensorWidget::nuevo())) {
+        match Director::cargar(rel, &app, tensores) {
             Ok(d) => Lineas { d },
             Err(e) => {
                 let mut b = [0u8; rustgraph_logica::LARGO_MENSAJE];
@@ -144,13 +166,36 @@ impl<const N: usize> Lineas<N> {
         EnLasLineas { tomado: s.tomado, cambio, aceptado, foco: self.foco() }
     }
 
+    /// Una tecla para el campo `e`, de un formulario que lleva él mismo el foco y los clics:
+    /// el campo toma el foco y la tecla va por su función del catálogo (escribir en la línea),
+    /// con el teclado de la app. `true` si hizo algo (escribió, borró, movió el cursor o dejó una
+    /// tecla muerta esperando). Enter y Tab no van: son del formulario (`false`).
+    pub fn tecla(&mut self, e: u8, k: u32, teclado: &Teclado) -> bool {
+        if matches!(k, codigo::ENTER | codigo::KP_ENTER | codigo::TAB) || !self.d.enfocar(e) {
+            return false;
+        }
+        let s = self.d.vuelta(&Entrada::en(0, 0, rustgraph_logica::Suceso::Tecla(k)).con_teclado(*teclado), 0);
+        for e in 0..N as u8 {
+            self.d.tomar_cambios(e);
+        }
+        s.tomado
+    }
+
+    /// Dibuja el campo `e` en `r` con `marcador` (lo que se ve vacío), leído de su tensor: para
+    /// el formulario que da el lugar y el marcador al dibujar (las unidades de cada número).
+    pub fn dibujar_en(&self, s: &Surface, p: &Paleta, e: u8, r: Rect, marcador: &str) {
+        if self.d.tensor(e).is_some() {
+            self.campo(e).dibujar(s, p, r, marcador);
+        }
+    }
+
     /// Dibuja el campo `e` (su marcador: la etiqueta declarada).
     pub fn dibujar(&self, s: &Surface, p: &Paleta, e: u8) {
         crate::capas::dibujar(s, p, &self.d, e, &[]);
     }
 
     /// El director de los campos (para leer sus tensores).
-    pub fn director(&self) -> &Director<'static, [TensorWidget; N], N, 0> {
+    pub fn director(&self) -> &Director<'static, S, N, 0> {
         &self.d
     }
 }
@@ -161,6 +206,7 @@ mod tests {
     use rustgraph_catalogo::{aviso, widget};
     use rustgraph_logica::{declarar, Lugar};
     use rustgraph_teclado::Distribucion;
+    extern crate std;
 
     static DOS: Relaciones<2, 0> = {
         let mut r = Relaciones::nueva();
@@ -174,7 +220,7 @@ mod tests {
 
     #[test]
     fn escriben_aceptan_y_dejan_tab_al_formulario() {
-        let mut l = Lineas::cargar(&DOS);
+        let mut l = LineasFijas::cargar(&DOS);
         let t = Teclado::nuevo(Distribucion::Latinoamerica);
         let p = Point2D::new(0, 0);
         assert!(l.colocar(0, Rect::new(10, 10, 200, 34)) && l.colocar(1, Rect::new(10, 50, 200, 34)));
@@ -211,12 +257,55 @@ mod tests {
         // Lo borrado no queda en el tensor (ni lo que sobra de un texto más largo).
         use rustgraph_catalogo::capa;
         use rustgraph_logica::Dir;
-        let casilla = |l: &Lineas<2>, k: u8| l.director().tensor(1).unwrap().leer(Dir::nueva(capa::RESERVA, k)).0;
+        let casilla = |l: &LineasFijas<2>, k: u8| l.director().tensor(1).unwrap().leer(Dir::nueva(capa::RESERVA, k)).0;
         assert!(l.poner(1, "una clave bastante larga"));
         assert!(l.poner(1, "otra"));
         assert_eq!(casilla(&l, 2), 0, "lo que sobraba de la clave larga");
         l.borrar(1);
         assert!((1..=17).all(|k| casilla(&l, k) == 0));
         assert_eq!(l.campo(1).texto(), "");
+    }
+
+    #[test]
+    fn el_formulario_que_lleva_el_foco_le_pasa_las_teclas() {
+        let mut l = LineasFijas::cargar(&DOS);
+        let t = Teclado::nuevo(Distribucion::Latinoamerica);
+        // La tecla va al campo que dice el formulario (toma el foco).
+        assert!(l.tecla(1, 30, &t));
+        assert_eq!((l.campo(1).texto(), l.foco()), ("a", Some(1)));
+        // La tecla muerta espera (hizo algo); la vocal la completa.
+        assert!(l.tecla(0, 26, &t) && l.tecla(0, 18, &t));
+        assert_eq!(l.campo(0).texto(), "é");
+        // Retroceso borra; sin nada que borrar, no hace nada.
+        assert!(l.tecla(0, codigo::RETROCESO, &t));
+        assert!(!l.tecla(0, codigo::RETROCESO, &t));
+        // Enter y Tab son del formulario; un campo que no existe, nada.
+        assert!(!l.tecla(0, codigo::ENTER, &t) && !l.tecla(0, codigo::TAB, &t) && !l.tecla(5, 30, &t));
+        // Se dibuja donde dice el formulario, igual que el campo de siempre.
+        let p = Paleta::oscura();
+        let (w, h) = (220u32, 40u32);
+        let pintar = |f: &dyn Fn(&Surface)| {
+            let mut px = std::vec![0u32; (w * h) as usize];
+            // SAFETY: el buffer mide w × h y vive mientras se usa la vista.
+            let s = unsafe { Surface::new(px.as_mut_ptr(), w, h, w, 16, 8, 0) };
+            f(&s);
+            px
+        };
+        let r = Rect::new(4, 3, 200, 34);
+        let mut c = CampoLinea::nuevo();
+        c.fijar("a");
+        // El foco quedó en el otro campo.
+        assert_eq!(l.foco(), Some(0));
+        assert_eq!(pintar(&|s| l.dibujar_en(s, &p, 1, r, "mm")), pintar(&|s| c.dibujar(s, &p, r, "mm")));
+    }
+
+    #[test]
+    fn muchos_van_en_la_memoria_de_main() {
+        // Lo que tenía la memoria no importa: se deja como nuevo.
+        let mut memoria = std::vec![TensorWidget::nuevo(); 3];
+        memoria[0].poner_entero(rustgraph_logica::tensor::c0::RENGLONES, 99);
+        let mut l: Lineas<&mut [TensorWidget], 2> = Lineas::cargar_en(&DOS, &mut memoria[..]);
+        assert!(l.poner(0, "mesa") && l.poner(1, "silla"));
+        assert_eq!((l.campo(0).texto(), l.campo(1).texto()), ("mesa", "silla"));
     }
 }

@@ -14,7 +14,7 @@ use rustgraph_aspecto::{Icono, Paleta};
 use motor::q64::Q64;
 use rustgraph_catalogo::{aviso, widget};
 use rustgraph_interfaz::campo::{CampoLinea, ALTO_CAMPO};
-use rustgraph_interfaz::Lineas;
+use rustgraph_interfaz::LineasFijas;
 use rustgraph_logica::{declarar, Lugar, Relaciones};
 use rustgraph_render::Surface;
 use rustgraph_teclado::{codigo, Teclado};
@@ -61,7 +61,7 @@ pub struct FormGit {
     pub abierta: bool,
     pub modo: ModoGit,
     /// El mensaje del commit y la clave del remoto (puntos; no se guarda): los lleva el director.
-    campos: Lineas<2>,
+    campos: LineasFijas<2>,
     /// Agregar todos los cambios antes de confirmar.
     pub todo: bool,
     /// Cuántos archivos con cambios hay (para mostrarlo al confirmar).
@@ -79,7 +79,7 @@ impl Default for FormGit {
 
 impl FormGit {
     pub fn nuevo() -> Self {
-        let mut campos = Lineas::cargar(&CAMPOS);
+        let mut campos = LineasFijas::cargar(&CAMPOS);
         let mut c = CampoLinea::nuevo();
         c.con_barra = true;
         campos.poner_campo(MENSAJE, &c);
