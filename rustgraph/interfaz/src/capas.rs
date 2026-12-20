@@ -336,7 +336,8 @@ where
 /// da la app (`renglones.texto(e, 0)`, el mismo que dio a `abrir_dialogo`). Sombra: su lugar
 /// oscurecido (cada píxel mezclado con negro) y la sombra de la caja. Contenido: la caja, el
 /// ícono (el de su fila; sin ninguno, el de información; el de advertencia va con el color de
-/// lo destructivo), el título (su etiqueta), la «×», el texto y los botones (el marcado, del
+/// lo destructivo), el título (su etiqueta, o el que da la app en `renglones.texto(e, 1)` si
+/// no está vacío: el que cambia, como «Error» o «Guardado»), la «×», el texto y los botones (el marcado, del
 /// acento). Borde: el contorno de la caja. Resaltado: la «×» y el botón bajo el puntero. El que
 /// pide un texto suma su campo entre el texto y los botones, en el Contenido (el campo de
 /// siempre, armado con lo que guarda el tensor, siempre con el foco y sin marcador).
@@ -377,7 +378,9 @@ where
         let icono = Icono::de_numero(n as u8).filter(|_| n > 0).unwrap_or(Icono::Info);
         let color = if icono == Icono::Advertencia { p.destructivo } else { p.acento };
         icono.dibujar(s, caja.x + relleno, caja.y + relleno, 22, color);
-        dibujar_texto_con(s, caja.x + relleno + 30, caja.y + relleno + 2, d.etiqueta(e).unwrap_or(""), &Fuente::NEGRITA, p.texto);
+        let de_la_app = renglones.texto(e, 1);
+        let titulo = if de_la_app.is_empty() { d.etiqueta(e).unwrap_or("") } else { de_la_app };
+        dibujar_texto_con(s, caja.x + relleno + 30, caja.y + relleno + 2, titulo, &Fuente::NEGRITA, p.texto);
     }
     if resaltado && sobre_cerrar {
         s.fill_rounded_rect(c, 4, mezclar(p.texto, p.fondo, 40));

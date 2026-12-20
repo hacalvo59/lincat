@@ -11,6 +11,7 @@
 
 mod capas;
 mod cubo;
+pub mod avisos;
 pub mod barra;
 pub mod cinta;
 pub mod config;
@@ -34,7 +35,7 @@ use paneles::IdPanel;
 use config::{Config, TextoFijo};
 use diseno::Diseno;
 use core::fmt::Write;
-use rustgraph_aspecto::{Icono, Paleta};
+use rustgraph_aspecto::Paleta;
 use bus::Evento;
 use herramientas::{RespuestaHerramientas, VentanaHerramientas};
 use proceso_ui::{RespuestaProceso, VentanaProceso};
@@ -417,9 +418,9 @@ pub struct App<'a> {
     usar_claro: bool,
     pantalla: Pantalla,
     modal: Modal,
-    modal_titulo: TextoFijo<64>,
+    /// El texto entero del último aviso (el que se ve puede ir cortado).
     modal_texto: TextoFijo<480>,
-    modal_si: &'static str,
+    avisos: avisos::Avisos,
     menu: barra::BarraCam,
     /// Cinta de comandos, acceso rápido y barras flotantes de las vistas.
     pub cinta: Cinta,
@@ -602,9 +603,8 @@ impl<'a> App<'a> {
             config,
             pantalla: Pantalla::Inicio { hasta_ns: hasta },
             modal: Modal::Ninguno,
-            modal_titulo: TextoFijo::vacio(),
             modal_texto: TextoFijo::vacio(),
-            modal_si: "Aceptar",
+            avisos: avisos::Avisos::nuevos(),
             menu: barra::BarraCam::nueva(Rect::new(0, 0, ancho, ALTO_BARRA), alto),
             cinta: Cinta::nueva(),
             rapida: BarraChica::nueva(cinta::RAPIDA, 30, false),
@@ -908,33 +908,34 @@ impl<'a> App<'a> {
         Rect::new((self.ancho - w) as i32 / 2, (self.alto - h) as i32 / 2, w, h)
     }
 
-    fn area_modal(&self) -> Rect {
-        let w = self.ancho.min(640).saturating_sub(40);
-        Rect::new((self.ancho - w) as i32 / 2, self.alto as i32 / 2 - 100, w, 190)
-    }
-    fn botones_modal(&self) -> (Rect, Rect) {
-        let m = self.area_modal();
-        let si = Rect::new(m.right() as i32 - 140, m.bottom() as i32 - 52, 124, 36);
-        let no = Rect::new(si.x - 136, si.y, 124, 36);
-        (si, no)
-    }
-
     // ── Avisos ───────────────────────────────────────────────────────
 
+    /// Un aviso con «Aceptar» (`error`: con el ícono de advertencia). Si no entra en la
+    /// pantalla, va a la consola.
     fn mensaje(&mut self, titulo: &str, texto: &str, error: bool) {
-        self.modal = Modal::Mensaje { error };
-        self.modal_titulo = TextoFijo::de(titulo);
+        let e = if error { avisos::ERROR } else { avisos::MENSAJE };
         self.modal_texto = TextoFijo::de(texto);
-        self.modal_si = "Aceptar";
+        self.modal = if self.abrir_aviso(e, titulo, texto) { Modal::Mensaje { error } } else { Modal::Ninguno };
         self.sucio = true;
     }
 
-    fn preguntar(&mut self, accion: Pendiente, titulo: &str, texto: &str, si: &'static str) {
-        self.modal = Modal::Pregunta(accion);
-        self.modal_titulo = TextoFijo::de(titulo);
+    /// Pregunta `aviso` (una de las preguntas de [`avisos`]): con el sí hace `accion`. Si no
+    /// entra en la pantalla, no hace nada y lo dice en la consola.
+    fn preguntar(&mut self, accion: Pendiente, aviso: u8, texto: &str) {
         self.modal_texto = TextoFijo::de(texto);
-        self.modal_si = si;
+        self.modal = if self.abrir_aviso(aviso, "", texto) { Modal::Pregunta(accion) } else { Modal::Ninguno };
         self.sucio = true;
+    }
+
+    /// Abre el aviso en la pantalla entera. `false` si no entra: lo escribe en la consola.
+    fn abrir_aviso(&mut self, e: u8, titulo: &str, texto: &str) -> bool {
+        if self.avisos.abrir(e, titulo, texto, Rect::new(0, 0, self.ancho, self.alto)) {
+            return true;
+        }
+        for t in ["CAM: el aviso no entra en la pantalla: ", titulo, ": ", texto, "\n"] {
+            let _ = k::escribir_todo(2, t.as_bytes());
+        }
+        false
     }
 
     fn error_archivo(&mut self, que: &str, ruta: &[u8], e: Errno) {
@@ -1641,6 +1642,10 @@ impl<'a> App<'a> {
         let ok = self.diseno.bloque().is_some() && (!silencioso || self.diseno.pieza_incompleta().is_none()) && self.mecanizar_diseno();
         self.armando_gestor = false;
         if silencioso {
+            // Lo que se haya avisado en silencio no se ve.
+            if !matches!(modal, Modal::Pregunta(_) | Modal::Mensaje { .. }) {
+                self.avisos.cerrar();
+            }
             self.modal = modal;
         }
         if ok {
@@ -2520,7 +2525,7 @@ impl<'a> App<'a> {
                 if self.dialogo.elegida_existe() {
                     let mut t: TextoFijo<240> = TextoFijo::vacio();
                     let _ = write!(t, "\"{}\" ya existe. ¿Querés reemplazarlo?", nombre_de(ruta.como_bytes()));
-                    self.preguntar(Pendiente::Sobrescribir(p), "Reemplazar archivo", t.como_str(), "Reemplazar");
+                    self.preguntar(Pendiente::Sobrescribir(p), avisos::REEMPLAZAR, t.como_str());
                 } else {
                     self.guardar_segun(p, ruta.como_bytes());
                 }
@@ -2563,7 +2568,7 @@ impl<'a> App<'a> {
             _ => (programa, "El programa tiene cambios sin guardar. ¿Descartarlos?"),
         };
         if hay {
-            self.preguntar(accion, "Cambios sin guardar", texto, "Descartar");
+            self.preguntar(accion, avisos::DESCARTAR, texto);
         } else {
             self.hacer(accion);
         }
@@ -3375,14 +3380,8 @@ impl<'a> App<'a> {
     }
 
     fn evento_modal(&mut self, ev: &Evento) {
-        let (si, no) = self.botones_modal();
-        let respuesta = match *ev {
-            Evento::MouseClick(p) if si.contains(p) => Some(true),
-            Evento::MouseClick(p) if no.contains(p) && matches!(self.modal, Modal::Pregunta(_)) => Some(false),
-            Evento::TeclaPresionada(codigo::ENTER | codigo::KP_ENTER) => Some(true),
-            Evento::TeclaPresionada(codigo::ESC) => Some(false),
-            _ => None,
-        };
+        let (cambio, respuesta) = self.avisos.procesar(ev, self.raton, &self.teclado);
+        self.sucio |= cambio;
         if let Some(r) = respuesta {
             let modal = self.modal;
             self.modal = Modal::Ninguno;
@@ -3504,7 +3503,7 @@ impl<'a> App<'a> {
         self.contextual.dibujar(s, &p);
         match self.modal {
             Modal::Dialogo(_) => self.vista_archivos.dibujar(&mut self.dialogo, s, &p),
-            Modal::Pregunta(_) | Modal::Mensaje { .. } => self.dibujar_modal(s, &p),
+            Modal::Pregunta(_) | Modal::Mensaje { .. } => self.avisos.dibujar(s, &p),
             Modal::Herramientas => {
                 let a = self.area_herramientas_ventana();
                 self.ventana_herramientas.dibujar(s, &p, a);
@@ -3705,49 +3704,6 @@ impl<'a> App<'a> {
         };
         let w = ancho_texto_con(d.como_str(), &Fuente::PEQUENA) as i32;
         dibujar_texto_con(s, a.right() as i32 - 12 - w, y, d.como_str(), &Fuente::PEQUENA, color);
-    }
-
-    fn dibujar_modal(&self, s: &Surface, p: &Paleta) {
-        let m = self.area_modal();
-        let caja = Estilo::vacio()
-            .con(Capa::Sombra { dx: 0, dy: 6, blur: 24, spread: 0, color: Rgb::new(0, 0, 0), alpha: if p.oscura { 170 } else { 90 } }, NORMAL)
-            .con(Capa::Relleno(Pintura::Solido(p.fondo)), NORMAL)
-            .con(Capa::Borde { grosor: 1, pintura: Pintura::Solido(p.borde()), lado: Lado::Dentro }, NORMAL);
-        s.pintar_estilo(m, 12, &caja, NORMAL);
-        let error = matches!(self.modal, Modal::Mensaje { error: true });
-        let icono = if error { Icono::Advertencia } else { Icono::Info };
-        icono.dibujar(s, m.x + 20, m.y + 20, 28, if error { p.destructivo } else { p.acento });
-        dibujar_texto_con(s, m.x + 60, m.y + 22, self.modal_titulo.como_str(), &Fuente::NEGRITA, p.texto);
-        // Texto en hasta 3 líneas (corte por palabras).
-        let sm = s.con_recorte(Rect::new(m.x + 60, m.y + 50, m.w - 80, 80));
-        let ancho = m.w as i32 - 80;
-        let mut y = m.y + 54;
-        let mut linea: TextoFijo<240> = TextoFijo::vacio();
-        for palabra in self.modal_texto.como_str().split(' ') {
-            let mut prueba = linea;
-            if !prueba.esta_vacio() {
-                prueba.agregar(" ");
-            }
-            prueba.agregar(palabra);
-            if ancho_texto_con(prueba.como_str(), &Fuente::NORMAL) as i32 > ancho && !linea.esta_vacio() {
-                dibujar_texto_con(&sm, m.x + 60, y, linea.como_str(), &Fuente::NORMAL, p.texto);
-                y += 24;
-                linea = TextoFijo::de(palabra);
-            } else {
-                linea = prueba;
-            }
-        }
-        dibujar_texto_con(&sm, m.x + 60, y, linea.como_str(), &Fuente::NORMAL, p.texto);
-        let (si, no) = self.botones_modal();
-        let boton = |r: Rect, t: &str, sugerido: bool| {
-            s.fill_rounded_rect(r, 8, if sugerido { if error { p.destructivo } else { p.acento } } else { p.control() });
-            let w = ancho_texto_con(t, &Fuente::NORMAL) as i32;
-            dibujar_texto_con(s, r.x + (r.w as i32 - w) / 2, r.y + 8, t, &Fuente::NORMAL, if sugerido { p.sobre_acento } else { p.texto });
-        };
-        if matches!(self.modal, Modal::Pregunta(_)) {
-            boton(no, "Cancelar", false);
-        }
-        boton(si, self.modal_si, true);
     }
 
     /// Puntero (no hay compositor: lo dibuja la app).

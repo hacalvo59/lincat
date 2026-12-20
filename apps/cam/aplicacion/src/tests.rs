@@ -5748,3 +5748,45 @@ fn el_dialogo_de_archivos_es_del_catalogo_y_tapa_todo() {
     a.evento(&Evento::MouseClick(barra));
     assert!(a.menu.abierto(), "cerrado, la barra vuelve a ver el clic");
 }
+
+/// Los avisos y las preguntas son el diálogo del catálogo: abiertos tapan todo (un clic en la
+/// barra no abre nada); se contestan con el teclado y con el puntero (el sí, el «Cancelar» y la
+/// «×»); el título del mensaje es el que da el CAM.
+#[test]
+fn los_avisos_son_del_catalogo_y_tapan_todo() {
+    use rustgraph_logica::dialogo as dl;
+    let centro = |r: [i64; 4]| Point2D::new((r[0] + r[2] / 2) as i32, (r[1] + r[3] / 2) as i32);
+    let mut a = app(Config::default());
+    let barra = a.menu.centro_titulo(0);
+    // Un mensaje: el título es el que dio el CAM.
+    a.mensaje("Red", "Se enviaron 3 líneas.", false);
+    assert_eq!(a.avisos.cual(), Some(avisos::MENSAJE));
+    assert_eq!(a.avisos.titulo(), "Red");
+    a.evento(&Evento::MouseClick(barra));
+    assert!(!a.menu.abierto() && a.avisos.abierto(), "abierto, todo es suyo");
+    tecla(&mut a, codigo::KP_ENTER);
+    assert_eq!(a.modal, Modal::Ninguno);
+    assert!(!a.avisos.abierto());
+    // Un error lleva su fila (la del ícono de advertencia).
+    a.mensaje("Archivo", "No se pudo abrir.", true);
+    assert_eq!(a.avisos.cual(), Some(avisos::ERROR));
+    tecla(&mut a, codigo::ESC);
+    assert_eq!(a.modal, Modal::Ninguno);
+    // Una pregunta con el puntero: «Cancelar» y la «×» no tocan nada; el sí descarta.
+    a.editor.insertar(b"G1 X5\n");
+    for boton in [1i64, -1, 0] {
+        con_ctrl(&mut a, 49, false); // Ctrl+N
+        assert_eq!(a.avisos.cual(), Some(avisos::DESCARTAR));
+        let caja = dl::caja(a.avisos.director().tensor(avisos::DESCARTAR).unwrap());
+        let p = if boton < 0 { centro(dl::cerrar(caja)) } else { centro(dl::boton(caja, boton)) };
+        a.sucio = false;
+        a.evento(&Evento::MouseMove(p));
+        assert!(a.sucio, "el botón bajo el puntero se resalta: hay que dibujar");
+        a.evento(&Evento::MouseClick(p));
+        assert_eq!(a.modal, Modal::Ninguno);
+        assert_eq!(a.editor.texto(), if boton == 0 { &b""[..] } else { &b"G1 X5\n"[..] }, "botón {boton}");
+    }
+    a.evento(&Evento::MouseClick(barra));
+    assert!(a.menu.abierto(), "cerrado, la barra vuelve a ver el clic");
+    tecla(&mut a, codigo::ESC);
+}

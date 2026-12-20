@@ -25,6 +25,7 @@ dependencies = [
  "motor",
  "rt",
  "rustgraph-aspecto",
+ "rustgraph-catalogo",
  "rustgraph-imagen",
  "rustgraph-interfaz",
  "rustgraph-logica",
