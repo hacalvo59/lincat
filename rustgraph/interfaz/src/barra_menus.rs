@@ -199,12 +199,25 @@ impl<const R: usize, const O: usize> BarraDeMenus<R, O> {
     /// Le pasa el suceso. Con un menú abierto toma todo; si no, solo lo del ratón (las teclas son
     /// de la app). Dice la orden si se eligió una.
     pub fn procesar(&mut self, ev: &Evento, puntero: Point2D, teclado: &Teclado) -> Option<u16> {
+        self.procesar_con_cambio(ev, puntero, teclado).1
+    }
+
+    /// Lo mismo que [`BarraDeMenus::procesar`], y antes dice si cambió algo de lo que se ve (el
+    /// puntero sobre otro título u otra orden, una lista abierta o cerrada): hay que dibujarla.
+    pub fn procesar_con_cambio(&mut self, ev: &Evento, puntero: Point2D, teclado: &Teclado) -> (bool, Option<u16>) {
         let es_tecla = matches!(ev, Evento::TeclaPresionada(_) | Evento::TeclaLiberada(_));
         if es_tecla && !self.abierto() {
-            return None;
+            return (false, None);
         }
+        let antes = self.lo_que_se_ve();
         let s = self.d.vuelta(&Entrada::de_evento(ev, puntero).con_teclado(*teclado), self.valores);
-        s.funciones().iter().filter_map(|&f| self.orden.get(f as usize).copied()).last()
+        let orden = s.funciones().iter().filter_map(|&f| self.orden.get(f as usize).copied()).last();
+        (antes != self.lo_que_se_ve(), orden)
+    }
+
+    /// De cada widget, lo que cambia su dibujo: el estado (encima, abierto…) y la orden marcada.
+    fn lo_que_se_ve(&self) -> [(u128, i64); R] {
+        core::array::from_fn(|e| self.d.tensor(e as u8).map_or((0, 0), |t| (t.bits(c0::ESTADO), t.entero(c0::MARCADO))))
     }
 
     /// Dibuja la barra y sus títulos (sin las listas).

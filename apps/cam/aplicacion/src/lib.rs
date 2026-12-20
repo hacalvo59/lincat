@@ -11,6 +11,7 @@
 
 mod capas;
 mod cubo;
+pub mod barra;
 pub mod cinta;
 pub mod config;
 pub mod contextual;
@@ -44,7 +45,7 @@ use cam_biblioteca::dxf::{self, ItemDxf};
 use componentes::dialogo::{DialogoArchivo, ModoDialogo, RespuestaDialogo};
 use componentes::editor::Editor;
 use componentes::herramientas::Divisor;
-use componentes::menu::{BarraMenu, ItemMenu, Menu, ALTO_BARRA};
+use componentes::menu::{ItemMenu, Menu, ALTO_BARRA};
 use componentes::reproduccion::{AccionReproduccion, Reproduccion, ALTO_REPRODUCCION};
 use componentes::teclado::{codigo, Teclado};
 use componentes::vista::{linea_de_error, Camara, VistaTrayectoria};
@@ -418,7 +419,7 @@ pub struct App<'a> {
     modal_titulo: TextoFijo<64>,
     modal_texto: TextoFijo<480>,
     modal_si: &'static str,
-    menu: BarraMenu,
+    menu: barra::BarraCam,
     /// Cinta de comandos, acceso rápido y barras flotantes de las vistas.
     pub cinta: Cinta,
     rapida: BarraChica,
@@ -601,7 +602,7 @@ impl<'a> App<'a> {
             modal_titulo: TextoFijo::vacio(),
             modal_texto: TextoFijo::vacio(),
             modal_si: "Aceptar",
-            menu: BarraMenu::nueva(MENUS),
+            menu: barra::BarraCam::nueva(Rect::new(0, 0, ancho, ALTO_BARRA), alto),
             cinta: Cinta::nueva(),
             rapida: BarraChica::nueva(cinta::RAPIDA, 30, false),
             contextual: contextual::MenuContextual::nuevo(),
@@ -733,9 +734,6 @@ impl<'a> App<'a> {
 
     // ── Disposición ──────────────────────────────────────────────────
 
-    fn area_menu(&self) -> Rect {
-        Rect::new(0, 0, self.ancho, ALTO_BARRA)
-    }
     /// Los botones de la cinta (sus pestañas van debajo de los paneles).
     fn area_cinta(&self) -> Rect {
         Rect::new(0, ALTO_BARRA as i32, self.ancho, ALTO_BOTONES)
@@ -3194,7 +3192,7 @@ impl<'a> App<'a> {
             Modal::Ninguno => {}
         }
         // Paneles: encima de todo lo demás (pueden flotar sobre la cinta o el menú).
-        if !self.menu.esta_abierto() && !self.contextual.esta_abierto() {
+        if !self.menu.abierto() && !self.contextual.esta_abierto() {
             self.actualizar_paneles();
             let (c, cmd, usado) = self.paneles.procesar(ev);
             self.sucio |= c;
@@ -3227,14 +3225,14 @@ impl<'a> App<'a> {
             }
         }
         // Menú abierto: se queda con el ratón y el teclado.
-        let menu_abierto = self.menu.esta_abierto();
-        let (c, elegido) = self.menu.procesar(ev, self.area_menu());
+        let menu_abierto = self.menu.abierto();
+        let (c, elegido) = self.menu.procesar(ev, self.raton, &self.teclado);
         self.sucio |= c;
         if let Some(a) = elegido {
             self.ejecutar(a);
             return;
         }
-        if menu_abierto || self.menu.esta_abierto() {
+        if menu_abierto || self.menu.abierto() {
             self.editor_modificadores(ev);
             return;
         }
@@ -3413,10 +3411,11 @@ impl<'a> App<'a> {
             self.sucio = true;
         }
         // Estado de los botones.
-        // Los dos ítems son de la barra del CAM: si uno faltara, las pruebas en debug lo dicen.
-        let deshacer = self.menu.fijar_habilitado(id::DESHACER, true);
-        let red = self.menu.fijar_habilitado(id::ENVIAR_RED, self.config.red_ip.is_some());
-        debug_assert!(deshacer && red, "un ítem no está en la barra del CAM");
+        let red = self.config.red_ip.is_some();
+        if red != self.menu.habilitado(id::ENVIAR_RED) {
+            self.menu.poner_red(red);
+            self.sucio = true;
+        }
         if !self.sucio {
             return false;
         }
@@ -3433,7 +3432,7 @@ impl<'a> App<'a> {
             return;
         }
         s.clear(p.fondo);
-        self.menu.dibujar(s, &p, self.area_menu());
+        self.menu.dibujar(s, &p);
         self.dibujar_marca(s, &p);
         self.ubicar_barras();
         self.dibujar_documento(s, &p);
@@ -3492,7 +3491,7 @@ impl<'a> App<'a> {
             self.barra_ensamble.dibujar_ayuda(s, &p);
         }
         self.paneles.dibujar_ayuda(s, &p);
-        self.menu.dibujar_desplegable(s, &p);
+        self.menu.dibujar_lista(s, &p);
         self.contextual.dibujar(s, &p);
         match self.modal {
             Modal::Dialogo(_) => {
