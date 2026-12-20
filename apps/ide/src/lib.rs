@@ -20,7 +20,7 @@ use motor::{Point2D, Rect};
 use rustgraph_aspecto::{Icono, Paleta};
 use rustgraph_editor::{lenguaje, Editor};
 use rustgraph_interfaz::menu::{BarraMenu, ItemMenu, Menu, ALTO_BARRA};
-use rustgraph_interfaz::{AccionLanzador, Lanzador, MenuContextual};
+use rustgraph_interfaz::{AccionLanzador, Lanzador};
 use rustgraph_interfaz::{AccionArbol, AccionPestana, Arbol, Distribucion, Marca, ModoDialogo, NodoArbol, Pestanas, Respuesta, RespuestaDialogo, ALTO_PESTANAS};
 use rustgraph_render::{Rgb, Surface};
 use rustgraph_teclado::{codigo, Teclado};
@@ -171,14 +171,6 @@ pub type EditorRanura = Editor<'static>;
 pub use rustgraph_interfaz::DialogoArchivo;
 
 /// El menú del botón derecho en el explorador.
-const MENU_EXPLORADOR: &[ItemMenu] = &[
-    ItemMenu::nuevo("Nuevo archivo", "", id::NUEVO_ARCHIVO),
-    ItemMenu::nuevo("Nueva carpeta", "", id::NUEVA_CARPETA),
-    ItemMenu::nuevo("Renombrar", "F2", id::RENOMBRAR).con_separador(),
-    ItemMenu::nuevo("Eliminar", "Supr", id::ELIMINAR),
-    ItemMenu::nuevo("Copiar", "Ctrl+C", id::COPIAR).con_separador(),
-    ItemMenu::nuevo("Pegar", "Ctrl+V", id::PEGAR),
-];
 
 /// Los lenguajes que el editor reconoce por la extensión.
 const LENGUAJES: &[&lenguaje::Lenguaje] = &[&indice::RUST_LINCAT, &lenguaje::TOML, &lenguaje::GCODE, &lenguaje::CODIGO_W, &lenguaje::TEXTO];
@@ -284,7 +276,7 @@ pub struct App {
     /// El formulario «Nuevo proyecto».
     form: nuevo::FormNuevo,
     /// El menú del botón derecho en el explorador, y sobre qué nodo se abrió.
-    menu: MenuContextual,
+    menu: contextual::MenuExplorador,
     menu_nodo: Option<u16>,
     /// Lo copiado en el explorador (para pegar).
     copiado: Option<Ruta>,
@@ -538,7 +530,7 @@ impl App {
             archivos_abierto: false,
             pedido_carpeta: PedidoCarpeta::Abrir,
             form: nuevo::FormNuevo::nuevo(),
-            menu: MenuContextual::nuevo(),
+            menu: contextual::MenuExplorador::nuevo(),
             menu_nodo: None,
             copiado: None,
             proyecto_siguiente: None,
@@ -840,7 +832,6 @@ impl App {
         self.terminal.teclado.distribucion = d;
         self.arbol.teclado.distribucion = d;
         self.archivos.teclado.distribucion = d;
-        self.menu.teclado.distribucion = d;
     }
 
     /// Los proyectos recientes, uno por línea (lo que `main` guarda en su archivo).
@@ -2412,8 +2403,7 @@ impl App {
         }
         // El menú del botón derecho, si está abierto.
         if self.menu.abierto() {
-            let pantalla = self.pantalla_rect();
-            if let (_, Some(a)) = self.menu.procesar(ev, pantalla) {
+            if let Some(a) = self.menu.procesar(ev, self.raton, &self.teclado) {
                 let nodo = self.menu_nodo.take();
                 self.accion_explorador(a, nodo);
             }
@@ -2609,13 +2599,9 @@ impl App {
                     (_, Some(AccionArbol::Alternar(n))) => self.cargar_carpeta(n),
                     (_, Some(AccionArbol::Menu { nodo, punto })) => {
                         self.menu_nodo = nodo;
-                        let abierto = self.menu.abrir(MENU_EXPLORADOR, punto);
-                        debug_assert!(abierto, "el menú del explorador entra en MAX_ITEMS");
-                        self.menu.apagar(id::PEGAR, self.copiado.is_none());
                         let raiz = nodo.is_none_or(|n| self.arbol.padre(n).is_none());
-                        for a in [id::RENOMBRAR, id::ELIMINAR, id::COPIAR] {
-                            self.menu.apagar(a, raiz);
-                        }
+                        let abierto = self.menu.abrir(punto, self.pantalla_rect(), self.copiado.is_some(), raiz);
+                        debug_assert!(abierto, "el menú del explorador entra en la pantalla");
                     }
                     _ => {}
                 }
@@ -2802,10 +2788,7 @@ impl App {
             }
         }
         self.barra.dibujar_desplegable(s, &p);
-        if self.menu.abierto() {
-            let pant = self.pantalla_rect();
-            self.menu.dibujar(s, &p, pant);
-        }
+        self.menu.dibujar(s, &p);
         self.dibujar_cursor(s);
     }
 
@@ -3056,6 +3039,7 @@ impl core::fmt::Write for Escritor<'_> {
 
 /// El formulario «Nuevo proyecto».
 pub mod busqueda;
+pub mod contextual;
 pub mod conversacion;
 pub mod dialogos;
 pub mod form_git;

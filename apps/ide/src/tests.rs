@@ -1044,3 +1044,34 @@ fn los_dialogos_del_catalogo_se_contestan_con_el_teclado() {
     assert!(!a.dialogos.abierto());
     assert!(std::path::Path::new(&std::format!("{}/án.rs", t.0)).exists(), "se creó «án.rs»");
 }
+
+#[test]
+fn el_menu_del_explorador_es_del_catalogo() {
+    use rustgraph_teclado::codigo;
+    let t = proyecto("contextual");
+    let mut a = app();
+    a.abrir_proyecto(t.0.as_bytes());
+    let area = a.rect_trabajo();
+    let r = a.dist.rect_de(EXPLORADOR, area).unwrap();
+    // Un clic derecho en lo vacío del explorador: el menú de la raíz.
+    let vacio = Point2D::new(r.x + 20, r.y + r.h as i32 - 40);
+    a.evento(&Evento::MouseMove(vacio));
+    a.evento(&Evento::MouseAuxClick(vacio));
+    assert!(a.menu.abierto(), "el clic derecho lo abre");
+    // Abajo, abajo y Enter: «Nueva carpeta»; pide el nombre y la crea.
+    for k in [codigo::ABAJO, codigo::ABAJO, codigo::ENTER] {
+        tecla(&mut a, k);
+    }
+    assert!(!a.menu.abierto());
+    assert_eq!(a.dialogos.cual(), Some(dialogos::NUEVA_CARPETA));
+    for k in [46, codigo::ENTER] {
+        tecla(&mut a, k); // «c»
+    }
+    assert!(std::path::Path::new(&std::format!("{}/c", t.0)).is_dir(), "se creó la carpeta «c»");
+    // Otro clic derecho y un clic afuera: se cierra sin hacer nada.
+    a.evento(&Evento::MouseAuxClick(vacio));
+    assert!(a.menu.abierto());
+    let afuera = Point2D::new(r.right() as i32 + 300, r.y + 20);
+    a.evento(&Evento::MouseClick(afuera));
+    assert!(!a.menu.abierto() && !a.dialogos.abierto());
+}
