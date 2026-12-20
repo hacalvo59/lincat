@@ -21,6 +21,7 @@
 pub mod arbol;
 pub mod campo;
 pub mod dialogo;
+pub mod pedir;
 pub mod director;
 pub mod entrada;
 pub mod funciones;

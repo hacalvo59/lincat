@@ -24,7 +24,7 @@
 
 /// La versión de todos los catálogos juntos. Sube cuando se agrega un número; nunca se cambia
 /// lo que un número ya significa.
-pub const VERSION: u16 = 11;
+pub const VERSION: u16 = 12;
 
 /// Los catálogos.
 pub mod cat {
@@ -257,9 +257,18 @@ pub mod funcion {
     /// Acomoda la vista para que el cursor se vea y guarda el momento (para el parpadeo; desde
     /// la versión 11).
     pub const AJUSTAR_LA_VISTA: u8 = 52;
+    /// En el diálogo que pide un texto, el ratón en su campo: el clic deja el cursor,
+    /// arrastrar con el botón apretado selecciona (desde la versión 12).
+    pub const SELECCIONAR_EN_EL_DIALOGO: u8 = 53;
+    /// En el diálogo que pide un texto: Enter, Escape, Tab y los clics en los botones o en la
+    /// «×» son del diálogo; las demás teclas, del campo (desde la versión 12).
+    pub const ELEGIR_O_ESCRIBIR: u8 = 54;
+    /// En el diálogo que pide un texto, que el cursor de su campo se vea y el momento del
+    /// parpadeo (desde la versión 12).
+    pub const AJUSTAR_EL_CAMPO_DEL_DIALOGO: u8 = 55;
 }
 
-pub const FUNCIONES: [Entrada; 52] = [
+pub const FUNCIONES: [Entrada; 55] = [
     entrada(funcion::ENCIMA, "puntero encima"),
     entrada(funcion::CERCA, "puntero cerca"),
     entrada(funcion::TOMAR, "tomar el suceso"),
@@ -312,6 +321,9 @@ pub const FUNCIONES: [Entrada; 52] = [
     entrada(funcion::ESCRIBIR, "escribir"),
     entrada(funcion::SELECCIONAR_CON_EL_RATON, "seleccionar con el ratón"),
     entrada(funcion::AJUSTAR_LA_VISTA, "ajustar la vista"),
+    entrada(funcion::SELECCIONAR_EN_EL_DIALOGO, "seleccionar en el diálogo"),
+    entrada(funcion::ELEGIR_O_ESCRIBIR, "elegir el botón o escribir"),
+    entrada(funcion::AJUSTAR_EL_CAMPO_DEL_DIALOGO, "ajustar el campo del diálogo"),
 ];
 
 /// Los bits del aviso de un widget: el número es el bit (se suman con OR sin perder nada).
@@ -414,9 +426,12 @@ pub mod widget {
     /// Un renglón donde se escribe (un nombre, una medida, una clave), o varios: su texto vive
     /// en el tensor (desde la versión 11).
     pub const CAMPO: u8 = 22;
+    /// El diálogo que pide un texto: el diálogo con un campo entre el texto y los botones (un
+    /// nombre nuevo, una medida); lo escrito vive en el tensor (desde la versión 12).
+    pub const PEDIR: u8 = 23;
 }
 
-pub const WIDGETS: [Entrada; 22] = [
+pub const WIDGETS: [Entrada; 23] = [
     entrada(widget::CAJA, "caja"),
     entrada(widget::BOTON, "boton"),
     entrada(widget::ETIQUETA, "etiqueta"),
@@ -439,6 +454,7 @@ pub const WIDGETS: [Entrada; 22] = [
     entrada(widget::ARBOL, "arbol"),
     entrada(widget::DIALOGO, "dialogo"),
     entrada(widget::CAMPO, "campo"),
+    entrada(widget::PEDIR, "pedir"),
 ];
 
 /// Los íconos: el número va en la casilla `ICONO` de la capa Contenido de un widget, y el
@@ -572,9 +588,12 @@ pub mod logica {
     /// El del campo de texto: se enfoca con el clic o Tab, se escribe, se selecciona con el
     /// ratón o con Mayús (desde la versión 11).
     pub const CAMPO: u8 = 17;
+    /// El del diálogo que pide un texto: como el del diálogo, y las teclas que no son suyas
+    /// van a su campo (desde la versión 12).
+    pub const PEDIR: u8 = 18;
 }
 
-pub const LOGICA: [Entrada; 17] = [
+pub const LOGICA: [Entrada; 18] = [
     entrada(logica::CAJA, "caja"),
     entrada(logica::BOTON, "boton"),
     entrada(logica::ETIQUETA, "etiqueta"),
@@ -592,6 +611,7 @@ pub const LOGICA: [Entrada; 17] = [
     entrada(logica::ARBOL, "arbol"),
     entrada(logica::DIALOGO, "dialogo"),
     entrada(logica::CAMPO, "campo"),
+    entrada(logica::PEDIR, "pedir"),
 ];
 
 /// Las filas de un catálogo (`None` si el catálogo no existe).

@@ -54,6 +54,8 @@ pub struct Dialogo {
     /// El botón marcado (el que elige Enter).
     marcado: usize,
     campo: Campo,
+    /// El botón del ratón quedó apretado en el campo (moverse selecciona).
+    apretado: bool,
     raton: Point2D,
     pub teclado: Teclado,
     pub fuente: Fuente,
@@ -112,6 +114,7 @@ impl Dialogo {
             n_botones: 0,
             marcado: 0,
             campo: Campo::nuevo(),
+            apretado: false,
             raton: Point2D::new(i32::MIN, i32::MIN),
             teclado: Teclado::nuevo(rustgraph_teclado::Distribucion::Us),
             fuente: Fuente::NORMAL,
@@ -147,6 +150,7 @@ impl Dialogo {
             self.botones[0] = "Aceptar";
         }
         self.marcado = 0;
+        self.apretado = false;
         self.abierto = true;
         self.campo.poner_foco(tipo == TipoDialogo::Entrada);
         true
@@ -235,10 +239,15 @@ impl Dialogo {
         let r = match *ev {
             Evento::MouseMove(p) => {
                 self.raton = p;
-                if self.tipo == TipoDialogo::Entrada {
+                // Solo con el botón apretado en el campo: moverse sin apretar no toca la selección.
+                if self.tipo == TipoDialogo::Entrada && self.apretado {
                     self.campo.arrastrar_a(p, self.rect_campo(caja));
                 }
                 (true, None)
+            }
+            Evento::MouseSuelto(_) => {
+                self.apretado = false;
+                (false, None)
             }
             Evento::MouseClick(p) => {
                 if Self::rect_cerrar(caja).contains(p) {
@@ -248,6 +257,7 @@ impl Dialogo {
                 } else {
                     if self.tipo == TipoDialogo::Entrada && self.rect_campo(caja).contains(p) {
                         self.campo.clic(p, self.rect_campo(caja));
+                        self.apretado = true;
                     }
                     (true, None)
                 }
@@ -394,6 +404,28 @@ mod tests {
         assert_eq!(d.texto_escrito(), "peco");
         assert_eq!(d.procesar(&Evento::TeclaPresionada(codigo::ENTER), PANTALLA).1, Some(Respuesta::Boton(0)));
         assert_eq!(d.texto_escrito(), "peco");
+    }
+
+    #[test]
+    fn moverse_sin_apretar_no_toca_la_seleccion() {
+        let mut d = Dialogo::nuevo();
+        assert!(d.entrada("Renombrar", "El nombre nuevo del archivo:", "pieza.nc"));
+        let caja = d.caja(PANTALLA);
+        let rc = d.rect_campo(caja);
+        let antes = d.campo.partes();
+        // Pasar el puntero por el campo y por los botones, sin apretar: todo sigue elegido.
+        for p in [{ let b = d.rect_boton(caja, 1); Point2D::new(b.x + 10, b.y + 10) }, Point2D::new(rc.x + 5, rc.y + 10)] {
+            d.procesar(&Evento::MouseMove(p), PANTALLA);
+        }
+        assert_eq!(d.campo.partes(), antes, "la falla de antes: moverse elegía");
+        // Apretado en el campo, moverse elige; soltado, ya no.
+        d.procesar(&Evento::MouseClick(Point2D::new(rc.x + 12, rc.y + 10)), PANTALLA);
+        d.procesar(&Evento::MouseMove(Point2D::new(rc.x + 40, rc.y + 10)), PANTALLA);
+        let elegido = d.campo.partes();
+        assert_ne!(elegido.cursor, elegido.ancla);
+        d.procesar(&Evento::MouseSuelto(Point2D::new(rc.x + 40, rc.y + 10)), PANTALLA);
+        d.procesar(&Evento::MouseMove(Point2D::new(rc.x + 90, rc.y + 10)), PANTALLA);
+        assert_eq!(d.campo.partes(), elegido);
     }
 
     #[test]

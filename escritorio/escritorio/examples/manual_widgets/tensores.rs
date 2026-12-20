@@ -178,7 +178,7 @@ fn tabla(s: &Surface, p: &Paleta, x: i32, mut y: i32, d: &D, f: &Ficha) {
             }
             "Capa 0 · Transformación y control".to_string()
         } else {
-            if c == capa::RESERVA && d.widget(f.ent) == Some(widget::CAMPO) {
+            if c == capa::RESERVA && matches!(d.widget(f.ent), Some(widget::CAMPO | widget::PEDIR)) {
                 let campo = d.campo(f.ent).unwrap();
                 lineas.push("no se dibuja: guarda el texto, 16 bytes por casilla".to_string());
                 lineas.push(format!("TEXTO (casillas 1-16) = «{}»", campo.texto()));
@@ -201,12 +201,12 @@ fn tabla(s: &Surface, p: &Paleta, x: i32, mut y: i32, d: &D, f: &Ficha) {
                     lineas.push(format!("ULTIMO (20) = {} · ULTIMO_NS (21) = {} (el último clic, para el doble)", t.entero_cn(cn::ULTIMO), t.entero_cn(cn::ULTIMO_NS)));
                     lineas.push(format!("PUNTERO (22, 23) = {} {} (dónde quedó el puntero)", t.entero_cn(cn::PUNTERO_X), t.entero_cn(cn::PUNTERO_Y)));
                 }
-                if d.widget(f.ent) == Some(widget::CAMPO) {
+                if matches!(d.widget(f.ent), Some(widget::CAMPO | widget::PEDIR)) {
                     lineas.push(format!("CURSOR (26) = {} · ANCLA (27) = {} · MODO (31) = {}", t.entero_cn(cn::CURSOR), t.entero_cn(cn::ANCLA), t.entero_cn(cn::MODO)));
                     lineas.push(format!("DESP (28) = {} · DESPV (29) = {} · ANCHO_UTIL (30) = {}", t.entero_cn(cn::DESP), t.entero_cn(cn::DESPV), t.entero_cn(cn::ANCHO_UTIL)));
                     lineas.push(format!("ULTIMO_NS (21) = {} (el momento de la vuelta: el parpadeo) · APRETADA (11) = {}", t.entero_cn(cn::ULTIMO_NS), t.entero_cn(cn::APRETADA)));
                 }
-                if d.widget(f.ent) == Some(widget::DIALOGO) {
+                if matches!(d.widget(f.ent), Some(widget::DIALOGO | widget::PEDIR)) {
                     lineas.push(format!("LINEAS (25) = {} (los renglones del texto, contados al abrir)", t.entero_cn(cn::LINEAS)));
                     lineas.push(format!("PUNTERO (22, 23) = {} {} (dónde quedó el puntero)", t.entero_cn(cn::PUNTERO_X), t.entero_cn(cn::PUNTERO_Y)));
                 }
@@ -1683,6 +1683,93 @@ pub fn campo_casos() -> Vec<Caso> {
     ]
 }
 
+// ── El diálogo que pide un texto ────────────────────────────────────────────
+
+const ORDENES_PEDIR: &[&str] = &["renombrar", "cancelar", "cambio", "cerrar_archivo"];
+const NOMBRE_NUEVO: &[&str] = &["El nombre nuevo del archivo:"];
+const ACEPTAR_CANCELAR: &[(&str, &str)] = &[("Aceptar", "renombrar"), ("Cancelar", "cancelar")];
+
+/// El diálogo que pide un texto (entidad 1) centrado en (x, y, 460, 240), abierto con
+/// `inicial` escrito (todo elegido); detrás, un botón (entidad 0).
+fn pedir_con(x: i64, y: i64, icono: u8, inicial: &str) -> D {
+    use rustgraph_catalogo::aviso;
+    let mut d = armar_con(ORDENES_PEDIR, &[], |r| {
+        r.agregar(widget::BOTON, "Cerrar archivo", en(x + 20, y + 14, 150, 32), "cerrar_archivo").unwrap();
+        r.agregar(widget::PEDIR, "Renombrar", en(x, y, 460, 240), "cambio").unwrap();
+        for &(b, f) in ACEPTAR_CANCELAR {
+            r.opcion(Opcion::nueva(b, f)).unwrap();
+        }
+        r.al(aviso::CERRAR, "cancelar").unwrap();
+        if icono != 0 {
+            r.icono(icono).unwrap();
+        }
+    });
+    d.pedir_texto(1, NOMBRE_NUEVO[0], inicial).unwrap();
+    d
+}
+
+fn armar_pedir(x: i64, y: i64) -> D {
+    pedir_con(x, y, 0, "pieza.nc")
+}
+
+pub const PEDIR: Ficha = Ficha {
+    archivo: "pedir",
+    ent: 1,
+    renglones: &NOMBRE_NUEVO,
+    nombre: "El diálogo que pide un texto",
+    funciones: ORDENES_PEDIR,
+    armar: armar_pedir,
+    tam: (480, 260),
+    en: (10, 10),
+    pinta: ["", "la caja, el ícono, el título, la «×», el texto, el campo (con el foco) y los botones", "su lugar oscurecido y la sombra de la caja", "el contorno de la caja", "la «×» y el botón bajo el puntero", "", ""],
+    preparar: |d, x, y| {
+        vuelta(d, x + 259, y + 162, Suceso::Movio);
+    },
+    marcas: &[((-40, -50), (0, 0), 0), ((20, 290), (30, 32), 1), ((90, 290), (150, 110), 1), ((160, 290), (377, 162), 1), ((230, 290), (5, 230), 2), ((300, 290), (100, 196), 3), ((370, 290), (259, 162), 4)],
+    vueltas: &[
+        ("abierto con pedir_texto: todo elegido", (-12, -12), Suceso::Nada),
+        ("la tecla P: reemplaza; «cambiado»", (-12, -12), Suceso::Tecla(25)),
+        ("la tecla E: «cambiado»", (-12, -12), Suceso::Tecla(18)),
+        ("flecha izquierda: el cursor, no el botón", (-12, -12), Suceso::Tecla(codigo::IZQUIERDA)),
+        ("clic al principio del campo", (40, 110), Suceso::Clic),
+        ("arrastrar apretado: elige", (48, 110), Suceso::Movio),
+        ("soltar: deja de elegir", (200, 110), Suceso::Suelto),
+        ("Enter: «tocado» → «renombrar»", (200, 110), Suceso::Tecla(codigo::ENTER)),
+    ],
+};
+
+pub fn pedir_casos() -> Vec<Caso> {
+    use rustgraph_catalogo::icono;
+    let (x, y) = PEDIR.en;
+    let con = move |ic: u8, inicial: &str, pasos: &'static [(i64, i64, Suceso)]| {
+        let mut d = pedir_con(x, y, ic, inicial);
+        for &(px, py, su) in pasos {
+            vuelta(&mut d, x + px, y + py, su);
+        }
+        d
+    };
+    const ESCRIBIR: &[(i64, i64, Suceso)] = &[(-12, -12, Suceso::Tecla(25)), (-12, -12, Suceso::Tecla(18)), (-12, -12, Suceso::Tecla(46)), (-12, -12, Suceso::Tecla(24))];
+    const ELEGIR: &[(i64, i64, Suceso)] = &[(40, 110, Suceso::Clic), (70, 110, Suceso::Movio), (70, 110, Suceso::Suelto)];
+    vec![
+        caso("el de siempre: pedir_texto", move |s, p| dibujar_todos_con(s, p, &con(0, "pieza.nc", &[]), &[], &NOMBRE_NUEVO)),
+        caso("vacío: abrir_dialogo", move |s, p| {
+            let mut d = con(0, "pieza.nc", &[]);
+            d.abrir_dialogo(1, NOMBRE_NUEVO[0]).unwrap();
+            dibujar_todos_con(s, p, &d, &[], &NOMBRE_NUEVO);
+        }),
+        caso("escribir reemplaza lo elegido", move |s, p| dibujar_todos_con(s, p, &con(0, "pieza.nc", ESCRIBIR), &[], &NOMBRE_NUEVO)),
+        caso("arrastrar: una parte elegida", move |s, p| dibujar_todos_con(s, p, &con(0, "pieza.nc", ELEGIR), &[], &NOMBRE_NUEVO)),
+        caso("un nombre largo: se corre", move |s, p| dibujar_todos_con(s, p, &con(0, "tapa_lateral_izquierda_del_mueble_bajo_de_cocina_con_tres_cajones_v2.nc", &[]), &[], &NOMBRE_NUEVO)),
+        caso("r.icono(icono::ADVERTENCIA)", move |s, p| dibujar_todos_con(s, p, &con(icono::ADVERTENCIA, "pieza.nc", &[]), &[], &NOMBRE_NUEVO)),
+        caso("ojo SOMBRA apagado", move |s, p| {
+            let mut d = con(0, "pieza.nc", &[]);
+            assert!(d.encender(1, capa::SOMBRA, false));
+            dibujar_todos_con(s, p, &d, &[], &NOMBRE_NUEVO);
+        }),
+        caso("p.acento verde (anillo, selección, marcado)", move |s, p| dibujar_todos_con(s, &verde(p), &con(0, "pieza.nc", &[]), &[], &NOMBRE_NUEVO)),
+    ]
+}
+
 /// Todas las fichas.
 pub fn todas_las_fichas(dir: &str, p: &Paleta, sufijo: &str) {
     todas(dir, p, sufijo, &ETIQUETA, &etiqueta_casos());
@@ -1702,4 +1789,5 @@ pub fn todas_las_fichas(dir: &str, p: &Paleta, sufijo: &str) {
     todas(dir, p, sufijo, &ARBOL, &arbol_casos());
     todas(dir, p, sufijo, &DIALOGO, &dialogo_casos());
     todas(dir, p, sufijo, &CAMPO, &campo_casos());
+    todas(dir, p, sufijo, &PEDIR, &pedir_casos());
 }

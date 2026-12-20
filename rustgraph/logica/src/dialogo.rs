@@ -1,4 +1,5 @@
-//! El diálogo: su geometría y sus funciones (los números 47 a 49 del catálogo de Funciones).
+//! El diálogo: su geometría y sus funciones (los números 47 a 49 del catálogo de Funciones;
+//! el que pide un texto suma las suyas en `pedir`).
 //!
 //! Una caja en el medio de su lugar (casi siempre la pantalla entera) que pide atención: un
 //! ícono, el título (su etiqueta), el texto que da la app al abrirlo (`abrir_dialogo`) y de uno
@@ -34,6 +35,10 @@ pub const RENGLONES: usize = 10;
 pub const MAX_TEXTO: usize = 512;
 /// Botones, como mucho.
 pub const MAX_BOTONES: usize = 3;
+/// Lo que crece la caja del diálogo que pide un texto, por su campo.
+pub const ALTO_LUGAR_CAMPO: i64 = 40;
+/// El alto del campo del diálogo que pide un texto.
+pub const ALTO_CAMPO: i64 = 32;
 
 /// Parte `t` en renglones de a lo sumo [`COLS`] caracteres (corta en el último blanco y en los
 /// saltos) y llama a `f` con cada uno; devuelve cuántos son.
@@ -64,10 +69,12 @@ pub fn partir(t: &str, mut f: impl FnMut(usize, &str)) -> usize {
     k
 }
 
-/// La caja de un diálogo con `lineas` renglones de texto, en `lugar` ([x, y, ancho, alto]): de
-/// [`ANCHO`] (o lo que entre, menos 20), centrada a lo ancho y a un tercio de alto.
-pub const fn caja_en(lugar: [i64; 4], lineas: i64) -> [i64; 4] {
-    let h = RELLENO + ALTO_TITULO + lineas * ALTO_RENGLON + 16 + ALTO_BOTON + RELLENO;
+/// La caja de un diálogo con `lineas` renglones de texto (y un campo, si `con_campo`), en
+/// `lugar` ([x, y, ancho, alto]): de [`ANCHO`] (o lo que entre, menos 20), centrada a lo ancho
+/// y a un tercio de alto.
+pub const fn caja_en(lugar: [i64; 4], lineas: i64, con_campo: bool) -> [i64; 4] {
+    let campo = if con_campo { ALTO_LUGAR_CAMPO } else { 0 };
+    let h = RELLENO + ALTO_TITULO + lineas * ALTO_RENGLON + campo + 16 + ALTO_BOTON + RELLENO;
     let w = if ANCHO < lugar[2] - 20 { ANCHO } else { lugar[2] - 20 };
     [lugar[0] + (lugar[2] - w) / 2, lugar[1] + (lugar[3] - h) / 3, w, h]
 }
@@ -75,6 +82,17 @@ pub const fn caja_en(lugar: [i64; 4], lineas: i64) -> [i64; 4] {
 /// La caja, en píxeles (la puso el director al abrirlo, en la `ZONA` de Contenido).
 pub fn caja(t: &TensorWidget) -> [i64; 4] {
     t.rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X)).map(|v| v.piso())
+}
+
+/// El campo del diálogo que pide un texto: debajo de los `lineas` renglones, de lado a lado.
+pub const fn campo_en(caja: [i64; 4], lineas: i64) -> [i64; 4] {
+    [caja[0] + RELLENO, caja[1] + RELLENO + ALTO_TITULO + lineas * ALTO_RENGLON + 4, caja[2] - 2 * RELLENO, ALTO_CAMPO]
+}
+
+/// El campo del diálogo que pide un texto, en píxeles (con la caja y los renglones del tensor).
+pub fn campo(t: &TensorWidget) -> motor::Rect {
+    let [x, y, w, h] = campo_en(caja(t), t.entero_cn(cn::LINEAS));
+    motor::Rect::new(x as i32, y as i32, w.max(0) as u32, h.max(0) as u32)
 }
 
 /// El botón `i`, de derecha a izquierda (el primero a la derecha).
@@ -137,6 +155,12 @@ pub(crate) fn marcar_boton(t: &mut TensorWidget, e: &Entrada) {
 /// vuelta; la flecha de la izquierda, el de la izquierda, y la de la derecha, el de la derecha.
 /// El marcado es `ELEGIDO`.
 pub(crate) fn elegir_boton(t: &mut TensorWidget, e: &Entrada) {
+    elegir(t, e, false);
+}
+
+/// Lo de [`elegir_boton`]; con `con_campo` (el diálogo que pide un texto), las teclas que no son
+/// Escape, Enter ni Tab van a su campo (las flechas mueven el cursor, no el botón marcado).
+pub(crate) fn elegir(t: &mut TensorWidget, e: &Entrada, con_campo: bool) {
     if !t.visible() {
         return;
     }
@@ -166,6 +190,10 @@ pub(crate) fn elegir_boton(t: &mut TensorWidget, e: &Entrada) {
                     esconder(t);
                 }
                 codigo::TAB => t.poner_entero(c0::ELEGIDO, if e.mayus { (m + n - 1) % n } else { (m + 1) % n }),
+                _ if con_campo => {
+                    let mut c = crate::pedir::campo_de(t);
+                    crate::campo::teclear(t, &mut c, k, e.mayus);
+                }
                 codigo::IZQUIERDA => t.poner_entero(c0::ELEGIDO, (m + 1).min(n - 1)),
                 codigo::DERECHA => t.poner_entero(c0::ELEGIDO, (m - 1).max(0)),
                 _ => {}
@@ -175,11 +203,12 @@ pub(crate) fn elegir_boton(t: &mut TensorWidget, e: &Entrada) {
     }
 }
 
-/// Abre el diálogo con `lineas` renglones de texto: la caja va en la `ZONA` de Contenido, el
-/// primer botón queda marcado y se ve. (Lo llama el director, que revisa los topes.)
-pub(crate) fn abrir(t: &mut TensorWidget, lineas: i64) {
+/// Abre el diálogo con `lineas` renglones de texto (y un campo, si `con_campo`): la caja va en
+/// la `ZONA` de Contenido, el primer botón queda marcado y se ve. (Lo llama el director, que
+/// revisa los topes.)
+pub(crate) fn abrir(t: &mut TensorWidget, lineas: i64, con_campo: bool) {
     let lugar = t.rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso());
-    let c = caja_en(lugar, lineas);
+    let c = caja_en(lugar, lineas, con_campo);
     t.poner_rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X), c.map(Q64::de_entero));
     t.poner_entero_cn(cn::LINEAS, lineas);
     t.poner_entero(c0::ELEGIDO, 0);
@@ -205,10 +234,13 @@ mod tests {
 
     #[test]
     fn la_caja_se_centra_y_los_botones_van_de_derecha_a_izquierda() {
-        let c = caja_en([0, 0, 1000, 700], 2);
+        let c = caja_en([0, 0, 1000, 700], 2, false);
         assert_eq!(c, [280, (700 - (18 + 28 + 44 + 16 + 32 + 18)) / 3, 440, 156]);
         // En una pantalla angosta, lo que entre menos 20.
-        assert_eq!(caja_en([0, 0, 300, 700], 1)[2], 280);
+        assert_eq!(caja_en([0, 0, 300, 700], 1, false)[2], 280);
+        // Con un campo, 40 más de alto, y el campo debajo del texto.
+        assert_eq!(caja_en([0, 0, 1000, 700], 2, true)[3], 156 + ALTO_LUGAR_CAMPO);
+        assert_eq!(campo_en(c, 2)[1], c[1] + RELLENO + ALTO_TITULO + 44 + 4);
         let (b0, b1) = (boton(c, 0), boton(c, 1));
         assert!(b0[0] > b1[0] && b0[0] + b0[2] == c[0] + c[2] - RELLENO);
     }

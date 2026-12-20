@@ -244,7 +244,7 @@ impl ErrorCarga {
             TipoError::MuyAncha => write!(w, "la lista de «{n}» no entra a lo ancho en su lugar (el panel de la caja, la zona del menú contextual); acortá los textos de sus opciones"),
             TipoError::FaltanTensores => write!(w, "hay {t} widgets y diste lugar para {e}; da más lugar (bytes_memoria)"),
             TipoError::DemasiadosRenglones => write!(w, "diste {t} renglones a «{n}» y lleva {e}; cerrá algunos (pestañas, carpetas) antes de abrir otro"),
-            TipoError::NoLlevaRenglones => write!(w, "el widget de la fila {} no lleva renglones de la app (los llevan las pestañas, con poner_renglones, la lista, con poner_cuantos, el árbol, con poner_filas, el diálogo, con abrir_dialogo, y el campo, con poner_texto)", self.entidad),
+            TipoError::NoLlevaRenglones => write!(w, "el widget de la fila {} no lleva renglones de la app (los llevan las pestañas, con poner_renglones, la lista, con poner_cuantos, el árbol, con poner_filas, el diálogo, con abrir_dialogo, el que pide un texto, con pedir_texto, y el campo, con poner_texto)", self.entidad),
             TipoError::NivelDeMas => write!(w, "una fila de «{n}» está {t} carpetas adentro y el árbol llega hasta {e}"),
             TipoError::TextoDeMas => write!(w, "el texto de «{n}» ocupa {t} y entran {e}; acortalo"),
             TipoError::CaracterNoVa => write!(w, "el campo «{n}» solo lleva ASCII imprimible (y saltos si es de varios renglones): el byte {t} no va"),
@@ -303,6 +303,11 @@ impl Salida {
 
 /// No hace nada: el relleno del plan.
 fn nada(_: &mut TensorWidget, _: &Entrada) {}
+
+/// ¿Es un diálogo (el de siempre o el que pide un texto)?
+const fn es_dialogo(w: u8) -> bool {
+    w == widget::DIALOGO || w == widget::PEDIR
+}
 
 /// Lo que muestra un renglón de una caja en este momento.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -497,12 +502,12 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             t.poner_entero_cn(cn::PUNTERO_X, tensor::SIN_PUNTERO);
             t.poner_entero_cn(cn::PUNTERO_Y, tensor::SIN_PUNTERO);
         }
-        if fila.widget == widget::CAMPO {
+        if fila.widget == widget::CAMPO || fila.widget == widget::PEDIR {
             // Vacío, sin nada apretado.
             crate::campo::guardar(t, &rustgraph_entrada_texto::Campo::nuevo());
             t.poner_entero_cn(cn::APRETADA, 0);
         }
-        if fila.widget == widget::DIALOGO {
+        if es_dialogo(fila.widget) {
             // Sin botones no se puede contestar.
             if fila.opciones == 0 {
                 return Err(ErrorCarga { nombre: fila.etiqueta, ..ErrorCarga::nuevo(TipoError::SinBotones, e) });
@@ -884,11 +889,51 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
     /// Abre el diálogo `e` con este texto (lo vuelve a dar al dibujar): parte el texto en
     /// renglones, pone la caja en el medio de su lugar, marca el primer botón y lo muestra.
     /// Dice si el widget no es un diálogo o si el texto no entra (más de 512 bytes o de 10
-    /// renglones de 52 letras), y no abre nada.
+    /// renglones de 52 letras), y no abre nada. Al que pide un texto lo abre con el campo vacío
+    /// (con algo escrito: [`Director::pedir_texto`]).
     pub fn abrir_dialogo(&mut self, e: u8, texto: &str) -> Result<(), ErrorCarga> {
+        match self.widget(e) {
+            Some(widget::PEDIR) => self.pedir_texto(e, texto, ""),
+            _ => self.abrir_solo(e, texto, false),
+        }
+    }
+
+    /// Abre el diálogo que pide un texto `e` con este texto y `inicial` escrito en su campo, todo
+    /// seleccionado (escribir lo reemplaza). Dice si el widget no es un diálogo que pide un texto,
+    /// si el texto no entra (como [`Director::abrir_dialogo`]) o si `inicial` no entra en el
+    /// campo (`TextoDeMas`, `CaracterNoVa`), y no abre nada. Lo escrito: [`Director::campo`].
+    pub fn pedir_texto(&mut self, e: u8, texto: &str, inicial: &str) -> Result<(), ErrorCarga> {
+        if self.widget(e) != Some(widget::PEDIR) {
+            return Err(ErrorCarga::nuevo(TipoError::NoLlevaRenglones, e));
+        }
+        let mut c = rustgraph_entrada_texto::Campo::nuevo();
+        self.con_texto(e, &mut c, inicial)?;
+        c.seleccionar_todo();
+        self.abrir_solo(e, texto, true)?;
+        let t = &mut self.tensores.as_mut()[e as usize];
+        crate::campo::guardar(t, &c);
+        let mut c = crate::pedir::campo_de(t);
+        c.ajustar(crate::dialogo::campo(t));
+        crate::campo::guardar(t, &c);
+        t.poner_entero_cn(cn::APRETADA, 0);
+        Ok(())
+    }
+
+    /// Pone `texto` en el campo `c` del widget `e`, o dice por qué no entra.
+    fn con_texto(&self, e: u8, c: &mut rustgraph_entrada_texto::Campo, texto: &str) -> Result<(), ErrorCarga> {
+        let nombre = self.rel.fila(e).map_or("", |f| f.etiqueta);
+        match c.con_texto(texto) {
+            Ok(_) => Ok(()),
+            Err(rustgraph_entrada_texto::NoCabe::Largo { tiene }) => Err(ErrorCarga { nombre, tiene, entran: crate::campo::MAX_TEXTO, ..ErrorCarga::nuevo(TipoError::TextoDeMas, e) }),
+            Err(rustgraph_entrada_texto::NoCabe::Caracter { posicion }) => Err(ErrorCarga { nombre, tiene: posicion, ..ErrorCarga::nuevo(TipoError::CaracterNoVa, e) }),
+        }
+    }
+
+    /// Revisa el texto de un diálogo y lo abre (con un campo, si `con_campo`).
+    fn abrir_solo(&mut self, e: u8, texto: &str, con_campo: bool) -> Result<(), ErrorCarga> {
         use crate::dialogo as dl;
         let fila = *self.rel.fila(e).ok_or(ErrorCarga::nuevo(TipoError::NoLlevaRenglones, e))?;
-        if fila.widget != widget::DIALOGO {
+        if !es_dialogo(fila.widget) {
             return Err(ErrorCarga::nuevo(TipoError::NoLlevaRenglones, e));
         }
         if texto.len() > dl::MAX_TEXTO {
@@ -898,7 +943,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         if lineas > dl::RENGLONES {
             return Err(ErrorCarga { nombre: fila.etiqueta, tiene: lineas, entran: dl::RENGLONES, ..ErrorCarga::nuevo(TipoError::TextoDeMas, e) });
         }
-        dl::abrir(&mut self.tensores.as_mut()[e as usize], lineas as i64);
+        dl::abrir(&mut self.tensores.as_mut()[e as usize], lineas as i64, con_campo);
         Ok(())
     }
 
@@ -906,13 +951,11 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
     /// no es un campo, si el texto pasa de 256 bytes o si lleva un byte que no va (no es ASCII
     /// imprimible, o un salto en un campo de un renglón), y no cambia nada.
     pub fn poner_texto(&mut self, e: u8, texto: &str) -> Result<(), ErrorCarga> {
-        let mut c = self.campo(e).ok_or(ErrorCarga::nuevo(TipoError::NoLlevaRenglones, e))?;
-        let nombre = self.rel.fila(e).map_or("", |f| f.etiqueta);
-        match c.con_texto(texto) {
-            Ok(_) => {}
-            Err(rustgraph_entrada_texto::NoCabe::Largo { tiene }) => return Err(ErrorCarga { nombre, tiene, entran: crate::campo::MAX_TEXTO, ..ErrorCarga::nuevo(TipoError::TextoDeMas, e) }),
-            Err(rustgraph_entrada_texto::NoCabe::Caracter { posicion }) => return Err(ErrorCarga { nombre, tiene: posicion, ..ErrorCarga::nuevo(TipoError::CaracterNoVa, e) }),
+        if self.widget(e) != Some(widget::CAMPO) {
+            return Err(ErrorCarga::nuevo(TipoError::NoLlevaRenglones, e));
         }
+        let mut c = self.campo(e).expect("es un campo");
+        self.con_texto(e, &mut c, texto)?;
         self.poner_campo(e, &c)
     }
 
@@ -930,14 +973,19 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         Ok(())
     }
 
-    /// El campo `e`, leído del tensor (su texto: `.texto()`). `None` si no es un campo.
+    /// El campo `e`, leído del tensor (su texto: `.texto()`); también el de un diálogo que pide
+    /// un texto (lo escrito). `None` si no es ninguno de los dos.
     pub fn campo(&self, e: u8) -> Option<rustgraph_entrada_texto::Campo> {
-        (self.widget(e) == Some(widget::CAMPO)).then(|| crate::campo::campo(self.tensor(e).expect("la entidad existe")))
+        match self.widget(e) {
+            Some(widget::CAMPO) => Some(crate::campo::campo(self.tensor(e).expect("la entidad existe"))),
+            Some(widget::PEDIR) => Some(crate::pedir::campo_de(self.tensor(e).expect("la entidad existe"))),
+            _ => None,
+        }
     }
 
-    /// ¿Está abierto el diálogo `e`?
+    /// ¿Está abierto el diálogo `e` (también el que pide un texto)?
     pub fn dialogo_abierto(&self, e: u8) -> bool {
-        self.widget(e) == Some(widget::DIALOGO) && self.tensor(e).is_some_and(|t| t.visible())
+        self.widget(e).is_some_and(es_dialogo) && self.tensor(e).is_some_and(|t| t.visible())
     }
 
     /// Dónde soltaron lo que se arrastró afuera (aviso «afuera»), o dónde quedó el puntero.
@@ -987,7 +1035,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         let mut e_vuelta = *entrada;
         // Tab pasa el foco al widget enfocable siguiente (de a uno, en el orden de la tabla; con
         // Mayús, al anterior), salvo con un diálogo abierto: ahí Tab es del diálogo.
-        let modal = (0..self.n).any(|e| self.rel.fila(e as u8).is_some_and(|f| f.widget == widget::DIALOGO) && self.tensores.as_ref()[e].visible());
+        let modal = (0..self.n).any(|e| self.dialogo_abierto(e as u8));
         if entrada.suceso == Suceso::Tecla(codigo::TAB) && !modal && self.pasar_foco(entrada.mayus) {
             s.tomado = true;
             e_vuelta.suceso = Suceso::Nada;

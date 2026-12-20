@@ -94,24 +94,34 @@ pub(crate) fn escribir(t: &mut TensorWidget, e: &Entrada) {
         t.con_bits(c0::ESTADO, estado::TOMADO, true);
         return;
     }
+    teclear(t, &mut c, k, e.mayus);
+}
+
+/// Le pasa la tecla `k` al campo `c` (leído de `t`); si la tomó, queda tomada y se guarda, y
+/// si cambió el texto avisa «cambiado». (La usa también el diálogo que pide un texto.)
+pub(crate) fn teclear(t: &mut TensorWidget, c: &mut Campo, k: u32, mayus: bool) {
     let antes = c.partes();
-    if c.procesar_tecla(k, e.mayus) {
+    if c.procesar_tecla(k, mayus) {
         let p = c.partes();
         if p.largo != antes.largo || p.texto[..p.largo] != antes.texto[..antes.largo] {
             t.con_bits(c0::AVISO, 1 << aviso::CAMBIADO, true);
         }
         t.con_bits(c0::ESTADO, estado::TOMADO, true);
-        guardar(t, &c);
+        guardar(t, c);
     }
 }
 
 /// `SELECCIONAR_CON_EL_RATON`: un clic adentro deja el cursor donde cae (y lo deja apretado);
 /// mover el puntero apretado selecciona desde ahí; soltar lo suelta.
 pub(crate) fn seleccionar_con_el_raton(t: &mut TensorWidget, e: &Entrada) {
-    if !t.visible() {
-        return;
+    if t.visible() {
+        seleccionar_en(t, e, lugar(t));
     }
-    let r = lugar(t);
+}
+
+/// El ratón en un campo que está en `r`: el clic adentro deja el cursor (y lo deja apretado),
+/// moverse apretado selecciona, soltar lo suelta. (La usa también el diálogo que pide un texto.)
+pub(crate) fn seleccionar_en(t: &mut TensorWidget, e: &Entrada, r: Rect) {
     match e.suceso {
         Suceso::Clic if r.contains(punto(e)) => {
             let mut c = campo(t);
@@ -132,8 +142,14 @@ pub(crate) fn seleccionar_con_el_raton(t: &mut TensorWidget, e: &Entrada) {
 /// `AJUSTAR_LA_VISTA`: corre el texto para que el cursor se vea (como hacía el dibujo) y guarda
 /// el momento de la vuelta, del que sale el parpadeo del cursor.
 pub(crate) fn ajustar_la_vista(t: &mut TensorWidget, e: &Entrada) {
+    ajustar_en(t, e, lugar(t));
+}
+
+/// Corre el texto del campo que está en `r` para que el cursor se vea y guarda el momento de la
+/// vuelta. (La usa también el diálogo que pide un texto.)
+pub(crate) fn ajustar_en(t: &mut TensorWidget, e: &Entrada, r: Rect) {
     let mut c = campo(t);
-    c.ajustar(lugar(t));
+    c.ajustar(r);
     guardar(t, &c);
     t.poner_entero_cn(cn::ULTIMO_NS, e.ns.min(i64::MAX as u64) as i64);
 }

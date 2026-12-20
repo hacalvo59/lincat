@@ -70,7 +70,7 @@ const fn bit(n: u8) -> u8 {
 }
 
 /// Los widgets, en el orden del catálogo.
-pub const WIDGETS: [DefWidget; 22] = [
+pub const WIDGETS: [DefWidget; 23] = [
     DefWidget {
         numero: widget::CAJA,
         logica: logica::CAJA,
@@ -361,6 +361,19 @@ pub const WIDGETS: [DefWidget; 22] = [
         enfocable: true,
         valor: Valor::Sin,
         tamano: [240, 34],
+        contenedor: Contenedor::No,
+    },
+    // El diálogo que pide un texto: el diálogo, con su campo en el Contenido (entre el texto y
+    // los botones) y lo escrito en la Reserva, como el campo de texto.
+    DefWidget {
+        numero: widget::PEDIR,
+        logica: logica::PEDIR,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::SOMBRA) | bit(capa::BORDE) | bit(capa::RESALTADO),
+        max_opciones: crate::dialogo::MAX_BOTONES as i64,
+        nace_vivo: false,
+        enfocable: false,
+        valor: Valor::Sin,
+        tamano: [crate::dialogo::ANCHO, 240],
         contenedor: Contenedor::No,
     },
 ];
