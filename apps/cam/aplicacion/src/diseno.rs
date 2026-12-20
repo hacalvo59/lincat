@@ -17,7 +17,8 @@ use rustgraph_aspecto::{mezclar, Paleta};
 use bus::Evento;
 use cam_biblioteca::contorno::Figura;
 use cam_biblioteca::dxf::{self, ErrorDxf, ItemDxf};
-use componentes::campo::CampoLinea;
+use rustgraph_interfaz::{solo_lineas, LineasFijas};
+use rustgraph_logica::Relaciones;
 use componentes::teclado::{codigo, Teclado};
 use componentes::vista::{Camara, PasoVentana, ZoomVentana, INDICACION_VENTANA, VENTANA_MIN};
 use croquis::extrusion::{self, Direccion, TipoExtrusion, TramoContorno, MAX_CONTORNO, MAX_POLIGONO};
@@ -669,6 +670,13 @@ enum Entrada {
     Dividir,
 }
 
+/// Los campos de lo que se escribe, declarados (el marcador lo pone el dibujo).
+static DECLARADOS: Relaciones<2, 0> = solo_lineas();
+/// El campo de la medida o del texto.
+const TEXTO: u8 = 0;
+/// El campo de la altura del texto.
+const ALTURA: u8 = 1;
+
 pub struct Diseno<'a> {
     /// El croquis del plano activo (el que se edita).
     pub croquis: &'a mut Croquis,
@@ -709,8 +717,6 @@ pub struct Diseno<'a> {
     /// Últimos valores de las matrices.
     matriz_rect: TextoFijo<48>,
     matriz_circ: TextoFijo<32>,
-    /// Segundo campo (altura del texto) y si tiene el foco.
-    campo_altura: CampoLinea,
     pasos: [Enganche; 3],
     n_pasos: usize,
     seleccion: [Sel; SELECCION_MAX],
@@ -728,7 +734,9 @@ pub struct Diseno<'a> {
     arrastre: Arrastre,
     arrastro: bool,
     entrada: Entrada,
-    campo: CampoLinea,
+    /// Los campos de lo que se escribe: el de la medida o el texto ([`TEXTO`]) y el de la altura del
+    /// texto ([`ALTURA`]). Del catálogo: los lleva el director.
+    campos: LineasFijas<2>,
     pub teclado: Teclado,
     aviso: TextoFijo<240>,
     aviso_error: bool,
@@ -932,7 +940,6 @@ impl<'a> Diseno<'a> {
             pivote: None,
             matriz_rect: TextoFijo::de("3 2 20 20"),
             matriz_circ: TextoFijo::de("6"),
-            campo_altura: CampoLinea::nuevo(),
             pasos: [Enganche { pos: Punto2::ORIGEN, punto: None, sobre: None, alineado: 0 }; 3],
             n_pasos: 0,
             seleccion: [Sel::Punto(0); SELECCION_MAX],
@@ -949,7 +956,7 @@ impl<'a> Diseno<'a> {
             arrastre: Arrastre::Nada,
             arrastro: false,
             entrada: Entrada::Nada,
-            campo: CampoLinea::nuevo(),
+            campos: LineasFijas::cargar(&DECLARADOS),
             teclado,
             aviso: TextoFijo::vacio(),
             aviso_error: false,
@@ -1050,8 +1057,8 @@ impl<'a> Diseno<'a> {
         self.esperando_cara = EsperaCara::Nada;
         self.sel_maquinado = None;
         self.n_sel3d = 0;
-        self.campo.fijar("");
-        self.campo.foco = false;
+        self.campos.poner(TEXTO, "");
+        self.campos.desenfocar(TEXTO);
         self.herramienta = Herramienta::Seleccionar;
         self.aviso = TextoFijo::vacio();
         self.resolver();
@@ -1332,8 +1339,8 @@ impl<'a> Diseno<'a> {
         self.herramienta = Herramienta::Seleccionar;
         self.entrada = Entrada::Bisel(chaflan);
         self.previa_bisel = self.clasificar_bisel();
-        self.campo.fijar(texto_q(self.medida_bisel, 3).como_str());
-        self.campo.foco = true;
+        self.campos.poner(TEXTO, texto_q(self.medida_bisel, 3).como_str());
+        self.campos.enfocar(Some(TEXTO));
         self.aviso = TextoFijo::vacio();
         true
     }
@@ -1659,8 +1666,8 @@ impl<'a> Diseno<'a> {
         };
         self.herramienta = Herramienta::Seleccionar;
         self.entrada = Entrada::Dividir;
-        self.campo.fijar(texto_q(Self::w_a_mundo(self.plano_dividir, distancia), 3).como_str());
-        self.campo.foco = true;
+        self.campos.poner(TEXTO, texto_q(Self::w_a_mundo(self.plano_dividir, distancia), 3).como_str());
+        self.campos.enfocar(Some(TEXTO));
         self.aviso = TextoFijo::vacio();
         true
     }
@@ -1793,8 +1800,8 @@ impl<'a> Diseno<'a> {
         self.arrastre = Arrastre::Nada;
         self.entrada = Entrada::Nada;
         self.esperando_contorno = None;
-        self.campo.fijar("");
-        self.campo.foco = false;
+        self.campos.poner(TEXTO, "");
+        self.campos.desenfocar(TEXTO);
         self.herramienta = Herramienta::Seleccionar;
         self.aviso = TextoFijo::vacio();
         self.resolver();
@@ -2486,7 +2493,7 @@ impl<'a> Diseno<'a> {
     /// Medida escrita en el Redondeo abierto, si es válida (para la vista previa).
     fn medida_previa_bisel(&self) -> Option<(Q64, bool)> {
         let Entrada::Bisel(chaflan) = self.entrada else { return None };
-        let m = Q64::leer(self.campo.texto().trim().replace_coma().como_bytes())?;
+        let m = Q64::leer(self.campos.campo(TEXTO).texto().trim().replace_coma().como_bytes())?;
         (m > Q64::CERO).then_some((m, chaflan))
     }
 
@@ -2656,15 +2663,15 @@ impl<'a> Diseno<'a> {
         self.herramienta = Herramienta::Seleccionar;
         self.n_pasos = 0;
         self.entrada = Entrada::Densidad;
-        self.campo.fijar(texto_q(self.densidad, 6).como_str());
-        self.campo.foco = true;
+        self.campos.poner(TEXTO, texto_q(self.densidad, 6).como_str());
+        self.campos.enfocar(Some(TEXTO));
         self.aviso = TextoFijo::vacio();
     }
 
     /// Densidad escrita en el campo (si es válida) o la guardada.
     fn densidad_actual(&self) -> Q64 {
         if self.entrada == Entrada::Densidad {
-            if let Some(d) = Q64::leer(self.campo.texto().trim().replace_coma().como_bytes()) {
+            if let Some(d) = Q64::leer(self.campos.campo(TEXTO).texto().trim().replace_coma().como_bytes()) {
                 if d > Q64::CERO {
                     return d;
                 }
@@ -3697,8 +3704,8 @@ impl<'a> Diseno<'a> {
                 self.n_pasos = 1;
                 self.entrada = Entrada::MatrizCirc;
                 let t = self.matriz_circ;
-                self.campo.fijar(t.como_str());
-                self.campo.foco = true;
+                self.campos.poner(TEXTO, t.como_str());
+                self.campos.enfocar(Some(TEXTO));
             }
             (Herramienta::Seleccionar, _) => {}
         }
@@ -3706,16 +3713,16 @@ impl<'a> Diseno<'a> {
 
     fn abrir_texto(&mut self, entrada: Entrada, contenido: &str, altura: Q64) {
         self.entrada = entrada;
-        self.campo.fijar(contenido);
-        self.campo.foco = true;
-        self.campo_altura.fijar(texto_q(altura, 2).como_str());
-        self.campo_altura.foco = false;
+        self.campos.poner(TEXTO, contenido);
+        self.campos.enfocar(Some(TEXTO));
+        self.campos.poner(ALTURA, texto_q(altura, 2).como_str());
+        self.campos.desenfocar(ALTURA);
     }
 
     /// Pone (o cambia) el texto con el contenido y la altura de los campos.
     fn aplicar_texto(&mut self, entrada: Entrada) -> bool {
-        let contenido: TextoFijo<96> = TextoFijo::de(self.campo.texto().trim());
-        let Some(altura) = Q64::leer(self.campo_altura.texto().trim().replace_coma().como_bytes()).filter(|a| *a > Q64::CERO) else {
+        let contenido: TextoFijo<96> = TextoFijo::de(self.campos.campo(TEXTO).texto().trim());
+        let Some(altura) = Q64::leer(self.campos.campo(ALTURA).texto().trim().replace_coma().como_bytes()).filter(|a| *a > Q64::CERO) else {
             self.avisar("La altura tiene que ser un número mayor que cero.", true);
             return false;
         };
@@ -4180,8 +4187,8 @@ impl<'a> Diseno<'a> {
                 self.herramienta = h;
                 self.n_pasos = 0;
                 self.entrada = Entrada::Nada;
-                self.campo.foco = false;
-                self.campo.fijar("");
+                self.campos.desenfocar(TEXTO);
+                self.campos.poner(TEXTO, "");
                 if h != Herramienta::Seleccionar && !h.usa_seleccion() {
                     self.n_sel = 0;
                 }
@@ -4305,8 +4312,8 @@ impl<'a> Diseno<'a> {
                 } else {
                     self.entrada = Entrada::MatrizRect;
                     let t = self.matriz_rect;
-                    self.campo.fijar(t.como_str());
-                    self.campo.foco = true;
+                    self.campos.poner(TEXTO, t.como_str());
+                    self.campos.enfocar(Some(TEXTO));
                     self.avisar("Matriz rectangular: «columnas filas dx dy» (contando el original) y Enter.", false);
                 }
                 return;
@@ -4339,8 +4346,8 @@ impl<'a> Diseno<'a> {
                             _ => 0,
                         };
                         self.herr_tocada = false;
-                        self.campo.fijar(texto_q(d, 3).como_str());
-                        self.campo.foco = true;
+                        self.campos.poner(TEXTO, texto_q(d, 3).como_str());
+                        self.campos.enfocar(Some(TEXTO));
                         self.aviso = TextoFijo::vacio();
                         if self.bloque.is_some() {
                             // Vista previa: el corte se ve en 3D mientras se escribe.
@@ -4358,8 +4365,8 @@ impl<'a> Diseno<'a> {
                     self.avisar(requisito(a), true);
                 } else {
                     self.entrada = Entrada::Equidistancia;
-                    self.campo.fijar(texto_q(self.distancia_equidistancia, 3).como_str());
-                    self.campo.foco = true;
+                    self.campos.poner(TEXTO, texto_q(self.distancia_equidistancia, 3).como_str());
+                    self.campos.enfocar(Some(TEXTO));
                     self.avisar("Distancia y Enter: positiva hacia afuera (o a la izquierda), negativa hacia adentro.", false);
                 }
                 return;
@@ -4370,13 +4377,13 @@ impl<'a> Diseno<'a> {
                     self.avisar(requisito(a), true);
                 } else if a == Accion::Empalme {
                     self.entrada = Entrada::Empalme;
-                    self.campo.fijar(texto_q(self.radio_empalme, 3).como_str());
-                    self.campo.foco = true;
+                    self.campos.poner(TEXTO, texto_q(self.radio_empalme, 3).como_str());
+                    self.campos.enfocar(Some(TEXTO));
                     self.avisar("Radio del empalme y Enter.", false);
                 } else {
                     self.entrada = Entrada::Chaflan;
-                    self.campo.fijar(texto_q(self.distancia_chaflan, 3).como_str());
-                    self.campo.foco = true;
+                    self.campos.poner(TEXTO, texto_q(self.distancia_chaflan, 3).como_str());
+                    self.campos.enfocar(Some(TEXTO));
                     self.avisar("Distancia del chaflán (desde la esquina, en cada lado) y Enter.", false);
                 }
                 return;
@@ -4452,8 +4459,8 @@ impl<'a> Diseno<'a> {
     fn editar_cota(&mut self, r: u16) {
         let Some(v) = self.croquis.restricciones[r as usize].tipo.valor() else { return };
         self.entrada = Entrada::Cota(r);
-        self.campo.fijar(texto_q(v, 3).como_str());
-        self.campo.foco = true;
+        self.campos.poner(TEXTO, texto_q(v, 3).como_str());
+        self.campos.enfocar(Some(TEXTO));
     }
 
     /// Fija el valor de la cota `r` y resuelve (si choca, vuelve atrás).
@@ -4475,13 +4482,13 @@ impl<'a> Diseno<'a> {
         if let e @ (Entrada::Texto | Entrada::EditarTexto(_)) = self.entrada {
             if self.aplicar_texto(e) {
                 self.entrada = Entrada::Nada;
-                self.campo.foco = false;
-                self.campo_altura.foco = false;
-                self.campo.fijar("");
+                self.campos.desenfocar(TEXTO);
+                self.campos.desenfocar(ALTURA);
+                self.campos.poner(TEXTO, "");
             }
             return;
         }
-        let t: TextoFijo<64> = TextoFijo::de(self.campo.texto().trim());
+        let t: TextoFijo<64> = TextoFijo::de(self.campos.campo(TEXTO).texto().trim());
         let entrada = self.entrada;
         if entrada == Entrada::Material {
             if self.aplicar_material() {
@@ -4491,15 +4498,15 @@ impl<'a> Diseno<'a> {
             return;
         }
         self.entrada = Entrada::Nada;
-        self.campo.foco = false;
-        self.campo.fijar("");
+        self.campos.desenfocar(TEXTO);
+        self.campos.poner(TEXTO, "");
         match entrada {
             Entrada::Bisel(chaflan) => match Q64::leer(t.como_str().replace_coma().como_bytes()) {
                 _ if !self.sel3d[..self.n_sel3d].iter().any(|s| matches!(s, Sel3::Arista(..))) => {
                     // Sigue abierto: falta elegir.
                     self.entrada = entrada;
-                    self.campo.fijar(t.como_str());
-                    self.campo.foco = true;
+                    self.campos.poner(TEXTO, t.como_str());
+                    self.campos.enfocar(Some(TEXTO));
                     self.avisar("Hacé clic en las aristas que querés redondear y después Enter.", true);
                 }
                 Some(m) if m > Q64::CERO => self.aplicar_bisel(m, chaflan),
@@ -4521,8 +4528,8 @@ impl<'a> Diseno<'a> {
                 _ => {
                     self.avisar("La densidad tiene que ser un número mayor que cero (g/mm³).", true);
                     self.entrada = Entrada::Densidad;
-                    self.campo.fijar(t.como_str());
-                    self.campo.foco = true;
+                    self.campos.poner(TEXTO, t.como_str());
+                    self.campos.enfocar(Some(TEXTO));
                 }
             },
             Entrada::Cota(r) => match Q64::leer(t.como_str().replace_coma().como_bytes()) {
@@ -4798,7 +4805,7 @@ impl<'a> Diseno<'a> {
             return true;
         }
         self.entrada = Entrada::Nada;
-        self.campo.foco = false;
+        self.campos.desenfocar(TEXTO);
         if self.bloque.is_some() {
             self.esperando_contorno = Some(if a == Accion::Extruir { TipoExtrusion::Saliente } else { TipoExtrusion::Corte });
             self.avisar("Hacé clic adentro del contorno cerrado que querés maquinar. Esc cancela.", false);
@@ -6057,16 +6064,16 @@ impl<'a> Diseno<'a> {
                     let i = (self.plano_dividir.indice() + 1) % 3;
                     self.plano_dividir = PLANOS[i];
                     let m = self.medio_de_la_pieza(self.plano_dividir);
-                    self.campo.fijar(texto_q(Self::w_a_mundo(self.plano_dividir, m), 3).como_str());
+                    self.campos.poner(TEXTO, texto_q(Self::w_a_mundo(self.plano_dividir, m), 3).como_str());
                 }
             }
             Zona::CampoTexto => {
-                self.campo.foco = true;
-                self.campo_altura.foco = false;
+                self.campos.enfocar(Some(TEXTO));
+                self.campos.desenfocar(ALTURA);
             }
             Zona::CampoAltura => {
-                self.campo.foco = false;
-                self.campo_altura.foco = true;
+                self.campos.desenfocar(TEXTO);
+                self.campos.enfocar(Some(ALTURA));
             }
             Zona::CapaAnterior => self.accion(Accion::CapaAnterior),
             Zona::CapaSiguiente => self.accion(Accion::CapaSiguiente),
@@ -6284,8 +6291,8 @@ impl<'a> Diseno<'a> {
                 if self.herramienta != Herramienta::Seleccionar {
                     if self.entrada != Entrada::Nada {
                         self.entrada = Entrada::Nada;
-                        self.campo.foco = false;
-                        self.campo.fijar("");
+                        self.campos.desenfocar(TEXTO);
+                        self.campos.poner(TEXTO, "");
                     }
                     let e = self.cursor;
                     self.clic_herramienta(e);
@@ -6430,9 +6437,9 @@ impl<'a> Diseno<'a> {
                 self.fijar_3d(false);
             }
             self.entrada = Entrada::Nada;
-            self.campo.foco = false;
-            self.campo_altura.foco = false;
-            self.campo.fijar("");
+            self.campos.desenfocar(TEXTO);
+            self.campos.desenfocar(ALTURA);
+            self.campos.poner(TEXTO, "");
         } else if self.n_pasos > 0 {
             self.n_pasos = 0;
         } else if self.herramienta != Herramienta::Seleccionar {
@@ -6467,7 +6474,7 @@ impl<'a> Diseno<'a> {
                 codigo::TAB => self.ficha.enfocar((self.ficha.foco + if t.mayus { 2 } else { 1 }) % 3),
                 _ => {
                     let i = self.ficha.foco;
-                    self.ficha.campos[i].tecla(k, &t);
+                    self.ficha.campos.tecla(i as u8, k, &t);
                 }
             }
             return true;
@@ -6481,14 +6488,14 @@ impl<'a> Diseno<'a> {
                     self.direccion_extrusion = self.direccion_extrusion.siguiente();
                 }
                 codigo::TAB if texto => {
-                    self.campo_altura.foco = !self.campo_altura.foco;
-                    self.campo.foco = !self.campo_altura.foco;
+                    let altura = self.campos.foco() == Some(ALTURA);
+                    self.campos.enfocar(Some(if altura { TEXTO } else { ALTURA }));
                 }
-                _ if texto && self.campo_altura.foco => {
-                    self.campo_altura.tecla(k, &t);
+                _ if texto && self.campos.foco() == Some(ALTURA) => {
+                    self.campos.tecla(ALTURA, k, &t);
                 }
                 _ => {
-                    self.campo.tecla(k, &t);
+                    self.campos.tecla(TEXTO, k, &t);
                 }
             }
             return true;
@@ -6547,9 +6554,9 @@ impl<'a> Diseno<'a> {
             let signo = ch == '-' && self.herramienta.usa_seleccion();
             if (ch.is_ascii_digit() || ch == '.' || ch == ',' || signo) && self.herramienta != Herramienta::Seleccionar && self.n_pasos > 0 {
                 self.entrada = Entrada::Herramienta;
-                self.campo.fijar("");
-                self.campo.foco = true;
-                self.campo.tecla(k, &t);
+                self.campos.poner(TEXTO, "");
+                self.campos.enfocar(Some(TEXTO));
+                self.campos.tecla(TEXTO, k, &t);
                 return true;
             }
         }
@@ -7705,7 +7712,7 @@ impl<'a> Diseno<'a> {
             dibujar_texto_con(s, caja.x + 4, caja.y + 2, t.como_str(), &Fuente::PEQUENA, color);
             if self.entrada == Entrada::Cota(r) {
                 let campo = Rect::new(caja.x - 20, caja.y - 7, caja.w.max(70) + 40, 32);
-                self.campo.dibujar(s, p, campo, "");
+                self.campos.dibujar_en(s, p, TEXTO, campo, "");
             }
         }
     }
@@ -7738,8 +7745,9 @@ impl<'a> Diseno<'a> {
             s.draw_line(x - 6, y + 6, x + 6, y - 6, Rgb::new(255, 210, 60));
         }
         if self.entrada == Entrada::Texto {
-            let altura = Q64::leer(self.campo_altura.texto().trim().replace_coma().como_bytes()).unwrap_or(self.altura_texto);
-            let contenido = if self.campo.texto().is_empty() { "Texto" } else { self.campo.texto() };
+            let altura = Q64::leer(self.campos.campo(ALTURA).texto().trim().replace_coma().como_bytes()).unwrap_or(self.altura_texto);
+            let campo = self.campos.campo(TEXTO);
+            let contenido = if campo.texto().is_empty() { "Texto" } else { campo.texto() };
             let t = croquis::Texto::nuevo(contenido, altura);
             croquis::trazos_texto(self.pasos[0].pos, &t, |tr| self.trazo(s, tr, None, false, guia, area));
             return;
@@ -7975,11 +7983,11 @@ impl<'a> Diseno<'a> {
         if let Some(c) = d.campo {
             dibujar_texto_con(s, c.x, c.y - 38, "Parámetros", &Fuente::NEGRITA, p.texto_tenue);
             dibujar_texto_con(s, c.x, c.y - 18, self.etiqueta_campo(), &Fuente::PEQUENA, p.texto_tenue);
-            self.campo.dibujar(s, p, c, "");
+            self.campos.dibujar_en(s, p, TEXTO, c, "");
         }
         if let Some(c) = d.campo_altura {
             dibujar_texto_con(s, c.x, c.y - 18, "Altura (mm)", &Fuente::PEQUENA, p.texto_tenue);
-            self.campo_altura.dibujar(s, p, c, "mm");
+            self.campos.dibujar_en(s, p, ALTURA, c, "mm");
         }
         if let Some(c) = d.direccion {
             s.fill_rounded_rect(c, 6, if self.hover_panel == Some(Zona::Direccion) { p.control_hover() } else { p.control() });

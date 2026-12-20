@@ -314,6 +314,18 @@ pub struct Memoria<'a> {
     pub archivos_nombres: &'a mut [u8],
     /// Sus renglones (`dialogo::MAX_ENTRADAS`).
     pub archivos_entradas: &'a mut [componentes::dialogo::Entrada],
+    /// Los tensores de los campos de texto de los diálogos (al menos [`CAMPOS`]).
+    pub campos: &'a mut [rustgraph_logica::TensorWidget],
+}
+
+/// Cuántos campos de texto llevan los diálogos (cada uno, un tensor del catálogo: unos 4 KB).
+pub const CAMPOS: usize = propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS;
+
+/// Corta los primeros `n` tensores de `resto` (lo que queda sigue en `resto`).
+fn tomar<'a>(resto: &mut &'a mut [rustgraph_logica::TensorWidget], n: usize) -> &'a mut [rustgraph_logica::TensorWidget] {
+    let (a, b) = core::mem::take(resto).split_at_mut(n);
+    *resto = b;
+    a
 }
 
 /// Logo ya decodificado (píxeles 0xAARRGGBB).
@@ -429,9 +441,9 @@ pub struct App<'a> {
     dialogo: DialogoArchivo<'a>,
     /// Herramientas del taller y la activa.
     pub biblioteca: Biblioteca,
-    ventana_herramientas: VentanaHerramientas,
+    ventana_herramientas: VentanaHerramientas<'a>,
     /// Propiedades del grupo de máquina (Archivos, Herramientas, Stock).
-    ventana_propiedades: propiedades_grupo::VentanaPropiedades,
+    ventana_propiedades: propiedades_grupo::VentanaPropiedades<'a>,
     ventana_operacion: dialogo_operacion::VentanaOperacion,
     dxf_texto: &'a mut [u8],
     dxf_elementos: &'a mut [Elemento],
@@ -443,7 +455,7 @@ pub struct App<'a> {
     /// `pieza.capas` (si no, sale del proceso de siempre cada vez).
     lista_capas: cam_biblioteca::capas::ListaCapas,
     lista_editada: bool,
-    ventana_capas: capas::dialogo::VentanaCapas,
+    ventana_capas: capas::dialogo::VentanaCapas<'a>,
     /// La ventana del cubo: el código W en su editor, su programa leído, el error y el botón
     /// bajo el puntero.
     editor_w: Editor<'a>,
@@ -477,7 +489,7 @@ pub struct App<'a> {
     armando_gestor: bool,
     /// Huella del trabajo con que se armó el dibujo del gestor por última vez.
     huella_armada: Option<u64>,
-    ventana_proceso: VentanaProceso,
+    ventana_proceso: VentanaProceso<'a>,
     logo: Option<Logo<'a>>,
     /// Diseño de piezas (croquis paramétrico).
     pub diseno: Diseno<'a>,
@@ -574,7 +586,9 @@ impl<'a> App<'a> {
         dialogo.agregar_lugar("Raíz", b"/");
         let mut diseno = Diseno::nuevo(m.diseno, Teclado::nuevo(config.teclado)).expect("memoria del diseño");
         diseno.fijar_lienzo3d(m.diseno_color, m.diseno_caras);
-        let ensamble = ensamble::Ensamble::nuevo(m.ensamble, m.ensamble_color, m.ensamble_caras, Teclado::nuevo(config.teclado)).expect("memoria del ensamblaje");
+        assert!(m.campos.len() >= CAMPOS, "memoria de los campos: hacen falta {CAMPOS} tensores");
+        let mut campos = m.campos;
+        let ensamble = ensamble::Ensamble::nuevo(m.ensamble, m.ensamble_color, m.ensamble_caras, Teclado::nuevo(config.teclado), tomar(&mut campos, ensamble::CAMPOS)).expect("memoria del ensamblaje");
         let pieza_aux = if m.pieza_aux.is_empty() { None } else { Diseno::nuevo(m.pieza_aux, Teclado::nuevo(config.teclado)) };
         let hasta = if config.segundos_inicio == 0 { 1 } else { ahora_ns + config.segundos_inicio as u64 * 1_000_000_000 };
         let mut app = Self {
@@ -602,9 +616,9 @@ impl<'a> App<'a> {
             bloque_del_proceso: false,
             dialogo,
             biblioteca: Biblioteca::de_fabrica(),
-            ventana_herramientas: VentanaHerramientas::nueva(Teclado::nuevo(config.teclado)),
+            ventana_herramientas: VentanaHerramientas::nueva(Teclado::nuevo(config.teclado), tomar(&mut campos, herramientas::CAMPOS)),
             ventana_operacion: dialogo_operacion::VentanaOperacion::nueva(Teclado::nuevo(config.teclado), gestor::GrupoMaquina::nuevo(gestor::TipoMaquina::Fresadora, Proceso::default().setup)),
-            ventana_propiedades: propiedades_grupo::VentanaPropiedades::nueva(Teclado::nuevo(config.teclado), gestor::GrupoMaquina::nuevo(gestor::TipoMaquina::Fresadora, Proceso::default().setup), Proceso::default().material),
+            ventana_propiedades: propiedades_grupo::VentanaPropiedades::nueva(Teclado::nuevo(config.teclado), gestor::GrupoMaquina::nuevo(gestor::TipoMaquina::Fresadora, Proceso::default().setup), Proceso::default().material, tomar(&mut campos, propiedades_grupo::CAMPOS)),
             dxf_texto: m.dxf_texto,
             dxf_elementos: m.dxf_elementos,
             dxf_contornos: m.dxf_contornos,
@@ -612,7 +626,7 @@ impl<'a> App<'a> {
             cubos: cam_biblioteca::capas::Espacio::en(m.cubos),
             lista_capas: cam_biblioteca::capas::ListaCapas::nueva([Q64::de_entero(600), Q64::de_entero(400), Q64::de_entero(18)]),
             lista_editada: false,
-            ventana_capas: capas::dialogo::VentanaCapas::nueva(Teclado::nuevo(config.teclado)),
+            ventana_capas: capas::dialogo::VentanaCapas::nueva(Teclado::nuevo(config.teclado), tomar(&mut campos, capas::dialogo::CAMPOS)),
             editor_w: {
                 let mut e = Editor::nuevo(m.texto_w).unwrap_or_else(|e| panic!("{}", e.mensaje()));
                 e.poner_lenguaje(&componentes::editor::lenguaje::CODIGO_W);
@@ -637,7 +651,7 @@ impl<'a> App<'a> {
             panel_tray: trayectorias::PanelTrayectorias::nuevo(),
             armando_gestor: false,
             huella_armada: None,
-            ventana_proceso: VentanaProceso::nueva(Teclado::nuevo(config.teclado)),
+            ventana_proceso: VentanaProceso::nueva(Teclado::nuevo(config.teclado), tomar(&mut campos, proceso_ui::CAMPOS)),
             logo,
             diseno,
             ensamble,

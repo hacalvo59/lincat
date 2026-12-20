@@ -37,6 +37,21 @@ use rustgraph_teclado::{codigo, Teclado};
 /// La única función adonde llevan los campos: «aceptar» (Enter).
 const FUNCIONES: [&str; 1] = ["aceptar"];
 
+/// `N` campos de una línea sin marcador (el formulario lo da al dibujar, con
+/// [`Lineas::dibujar_en`]), cada uno con su «aceptar»: `static CAMPOS: Relaciones<8, 0> =
+/// solo_lineas();`. Si no entraran, no compilaría.
+pub const fn solo_lineas<const N: usize>() -> Relaciones<N, 0> {
+    let mut r = Relaciones::nueva();
+    let q = Q64::de_entero;
+    let mut i = 0;
+    while i < N {
+        rustgraph_logica::declarar(r.agregar(rustgraph_catalogo::widget::LINEA, "", rustgraph_logica::Lugar::En([q(0), q(0), q(60), q(34)]), ""));
+        rustgraph_logica::declarar(r.al(rustgraph_catalogo::aviso::ACEPTAR, "aceptar"));
+        i += 1;
+    }
+    r
+}
+
 /// Lo que pasó con un suceso en los campos.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct EnLasLineas {
@@ -102,6 +117,12 @@ impl<S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const N: usize> Lineas<S,
         self.d.linea(e).unwrap_or_else(CampoLinea::nuevo)
     }
 
+    /// Todos los campos, armados con lo que guardan sus tensores (para leerlos juntos al
+    /// validar un formulario).
+    pub fn todos(&self) -> [CampoLinea; N] {
+        core::array::from_fn(|e| self.campo(e as u8))
+    }
+
     /// Lo escrito en el campo `e`, en bytes (UTF-8), en `b`; devuelve cuántos.
     pub fn texto_en(&self, e: u8, b: &mut [u8]) -> usize {
         let c = self.campo(e);
@@ -142,6 +163,13 @@ impl<S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const N: usize> Lineas<S,
         match e {
             Some(e) if self.d.enfocar(e) => {}
             _ => self.d.sin_foco(),
+        }
+    }
+
+    /// Le saca el foco al campo `e`, si lo tenía (si lo tiene otro, queda donde está).
+    pub fn desenfocar(&mut self, e: u8) {
+        if self.foco() == Some(e) {
+            self.d.sin_foco();
         }
     }
 
@@ -246,6 +274,11 @@ mod tests {
         // El foco lo pone el formulario.
         l.enfocar(Some(0));
         assert_eq!(l.foco(), Some(0));
+        l.desenfocar(1);
+        assert_eq!(l.foco(), Some(0), "lo tiene otro: queda");
+        l.desenfocar(0);
+        assert_eq!(l.foco(), None);
+        l.enfocar(Some(0));
         l.enfocar(None);
         assert_eq!(l.foco(), None);
         // El texto lo puede dar la app; 256 bytes no entran.
@@ -297,6 +330,19 @@ mod tests {
         // El foco quedó en el otro campo.
         assert_eq!(l.foco(), Some(0));
         assert_eq!(pintar(&|s| l.dibujar_en(s, &p, 1, r, "mm")), pintar(&|s| c.dibujar(s, &p, r, "mm")));
+    }
+
+    static CINCO: Relaciones<5, 0> = solo_lineas();
+
+    #[test]
+    fn solo_lineas_declara_n_campos() {
+        let mut l = LineasFijas::cargar(&CINCO);
+        let t = Teclado::nuevo(Distribucion::Us);
+        assert!(l.tecla(4, 30, &t));
+        assert_eq!(l.campo(4).texto(), "a");
+        assert!(!l.tecla(5, 30, &t));
+        let todos = l.todos();
+        assert_eq!((todos[0].texto(), todos[4].texto()), ("", "a"));
     }
 
     #[test]

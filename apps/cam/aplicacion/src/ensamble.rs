@@ -11,7 +11,8 @@ use crate::render3d;
 use core::fmt::Write;
 use rustgraph_aspecto::{mezclar, Paleta};
 use bus::Evento;
-use componentes::campo::CampoLinea;
+use rustgraph_interfaz::{solo_lineas, Lineas};
+use rustgraph_logica::{Relaciones, TensorWidget};
 use componentes::teclado::{codigo, Teclado};
 use componentes::vista::Camara;
 use motor::q64::{Caja3, Punto3, Q64};
@@ -90,7 +91,7 @@ fn tomar(buf: &mut [u8]) -> Option<(&mut Solido, &mut [u8])> {
 }
 
 /// Campos del componente elegido.
-const CAMPOS: [&str; 6] = ["X (mm)", "Y (mm)", "Z (mm)", "Giro X (°)", "Giro Y (°)", "Giro Z (°)"];
+const ETIQUETAS_CAMPOS: [&str; 6] = ["X (mm)", "Y (mm)", "Z (mm)", "Giro X (°)", "Giro Y (°)", "Giro Z (°)"];
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Zona {
@@ -257,6 +258,15 @@ pub struct PropiedadesEnsamble {
     pub componentes: usize,
 }
 
+/// Cuántos campos de texto lleva (sus tensores los da `main`): los seis de la posición y el giro
+/// del componente elegido (0 a 5) y el valor de la relación ([`VALOR`]).
+pub const CAMPOS: usize = 7;
+/// El campo del valor de la relación (distancia o ángulo).
+const VALOR: u8 = 6;
+
+/// Los campos, declarados (del catálogo: los lleva el director; lo escrito vive en sus tensores).
+static DECLARADOS: Relaciones<CAMPOS, 0> = solo_lineas();
+
 pub struct Ensamble<'a> {
     piezas: [&'a mut Solido; MAX_COMPONENTES],
     componentes: [Componente; MAX_COMPONENTES],
@@ -275,9 +285,8 @@ pub struct Ensamble<'a> {
     sel_rel: Option<usize>,
     caras_sel: [Option<RefCara>; 2],
     tipo_rel: TipoRelacion,
-    campo_valor: CampoLinea,
     solapa: Solapa,
-    campos: [CampoLinea; 6],
+    campos: Lineas<&'a mut [TensorWidget], CAMPOS>,
     pub teclado: Teclado,
     area: Rect,
     raton: Point2D,
@@ -291,7 +300,8 @@ pub struct Ensamble<'a> {
 }
 
 impl<'a> Ensamble<'a> {
-    pub fn nuevo(memoria: &'a mut [u8], capa: &'a mut [u32], caras: &'a mut [u32], teclado: Teclado) -> Option<Self> {
+    /// `tensores`: los de sus campos (al menos [`CAMPOS`]).
+    pub fn nuevo(memoria: &'a mut [u8], capa: &'a mut [u32], caras: &'a mut [u32], teclado: Teclado, tensores: &'a mut [TensorWidget]) -> Option<Self> {
         let mut resto = memoria;
         let mut piezas: [Option<&'a mut Solido>; MAX_COMPONENTES] = Default::default();
         for p in piezas.iter_mut() {
@@ -315,9 +325,8 @@ impl<'a> Ensamble<'a> {
             sel_rel: None,
             caras_sel: [None; 2],
             tipo_rel: TipoRelacion::Coincidente,
-            campo_valor: CampoLinea::nuevo(),
             solapa: Solapa::Componentes,
-            campos: core::array::from_fn(|_| CampoLinea::nuevo()),
+            campos: Lineas::cargar_en(&DECLARADOS, tensores),
             teclado,
             area: Rect::new(0, 0, 0, 0),
             raton: Point2D::new(0, 0),
@@ -724,8 +733,10 @@ impl<'a> Ensamble<'a> {
         let c = self.componentes[i];
         for (k, v) in c.posicion.iter().chain(c.giro.iter()).enumerate() {
             let mut b = [0u8; 48];
-            self.campos[k].fijar(v.escribir_corto(3, &mut b));
-            self.campos[k].foco = false;
+            self.campos.poner(k as u8, v.escribir_corto(3, &mut b));
+        }
+        if self.campos.foco() != Some(VALOR) {
+            self.campos.enfocar(None);
         }
     }
 
@@ -1052,13 +1063,13 @@ impl<'a> Ensamble<'a> {
         let Some(i) = self.elegido else { return };
         let mut v = [Q64::CERO; 6];
         for k in 0..6 {
-            let t: TextoFijo<32> = TextoFijo::de(self.campos[k].texto().trim());
+            let t: TextoFijo<32> = TextoFijo::de(self.campos.campo(k as u8).texto().trim());
             let t = t.como_str().replace_coma();
             match Q64::leer(t.como_bytes()) {
                 Some(x) => v[k] = x,
                 None => {
                     let mut a: TextoFijo<80> = TextoFijo::vacio();
-                    let _ = write!(a, "\"{}\" no es un número válido.", CAMPOS[k]);
+                    let _ = write!(a, "\"{}\" no es un número válido.", ETIQUETAS_CAMPOS[k]);
                     self.avisar(a.como_str());
                     return;
                 }
@@ -1076,7 +1087,7 @@ impl<'a> Ensamble<'a> {
         };
         let valor = match self.tipo_rel {
             TipoRelacion::Distancia | TipoRelacion::Angulo => {
-                let t: TextoFijo<32> = TextoFijo::de(self.campo_valor.texto().trim());
+                let t: TextoFijo<32> = TextoFijo::de(self.campos.campo(VALOR).texto().trim());
                 match Q64::leer(t.como_str().replace_coma().como_bytes()) {
                     Some(v) => v,
                     None => {
@@ -1093,7 +1104,11 @@ impl<'a> Ensamble<'a> {
     /// Elige el tipo de relación del editor.
     pub fn fijar_tipo_relacion(&mut self, t: TipoRelacion) {
         self.tipo_rel = t;
-        self.campo_valor.foco = matches!(t, TipoRelacion::Distancia | TipoRelacion::Angulo);
+        if matches!(t, TipoRelacion::Distancia | TipoRelacion::Angulo) {
+            self.campos.enfocar(Some(VALOR));
+        } else if self.campos.foco() == Some(VALOR) {
+            self.campos.enfocar(None);
+        }
     }
 
     fn clic_panel(&mut self, z: Zona) {
@@ -1101,7 +1116,7 @@ impl<'a> Ensamble<'a> {
             Zona::Solapa(s) => self.solapa = s,
             Zona::Relacion(i) => self.sel_rel = if self.sel_rel == Some(i) { None } else { Some(i) },
             Zona::Tipo(t) => self.fijar_tipo_relacion(t),
-            Zona::Valor => self.campo_valor.foco = true,
+            Zona::Valor => self.campos.enfocar(Some(VALOR)),
             Zona::Agregar => {
                 self.agregar_relacion_elegida();
             }
@@ -1109,11 +1124,7 @@ impl<'a> Ensamble<'a> {
                 self.elegido = Some(i);
                 self.cargar_campos();
             }
-            Zona::Campo(k) => {
-                for (j, c) in self.campos.iter_mut().enumerate() {
-                    c.foco = j == k;
-                }
-            }
+            Zona::Campo(k) => self.campos.enfocar(Some(k as u8)),
             Zona::Color => {
                 if let Some(i) = self.elegido {
                     let c = &mut self.componentes[i];
@@ -1219,29 +1230,28 @@ impl<'a> Ensamble<'a> {
             }
             Evento::TeclaPresionada(k) => {
                 let t = self.teclado;
-                if self.campo_valor.foco {
+                if self.campos.foco() == Some(VALOR) {
                     match k {
                         codigo::ENTER | codigo::KP_ENTER => {
                             self.agregar_relacion_elegida();
                         }
-                        codigo::ESC => self.campo_valor.foco = false,
+                        codigo::ESC => self.campos.enfocar(None),
                         _ => {
-                            self.campo_valor.tecla(k, &t);
+                            self.campos.tecla(VALOR, k, &t);
                         }
                     }
                     return true;
                 }
-                if let Some(f) = self.campos.iter().position(|c| c.foco) {
+                if let Some(f) = self.campos.foco() {
                     match k {
                         codigo::ENTER | codigo::KP_ENTER => self.aplicar_campos(),
                         codigo::TAB => {
-                            self.campos[f].foco = false;
-                            self.campos[(f + 1) % 6].foco = true;
+                            self.campos.enfocar(Some((f + 1) % 6));
                             self.aplicar_campos();
                         }
                         codigo::ESC => self.cargar_campos(),
                         _ => {
-                            self.campos[f].tecla(k, &t);
+                            self.campos.tecla(f, k, &t);
                         }
                     }
                     return true;
@@ -1268,7 +1278,7 @@ impl<'a> Ensamble<'a> {
 
     /// ¿Hay un campo escribiéndose? (la app no usa las teclas como atajos)
     pub fn escribiendo(&self) -> bool {
-        self.campos.iter().any(|c| c.foco) || self.campo_valor.foco
+        self.campos.foco().is_some()
     }
 
     // ── Dibujo ───────────────────────────────────────────────────────
@@ -1379,8 +1389,8 @@ impl<'a> Ensamble<'a> {
         dibujar_texto_con(s, a.x + 10, y, t.como_str(), &Fuente::NEGRITA, p.texto_tenue);
         for k in 0..6 {
             let r = self.rect_campo(k);
-            dibujar_texto_con(s, a.x + 10, r.y + 6, CAMPOS[k], &Fuente::PEQUENA, p.texto_tenue);
-            self.campos[k].dibujar(s, p, r, "");
+            dibujar_texto_con(s, a.x + 10, r.y + 6, ETIQUETAS_CAMPOS[k], &Fuente::PEQUENA, p.texto_tenue);
+            self.campos.dibujar_en(s, p, k as u8, r, "");
         }
         for (z, texto) in [(Zona::Color, "Color"), (Zona::Ocultar, if self.componentes[i].oculto { "Mostrar" } else { "Ocultar" }), (Zona::Quitar, "Quitar")] {
             let r = self.rect_boton(z);
@@ -1435,7 +1445,7 @@ impl Ensamble<'_> {
         if matches!(self.tipo_rel, TipoRelacion::Distancia | TipoRelacion::Angulo) {
             let r = self.rect_valor();
             dibujar_texto_con(s, a.x + 10, r.y + 6, if self.tipo_rel == TipoRelacion::Angulo { "Ángulo (°)" } else { "Distancia (mm)" }, &Fuente::PEQUENA, p.texto_tenue);
-            self.campo_valor.dibujar(s, p, r, "");
+            self.campos.dibujar_en(s, p, VALOR, r, "");
         }
         let r = self.rect_agregar();
         s.fill_rounded_rect(r, 6, if self.hover == Some(Zona::Agregar) { p.control_hover() } else { p.control() });

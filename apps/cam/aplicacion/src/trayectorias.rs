@@ -18,7 +18,8 @@
 use crate::cinta::dibujar_ayuda_en;
 use crate::config::TextoFijo;
 use crate::dialogo_operacion::Pagina;
-use componentes::campo::CampoLinea;
+use rustgraph_interfaz::{solo_lineas, LineasFijas};
+use rustgraph_logica::Relaciones;
 use componentes::teclado::{codigo, Teclado};
 use crate::gestor::{GrupoMaquina, MAX_OPS};
 use crate::iconos::{self as ic, Ico};
@@ -105,6 +106,10 @@ enum Zona {
     Fila(usize),
 }
 
+/// El campo del nombre de un grupo, declarado (del catálogo: lo lleva el director).
+static DECLARADOS: Relaciones<1, 0> = solo_lineas();
+const NOMBRE: u8 = 0;
+
 pub struct PanelTrayectorias {
     /// Bit i = la operación i está elegida.
     pub elegidas: u32,
@@ -114,7 +119,7 @@ pub struct PanelTrayectorias {
     raton: Point2D,
     /// El grupo cuyo nombre se está escribiendo (segundo clic sobre el grupo elegido).
     renombrando: Option<u8>,
-    campo: CampoLinea,
+    campo: LineasFijas<1>,
     /// El grupo elegido con el último clic (para el segundo clic).
     grupo_elegido: Option<u8>,
 }
@@ -126,8 +131,8 @@ impl Default for PanelTrayectorias {
 }
 
 impl PanelTrayectorias {
-    pub const fn nuevo() -> Self {
-        Self { elegidas: 0, hover: None, desplazamiento: 0, raton: Point2D::new(0, 0), renombrando: None, campo: CampoLinea::nuevo(), grupo_elegido: None }
+    pub fn nuevo() -> Self {
+        Self { elegidas: 0, hover: None, desplazamiento: 0, raton: Point2D::new(0, 0), renombrando: None, campo: LineasFijas::cargar(&DECLARADOS), grupo_elegido: None }
     }
 
     /// Las filas en orden: la máquina, sus propiedades, y cada grupo con sus
@@ -247,8 +252,8 @@ impl PanelTrayectorias {
     /// Termina de renombrar: Enter (o un clic afuera) confirma, Esc deja el nombre.
     fn terminar_nombre(&mut self, confirmar: bool) -> Option<AccionTray> {
         let k = self.renombrando.take()?;
-        self.campo.foco = false;
-        confirmar.then(|| AccionTray::Renombrar(k, TextoFijo::de(self.campo.texto())))
+        self.campo.enfocar(None);
+        confirmar.then(|| AccionTray::Renombrar(k, TextoFijo::de(self.campo.campo(NOMBRE).texto())))
     }
 
     /// Deja de escribir el nombre sin cambiarlo (el panel se ocultó).
@@ -261,7 +266,7 @@ impl PanelTrayectorias {
         match k {
             codigo::ENTER | codigo::KP_ENTER => (true, self.terminar_nombre(true)),
             codigo::ESC => (true, self.terminar_nombre(false)),
-            _ => (self.campo.tecla(k, t), None),
+            _ => (self.campo.tecla(NOMBRE, k, t), None),
         }
     }
 
@@ -280,8 +285,8 @@ impl PanelTrayectorias {
                 Some(Fila::Grupo(k)) if !ctrl && self.grupo_elegido == Some(k) => {
                     // Segundo clic sobre el grupo elegido: escribir el nombre.
                     self.renombrando = Some(k);
-                    self.campo.fijar(g.grupos()[k as usize].como_str());
-                    self.campo.foco = true;
+                    self.campo.poner(NOMBRE, g.grupos()[k as usize].como_str());
+                    self.campo.enfocar(Some(NOMBRE));
                     return (true, None);
                 }
                 Some(Fila::Grupo(k)) => self.grupo_elegido = Some(k),
@@ -396,7 +401,7 @@ impl PanelTrayectorias {
                     ic::GRUPO.dibujar(s, x + 8, cy, 16, p.texto, p.acento);
                     if self.renombrando == Some(k) {
                         let c = Rect::new(x + 20, r.y, (r.right() as i32 - x - 24).max(40) as u32, r.h);
-                        self.campo.dibujar(s, p, c, "");
+                        self.campo.dibujar_en(s, p, NOMBRE, c, "");
                     } else {
                         texto(s, x + 22, g.grupos()[k as usize].como_str(), p.texto);
                     }

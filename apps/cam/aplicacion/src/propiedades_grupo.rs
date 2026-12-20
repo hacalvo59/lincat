@@ -10,7 +10,8 @@ use core::fmt::Write;
 use rustgraph_aspecto::{mezclar, Paleta};
 use bus::Evento;
 use cam_biblioteca::proceso::{CaraMecanizado, Material, Origen, CARAS_MECANIZADO};
-use componentes::campo::CampoLinea;
+use rustgraph_interfaz::{solo_lineas, Lineas};
+use rustgraph_logica::{Relaciones, TensorWidget};
 use componentes::teclado::{codigo, Teclado};
 use motor::q64::Q64;
 use motor::{Point2D, Rect};
@@ -111,11 +112,17 @@ pub enum RespuestaPropiedades {
     Cancelar,
 }
 
-pub struct VentanaPropiedades {
+/// Cuántos campos de texto lleva (sus tensores los da `main`).
+pub const CAMPOS: usize = 8;
+
+/// Los campos, declarados (del catálogo: los lleva el director; lo escrito vive en sus tensores).
+static DECLARADOS: Relaciones<CAMPOS, 0> = solo_lineas();
+
+pub struct VentanaPropiedades<'a> {
     pub grupo: GrupoMaquina,
     material: Material,
     pestana: u8,
-    campos: [CampoLinea; 8],
+    campos: Lineas<&'a mut [TensorWidget], CAMPOS>,
     foco: Option<Control>,
     hover: Option<Zona>,
     area: Rect,
@@ -137,9 +144,10 @@ fn nombre_avance(a: CalculoAvance) -> &'static str {
     }
 }
 
-impl VentanaPropiedades {
-    pub fn nueva(teclado: Teclado, grupo: GrupoMaquina, material: Material) -> Self {
-        Self { grupo, material, pestana: 0, campos: core::array::from_fn(|_| CampoLinea::nuevo()), foco: None, hover: None, area: Rect::new(0, 0, 0, 0), teclado, error: TextoFijo::vacio() }
+impl<'a> VentanaPropiedades<'a> {
+    /// `tensores`: los de sus campos (al menos [`CAMPOS`]).
+    pub fn nueva(teclado: Teclado, grupo: GrupoMaquina, material: Material, tensores: &'a mut [TensorWidget]) -> Self {
+        Self { grupo, material, pestana: 0, campos: Lineas::cargar_en(&DECLARADOS, tensores), foco: None, hover: None, area: Rect::new(0, 0, 0, 0), teclado, error: TextoFijo::vacio() }
     }
 
     /// Abre con una copia del grupo, en la pestaña `pestana` (0 archivos, 1 herramientas, 2 stock).
@@ -153,16 +161,16 @@ impl VentanaPropiedades {
         let mut num = |i: usize, v: u32| {
             let mut t: TextoFijo<16> = TextoFijo::vacio();
             let _ = write!(t, "{v}");
-            self.campos[i].fijar(t.como_str());
+            self.campos.poner(i as u8, t.como_str());
         };
         num(3, g.herramientas.programa);
         num(4, g.herramientas.secuencia_inicio);
         num(5, g.herramientas.secuencia_paso);
-        self.campos[0].fijar(g.archivos.nombre_nc.como_str());
-        self.campos[1].fijar(g.archivos.extension.como_str());
-        self.campos[2].fijar(g.archivos.post.como_str());
-        self.campos[6].fijar(q(g.stock.z_seguro).como_str());
-        self.campos[7].fijar(q(g.stock.sobrepasada).como_str());
+        self.campos.poner(0, g.archivos.nombre_nc.como_str());
+        self.campos.poner(1, g.archivos.extension.como_str());
+        self.campos.poner(2, g.archivos.post.como_str());
+        self.campos.poner(6, q(g.stock.z_seguro).como_str());
+        self.campos.poner(7, q(g.stock.sobrepasada).como_str());
         self.marcar_foco();
     }
 
@@ -173,9 +181,13 @@ impl VentanaPropiedades {
     fn marcar_foco(&mut self) {
         for c in CONTROLES {
             if let Some(i) = c.campo() {
-                self.campos[i].foco = self.foco == Some(c);
+                if self.foco == Some(c) {
+                    self.campos.enfocar(Some(i as u8));
+                    return;
+                }
             }
         }
+        self.campos.enfocar(None);
     }
 
     // ── Disposición ──────────────────────────────────────────────────
@@ -249,7 +261,8 @@ impl VentanaPropiedades {
     /// Pasa los campos al grupo. `false` (con el error) si algo no vale.
     fn aplicar(&mut self) -> bool {
         self.error = TextoFijo::vacio();
-        let texto = |i: usize| self.campos[i].texto().trim();
+        let campos = self.campos.todos();
+        let texto = |i: usize| campos[i].texto().trim();
         let entero = |i: usize, que: &str| -> Result<u32, TextoFijo<160>> {
             texto(i).parse::<u32>().map_err(|_| {
                 let mut e: TextoFijo<160> = TextoFijo::vacio();
@@ -378,7 +391,7 @@ impl VentanaPropiedades {
                 match self.foco.and_then(|c| c.campo()) {
                     Some(i) => {
                         let t = self.teclado;
-                        (self.campos[i].tecla(k, &t), None)
+                        (self.campos.tecla(i as u8, k, &t), None)
                     }
                     None => (false, None),
                 }
@@ -419,7 +432,7 @@ impl VentanaPropiedades {
             let r = self.rect_control(c);
             dibujar_texto_con(s, area.x + 24, r.y + 6, c.etiqueta(), &Fuente::PEQUENA, p.texto_tenue);
             match c.campo() {
-                Some(i) => self.campos[i].dibujar(s, p, r, ""),
+                Some(i) => self.campos.dibujar_en(s, p, i as u8, r, ""),
                 None => {
                     let fondo = if self.hover == Some(Zona::Control(c)) { p.control_hover() } else { p.control() };
                     match c {
@@ -499,16 +512,18 @@ mod tests {
     use crate::gestor::TipoMaquina;
     use cam_biblioteca::proceso::Proceso;
 
-    fn ventana() -> VentanaPropiedades {
+    fn ventana() -> VentanaPropiedades<'static> {
+        extern crate std;
         let g = GrupoMaquina::nuevo(TipoMaquina::Fresadora, Proceso::default().setup);
-        let mut v = VentanaPropiedades::nueva(Teclado::default(), g, Proceso::default().material);
+        let tensores = std::vec::Vec::leak(std::vec![TensorWidget::nuevo(); CAMPOS]);
+        let mut v = VentanaPropiedades::nueva(Teclado::default(), g, Proceso::default().material, tensores);
         v.abrir(&g, Proceso::default().material, 0);
         v.area = Rect::new(0, 0, 700, 560);
         v
     }
 
     fn escribir(v: &mut VentanaPropiedades, c: Control, t: &str) {
-        v.campos[c.campo().unwrap()].fijar(t);
+        assert!(v.campos.poner(c.campo().unwrap() as u8, t));
     }
 
     #[test]

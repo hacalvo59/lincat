@@ -40,6 +40,7 @@ fn memoria() -> Memoria<'static> {
         texto_w: Vec::leak(vec![0u8; 1 << 20]),
         archivos_nombres: Vec::leak(vec![0u8; componentes::dialogo::BANCO_NOMBRES]),
         archivos_entradas: Vec::leak(vec![Default::default(); componentes::dialogo::MAX_ENTRADAS]),
+        campos: Vec::leak(vec![rustgraph_logica::TensorWidget::nuevo(); crate::CAMPOS]),
     }
 }
 

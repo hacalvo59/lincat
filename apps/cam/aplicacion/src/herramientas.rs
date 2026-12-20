@@ -12,7 +12,8 @@ use bus::Evento;
 use cam_biblioteca::biblioteca::{leer_decimal, Biblioteca, DatosCorte, Ficha, TIPOS};
 use cam_biblioteca::herramienta::{CorteLateral, Entrada, Herramienta, TipoHerramienta, TipoPunta};
 use cam_biblioteca::nombre::Nombre;
-use componentes::campo::CampoLinea;
+use rustgraph_interfaz::{solo_lineas, Lineas};
+use rustgraph_logica::{Relaciones, TensorWidget};
 use componentes::selector::Selector;
 use componentes::teclado::{codigo, Teclado};
 use motor::q64::Q64;
@@ -133,11 +134,17 @@ const ALTO_FILA_LISTA: i32 = 34;
 const ALTO_FILA: i32 = 42;
 const ANCHO_LISTA: i32 = 290;
 
-pub struct VentanaHerramientas {
+/// Cuántos campos de texto lleva (sus tensores los da `main`).
+pub const CAMPOS: usize = 13;
+
+/// Los campos, declarados (del catálogo: los lleva el director; lo escrito vive en sus tensores).
+static DECLARADOS: Relaciones<CAMPOS, 0> = solo_lineas();
+
+pub struct VentanaHerramientas<'a> {
     /// Copia en edición.
     pub biblioteca: Biblioteca,
     elegida: usize,
-    campos: [CampoLinea; 13],
+    campos: Lineas<&'a mut [TensorWidget], CAMPOS>,
     tipo: Selector,
     punta: Selector,
     lateral: Selector,
@@ -162,12 +169,13 @@ fn texto_u(v: u32) -> TextoFijo<32> {
     t
 }
 
-impl VentanaHerramientas {
-    pub fn nueva(teclado: Teclado) -> Self {
+impl<'a> VentanaHerramientas<'a> {
+    /// `tensores`: los de sus campos (al menos [`CAMPOS`]).
+    pub fn nueva(teclado: Teclado, tensores: &'a mut [TensorWidget]) -> Self {
         Self {
             biblioteca: Biblioteca::vacia(),
             elegida: 0,
-            campos: core::array::from_fn(|_| CampoLinea::nuevo()),
+            campos: Lineas::cargar_en(&DECLARADOS, tensores),
             tipo: Selector::nuevo(TIPOS_UI, 0),
             punta: Selector::nuevo(PUNTAS_UI, 0),
             lateral: Selector::nuevo(LATERAL_UI, 0),
@@ -202,8 +210,8 @@ impl VentanaHerramientas {
     fn cargar_controles(&mut self) {
         self.error = TextoFijo::vacio();
         let Some(f) = self.ficha() else {
-            for c in self.campos.iter_mut() {
-                c.fijar("");
+            for e in 0..CAMPOS as u8 {
+                self.campos.poner(e, "");
             }
             return;
         };
@@ -228,11 +236,11 @@ impl VentanaHerramientas {
             texto_u(f.corrector_h),
             texto_u(f.corrector_d),
         ];
-        for (c, t) in self.campos.iter_mut().zip(textos.iter()) {
-            c.fijar(t.como_str());
+        for (e, t) in textos.iter().enumerate() {
+            self.campos.poner(e as u8, t.como_str());
         }
         // El nombre puede ser más largo que 32: se toma entero.
-        self.campos[1].fijar(h.nombre.como_str());
+        self.campos.poner(1, h.nombre.como_str());
         self.tipo.indice = TIPOS.iter().position(|(t, _)| *t == h.tipo).unwrap_or(0);
         self.punta.indice = match h.tipo_punta {
             TipoPunta::Plana => 0,
@@ -254,15 +262,15 @@ impl VentanaHerramientas {
             let _ = write!(t, "\"{}\" no es un número válido.", c.etiqueta());
             t
         };
-        let dec = |c: Control| leer_decimal(self.campos[c.campo().unwrap_or(0)].texto().trim()).ok_or_else(|| mal(c));
-        let ent = |c: Control| self.campos[c.campo().unwrap_or(0)].texto().trim().parse::<u32>().map_err(|_| mal(c));
+        let dec = |c: Control| leer_decimal(self.campos.campo((c.campo().unwrap_or(0)) as u8).texto().trim()).ok_or_else(|| mal(c));
+        let ent = |c: Control| self.campos.campo((c.campo().unwrap_or(0)) as u8).texto().trim().parse::<u32>().map_err(|_| mal(c));
         let tipo_punta = match self.punta.indice {
             0 => TipoPunta::Plana,
             1 => TipoPunta::Esferica { radio: dec(Control::PuntaRadio)? },
             _ => TipoPunta::Pasante { angulo: dec(Control::PuntaAngulo)?, longitud: dec(Control::PuntaLargo)? },
         };
         let herramienta = Herramienta {
-            nombre: Nombre::nuevo(self.campos[1].texto().trim()),
+            nombre: Nombre::nuevo(self.campos.campo(1).texto().trim()),
             tipo: TIPOS.get(self.tipo.indice).map_or(TipoHerramienta::Fresa, |(t, _)| *t),
             diametro: dec(Control::Diametro)?,
             longitud_corte: dec(Control::Largo)?,
@@ -320,9 +328,7 @@ impl VentanaHerramientas {
     }
 
     fn marcar_foco(&mut self) {
-        for (i, c) in self.campos.iter_mut().enumerate() {
-            c.foco = self.foco.and_then(|f| f.campo()) == Some(i);
-        }
+        self.campos.enfocar(self.foco.and_then(|f| f.campo()).map(|i| i as u8));
         self.tipo.foco = self.foco == Some(Control::Tipo);
         self.punta.foco = self.foco == Some(Control::Punta);
         self.lateral.foco = self.foco == Some(Control::Lateral);
@@ -464,7 +470,7 @@ impl VentanaHerramientas {
                         let cambio = match c.campo() {
                             Some(i) => {
                                 let t = self.teclado;
-                                self.campos[i].tecla(k, &t)
+                                self.campos.tecla(i as u8, k, &t)
                             }
                             None => {
                                 let r = self.rect_control(c);
@@ -614,7 +620,7 @@ impl VentanaHerramientas {
             let r = self.rect_control(c);
             dibujar_texto_con(s, r.x - 150, r.y + 7, c.etiqueta(), &Fuente::PEQUENA, p.texto_tenue);
             match c.campo() {
-                Some(i) => self.campos[i].dibujar(s, p, r, ""),
+                Some(i) => self.campos.dibujar_en(s, p, i as u8, r, ""),
                 None => match c {
                     Control::Tipo => self.tipo.dibujar(s, p, r),
                     Control::Punta => self.punta.dibujar(s, p, r),
@@ -650,8 +656,10 @@ mod tests {
 
     const AREA: Rect = Rect::new(40, 40, 960, 600);
 
-    fn ventana() -> VentanaHerramientas {
-        let mut v = VentanaHerramientas::nueva(Teclado::nuevo(Distribucion::Latinoamerica));
+    fn ventana() -> VentanaHerramientas<'static> {
+        extern crate std;
+        let tensores = std::vec::Vec::leak(std::vec![TensorWidget::nuevo(); CAMPOS]);
+        let mut v = VentanaHerramientas::nueva(Teclado::nuevo(Distribucion::Latinoamerica), tensores);
         v.abrir(&Biblioteca::de_fabrica());
         v.area = AREA;
         v
@@ -660,7 +668,7 @@ mod tests {
     fn escribir(v: &mut VentanaHerramientas, c: Control, texto_teclas: &[u32]) {
         v.foco = Some(c);
         v.marcar_foco();
-        v.campos[c.campo().unwrap()].fijar("");
+        v.campos.poner((c.campo().unwrap()) as u8, "");
         for &k in texto_teclas {
             v.procesar(&Evento::TeclaPresionada(k), AREA);
             v.procesar(&Evento::TeclaLiberada(k), AREA);
@@ -730,7 +738,7 @@ mod tests {
         let l = v.rect_lista();
         v.procesar(&Evento::MouseClick(Point2D::new(l.x + 40, l.y + 3 * ALTO_FILA_LISTA + 10)), AREA);
         assert_eq!(v.ficha().unwrap().numero_t, 4);
-        assert_eq!(v.campos[1].texto(), "Broca 5");
+        assert_eq!(v.campos.campo(1).texto(), "Broca 5");
         extern crate std;
         let (w, h) = (1100u32, 700u32);
         let mut px = std::vec![0u32; (w * h) as usize];

@@ -37,7 +37,7 @@ pub use aviso::{dibujar_aviso, dibujar_progreso, Reposo, REPOSO_AVISO_NS};
 pub use dialogo::{Dialogo, Respuesta, TipoDialogo};
 pub use distribucion::{Distribucion, MAX_PANELES};
 pub use lanzador::{AccionLanzador, Lanzador};
-pub use lineas::{EnLasLineas, Lineas, LineasFijas};
+pub use lineas::{solo_lineas, EnLasLineas, Lineas, LineasFijas};
 pub use lista::{AccionLista, Lista};
 pub use menu::{BarraMenu, ItemMenu, Menu};
 pub use menu_contextual::MenuContextual;

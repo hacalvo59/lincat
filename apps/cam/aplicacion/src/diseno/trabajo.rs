@@ -135,9 +135,12 @@ pub(super) fn nombre_cara(c: CaraMecanizado) -> &'static str {
 }
 
 /// La ficha del material: cuál y sus tres medidas.
+/// Los tres campos de las medidas, declarados (del catálogo: los lleva el director).
+static MEDIDAS: Relaciones<3, 0> = solo_lineas();
+
 pub(super) struct FichaMaterial {
     pub tipo: usize,
-    pub campos: [CampoLinea; 3],
+    pub campos: LineasFijas<3>,
     pub foco: usize,
 }
 
@@ -150,22 +153,20 @@ pub(super) enum ZonaFicha {
 
 impl FichaMaterial {
     pub fn nueva() -> Self {
-        Self { tipo: 0, campos: core::array::from_fn(|_| CampoLinea::nuevo()), foco: 0 }
+        Self { tipo: 0, campos: LineasFijas::cargar(&MEDIDAS), foco: 0 }
     }
 
     fn cargar(&mut self, b: &Bloque) {
         self.tipo = b.tipo as usize;
-        for (campo, v) in self.campos.iter_mut().zip([b.largo, b.ancho, b.espesor]) {
-            campo.fijar(texto_q(v, 3).como_str());
+        for (e, v) in [b.largo, b.ancho, b.espesor].into_iter().enumerate() {
+            self.campos.poner(e as u8, texto_q(v, 3).como_str());
         }
         self.enfocar(0);
     }
 
     pub fn enfocar(&mut self, i: usize) {
         self.foco = i;
-        for (k, c) in self.campos.iter_mut().enumerate() {
-            c.foco = k == i;
-        }
+        self.campos.enfocar(Some(i as u8));
     }
 
     fn rect(z: ZonaFicha, x: i32, y: i32, w: u32) -> Rect {
@@ -195,7 +196,7 @@ impl FichaMaterial {
                 }
                 ZonaFicha::Medida(i) => {
                     dibujar_texto_con(s, r.x, r.y - 20, ETIQUETAS[i], &Fuente::PEQUENA, p.texto_tenue);
-                    self.campos[i].dibujar(s, p, r, "");
+                    self.campos.dibujar_en(s, p, i as u8, r, "");
                 }
             }
         }
@@ -250,7 +251,7 @@ impl<'a> Diseno<'a> {
     pub(super) fn aplicar_material(&mut self) -> bool {
         let mut m = [Q64::CERO; 3];
         for (i, v) in m.iter_mut().enumerate() {
-            match Q64::leer(self.ficha.campos[i].texto().trim().replace_coma().como_bytes()) {
+            match Q64::leer(self.ficha.campos.campo(i as u8).texto().trim().replace_coma().como_bytes()) {
                 Some(x) if x > Q64::CERO && x <= Q64::de_entero(MEDIDA_MAXIMA) => *v = x,
                 _ => {
                     let mut t: TextoFijo<96> = TextoFijo::vacio();
@@ -849,7 +850,7 @@ impl<'a> Diseno<'a> {
         if self.bloque.is_none() || !self.es_sketch(self.hoja) {
             return None;
         }
-        let d = Q64::leer(self.campo.texto().trim().replace_coma().como_bytes())?;
+        let d = Q64::leer(self.campos.campo(TEXTO).texto().trim().replace_coma().como_bytes())?;
         if d <= Q64::CERO {
             return None;
         }
@@ -865,7 +866,7 @@ impl<'a> Diseno<'a> {
         if let Entrada::Bisel(chaflan) = self.entrada {
             let mut h = Fnv::nuevo();
             h.u64(0xB15E1 + chaflan as u64);
-            for b in self.campo.texto().bytes() {
+            for b in self.campos.campo(TEXTO).texto().bytes() {
                 h.u64(b as u64);
             }
             let o = &self.previa_bisel;
@@ -884,7 +885,7 @@ impl<'a> Diseno<'a> {
         let mut h = Fnv::nuevo();
         h.u64(1 + tipo as u64);
         h.u64(self.hoja as u64);
-        for b in self.campo.texto().bytes() {
+        for b in self.campos.campo(TEXTO).texto().bytes() {
             h.u64(b as u64);
         }
         for s in &self.seleccion[..self.n_sel] {

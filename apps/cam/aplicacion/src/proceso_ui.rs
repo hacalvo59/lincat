@@ -13,7 +13,8 @@ use cam_biblioteca::generador::Sentido;
 use cam_biblioteca::lista::ListaFija;
 use cam_biblioteca::nombre::Nombre;
 use cam_biblioteca::proceso::{nombre_tipo, puentes_de, CaraMecanizado, InfoCapa, CARAS_MECANIZADO, Operacion, Origen, Proceso, Profundidad, TipoOperacion, MAX_CAPAS, MAX_PUENTES, TIPOS_OPERACION};
-use componentes::campo::CampoLinea;
+use rustgraph_interfaz::{solo_lineas, Lineas};
+use rustgraph_logica::{Relaciones, TensorWidget};
 use componentes::selector::Selector;
 use componentes::teclado::{codigo, Teclado};
 use motor::q64::Q64;
@@ -149,13 +150,19 @@ const ANCHO_IZQ: i32 = 360;
 /// Lugar del título "Setup" en la columna izquierda.
 const ALTO_TITULO: i32 = 28;
 
-pub struct VentanaProceso {
+/// Cuántos campos de texto lleva (sus tensores los da `main`).
+pub const CAMPOS: usize = 11;
+
+/// Los campos, declarados (del catálogo: los lleva el director; lo escrito vive en sus tensores).
+static DECLARADOS: Relaciones<CAMPOS, 0> = solo_lineas();
+
+pub struct VentanaProceso<'a> {
     pub proceso: Proceso,
     capas: ListaFija<InfoCapa, MAX_CAPAS>,
     biblioteca: Biblioteca,
     titulo: TextoFijo<120>,
     elegida: usize,
-    campos: [CampoLinea; 11],
+    campos: Lineas<&'a mut [TensorWidget], CAMPOS>,
     origen: Selector,
     cara: Selector,
     tipo: Selector,
@@ -178,15 +185,16 @@ fn texto_q(v: Q64) -> TextoFijo<32> {
     TextoFijo::de(v.escribir_corto(3, &mut b))
 }
 
-impl VentanaProceso {
-    pub fn nueva(teclado: Teclado) -> Self {
+impl<'a> VentanaProceso<'a> {
+    /// `tensores`: los de sus campos (al menos [`CAMPOS`]).
+    pub fn nueva(teclado: Teclado, tensores: &'a mut [TensorWidget]) -> Self {
         Self {
             proceso: Proceso::default(),
             capas: ListaFija::nueva(),
             biblioteca: Biblioteca::vacia(),
             titulo: TextoFijo::vacio(),
             elegida: 0,
-            campos: core::array::from_fn(|_| CampoLinea::nuevo()),
+            campos: Lineas::cargar_en(&DECLARADOS, tensores),
             origen: Selector::nuevo(ORIGEN_UI, 0),
             cara: Selector::nuevo(CARA_UI, 0),
             tipo: Selector::nuevo(TIPOS_UI, 0),
@@ -230,12 +238,12 @@ impl VentanaProceso {
     fn cargar_todo(&mut self) {
         let m = self.proceso.material;
         let s = self.proceso.setup;
-        self.campos[0].fijar(m.nombre.como_str());
-        self.campos[1].fijar(texto_q(m.largo).como_str());
-        self.campos[2].fijar(texto_q(m.ancho).como_str());
-        self.campos[3].fijar(texto_q(m.espesor).como_str());
-        self.campos[4].fijar(texto_q(s.z_seguro).como_str());
-        self.campos[5].fijar(texto_q(s.sobrepasada).como_str());
+        self.campos.poner(0, m.nombre.como_str());
+        self.campos.poner(1, texto_q(m.largo).como_str());
+        self.campos.poner(2, texto_q(m.ancho).como_str());
+        self.campos.poner(3, texto_q(m.espesor).como_str());
+        self.campos.poner(4, texto_q(s.z_seguro).como_str());
+        self.campos.poner(5, texto_q(s.sobrepasada).como_str());
         self.origen.indice = if s.origen == Origen::Centro { 1 } else { 0 };
         self.cara.indice = match (s.lateral, CANTOS.iter().position(|c| *c == s.cara)) {
             (true, Some(i)) => CARAS_MECANIZADO.len() + i,
@@ -248,11 +256,11 @@ impl VentanaProceso {
         self.error = TextoFijo::vacio();
         let Some(o) = self.op().copied() else {
             for i in 6..11 {
-                self.campos[i].fijar("");
+                self.campos.poner(i as u8, "");
             }
             return;
         };
-        self.campos[6].fijar(o.nombre.como_str());
+        self.campos.poner(6, o.nombre.como_str());
         self.tipo.indice = TIPOS_OPERACION.iter().position(|t| *t == o.tipo).unwrap_or(0);
         self.capa.indice = if o.capa.esta_en_blanco() {
             0
@@ -265,12 +273,12 @@ impl VentanaProceso {
             Profundidad::Fija(d) => (1, d),
         };
         self.profundidad.indice = prof;
-        self.campos[7].fijar(texto_q(valor).como_str());
+        self.campos.poner(7, texto_q(valor).como_str());
         self.sentido.indice = if o.sentido == Sentido::Concordante { 0 } else { 1 };
         self.activa.indice = if o.activa { 0 } else { 1 };
-        self.campos[8].fijar(texto_q(o.paso_lateral).como_str());
-        self.campos[9].fijar(texto_q(o.sobremetal).como_str());
-        self.campos[10].fijar(texto_q(Q64::de_entero(o.puentes as i64)).como_str());
+        self.campos.poner(8, texto_q(o.paso_lateral).como_str());
+        self.campos.poner(9, texto_q(o.sobremetal).como_str());
+        self.campos.poner(10, texto_q(Q64::de_entero(o.puentes as i64)).como_str());
     }
 
     /// Aplica UN control a su dato.
@@ -282,7 +290,7 @@ impl VentanaProceso {
             t
         };
         let medida = |me: &Self, c: Control, positiva: bool| -> Result<Q64, TextoFijo<200>> {
-            let v = leer_decimal(me.campos[c.campo().unwrap_or(0)].texto().trim()).ok_or_else(|| mal(c))?;
+            let v = leer_decimal(me.campos.campo((c.campo().unwrap_or(0)) as u8).texto().trim()).ok_or_else(|| mal(c))?;
             if v < Q64::CERO || (positiva && v == Q64::CERO) {
                 return Err(mal(c));
             }
@@ -291,7 +299,7 @@ impl VentanaProceso {
         let mut tipo_cambio = None;
         let r: Result<(), TextoFijo<200>> = (|| {
             match c {
-                Control::MatNombre => self.proceso.material.nombre = Nombre::nuevo(self.campos[0].texto().trim()),
+                Control::MatNombre => self.proceso.material.nombre = Nombre::nuevo(self.campos.campo(0).texto().trim()),
                 Control::Largo => self.proceso.material.largo = medida(self, c, true)?,
                 Control::Ancho => self.proceso.material.ancho = medida(self, c, true)?,
                 Control::Espesor => self.proceso.material.espesor = medida(self, c, true)?,
@@ -315,14 +323,14 @@ impl VentanaProceso {
                         _ => (None, None),
                     };
                     let puentes = match c {
-                        Control::OpPuentes => Some(self.campos[10].texto().trim().parse::<u8>().ok().filter(|n| *n <= MAX_PUENTES).ok_or_else(|| {
+                        Control::OpPuentes => Some(self.campos.campo(10).texto().trim().parse::<u8>().ok().filter(|n| *n <= MAX_PUENTES).ok_or_else(|| {
                             let mut t = TextoFijo::vacio();
                             let _ = write!(t, "Puentes: un número entero de 0 a {MAX_PUENTES}.");
                             t
                         })?),
                         _ => None,
                     };
-                    let nombre = Nombre::nuevo(self.campos[6].texto().trim());
+                    let nombre = Nombre::nuevo(self.campos.campo(6).texto().trim());
                     let tipo = TIPOS_OPERACION[self.tipo.indice.min(TIPOS_OPERACION.len() - 1)];
                     let capa = if self.capa.indice == 0 { Nombre::VACIO } else { self.capas.iter().nth(self.capa.indice - 1).map_or(Nombre::VACIO, |c| c.nombre) };
                     let t = self.biblioteca.en(self.herramienta.indice).map(|f| f.numero_t);
@@ -359,7 +367,7 @@ impl VentanaProceso {
             self.error = t;
         }
         if let Some(n) = tipo_cambio {
-            self.campos[10].fijar(texto_q(Q64::de_entero(n as i64)).como_str());
+            self.campos.poner(10, texto_q(Q64::de_entero(n as i64)).como_str());
         }
     }
 
@@ -385,9 +393,7 @@ impl VentanaProceso {
     }
 
     fn marcar_foco(&mut self) {
-        for (i, c) in self.campos.iter_mut().enumerate() {
-            c.foco = self.foco.and_then(|f| f.campo()) == Some(i);
-        }
+        self.campos.enfocar(self.foco.and_then(|f| f.campo()).map(|i| i as u8));
         let f = self.foco;
         self.origen.foco = f == Some(Control::Origen);
         self.cara.foco = f == Some(Control::Cara);
@@ -552,7 +558,7 @@ impl VentanaProceso {
                         let cambio = match c.campo() {
                             Some(i) => {
                                 let t = self.teclado;
-                                self.campos[i].tecla(k, &t)
+                                self.campos.tecla(i as u8, k, &t)
                             }
                             None => {
                                 let r = self.rect_control(c);
@@ -687,7 +693,7 @@ impl VentanaProceso {
             let x_etiqueta = if c.es_de_operacion() { r.x - 110 } else { r.x - 150 };
             dibujar_texto_con(s, x_etiqueta, r.y + 7, c.etiqueta(), &Fuente::PEQUENA, p.texto_tenue);
             match c.campo() {
-                Some(i) => self.campos[i].dibujar(s, p, r, ""),
+                Some(i) => self.campos.dibujar_en(s, p, i as u8, r, ""),
                 None => match c {
                     Control::OpCapa => {
                         let t = if self.capa.indice == 0 {
@@ -764,7 +770,9 @@ mod tests {
 
     const AREA: Rect = Rect::new(20, 20, 1100, 680);
 
-    fn ventana() -> VentanaProceso {
+    fn ventana() -> VentanaProceso<'static> {
+        extern crate std;
+        let tensores = std::vec::Vec::leak(std::vec![TensorWidget::nuevo(); CAMPOS]);
         let mut capas: ListaFija<InfoCapa, MAX_CAPAS> = ListaFija::nueva();
         for (n, f) in [("CORTE", 1), ("AGUJEROS", 3)] {
             let _ = capas.agregar(InfoCapa { nombre: Nombre::nuevo(n), figuras: f, circulos: 0, puntos: 0 });
@@ -773,7 +781,7 @@ mod tests {
         let mut pr = Proceso::default();
         let _ = pr.operaciones.agregar(Operacion::nueva(TipoOperacion::Perforado, Nombre::nuevo("AGUJEROS"), 4));
         let _ = pr.operaciones.agregar(Operacion::nueva(TipoOperacion::ContornoExterior, Nombre::nuevo("CORTE"), 1));
-        let mut v = VentanaProceso::nueva(Teclado::nuevo(Distribucion::Latinoamerica));
+        let mut v = VentanaProceso::nueva(Teclado::nuevo(Distribucion::Latinoamerica), tensores);
         v.abrir(&pr, &capas, &b, "pieza.dxf");
         v.area = AREA;
         v
@@ -818,7 +826,7 @@ mod tests {
         enfocar(&mut v, Control::OpProfundidad);
         teclas(&mut v, &[codigo::DERECHA]);
         enfocar(&mut v, Control::OpProfValor);
-        v.campos[7].fijar("");
+        v.campos.poner(7, "");
         teclas(&mut v, &[3, 51, 6]); // "2,5"
         assert_eq!(v.op().unwrap().profundidad, Profundidad::Fija(Q64::de_fraccion(5, 2)));
     }
@@ -827,7 +835,7 @@ mod tests {
     fn material_valida_y_bloquea_generar() {
         let mut v = ventana();
         enfocar(&mut v, Control::Espesor);
-        v.campos[3].fijar("");
+        v.campos.poner(3, "");
         teclas(&mut v, &[11]); // "0"
         assert!(v.error().contains("Espesor"), "{}", v.error());
         assert_eq!(v.boton(Boton::Generar), None);

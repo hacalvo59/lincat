@@ -13,7 +13,8 @@ use cam_biblioteca::biblioteca::{leer_decimal, Biblioteca};
 use cam_biblioteca::capas::{Cambio, Compensa, FilaCapa, ListaCapas, Operacion};
 use cam_biblioteca::lista::ListaFija;
 use cam_biblioteca::proceso::{InfoCapa, MAX_CAPAS};
-use componentes::campo::CampoLinea;
+use rustgraph_interfaz::{solo_lineas, Lineas};
+use rustgraph_logica::{Relaciones, TensorWidget};
 use componentes::selector::Selector;
 use componentes::teclado::{codigo, Teclado};
 use motor::q64::Q64;
@@ -116,13 +117,19 @@ const ALTO_FILA_CAPA: i32 = 30;
 const FILAS_VISIBLES: i32 = 7;
 const ANCHO_IZQ: i32 = 340;
 
-pub struct VentanaCapas {
+/// Cuántos campos de texto lleva (sus tensores los da `main`).
+pub const CAMPOS: usize = 5;
+
+/// Los campos, declarados (del catálogo: los lleva el director; lo escrito vive en sus tensores).
+static DECLARADOS: Relaciones<CAMPOS, 0> = solo_lineas();
+
+pub struct VentanaCapas<'a> {
     pub lista: ListaCapas,
     capas: ListaFija<InfoCapa, MAX_CAPAS>,
     biblioteca: Biblioteca,
     titulo: TextoFijo<120>,
     elegida: usize,
-    campos: [CampoLinea; 5],
+    campos: Lineas<&'a mut [TensorWidget], CAMPOS>,
     cara: Selector,
     cambio: Selector,
     capa: Selector,
@@ -142,15 +149,16 @@ fn texto_q(v: Q64) -> TextoFijo<32> {
     TextoFijo::de(v.escribir_corto(3, &mut b))
 }
 
-impl VentanaCapas {
-    pub fn nueva(teclado: Teclado) -> Self {
+impl<'a> VentanaCapas<'a> {
+    /// `tensores`: los de sus campos (al menos [`CAMPOS`]).
+    pub fn nueva(teclado: Teclado, tensores: &'a mut [TensorWidget]) -> Self {
         Self {
             lista: ListaCapas::nueva([Q64::de_entero(600), Q64::de_entero(400), Q64::de_entero(18)]),
             capas: ListaFija::nueva(),
             biblioteca: Biblioteca::vacia(),
             titulo: TextoFijo::vacio(),
             elegida: 0,
-            campos: core::array::from_fn(|_| CampoLinea::nuevo()),
+            campos: Lineas::cargar_en(&DECLARADOS, tensores),
             cara: Selector::nuevo(CARA_UI, 5),
             cambio: Selector::nuevo(CAMBIO_UI, 0),
             capa: Selector::dinamico(0, 0),
@@ -187,9 +195,9 @@ impl VentanaCapas {
     fn cargar_todo(&mut self) {
         let l = self.lista;
         for i in 0..3 {
-            self.campos[i].fijar(texto_q(l.lados[i]).como_str());
+            self.campos.poner(i as u8, texto_q(l.lados[i]).como_str());
         }
-        self.campos[3].fijar(texto_q(l.sobrepasada).como_str());
+        self.campos.poner(3, texto_q(l.sobrepasada).como_str());
         self.cara.indice = (l.cara as usize).min(5);
         self.cambio.indice = if l.cambio == Cambio::Manual { 1 } else { 0 };
         self.cargar_fila();
@@ -198,13 +206,13 @@ impl VentanaCapas {
     fn cargar_fila(&mut self) {
         self.error = TextoFijo::vacio();
         let Some(f) = self.fila().copied() else {
-            self.campos[4].fijar("");
+            self.campos.poner(4, "");
             return;
         };
         self.capa.indice = self.capas.iter().position(|c| c.nombre.como_str().eq_ignore_ascii_case(f.capa.como_str())).unwrap_or(0);
         self.operacion.indice = Operacion::TODAS.iter().position(|o| *o == f.operacion).unwrap_or(0);
         self.profundidad.indice = if f.pasante { 0 } else { 1 };
-        self.campos[4].fijar(texto_q(if f.pasante { self.lista.profundidad(&f) } else { f.prof }).como_str());
+        self.campos.poner(4, texto_q(if f.pasante { self.lista.profundidad(&f) } else { f.prof }).como_str());
         self.herramienta.indice = if f.herramienta == 0 { 0 } else { self.biblioteca.posicion(f.herramienta as u32).map_or(0, |i| i + 1) };
         self.compensa.indice = Compensa::TODAS.iter().position(|c| *c == f.compensa).unwrap_or(0);
     }
@@ -213,7 +221,7 @@ impl VentanaCapas {
     fn aplicar(&mut self, c: Control) {
         self.error = TextoFijo::vacio();
         let medida = |me: &Self, c: Control, positiva: bool| -> Result<Q64, TextoFijo<200>> {
-            let v = leer_decimal(me.campos[c.campo().unwrap_or(0)].texto().trim()).filter(|v| *v > Q64::CERO || (!positiva && *v == Q64::CERO));
+            let v = leer_decimal(me.campos.campo((c.campo().unwrap_or(0)) as u8).texto().trim()).filter(|v| *v > Q64::CERO || (!positiva && *v == Q64::CERO));
             v.ok_or_else(|| {
                 let mut t = TextoFijo::vacio();
                 let _ = write!(t, "\"{}\" no es una medida válida.", c.etiqueta());
@@ -290,9 +298,7 @@ impl VentanaCapas {
     }
 
     fn marcar_foco(&mut self) {
-        for (i, c) in self.campos.iter_mut().enumerate() {
-            c.foco = self.foco.and_then(|f| f.campo()) == Some(i);
-        }
+        self.campos.enfocar(self.foco.and_then(|f| f.campo()).map(|i| i as u8));
         let f = self.foco;
         self.cara.foco = f == Some(Control::Cara);
         self.cambio.foco = f == Some(Control::Cambio);
@@ -438,7 +444,7 @@ impl VentanaCapas {
                         let cambio = match c.campo() {
                             Some(i) => {
                                 let t = self.teclado;
-                                self.campos[i].tecla(k, &t)
+                                self.campos.tecla(i as u8, k, &t)
                             }
                             None => {
                                 let r = self.rect_control(c);
@@ -596,7 +602,7 @@ impl VentanaCapas {
             let x_etiqueta = if c == Control::ProfValor { r.x - 34 } else if c.de_fila() { r.x - 110 } else { r.x - 140 };
             dibujar_texto_con(s, x_etiqueta, r.y + 7, c.etiqueta(), &Fuente::PEQUENA, p.texto_tenue);
             match c.campo() {
-                Some(i) => self.campos[i].dibujar(s, p, r, ""),
+                Some(i) => self.campos.dibujar_en(s, p, i as u8, r, ""),
                 None => match c {
                     Control::Capa => {
                         let f = self.fila().map_or(cam_biblioteca::nombre::Nombre::VACIO, |f| f.capa);
@@ -661,14 +667,16 @@ mod tests {
 
     const AREA: Rect = Rect::new(20, 20, 1100, 680);
 
-    fn ventana() -> VentanaCapas {
+    fn ventana() -> VentanaCapas<'static> {
+        extern crate std;
+        let tensores = std::vec::Vec::leak(std::vec![TensorWidget::nuevo(); CAMPOS]);
         let mut capas: ListaFija<InfoCapa, MAX_CAPAS> = ListaFija::nueva();
         for (n, f, pu) in [("MARCO", 8, 0), ("AGUJEROS", 0, 3)] {
             let _ = capas.agregar(InfoCapa { nombre: Nombre::nuevo(n), figuras: f, circulos: 0, puntos: pu });
         }
         let mut l = ListaCapas::nueva([Q64::de_entero(400), Q64::de_entero(300), Q64::de_entero(18)]);
         l.proponer(capas.iter().map(|c| (c.nombre, c.figuras as usize, c.puntos as usize))).unwrap();
-        let mut v = VentanaCapas::nueva(Teclado::nuevo(Distribucion::Latinoamerica));
+        let mut v = VentanaCapas::nueva(Teclado::nuevo(Distribucion::Latinoamerica), tensores);
         v.abrir(&l, &capas, &Biblioteca::de_fabrica(), "pieza.dxf");
         v.area = AREA;
         v
@@ -698,7 +706,7 @@ mod tests {
         teclas(&mut v, &[codigo::DERECHA]);
         assert!(!v.fila().unwrap().pasante && v.visible(Control::ProfValor));
         enfocar(&mut v, Control::ProfValor);
-        v.campos[4].fijar("");
+        v.campos.poner(4, "");
         teclas(&mut v, &[3, 51, 6]); // "2,5"
         assert_eq!(v.fila().unwrap().prof, Q64::de_fraccion(5, 2));
         assert!(!v.visible(Control::Compensa), "sin herramienta, sin compensación");
@@ -708,7 +716,7 @@ mod tests {
         assert_eq!(v.fila().unwrap().capa.como_str(), "MARCO", "la capa no se tocó");
         // Una medida que no vale bloquea generar.
         enfocar(&mut v, Control::Espesor);
-        v.campos[2].fijar("");
+        v.campos.poner(2, "");
         teclas(&mut v, &[11]); // "0"
         assert!(v.error.como_str().contains("Espesor"), "{}", v.error.como_str());
         assert_eq!(v.boton(Boton::Generar), None);
