@@ -4599,8 +4599,11 @@ fn propiedades_del_grupo_de_maquina() {
     // Proceso, con un trabajo y su gestor, abre las propiedades en Stock.
     a.ejecutar(id::PROCESO);
     assert_eq!(a.modal, Modal::PropiedadesGrupo);
-    // Z seguro: Tab hasta el campo (Stock tiene Z seguro y Sobrepasada), borrar y escribir 12.
-    tecla(&mut a, codigo::TAB);
+    // Z seguro: Tab hasta el campo (Stock tiene el cero, la cara, Z seguro y Sobrepasada),
+    // borrar y escribir 12.
+    for _ in 0..3 {
+        tecla(&mut a, codigo::TAB);
+    }
     for _ in 0..8 {
         tecla(&mut a, codigo::RETROCESO);
     }
@@ -4611,7 +4614,9 @@ fn propiedades_del_grupo_de_maquina() {
     assert!(a.sucias()[0], "cambió el stock: la operación queda sucia");
     // Un valor inválido no se acepta: la ventana sigue abierta y lo dice.
     a.accion_trayectorias(AccionTray::Propiedades(2));
-    tecla(&mut a, codigo::TAB);
+    for _ in 0..3 {
+        tecla(&mut a, codigo::TAB);
+    }
     for _ in 0..8 {
         tecla(&mut a, codigo::RETROCESO);
     }

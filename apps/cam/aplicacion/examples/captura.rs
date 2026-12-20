@@ -613,6 +613,13 @@ fn main() {
     app.evento(&Evento::MouseClick(Point2D::new(380, 235)));
     app.dibujar(&s, 0);
     guardar("7b_cubo_arriba.png", &s);
+    // 8. Propiedades del grupo de máquina, en la pestaña Stock.
+    app.evento(&Evento::TeclaPresionada(1)); // Esc: cierra el cubo
+    app.ejecutar(id::MAQUINA_FRESADORA);
+    app.abrir_propiedades_grupo(2);
+    app.evento(&Evento::MouseMove(Point2D::new(700, 650)));
+    app.dibujar(&s, 0);
+    guardar("8_propiedades.png", &s);
     let _ = std::fs::remove_file(&ruta_dxf);
     let _ = std::fs::remove_file(std::env::temp_dir().join("cam-captura-pieza.proceso"));
     let _ = std::fs::remove_file(std::env::temp_dir().join("cam-captura-pieza.capas"));
