@@ -171,6 +171,9 @@ pub enum TipoError {
     /// Las relaciones se declararon para una versión de los catálogos más nueva que la de este
     /// RustGraph (usan números que acá todavía no existen).
     OtraVersion,
+    /// La app quiso mover un widget que no va en un lugar fijo (`Lugar::En`): ese lo coloca el
+    /// director.
+    NoEsFijo,
 }
 
 /// Bytes que alcanzan para escribir un [`ErrorCarga`] con nombres comunes.
@@ -250,6 +253,7 @@ impl ErrorCarga {
             TipoError::CaracterNoVa => write!(w, "el campo «{n}» solo lleva ASCII imprimible (y saltos si es de varios renglones): el byte {t} no va"),
             TipoError::SinBotones => write!(w, "el diálogo «{n}» no tiene botones; escribí sus opciones debajo (de una a tres)"),
             TipoError::OtraVersion => write!(w, "las relaciones son de la versión {t} de los catálogos y este RustGraph tiene la {e}; actualizá RustGraph"),
+            TipoError::NoEsFijo => write!(w, "«{n}» no va en un lugar fijo (Lugar::En): lo coloca el director, no la app"),
         }
     }
 }
@@ -358,6 +362,9 @@ pub struct Director<'a, S, const R: usize, const O: usize> {
     /// El que tomó el clic: hasta que se suelta el botón, el ratón es suyo primero (arrastrar
     /// una raya, un deslizador o un nodo por encima de otros). `NINGUNO` si no hay.
     captura: u16,
+    /// Por widget de lugar fijo: el rectángulo que le dio la app después de cargar
+    /// ([`Director::poner_lugar`]); si no le dio ninguno, el declarado.
+    puesto: [Option<[Q64; 4]>; R],
 }
 
 impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const O: usize> Director<'a, S, R, O> {
@@ -407,6 +414,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             apilado: [0; R],
             partido: [0; R],
             captura: NINGUNO,
+            puesto: [None; R],
         };
         d.paneles[..app.paneles.len()].copy_from_slice(app.paneles);
         for e in 0..n {
@@ -662,7 +670,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                 let p = crate::divisor::partes(&self.tensores.as_ref()[de as usize]);
                 return Ok(p[if lado == 0 { 0 } else { 2 }].map(Q64::de_entero));
             }
-            Lugar::En(r) => return Ok(r),
+            Lugar::En(r) => return Ok(self.puesto[e as usize].unwrap_or(r)),
             Lugar::BordeDerecho(_) => unreachable!("la caja del borde se coloca aparte"),
         };
         let [px, py, pw, ph] = self.tensores.as_ref()[de as usize].rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso());
@@ -893,6 +901,30 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                     return Err(err);
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Un widget de lugar fijo (`Lugar::En`) pasa a `r`: la app acomoda sus widgets a la pantalla
+    /// o a un panel que cambió de tamaño. Se vuelven a colocar todos (lo de adentro sigue a lo de
+    /// afuera). Si el widget no es de lugar fijo, o algo ya no entra, lo dice y queda todo como
+    /// estaba.
+    pub fn poner_lugar(&mut self, e: u8, r: [Q64; 4]) -> Result<(), ErrorCarga> {
+        let Some(fila) = self.rel.fila(e).copied() else {
+            return Err(ErrorCarga::nuevo(TipoError::NoEsFijo, e));
+        };
+        if !matches!(fila.lugar, Lugar::En(_)) {
+            return Err(ErrorCarga { nombre: fila.etiqueta, ..ErrorCarga::nuevo(TipoError::NoEsFijo, e) });
+        }
+        let antes = self.puesto[e as usize];
+        if antes == Some(r) {
+            return Ok(());
+        }
+        self.puesto[e as usize] = Some(r);
+        if let Err(err) = self.colocar_todos() {
+            self.puesto[e as usize] = antes;
+            let _ = self.colocar_todos();
+            return Err(err);
         }
         Ok(())
     }
@@ -1446,6 +1478,13 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         true
     }
 
+    /// Le saca el foco a todas (la app lo pasó a algo suyo, fuera del director).
+    pub fn sin_foco(&mut self) {
+        for t in self.tensores.as_mut()[..self.n].iter_mut() {
+            t.con_bits(c0::ESTADO, estado::FOCO, false);
+        }
+    }
+
     /// El valor de una entidad (la casilla: 0 o 1; el deslizador: su número). `None` si no
     /// existe o no lleva valor.
     pub fn valor(&self, entidad: u8) -> Option<Q64> {
@@ -1941,6 +1980,33 @@ mod tests {
         d.vuelta(&Entrada::en(300, 120, Suceso::Clic), 0);
         let s = d.vuelta(&Entrada::en(300, 120, Suceso::Suelto), 0);
         assert_eq!(s.funciones(), &[0]);
+    }
+
+    #[test]
+    fn la_app_mueve_lo_de_lugar_fijo_y_lo_de_adentro_lo_sigue() {
+        let mut r: Relaciones<4, 0> = Relaciones::nueva();
+        r.agregar(widget::PANEL, "", Lugar::En([q(0), q(0), q(300), q(200)]), "").unwrap();
+        r.agregar(widget::BOTON, "Ir", Lugar::Dentro { de: 0, ancho: q(0), alto: q(0) }, "preguntar").unwrap();
+        let mut ts = tensores();
+        let mut d = Director::cargar(&r, &app(), &mut ts).unwrap();
+        let [bx, by, bw, bh] = d.lugar(1).unwrap();
+        assert!(d.poner_lugar(0, [q(100), q(50), q(400), q(300)]).is_ok());
+        assert_eq!(d.lugar(0), Some([100, 50, 400, 300]));
+        assert_eq!(d.lugar(1), Some([bx + 100, by + 50, bw, bh]));
+        // Se lo toca donde quedó.
+        d.vuelta(&Entrada::en(bx + 105, by + 55, Suceso::Clic), 0);
+        assert_eq!(d.vuelta(&Entrada::en(bx + 105, by + 55, Suceso::Suelto), 0).funciones(), &[0]);
+        // El foco se le saca a todos.
+        assert!(d.enfocar(1) && d.tiene_foco(1));
+        d.sin_foco();
+        assert!(!d.tiene_foco(1));
+        // Lo de adentro lo coloca el director.
+        assert_eq!(d.poner_lugar(1, [q(0), q(0), q(10), q(10)]).map_err(|e| e.tipo), Err(TipoError::NoEsFijo));
+        assert_eq!(d.poner_lugar(9, [q(0), q(0), q(10), q(10)]).map_err(|e| e.tipo), Err(TipoError::NoEsFijo));
+        // Si el botón ya no entra, lo dice y queda todo donde estaba.
+        assert_eq!(d.poner_lugar(0, [q(0), q(0), q(20), q(20)]).map_err(|e| e.tipo), Err(TipoError::NoEntraAdentro));
+        assert_eq!(d.lugar(0), Some([100, 50, 400, 300]));
+        assert_eq!(d.lugar(1), Some([bx + 100, by + 50, bw, bh]));
     }
 
     #[test]

@@ -949,9 +949,9 @@ fn la_ia_responde_de_a_pedazos_y_se_inserta_su_codigo() {
     assert!(String::from_utf8_lossy(a.editores[rn].texto()).contains("fn uno() {}"));
     assert_eq!(a.foco, Foco::Editor);
     // La pregunta siguiente lleva lo conversado.
-    a.panel_ia.pregunta.fijar("¿y después?");
+    assert!(a.panel_ia.poner_pregunta("¿y después?"));
     a.accion_ia(panel_ia::AccionIa::Preguntar);
-    assert_eq!(a.panel_ia.pregunta.texto(), "");
+    assert_eq!(a.panel_ia.pregunta().texto(), "");
     let p = String::from_utf8_lossy(a.tomar_pedido_ia().unwrap()).into_owned();
     assert!(p.contains("Hola. Usá") && p.contains("¿y después?"), "{p}");
     assert_eq!(a.conversacion.cantidad(), 4);
@@ -970,7 +970,7 @@ fn la_ia_responde_de_a_pedazos_y_se_inserta_su_codigo() {
     // Un modelo que no está: el error de Ollama va al aviso.
     a.accion_ia(panel_ia::AccionIa::Nueva);
     assert_eq!(a.conversacion.cantidad(), 0);
-    a.panel_ia.pregunta.fijar("hola");
+    assert!(a.panel_ia.poner_pregunta("hola"));
     a.accion_ia(panel_ia::AccionIa::Preguntar);
     assert!(a.tomar_pedido_ia().is_some());
     a.recibir_ia(b"HTTP/1.0 404 Not Found\r\n\r\n{\"error\":\"model 'x' not found\"}");
@@ -987,7 +987,7 @@ fn la_ia_responde_de_a_pedazos_y_se_inserta_su_codigo() {
     a.ejecutar(id::IA_MODELO);
     assert_eq!(a.tomar_modelo_ia(), Some(&b"qwen2.5:7b"[..]), "da la vuelta");
     a.cargar_modelo_ia(b"gemma4:12b\n");
-    a.panel_ia.pregunta.fijar("hola");
+    assert!(a.panel_ia.poner_pregunta("hola"));
     a.accion_ia(panel_ia::AccionIa::Preguntar);
     let p = String::from_utf8_lossy(a.tomar_pedido_ia().unwrap()).into_owned();
     assert!(p.contains("\"model\":\"gemma4:12b\""), "{p}");

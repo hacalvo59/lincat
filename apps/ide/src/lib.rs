@@ -908,7 +908,7 @@ impl App {
         }
         self.abajo = Abajo::Ia;
         self.foco = Foco::Terminal;
-        self.panel_ia.pregunta.foco = true;
+        self.panel_ia.enfocar(true);
         self.sucio = true;
     }
 
@@ -932,13 +932,10 @@ impl App {
         self.sucio = true;
         match a {
             AccionIa::Preguntar => {
-                let mut t = [0u8; 2048];
-                let b = self.panel_ia.pregunta.bytes();
-                let n = b.len().min(t.len());
-                t[..n].copy_from_slice(&b[..n]);
-                let t = t[..n].trim_ascii();
+                let pregunta = self.panel_ia.pregunta();
+                let t = pregunta.bytes().trim_ascii();
                 if !t.is_empty() && self.preguntar_ia(t, t, false) {
-                    self.panel_ia.pregunta.borrar_todo();
+                    self.panel_ia.poner_pregunta("");
                 }
             }
             AccionIa::Explicar => {
@@ -2512,15 +2509,19 @@ impl App {
         if self.abajo == Abajo::Ia {
             if let Some(r) = self.dist.rect_de(TERMINAL, area) {
                 let (corriendo, m, hay_codigo) = self.estado_ia();
-                let (tomado, accion, cambio) = self.panel_ia.caja_evento(ev, self.raton, Self::area_abajo(r), corriendo, hay_codigo, texto_de(&m.0[..m.1]));
-                self.sucio |= cambio;
+                let teclado = self.teclado;
+                let en = self.panel_ia.caja_evento(ev, self.raton, &teclado, self.foco == Foco::Terminal, Self::area_abajo(r), corriendo, hay_codigo, texto_de(&m.0[..m.1]));
+                self.sucio |= en.cambio;
+                if en.enfoco {
+                    self.foco = Foco::Terminal;
+                }
                 if self.panel_ia.tomar_no_entra() {
                     self.avisar("Las opciones de la IA no entran en el panel: agrandalo (quedaron donde estaban)", true);
                 }
-                if let Some(a) = accion {
+                if let Some(a) = en.accion {
                     self.accion_ia(a);
                 }
-                if tomado {
+                if en.tomado {
                     self.sucio = true;
                     return;
                 }
@@ -2653,11 +2654,7 @@ impl App {
         }
         if (a_todos || destino == Some(TERMINAL)) && self.abajo == Abajo::Ia {
             if let Some(r) = r_terminal {
-                let area = Self::area_abajo(r);
-                let (corriendo, _, _) = self.estado_ia();
-                if let Some(a) = self.panel_ia.procesar(ev, area, &self.teclado, corriendo) {
-                    self.accion_ia(a);
-                }
+                self.panel_ia.procesar(ev, Self::area_abajo(r));
             }
         }
         if (a_todos || destino == Some(TERMINAL)) && self.abajo == Abajo::Terminal {
@@ -2933,8 +2930,8 @@ impl App {
                         } else {
                             "La IA corre en esta máquina (Ollama): nada sale de la computadora. Elegí código en el editor y tocá «Explicar» o «Revisar», o preguntá algo."
                         };
-                        let corriendo = self.ia_corriendo == Some(PedidoIa::Chat) || self.ia_pendiente == Some(PedidoIa::Chat);
-                        self.panel_ia.dibujar(s, p, r, &self.conversacion, corriendo, estado, foco == Foco::Terminal);
+                        let (corriendo, m, _) = self.estado_ia();
+                        self.panel_ia.dibujar(s, p, r, &self.conversacion, corriendo, estado, foco == Foco::Terminal, texto_de(&m.0[..m.1]));
                     } else {
                         s.fill_rect(r, p.vista);
                         self.terminal.foco = foco == Foco::Terminal;
