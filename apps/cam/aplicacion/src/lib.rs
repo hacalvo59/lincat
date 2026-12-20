@@ -2944,46 +2944,35 @@ impl<'a> App<'a> {
         }
     }
 
-    /// Abre el menú del botón derecho en `p` (si ahí hay algo que ofrecer).
+    /// Abre el menú del botón derecho en `p` (si ahí hay algo que ofrecer). Si sus órdenes
+    /// no entran en la pantalla, lo avisa.
     fn abrir_contextual(&mut self, p: Point2D) -> bool {
+        use contextual::c;
         let pantalla = Rect::new(0, 0, self.ancho, self.alto);
         let lienzo = self.area_lienzo();
         let (editor, vista) = self.areas();
-        if self.modo == Modo::Diseno {
+        let (cond, titulo) = if self.modo == Modo::Diseno {
             if !lienzo.contains(p) {
                 return false;
             }
             self.diseno.elegir_con_derecho(p);
-            let m = &mut self.contextual;
-            m.empezar("");
-            let titulo = self.diseno.contexto(|c, t, i, sep| m.agregar(c, t, i, sep));
-            m.fijar_titulo(titulo.como_str());
+            self.diseno.contexto()
+        } else if vista.contains(p) {
+            (1 << c::EN_VISTA, TextoFijo::de("Vista del programa"))
+        } else if editor.contains(p) {
+            (1 << c::EN_EDITOR, TextoFijo::de("G-code"))
         } else {
-            let m = &mut self.contextual;
-            use iconos as ic;
-            if vista.contains(p) {
-                m.empezar("Vista del programa");
-                m.agregar(Comando::App(id::ISOMETRICA), "Isométrica", ic::ISOMETRICA, false);
-                m.agregar(Comando::App(id::SUPERIOR), "Superior", ic::SUPERIOR, false);
-                m.agregar(Comando::App(id::FRONTAL), "Frontal", ic::FRONTAL, false);
-                m.agregar(Comando::App(id::LATERAL), "Lateral", ic::LATERAL, false);
-                m.agregar(Comando::App(id::ENCUADRAR), "Encuadrar", ic::ENCUADRAR, true);
-                m.agregar(Comando::App(id::REPRODUCIR), "Simular / pausa", ic::REPRODUCIR, true);
-            } else if editor.contains(p) {
-                m.empezar("G-code");
-                m.agregar(Comando::App(id::CORTAR), "Cortar", ic::RECORTAR, false);
-                m.agregar(Comando::App(id::COPIAR), "Copiar", ic::COPIAR, false);
-                m.agregar(Comando::App(id::PEGAR), "Pegar", ic::IMPORTAR, false);
-                m.agregar(Comando::App(id::SELECCIONAR_TODO), "Seleccionar todo", ic::ELEGIR, true);
-                m.agregar(Comando::App(id::DESHACER), "Deshacer", ic::DESHACER, true);
-                m.agregar(Comando::App(id::REHACER), "Rehacer", ic::REHACER, false);
-            } else {
-                return false;
+            return false;
+        };
+        self.sucio = true;
+        match self.contextual.llamar(p, pantalla, cond, titulo.como_str()) {
+            contextual::Llamado::Abierto => true,
+            contextual::Llamado::Nada => false,
+            contextual::Llamado::NoEntra => {
+                self.mensaje("Menú", "Las órdenes del menú no entran en la pantalla: agrandá la ventana.", true);
+                true
             }
         }
-        self.contextual.mostrar(p, pantalla);
-        self.sucio = true;
-        self.contextual.esta_abierto()
     }
 
     /// ¿El botón de la cinta se ve encendido?
@@ -3251,7 +3240,7 @@ impl<'a> App<'a> {
             return;
         }
         if self.contextual.esta_abierto() {
-            let (c, cmd) = self.contextual.procesar(ev);
+            let (c, cmd) = self.contextual.procesar(ev, self.raton, &self.teclado);
             self.sucio |= c;
             if let Some(cmd) = cmd {
                 self.comando(cmd);

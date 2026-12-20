@@ -2643,7 +2643,7 @@ fn extruir_se_encuentra_sin_elegir_antes() {
     // El botón derecho lo ofrece sin nada elegido.
     a.diseno.elegir_varios(&[]);
     let mut hay = false;
-    a.diseno.contexto(|_, texto, _, _| hay |= texto == "Extruir saliente");
+    crate::contextual::ordenes_con(a.diseno.contexto().0, |o| hay |= o.texto == "Extruir saliente");
     assert!(hay, "botón derecho");
 
     // Sin nada cerrado: dice qué falta.
@@ -3837,9 +3837,9 @@ fn panel_de_restricciones_ofrece_lo_mismo_que_el_boton_derecho() {
         a.diseno.elegir_varios(sel);
         a.dibujar(&Pantalla_::nueva().s(), 0);
         let mut menu = Vec::new();
-        a.diseno.contexto(|c, t, _, _| {
-            if matches!(c, Comando::Diseno(x) if es_relacion(x)) {
-                menu.push(String::from(t));
+        crate::contextual::ordenes_con(a.diseno.contexto().0, |o| {
+            if matches!(o.cmd, Comando::Diseno(x) if es_relacion(x)) {
+                menu.push(String::from(o.texto));
             }
         });
         let (poner, _) = botones_panel(&a);

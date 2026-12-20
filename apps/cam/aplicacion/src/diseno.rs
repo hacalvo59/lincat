@@ -6644,45 +6644,44 @@ impl<'a> Diseno<'a> {
     /// Relaciones y cotas que tienen sentido para lo elegido: `f(acción,
     /// texto, ícono)`. Las ofrecen el botón derecho y el panel de restricciones.
     pub fn relaciones_posibles(&self, mut rel: impl FnMut(Accion, &'static str, Ico)) {
-        if self.n_sel == 0 || self.en_comando() {
-            return;
+        if let Some(k) = self.clase_relaciones() {
+            Self::relaciones_de_clase(k, &mut rel);
         }
-        let (_, np) = self.puntos_sel();
-        let (e, ne) = self.entidades_sel();
-        let nr = self.n_sel - np - ne;
-        if nr != 0 || ne > 4 {
-            return;
+        if self.fijar_varios() {
+            rel(Accion::Fijar, "Fijar", ic::FIJAR);
         }
-        let ents = &e[..ne];
-        let nl = ents.iter().filter(|&&x| self.es_linea(x)).count();
-        let nc = ents.iter().filter(|&&x| self.es_curva(x)).count();
-        match (np, nl, nc, ne) {
-            (0, 1, 0, 1) => {
+    }
+
+    /// Las relaciones de la clase de elección `k` (ver [`Diseno::clase_relaciones`]), en orden
+    /// (las mismas que ofrece el menú del botón derecho: lo dice una prueba).
+    pub fn relaciones_de_clase(k: u8, mut rel: impl FnMut(Accion, &'static str, Ico)) {
+        match Some(k) {
+            Some(0) => {
                 rel(Accion::Horizontal, "Horizontal", ic::HORIZONTAL);
                 rel(Accion::Vertical, "Vertical", ic::VERTICAL);
                 rel(Accion::Cota, "Cota", ic::COTA);
             }
-            (0, 2, 0, 2) => {
+            Some(1) => {
                 rel(Accion::Paralelo, "Paralela", ic::PARALELO);
                 rel(Accion::Perpendicular, "Perpendicular", ic::PERPENDICULAR);
                 rel(Accion::Igual, "Igual", ic::IGUAL);
                 rel(Accion::Cota, "Cota (ángulo o distancia)", ic::COTA);
             }
-            (0, 0, 1, 1) => {
+            Some(2) => {
                 rel(Accion::Cota, "Cota (diámetro o radio)", ic::COTA);
             }
-            (0, 0, 2, 2) => {
+            Some(3) => {
                 rel(Accion::Concentrico, "Concéntrica", ic::CONCENTRICO);
                 rel(Accion::Igual, "Igual", ic::IGUAL);
                 rel(Accion::Tangente, "Tangente", ic::TANGENTE);
             }
-            (0, 1, 1, 2) => {
+            Some(4) => {
                 rel(Accion::Tangente, "Tangente", ic::TANGENTE);
             }
-            (1, 0, 0, 0) => {
+            Some(5) => {
                 rel(Accion::Fijar, "Fijar", ic::FIJAR);
             }
-            (2, 0, 0, 0) => {
+            Some(6) => {
                 rel(Accion::Horizontal, "Horizontal", ic::HORIZONTAL);
                 rel(Accion::Vertical, "Vertical", ic::VERTICAL);
                 rel(Accion::Coincidente, "Coincidente", ic::COINCIDENTE);
@@ -6690,22 +6689,62 @@ impl<'a> Diseno<'a> {
                 rel(Accion::CotaH, "Cota horizontal", ic::COTA_H);
                 rel(Accion::CotaV, "Cota vertical", ic::COTA_V);
             }
-            (1, 1, 0, 1) => {
+            Some(7) => {
                 rel(Accion::Coincidente, "Coincidente", ic::COINCIDENTE);
                 rel(Accion::PuntoMedio, "Punto medio", ic::PUNTO_MEDIO);
                 rel(Accion::Cota, "Cota", ic::COTA);
             }
-            (1, 0, 1, 1) => {
+            Some(8) => {
                 rel(Accion::Coincidente, "Coincidente", ic::COINCIDENTE);
             }
-            (2, 1, 0, 1) => {
+            Some(9) => {
                 rel(Accion::Simetrico, "Simétrica", ic::SIMETRICO);
             }
             _ => {}
         }
-        if np > 1 && ne == 0 {
-            rel(Accion::Fijar, "Fijar", ic::FIJAR);
+    }
+
+    /// La clase de lo elegido para las relaciones (0 a 9, en el orden de
+    /// [`Diseno::relaciones_posibles`]): una línea, dos líneas, una curva, dos curvas, una
+    /// línea y una curva, un punto, dos puntos, un punto y una línea, un punto y una curva, dos
+    /// puntos y una línea. `None` si no hay relaciones para lo elegido.
+    pub fn clase_relaciones(&self) -> Option<u8> {
+        if self.n_sel == 0 || self.en_comando() {
+            return None;
         }
+        let (_, np) = self.puntos_sel();
+        let (e, ne) = self.entidades_sel();
+        let nr = self.n_sel - np - ne;
+        if nr != 0 || ne > 4 {
+            return None;
+        }
+        let ents = &e[..ne];
+        let nl = ents.iter().filter(|&&x| self.es_linea(x)).count();
+        let nc = ents.iter().filter(|&&x| self.es_curva(x)).count();
+        match (np, nl, nc, ne) {
+            (0, 1, 0, 1) => Some(0),
+            (0, 2, 0, 2) => Some(1),
+            (0, 0, 1, 1) => Some(2),
+            (0, 0, 2, 2) => Some(3),
+            (0, 1, 1, 2) => Some(4),
+            (1, 0, 0, 0) => Some(5),
+            (2, 0, 0, 0) => Some(6),
+            (1, 1, 0, 1) => Some(7),
+            (1, 0, 1, 1) => Some(8),
+            (2, 1, 0, 1) => Some(9),
+            _ => None,
+        }
+    }
+
+    /// ¿Se puede fijar todo lo elegido junto? (Varios puntos solos.)
+    pub fn fijar_varios(&self) -> bool {
+        if self.n_sel == 0 || self.en_comando() {
+            return false;
+        }
+        let (_, np) = self.puntos_sel();
+        let (_, ne) = self.entidades_sel();
+        let nr = self.n_sel - np - ne;
+        nr == 0 && np > 1 && ne == 0
     }
 
     /// Restricciones ya puestas que tocan lo elegido: `f(número, nombre, ícono)`.
@@ -6754,48 +6793,30 @@ impl<'a> Diseno<'a> {
         !self.vista3d && (self.bloque.is_none() || self.en_sketch())
     }
 
-    /// Opciones del botón derecho según lo elegido: `f(comando, texto, ícono,
-    /// separador antes)`. Devuelve el título del menú.
-    pub fn contexto(&self, mut f: impl FnMut(crate::cinta::Comando, &'static str, Ico, bool)) -> TextoFijo<48> {
-        use crate::cinta::Comando::{App, Diseno as D};
-        use crate::id;
+    /// Qué se cumple para el menú del botón derecho según lo elegido (bit n = la condición n
+    /// de `contextual::c`) y su título. Las órdenes de cada situación están en la tabla
+    /// (`contextual::MENUS`).
+    pub fn contexto(&self) -> (u128, TextoFijo<48>) {
+        use crate::contextual::c;
+        let b = |n: u32, si: bool| if si { 1u128 << n } else { 0 };
         let mut titulo: TextoFijo<48> = TextoFijo::vacio();
         if self.en_comando() {
             titulo.agregar(self.titulo_comando().0);
-            f(App(id::ACEPTAR_COMANDO), "Aceptar", ic::ACEPTAR, false);
-            f(App(id::CANCELAR_COMANDO), "Cancelar", ic::CANCELAR, false);
-            return titulo;
+            return (b(c::EN_COMANDO, true), titulo);
         }
         if self.vista3d && self.bloque.is_some() {
             if let Some(&s) = self.sel3d[..self.n_sel3d].first() {
                 titulo = TextoFijo::de(self.describir_3d(s, self.pos3d[0]).como_str());
-                match s {
-                    Sel3::Cara(c) => {
-                        f(App(id::CROQUIS_EN_CARA), "Sketch en esta cara", ic::CROQUIS_CARA, false);
-                        match self.origen_cara(c) {
-                            Some((h, ..)) if h != HOJA_BLOQUE => {
-                                f(App(id::EDITAR_CROQUIS), "Editar su sketch", ic::CROQUIS, false);
-                                f(App(id::EDITAR_EXTRUSION), "Cambiar profundidad", ic::CORTAR, false);
-                            }
-                            _ => f(App(id::MATERIAL), "Cambiar el material", ic::CUERPO, true),
-                        }
+                return match s {
+                    Sel3::Cara(f) => {
+                        let de_sketch = matches!(self.origen_cara(f), Some((h, ..)) if h != HOJA_BLOQUE);
+                        (b(c::CARA_CON_BLOQUE, true) | b(c::CARA_DE_SKETCH, de_sketch) | b(c::CARA_DEL_BLOQUE, !de_sketch), titulo)
                     }
-                    Sel3::Arista(..) => {
-                        f(App(id::REDONDEO), "Redondeo", ic::EMPALME, false);
-                        f(App(id::CHAFLAN_3D), "Chaflán", ic::CHAFLAN, false);
-                    }
-                }
-            } else {
-                titulo.agregar("Trabajo");
-                f(App(id::NUEVO_SKETCH), "Nuevo sketch", ic::CROQUIS_CARA, false);
-                f(App(id::MATERIAL), "Material", ic::CUERPO, false);
+                    Sel3::Arista(..) => (b(c::ARISTA_CON_BLOQUE, true), titulo),
+                };
             }
-            f(App(id::ISOMETRICA), "Isométrica", ic::ISOMETRICA, true);
-            f(App(id::ENCUADRAR), "Encuadrar", ic::ENCUADRAR, false);
-            f(App(id::ESTILO_SOLIDO), "Sólido", ic::VISTA_SOLIDO, true);
-            f(App(id::ESTILO_TRANSPARENTE), "Transparente", ic::VISTA_TRANSPARENTE, false);
-            f(App(id::ESTILO_ALAMBRE), "Alambre", ic::VISTA_ALAMBRE, false);
-            return titulo;
+            titulo.agregar("Trabajo");
+            return (b(c::TRABAJO, true), titulo);
         }
         if self.vista3d {
             if self.n_sel3d > 0 {
@@ -6808,67 +6829,20 @@ impl<'a> Diseno<'a> {
                     t
                 };
                 let plana = |(h, _, c): (usize, usize, u32)| c < 2 || (Self::es_lado(c) && matches!(self.croquis_de_hoja(h).forma((c - 2) as u16), Forma::Linea { .. }));
-                if matches!(self.sel3d[0], Sel3::Cara(f) if self.origen_cara(f).is_some_and(plana)) {
-                    f(App(id::CROQUIS_EN_CARA), "Croquis en esta cara", ic::CROQUIS_CARA, false);
-                }
-                f(App(id::EDITAR_CROQUIS), "Editar croquis", ic::CROQUIS, false);
+                let cara_plana = matches!(self.sel3d[0], Sel3::Cara(f) if self.origen_cara(f).is_some_and(plana));
                 let mut cs = [0u8; crate::masa::MAX_CUERPOS];
-                if self.cuerpos_elegidos(&mut cs) >= 2 {
-                    f(App(id::COMBINAR), "Combinar cuerpos", ic::COMBINAR, true);
-                }
-                f(App(id::DIVIDIR), "Dividir con este plano", ic::DIVIDIR, false);
-                f(App(id::COLOR_CUERPO), "Color del cuerpo", ic::CUERPO, true);
-                f(App(id::OCULTAR_CUERPO), "Ocultar cuerpo", ic::CUERPO, false);
-                if self.sel3d[..self.n_sel3d].iter().any(|s| matches!(s, Sel3::Arista(..))) {
-                    f(App(id::REDONDEO), "Redondeo", ic::EMPALME, true);
-                    f(App(id::CHAFLAN_3D), "Chaflán", ic::CHAFLAN, false);
-                }
-                f(App(id::EDITAR_EXTRUSION), "Editar extrusión", ic::EXTRUIR, false);
-                f(App(id::ISOMETRICA), "Isométrica", ic::ISOMETRICA, true);
-                f(App(id::ENCUADRAR), "Encuadrar", ic::ENCUADRAR, false);
-                f(App(id::PROPIEDADES_FISICAS), "Propiedades físicas", ic::MASA, true);
-                return titulo;
+                let dos = self.cuerpos_elegidos(&mut cs) >= 2;
+                let arista = self.sel3d[..self.n_sel3d].iter().any(|s| matches!(s, Sel3::Arista(..)));
+                return (b(c::SEL_3D, true) | b(c::CARA_PLANA, cara_plana) | b(c::DOS_CUERPOS, dos) | b(c::HAY_ARISTA, arista), titulo);
             }
             titulo.agregar("Pieza 3D");
-            if self.mascara_ocultos() != 0 {
-                f(App(id::MOSTRAR_CUERPOS), "Mostrar todos los cuerpos", ic::CUERPO, false);
-            }
-            f(App(id::ISOMETRICA), "Isométrica", ic::ISOMETRICA, self.mascara_ocultos() != 0);
-            f(App(id::SUPERIOR), "Superior", ic::SUPERIOR, false);
-            f(App(id::FRONTAL), "Frontal", ic::FRONTAL, false);
-            f(App(id::LATERAL), "Lateral", ic::LATERAL, false);
-            f(App(id::ENCUADRAR), "Encuadrar", ic::ENCUADRAR, true);
-            f(App(id::VER_CROQUIS), "Volver al croquis", ic::CROQUIS, false);
-            f(App(id::ESTILO_SOLIDO), "Sólido", ic::VISTA_SOLIDO, true);
-            f(App(id::ESTILO_TRANSPARENTE), "Transparente", ic::VISTA_TRANSPARENTE, false);
-            f(App(id::ESTILO_ALAMBRE), "Alambre", ic::VISTA_ALAMBRE, false);
-            f(App(id::PROPIEDADES_FISICAS), "Propiedades físicas", ic::MASA, true);
-            return titulo;
+            return (b(c::PIEZA_3D, true) | b(c::HAY_OCULTOS, self.mascara_ocultos() != 0), titulo);
         }
         if self.n_sel == 0 {
             let _ = write!(titulo, "Croquis en {}", self.nombre_hoja(self.hoja).como_str());
             let hay = self.hay_contorno();
-            if self.bloque.is_some() {
-                f(App(id::TERMINAR_SKETCH), "Terminar sketch", ic::ACEPTAR, false);
-                if hay {
-                    f(D(Accion::CortarExtrusion), "Cortar adentro", ic::CORTAR, true);
-                    f(D(Accion::Extruir), "Cortar alrededor", ic::ALREDEDOR, false);
-                }
-                f(App(id::BORRAR_SKETCH), "Borrar este sketch", ic::BORRAR, true);
-            } else if hay {
-                f(D(Accion::Extruir), "Extruir saliente", ic::EXTRUIR, false);
-                f(D(Accion::CortarExtrusion), "Extruir corte", ic::CORTAR, false);
-            }
-            f(D(Accion::Herr(Herramienta::Linea)), "Línea", ic::LINEA, hay);
-            f(D(Accion::Herr(Herramienta::Rectangulo)), "Rectángulo", ic::RECTANGULO, false);
-            f(D(Accion::Herr(Herramienta::Circulo)), "Círculo", ic::CIRCULO, false);
-            f(D(Accion::Herr(Herramienta::Arco)), "Arco", ic::ARCO, false);
-            f(D(Accion::Herr(Herramienta::Punto)), "Punto", ic::PUNTO, false);
-            f(D(Accion::Herr(Herramienta::Texto)), "Texto", ic::TEXTO, false);
-            f(App(id::SELECCIONAR_TODO), "Elegir todo", ic::ELEGIR, true);
-            f(App(id::ENCUADRAR), "Encuadrar", ic::ENCUADRAR, false);
-            f(App(id::VISTA_3D), "Pieza 3D", ic::PIEZA, true);
-            return titulo;
+            let bloque = self.bloque.is_some();
+            return (b(c::CROQUIS, true) | b(c::CON_BLOQUE, bloque) | b(c::BLOQUE_Y_CONTORNO, bloque && hay) | b(c::SIN_BLOQUE_Y_CONTORNO, !bloque && hay), titulo);
         }
         let (_, np) = self.puntos_sel();
         let (e, ne) = self.entidades_sel();
@@ -6892,56 +6866,23 @@ impl<'a> Diseno<'a> {
             }
         }
         if nr == self.n_sel {
-            if self.n_sel == 1 {
-                f(App(id::EDITAR_ELEGIDO), "Editar valor", ic::COTA, false);
-            }
-            f(D(Accion::Borrar), "Borrar", ic::BORRAR, true);
-            return titulo;
+            return (b(c::COTAS, true) | b(c::UNA_SOLA, self.n_sel == 1), titulo);
         }
+        let mut cond = b(c::ELEMENTOS, true);
         // Relaciones y cotas que tienen sentido para lo elegido (las mismas del panel).
-        let mut primero = true;
-        self.relaciones_posibles(|a, t, i| {
-            f(D(a), t, i, false);
-            primero = false;
-        });
-        if nr == 0 && ne <= 4 && self.esquinas_sel(&mut [0u16; SELECCION_MAX]) > 0 {
-            f(D(Accion::Empalme), "Empalme", ic::EMPALME, false);
-            f(D(Accion::Chaflan), "Chaflán", ic::CHAFLAN, false);
-            primero = false;
+        if let Some(k) = self.clase_relaciones() {
+            cond |= b(c::REL_0 + k as u32, true);
         }
-        // Sólidos: contornos cerrados.
-        let mut grupo = !primero;
+        cond |= b(c::FIJAR_VARIOS, self.fijar_varios());
+        cond |= b(c::ESQUINAS, nr == 0 && ne <= 4 && self.esquinas_sel(&mut [0u16; SELECCION_MAX]) > 0);
         let mut cont = [0u16; SELECCION_MAX];
-        if ne > 0 && ne == self.n_sel && self.contornos_sel(&mut cont).is_some_and(|n| n > 0) {
-            if self.bloque.is_some() {
-                f(D(Accion::CortarExtrusion), "Cortar adentro", ic::CORTAR, grupo);
-                f(D(Accion::Extruir), "Cortar alrededor", ic::ALREDEDOR, false);
-            } else {
-                f(D(Accion::Extruir), "Extruir saliente", ic::EXTRUIR, grupo);
-                f(D(Accion::CortarExtrusion), "Extruir corte", ic::CORTAR, false);
-            }
-            grupo = true;
-        }
-        if ne > 0 && ne == self.n_sel {
-            f(D(Accion::Equidistancia), "Equidistancia", ic::EQUIDISTANCIA, grupo);
-            grupo = true;
-        }
-        // Lo que se hace con las figuras elegidas.
-        if self.figuras_sel(&mut [0u16; SELECCION_MAX]) > 0 {
-            f(D(Accion::Herr(Herramienta::Mover)), "Mover", ic::MOVER, grupo);
-            f(D(Accion::Herr(Herramienta::Copiar)), "Copiar", ic::COPIAR, false);
-            f(D(Accion::Herr(Herramienta::Rotar)), "Rotar", ic::ROTAR, false);
-            f(D(Accion::Herr(Herramienta::Espejo)), "Simetría", ic::ESPEJO, false);
-            f(D(Accion::MatrizRectangular), "Matriz lineal", ic::MATRIZ_RECT, false);
-            f(D(Accion::Herr(Herramienta::MatrizCircular)), "Matriz circular", ic::MATRIZ_CIRC, false);
-            f(D(Accion::Construccion), "Construcción", ic::CONSTRUCCION, false);
-            grupo = true;
-        }
-        if ne == 1 && np == 0 && self.croquis.texto(e[0]).is_some() {
-            f(App(id::EDITAR_ELEGIDO), "Editar texto", ic::TEXTO, grupo);
-        }
-        f(D(Accion::Borrar), "Borrar", ic::BORRAR, true);
-        titulo
+        let contorno = ne > 0 && ne == self.n_sel && self.contornos_sel(&mut cont).is_some_and(|n| n > 0);
+        let bloque = self.bloque.is_some();
+        cond |= b(c::CONTORNO_CON_BLOQUE, contorno && bloque) | b(c::CONTORNO_SIN_BLOQUE, contorno && !bloque);
+        cond |= b(c::SOLO_ENTIDADES, ne > 0 && ne == self.n_sel);
+        cond |= b(c::HAY_FIGURAS, self.figuras_sel(&mut [0u16; SELECCION_MAX]) > 0);
+        cond |= b(c::UN_TEXTO, ne == 1 && np == 0 && self.croquis.texto(e[0]).is_some());
+        (cond, titulo)
     }
 
     /// ¿El diseño quiere el teclado entero (campo de medida abierto)?
