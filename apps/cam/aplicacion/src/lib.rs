@@ -217,8 +217,8 @@ const M_VER: &[ItemMenu] = &[
     ItemMenu::nuevo("Alejar 50 %", "F2", id::ALEJAR_50),
     ItemMenu::nuevo("Alejar 80 %", "Alt+F2", id::ALEJAR_80),
     ItemMenu::nuevo("Ejes sí/no", "F9", id::EJES).con_separador(),
+    // «Bloque 3D / sketch» va en «Trabajo»: con él, «Ver» no entraría en una pantalla de 768.
     ItemMenu::nuevo("Gnomones sí/no", "Alt+F9", id::GNOMONES),
-    ItemMenu::nuevo("Bloque 3D / sketch", "", id::VISTA_3D),
     ItemMenu::nuevo("Sólido", "", id::ESTILO_SOLIDO).con_separador(),
     ItemMenu::nuevo("Sombreado sí/no", "Alt+S", id::ALTERNAR_SOMBREADO),
     ItemMenu::nuevo("Translucidez sí/no", "Ctrl+T", id::ALTERNAR_TRANSLUCIDEZ),
@@ -317,12 +317,13 @@ pub struct Memoria<'a> {
     pub archivos_nombres: &'a mut [u8],
     /// Sus renglones (`dialogo::MAX_ENTRADAS`).
     pub archivos_entradas: &'a mut [componentes::dialogo::Entrada],
-    /// Los tensores de los campos de texto de los diálogos (al menos [`CAMPOS`]).
+    /// Los tensores de la cinta y de los campos de texto de los diálogos (al menos [`CAMPOS`]).
     pub campos: &'a mut [rustgraph_logica::TensorWidget],
 }
 
-/// Cuántos campos de texto llevan los diálogos (cada uno, un tensor del catálogo: unos 4 KB).
-pub const CAMPOS: usize = propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS + dialogo_operacion::CAMPOS;
+/// Cuántos tensores del catálogo (unos 4 KB cada uno) llevan la cinta y los campos de texto de
+/// los diálogos.
+pub const CAMPOS: usize = cinta::TENSORES + propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS + dialogo_operacion::CAMPOS;
 
 /// Corta los primeros `n` tensores de `resto` (lo que queda sigue en `resto`).
 fn tomar<'a>(resto: &mut &'a mut [rustgraph_logica::TensorWidget], n: usize) -> &'a mut [rustgraph_logica::TensorWidget] {
@@ -423,7 +424,7 @@ pub struct App<'a> {
     avisos: avisos::Avisos,
     menu: barra::BarraCam,
     /// Cinta de comandos, acceso rápido y barras flotantes de las vistas.
-    pub cinta: Cinta,
+    pub cinta: Cinta<'a>,
     rapida: BarraChica,
     /// Menú del botón derecho.
     pub contextual: contextual::MenuContextual,
@@ -606,7 +607,7 @@ impl<'a> App<'a> {
             modal_texto: TextoFijo::vacio(),
             avisos: avisos::Avisos::nuevos(),
             menu: barra::BarraCam::nueva(Rect::new(0, 0, ancho, ALTO_BARRA), alto),
-            cinta: Cinta::nueva(),
+            cinta: Cinta::nueva(tomar(&mut campos, cinta::TENSORES)),
             rapida: BarraChica::nueva(cinta::RAPIDA, 30, false),
             contextual: contextual::MenuContextual::nuevo(),
             paneles: paneles::Paneles::nuevos(),
@@ -3268,7 +3269,8 @@ impl<'a> App<'a> {
         if usado {
             return;
         }
-        let (c, cmd) = self.cinta.procesar(ev, self.area_cinta(), self.area_pestanas_cinta());
+        let activos = cinta::activos(|c| self.comando_activo(c));
+        let (c, cmd) = self.cinta.procesar(ev, self.area_cinta(), self.area_pestanas_cinta(), activos);
         self.sucio |= c;
         if let Some(cmd) = cmd {
             self.comando(cmd);
@@ -3436,9 +3438,11 @@ impl<'a> App<'a> {
         self.rapida.dibujar(s, &p, |_| false);
         let area_cinta = self.area_cinta();
         let pestanas_cinta = self.area_pestanas_cinta();
-        let mut cinta = core::mem::replace(&mut self.cinta, Cinta::nueva());
-        cinta.dibujar(s, &p, area_cinta, pestanas_cinta, |c| self.comando_activo(c));
-        self.cinta = cinta;
+        let activos = cinta::activos(|c| self.comando_activo(c));
+        self.cinta.dibujar(s, &p, area_cinta, pestanas_cinta, activos);
+        if self.cinta.recien_recortada() {
+            let _ = k::escribir_todo(2, "CAM: los botones de la cinta no entran a lo ancho de la pantalla: se ven cortados a la derecha\n".as_bytes());
+        }
         self.actualizar_paneles();
         self.paneles.dibujar_franja(s, &p);
         if self.modo == Modo::Ensamble {

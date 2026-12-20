@@ -9,6 +9,11 @@ use crate::id;
 use rustgraph_aspecto::{mezclar, Paleta};
 use bus::Evento;
 use motor::{Point2D, Rect};
+use motor::q64::Q64;
+use rustgraph_catalogo::{variante, widget};
+use rustgraph_interfaz::capas::Renglones;
+use rustgraph_logica::tensor::c0;
+use rustgraph_logica::{declarar, Aplicacion, Dir, Director, Entrada, Lugar, Relaciones, Suceso, TensorWidget};
 use rustgraph_render::{Capa, Estilo, Pintura, Rgb, Surface, NORMAL};
 use rustgraph_texto::{ancho_texto_con, dibujar_texto_con, Fuente};
 
@@ -19,9 +24,6 @@ pub const ALTO_PESTANAS: u32 = 24;
 /// Alto total de la cinta.
 pub const ALTO_CINTA: u32 = ALTO_BOTONES + ALTO_PESTANAS;
 
-const LADO_GRANDE: u32 = 28;
-const LADO_CHICO: u32 = 16;
-const ALTO_CHICO: i32 = 21;
 
 /// Lo que hace un botón: una acción del diseño o un comando de la app.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -239,9 +241,6 @@ pub const PESTANA_MAQUINA: usize = 3;
 /// Índice de la pestaña Simulación (la app la elige al pasar al programa).
 pub const PESTANA_SIMULACION: usize = 4;
 
-/// Posición de un botón: (grupo, índice).
-type Pos = (usize, usize);
-
 /// Rectángulo con sombra suave para ayudas y barras flotantes.
 pub(crate) fn caja_flotante(s: &Surface, r: Rect, radio: u32, p: &Paleta) {
     let fondo = if p.oscura { mezclar(Rgb::new(255, 255, 255), p.fondo, 14) } else { p.vista };
@@ -265,217 +264,319 @@ pub fn dibujar_ayuda_en(s: &Surface, p: &Paleta, debajo_de: Rect, texto: &str) {
     dibujar_texto_con(s, r.x + 8, r.y + 4, texto, &Fuente::PEQUENA, p.texto);
 }
 
-pub struct Cinta {
-    pub pestana: usize,
-    /// Los botones; las pestañas van aparte, debajo de la franja de paneles.
-    area: Rect,
-    area_pestanas: Rect,
-    hover: Option<Pos>,
-    presionado: Option<Pos>,
-    hover_pestana: Option<usize>,
+// ── La cinta, del catálogo ───────────────────────────────────────────
+
+/// Cuántas pestañas tiene la cinta.
+const NP: usize = PESTANAS.len();
+
+/// Las filas de la tabla y los botones: la fila de las pestañas y cada pestaña; por pestaña,
+/// su franja, una raya entre grupos y sus botones (los chicos, de a tres en una columna).
+const fn contar() -> (usize, usize) {
+    let (mut n, mut nb) = (1 + NP, 0);
+    let mut k = 0;
+    while k < NP {
+        let gs = PESTANAS[k].grupos;
+        n += 1;
+        let mut g = 0;
+        while g < gs.len() {
+            if g > 0 {
+                n += 1;
+            }
+            let l = gs[g].botones.len();
+            nb += l;
+            n += l;
+            if !gs[g].grande {
+                n += l.div_ceil(3);
+            }
+            g += 1;
+        }
+        k += 1;
+    }
+    (n, nb)
 }
 
-impl Cinta {
-    pub const fn nueva() -> Self {
-        Self { pestana: PESTANA_MATERIAL, area: Rect { x: 0, y: 0, w: 0, h: 0 }, area_pestanas: Rect { x: 0, y: 0, w: 0, h: 0 }, hover: None, presionado: None, hover_pestana: None }
-    }
+/// Las filas de la tabla: los tensores que toma la cinta de la reserva de `main`.
+pub const TENSORES: usize = contar().0;
+const N: usize = TENSORES;
+/// Los botones de todas las pestañas.
+const NB: usize = contar().1;
+/// Sin botón.
+const NINGUNO: u8 = u8::MAX;
 
-    fn ancho_grande(t: &str) -> i32 {
-        (ancho_texto_con(t, &Fuente::PEQUENA) as i32 + 12).max(50)
-    }
+/// La función y la condición de cada pestaña.
+const NOMBRES: [&str; NP] = ["pestana_0", "pestana_1", "pestana_2", "pestana_3", "pestana_4", "pestana_5"];
 
-    /// Rectángulo de cada botón de la pestaña activa: llama `f(pos, rect)`.
-    fn recorrer(&self, mut f: impl FnMut(Pos, Rect) -> bool) {
-        let mut x = self.area.x + 6;
-        let y = self.area.y + 3;
-        for (g, grupo) in PESTANAS[self.pestana].grupos.iter().enumerate() {
+/// Donde se declara la cinta (la pantalla más ancha que se espera); en marcha, la de verdad.
+const ANCHO: i64 = 1920;
+const LUGAR_PESTANAS: [Q64; 4] = [Q64(0), Q64((ALTO_BOTONES as i128) << 64), Q64((ANCHO as i128) << 64), Q64((ALTO_PESTANAS as i128) << 64)];
+const LUGAR_BOTONES: [Q64; 4] = [Q64(0), Q64(0), Q64((ANCHO as i128) << 64), Q64((ALTO_BOTONES as i128) << 64)];
+
+const fn dentro(de: u8) -> Lugar {
+    Lugar::Dentro { de, ancho: Q64(0), alto: Q64(0) }
+}
+
+const RELLENO: Boton = b(c(0), "", "", ic::ELEGIR);
+
+/// La tabla de la cinta y de dónde sale cada fila.
+struct Armado {
+    rel: Relaciones<N, 0>,
+    /// El botón (de [`BOTONES`]) de cada fila, o [`NINGUNO`].
+    boton_de: [u8; N],
+    /// La fila de cada botón y su pestaña.
+    fila_de: [u8; NB],
+    pestana_de: [u8; NB],
+    /// Las franjas de botones, una por pestaña.
+    franja: [u8; NP],
+    botones: [&'static Boton; NB],
+}
+
+const ARMADO: Armado = {
+    let mut r = Relaciones::nueva();
+    let mut boton_de = [NINGUNO; N];
+    let mut fila_de = [0u8; NB];
+    let mut pestana_de = [0u8; NB];
+    let mut franja = [0u8; NP];
+    let mut botones = [&RELLENO; NB];
+    let fila = declarar(r.agregar(widget::HERRAMIENTAS, "", Lugar::En(LUGAR_PESTANAS), ""));
+    declarar(r.variante(variante::PESTANA));
+    let mut k = 0;
+    while k < NP {
+        declarar(r.agregar(widget::HERRAMIENTA, PESTANAS[k].titulo, dentro(fila), NOMBRES[k]));
+        declarar(r.variante(variante::PESTANA));
+        declarar(r.activo_si(NOMBRES[k]));
+        k += 1;
+    }
+    let mut nb = 0;
+    k = 0;
+    while k < NP {
+        let f = declarar(r.agregar(widget::HERRAMIENTAS, "", Lugar::En(LUGAR_BOTONES), ""));
+        declarar(r.ver(NOMBRES[k]));
+        franja[k] = f;
+        let gs = PESTANAS[k].grupos;
+        let mut g = 0;
+        while g < gs.len() {
             if g > 0 {
-                x += 7; // separador
+                declarar(r.agregar(widget::SEPARADOR, "", dentro(f), ""));
             }
-            if grupo.grande {
-                for (i, bt) in grupo.botones.iter().enumerate() {
-                    let w = Self::ancho_grande(bt.texto);
-                    if f((g, i), Rect::new(x, y, w as u32, ALTO_BOTONES - 6)) {
-                        return;
-                    }
-                    x += w + 2;
+            let bs = gs[g].botones;
+            let mut i = 0;
+            let mut columna = f;
+            while i < bs.len() {
+                if !gs[g].grande && i % 3 == 0 {
+                    columna = declarar(r.agregar(widget::COLUMNA, "", dentro(f), ""));
                 }
-            } else {
-                for col in grupo.botones.chunks(3).enumerate() {
-                    let (k, botones) = col;
-                    let w = botones.iter().map(|bt| ancho_texto_con(bt.texto, &Fuente::PEQUENA) as i32).max().unwrap_or(0) + LADO_CHICO as i32 + 12;
-                    for (j, _) in botones.iter().enumerate() {
-                        let r = Rect::new(x, y + 1 + j as i32 * (ALTO_CHICO + 1), w as u32, ALTO_CHICO as u32);
-                        if f((g, k * 3 + j), r) {
-                            return;
-                        }
-                    }
-                    x += w + 2;
-                }
+                let bt = &bs[i];
+                let e = declarar(r.agregar(widget::HERRAMIENTA, bt.texto, dentro(columna), bt.ayuda));
+                declarar(r.variante(if gs[g].grande { variante::GRANDE } else { variante::CHICA }));
+                declarar(r.ayuda(bt.ayuda));
+                declarar(r.activo_si(bt.ayuda));
+                boton_de[e as usize] = nb as u8;
+                fila_de[nb] = e;
+                pestana_de[nb] = k as u8;
+                botones[nb] = bt;
+                nb += 1;
+                i += 1;
             }
+            g += 1;
+        }
+        k += 1;
+    }
+    Armado { rel: r, boton_de, fila_de, pestana_de, franja, botones }
+};
+
+/// La tabla de la cinta del CAM.
+pub static TABLA: Relaciones<N, 0> = ARMADO.rel;
+static BOTON_DE: [u8; N] = ARMADO.boton_de;
+static FILA_DE: [u8; NB] = ARMADO.fila_de;
+static PESTANA_DE: [u8; NB] = ARMADO.pestana_de;
+static FRANJA: [u8; NP] = ARMADO.franja;
+/// Todos los botones, en el orden de la tabla.
+static BOTONES: [&Boton; NB] = ARMADO.botones;
+
+/// Las funciones y las condiciones (la misma lista): las de las pestañas y, después, la de cada
+/// botón (su ayuda). El mismo nombre lleva siempre al mismo comando: lo dice la prueba
+/// `cada_nombre_lleva_a_un_solo_comando`.
+const NOMBRES_TODOS: [&str; NP + NB] = {
+    let mut t = [""; NP + NB];
+    let mut i = 0;
+    while i < NP {
+        t[i] = NOMBRES[i];
+        i += 1;
+    }
+    while i < NP + NB {
+        t[i] = ARMADO.botones[i - NP].ayuda;
+        i += 1;
+    }
+    t
+};
+
+/// Las condiciones de la vuelta: la pestaña elegida y los botones que `activo` dice
+/// encendidos (la herramienta en uso, la vista 3D…).
+pub fn activos(activo: impl Fn(Comando) -> bool) -> u128 {
+    BOTONES.iter().enumerate().filter(|(_, bt)| activo(bt.cmd)).fold(0, |m, (i, _)| m | 1 << (NP + i))
+}
+
+/// Los dibujos de los botones, para el dibujo del catálogo.
+struct Dibujos;
+
+impl Renglones for Dibujos {
+    fn texto(&self, _e: u8, _k: usize) -> &str {
+        ""
+    }
+    fn dibujar_icono(&self, e: u8, _k: usize, s: &Surface, cx: i32, cy: i32, lado: u32, base: Rgb, acento: Rgb) {
+        if let Some(&i) = BOTON_DE.get(e as usize).filter(|&&i| i != NINGUNO) {
+            BOTONES[i as usize].icono.dibujar(s, cx, cy, lado, base, acento);
         }
     }
+}
 
-    /// Separadores entre grupos (x de cada uno).
-    fn separadores(&self, mut f: impl FnMut(i32)) {
-        let mut ultimo_grupo = 0;
-        let mut fin = 0;
-        self.recorrer(|(g, _), r| {
-            if g != ultimo_grupo {
-                f(fin + 4);
-                ultimo_grupo = g;
+fn lugar(r: Rect) -> [Q64; 4] {
+    [Q64::de_entero(r.x as i64), Q64::de_entero(r.y as i64), Q64::de_entero(r.w as i64), Q64::de_entero(r.h as i64)]
+}
+
+/// La cinta de comandos: las pestañas y la franja de botones de la elegida, del catálogo.
+pub struct Cinta<'a> {
+    /// La pestaña elegida (la app la cambia para acompañar lo que se hace).
+    pub pestana: usize,
+    d: Director<'static, &'a mut [TensorWidget], N, 0>,
+    /// Dónde están ahora los botones y las pestañas.
+    area: Rect,
+    area_pestanas: Rect,
+    /// Lo de la pestaña elegida no entra a lo ancho: se ve cortado a la derecha.
+    recortada: bool,
+    /// Ya se dijo que no entra.
+    avisada: bool,
+    puntero: Point2D,
+}
+
+impl<'a> Cinta<'a> {
+    /// Carga la tabla en `tensores` (al menos [`TENSORES`]). Si no carga es una falla del
+    /// programa (la tabla es fija y la prueban las pruebas): lo dice y para.
+    pub fn nueva(tensores: &'a mut [TensorWidget]) -> Self {
+        let app = Aplicacion { funciones: &NOMBRES_TODOS, condiciones: &NOMBRES_TODOS, textos: &[], paneles: &[], pantalla: [Q64::de_entero(ANCHO), Q64::de_entero(800)] };
+        let d = match Director::cargar(&TABLA, &app, tensores) {
+            Ok(d) => d,
+            Err(e) => {
+                let mut b = [0u8; rustgraph_logica::LARGO_MENSAJE];
+                let (Ok(t) | Err(t)) = e.escribir(&mut b);
+                panic!("la cinta del CAM no se pudo cargar: {t}")
             }
-            fin = fin.max(r.right() as i32);
-            false
-        });
+        };
+        let cero = Rect::new(0, 0, 0, 0);
+        Self { pestana: PESTANA_MATERIAL, d, area: cero, area_pestanas: cero, recortada: false, avisada: false, puntero: Point2D::new(-1, -1) }
     }
 
-    fn boton(&self, (g, i): Pos) -> &'static Boton {
-        &PESTANAS[self.pestana].grupos[g].botones[i]
-    }
-
-    fn boton_en(&self, p: Point2D) -> Option<Pos> {
-        let mut hallado = None;
-        self.recorrer(|pos, r| {
-            if r.contains(p) {
-                hallado = Some(pos);
-                return true;
-            }
-            false
-        });
-        hallado
-    }
-
-    /// Dónde está el botón de `cmd` en la pestaña activa.
-    pub fn rect_comando(&self, cmd: Comando) -> Option<Rect> {
-        let mut hallado = None;
-        self.recorrer(|pos, r| {
-            if self.boton(pos).cmd == cmd {
-                hallado = Some(r);
-                return true;
-            }
-            false
-        });
-        hallado
-    }
-
-    pub fn rect_pestana(&self, i: usize) -> Rect {
-        let mut x = self.area_pestanas.x + 6;
-        let y = self.area_pestanas.y;
-        for (k, t) in PESTANAS.iter().enumerate() {
-            let w = ancho_texto_con(t.titulo, &Fuente::PEQUENA) as i32 + 28;
-            if k == i {
-                return Rect::new(x, y, w as u32, ALTO_PESTANAS - 1);
-            }
-            x += w + 2;
+    /// Pone la cinta en su lugar. Si los botones de una pestaña no entran a lo ancho, esa
+    /// franja queda del ancho con que se declaró (se ve cortada, como en una pantalla chica)
+    /// y [`Cinta::recortada`] lo dice.
+    fn ubicar(&mut self, area: Rect, pestanas: Rect) {
+        if area == self.area && pestanas == self.area_pestanas {
+            return;
         }
-        Rect::new(0, 0, 0, 0)
-    }
-
-    /// `(redibujar, comando)`. `area`: los botones; `pestanas`: su fila.
-    pub fn procesar(&mut self, ev: &Evento, area: Rect, pestanas: Rect) -> (bool, Option<Comando>) {
         self.area = area;
         self.area_pestanas = pestanas;
-        match *ev {
-            Evento::MouseMove(p) => {
-                let h = self.boton_en(p);
-                let hp = (0..PESTANAS.len()).find(|&i| self.rect_pestana(i).contains(p));
-                let cambio = h != self.hover || hp != self.hover_pestana;
-                self.hover = h;
-                self.hover_pestana = hp;
-                (cambio, None)
-            }
-            Evento::MouseClick(p) => {
-                if let Some(i) = (0..PESTANAS.len()).find(|&i| self.rect_pestana(i).contains(p)) {
-                    self.pestana = i;
-                    self.hover = None;
-                    return (true, None);
-                }
-                self.presionado = self.boton_en(p);
-                (self.presionado.is_some() || area.contains(p) || pestanas.contains(p), None)
-            }
-            Evento::MouseSuelto(p) => {
-                let antes = self.presionado.take();
-                let cmd = antes.filter(|&pos| self.boton_en(p) == Some(pos)).map(|pos| self.boton(pos).cmd);
-                (antes.is_some(), cmd)
-            }
-            _ => (false, None),
+        let mut recortada = self.d.poner_lugar(0, lugar(pestanas)).is_err();
+        if recortada {
+            let _ = self.d.poner_lugar(0, lugar(Rect::new(pestanas.x, pestanas.y, ANCHO as u32, pestanas.h)));
         }
+        let franja = Rect::new(area.x, area.y, area.w, ALTO_BOTONES);
+        for &f in FRANJA.iter() {
+            if self.d.poner_lugar(f, lugar(franja)).is_err() {
+                recortada = true;
+                let _ = self.d.poner_lugar(f, lugar(Rect::new(franja.x, franja.y, (ANCHO as u32).max(franja.w), franja.h)));
+            }
+        }
+        self.recortada = recortada;
     }
 
-    /// `activo(cmd)` dice si el botón se ve encendido (herramienta en uso, vista 3D…).
-    pub fn dibujar(&mut self, s: &Surface, p: &Paleta, area: Rect, pestanas: Rect, activo: impl Fn(Comando) -> bool) {
-        self.area = area;
-        self.area_pestanas = pestanas;
+    /// ¿Hay botones que no entran a lo ancho de la pantalla?
+    pub fn recortada(&self) -> bool {
+        self.recortada
+    }
+
+    /// `true` la primera vez que hay botones que no entran (para decirlo una sola vez).
+    pub fn recien_recortada(&mut self) -> bool {
+        let nueva = self.recortada && !self.avisada;
+        self.avisada |= self.recortada;
+        nueva
+    }
+
+    fn condiciones(&self, activos: u128) -> u128 {
+        activos | 1 << self.pestana.min(NP - 1)
+    }
+
+    /// Lo que se ve de cada fila: su estado y si está a la vista.
+    fn foto(&self) -> [u128; N] {
+        core::array::from_fn(|e| self.d.tensor(e as u8).map_or(0, |t| t.bits(c0::ESTADO) as u128 | (t.visible() as u128) << 127))
+    }
+
+    /// `(redibujar, comando)`. `area`: los botones; `pestanas`: su fila; `activos`: lo de
+    /// [`activos`]. Un clic en una pestaña la elige.
+    pub fn procesar(&mut self, ev: &Evento, area: Rect, pestanas: Rect, activos: u128) -> (bool, Option<Comando>) {
+        let p = match *ev {
+            Evento::MouseMove(p) | Evento::MouseClick(p) | Evento::MouseSuelto(p) => p,
+            _ => return (false, None),
+        };
+        self.puntero = p;
+        self.ubicar(area, pestanas);
+        let antes = self.foto();
+        let s = self.d.vuelta(&Entrada::de_evento(ev, p), self.condiciones(activos));
+        let mut cmd = None;
+        for &f in s.funciones() {
+            let f = f as usize;
+            if f < NP {
+                self.pestana = f;
+            } else if let Some(bt) = BOTONES.get(f - NP) {
+                cmd = Some(bt.cmd);
+            }
+        }
+        if !s.funciones().is_empty() {
+            // La pestaña nueva se ve ya.
+            self.d.vuelta(&Entrada::en(p.x as i64, p.y as i64, Suceso::Nada), self.condiciones(activos));
+        }
+        (antes != self.foto() || cmd.is_some(), cmd)
+    }
+
+    /// Dibuja las pestañas y la franja de la elegida; `activos`: lo de [`activos`].
+    pub fn dibujar(&mut self, s: &Surface, p: &Paleta, area: Rect, pestanas: Rect, activos: u128) {
+        self.ubicar(area, pestanas);
+        let q = self.puntero;
+        self.d.vuelta(&Entrada::en(q.x as i64, q.y as i64, Suceso::Nada), self.condiciones(activos));
         s.fill_rect(area, p.fondo);
-        // Fila de pestañas (debajo de los paneles, bajo la cinta).
-        let fila = pestanas;
-        s.fill_rect(fila, p.cabecera);
-        s.fill_rect(Rect::new(fila.x, fila.y, fila.w, 1), p.borde());
-        s.fill_rect(Rect::new(fila.x, fila.bottom() as i32 - 1, fila.w, 1), p.borde());
-        for (i, t) in PESTANAS.iter().enumerate() {
-            let r = self.rect_pestana(i);
-            let sel = i == self.pestana;
-            if sel {
-                s.fill_rect(Rect::new(r.x, r.y, r.w, r.h), p.fondo);
-                s.fill_rect(Rect::new(r.x, r.bottom() as i32 - 2, r.w, 2), p.acento);
-            } else if self.hover_pestana == Some(i) {
-                s.fill_rect(r, p.control_hover());
-            }
-            let w = ancho_texto_con(t.titulo, &Fuente::PEQUENA) as i32;
-            dibujar_texto_con(s, r.x + (r.w as i32 - w) / 2, r.y + 3, t.titulo, &Fuente::PEQUENA, if sel { p.texto } else { p.texto_tenue });
-        }
-        // Botones.
         let sv = s.con_recorte(Rect::new(area.x, area.y, area.w, ALTO_BOTONES));
-        self.separadores(|x| sv.fill_rect(Rect::new(x, area.y + 8, 1, ALTO_BOTONES - 16), p.borde()));
-        let grupos = PESTANAS[self.pestana].grupos;
-        self.recorrer(|pos, r| {
-            let bt = &grupos[pos.0].botones[pos.1];
-            let encendido = activo(bt.cmd);
-            let fondo = if self.presionado == Some(pos) {
-                Some(p.control_presionado())
-            } else if encendido {
-                Some(mezclar(p.acento, p.fondo, 80))
-            } else if self.hover == Some(pos) {
-                Some(p.control_hover())
-            } else {
-                None
-            };
-            if let Some(f) = fondo {
-                sv.fill_rounded_rect(r, 6, f);
-            }
-            if encendido {
-                sv.stroke_rounded_rect(r, 6, 1, p.acento);
-            }
-            if grupos[pos.0].grande {
-                bt.icono.dibujar(&sv, r.centro().x, r.y + 6 + LADO_GRANDE as i32 / 2, LADO_GRANDE, p.texto, p.acento);
-                let w = ancho_texto_con(bt.texto, &Fuente::PEQUENA) as i32;
-                dibujar_texto_con(&sv, r.x + (r.w as i32 - w) / 2, r.y + 40, bt.texto, &Fuente::PEQUENA, p.texto);
-            } else {
-                bt.icono.dibujar(&sv, r.x + 4 + LADO_CHICO as i32 / 2, r.centro().y, LADO_CHICO, p.texto, p.acento);
-                dibujar_texto_con(&sv, r.x + LADO_CHICO as i32 + 10, r.y + 2, bt.texto, &Fuente::PEQUENA, p.texto);
-            }
-            false
-        });
+        rustgraph_interfaz::capas::dibujar_widgets_con(&sv, p, &self.d, &[], &Dibujos);
+        let sp = s.con_recorte(pestanas);
+        rustgraph_interfaz::capas::dibujar_widgets_con(&sp, p, &self.d, &[], &Dibujos);
     }
 
     /// Ayuda del botón bajo el puntero (llamar al final, queda encima).
     pub fn dibujar_ayuda(&self, s: &Surface, p: &Paleta) {
-        let Some(pos) = self.hover else { return };
-        if self.presionado.is_some() {
-            return;
+        rustgraph_interfaz::capas::dibujar_listas(s, p, &self.d, &[]);
+    }
+
+    fn rect_fila(&self, e: u8) -> Option<Rect> {
+        let t = self.d.tensor(e)?;
+        let [x, y, w, h] = t.rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso());
+        Some(Rect::new(x as i32, y as i32, w.max(0) as u32, h.max(0) as u32))
+    }
+
+    /// Dónde está el botón de `cmd` en la pestaña elegida.
+    pub fn rect_comando(&self, cmd: Comando) -> Option<Rect> {
+        let i = (0..NB).find(|&i| PESTANA_DE[i] as usize == self.pestana && BOTONES[i].cmd == cmd)?;
+        self.rect_fila(FILA_DE[i])
+    }
+
+    /// Dónde está la pestaña `i`.
+    pub fn rect_pestana(&self, i: usize) -> Rect {
+        if i >= NP {
+            return Rect::new(0, 0, 0, 0);
         }
-        let mut rect = None;
-        self.recorrer(|q, r| {
-            if q == pos {
-                rect = Some(r);
-                return true;
-            }
-            false
-        });
-        if let Some(r) = rect {
-            dibujar_ayuda_en(s, p, r, self.boton(pos).ayuda);
-        }
+        self.rect_fila(1 + i as u8).unwrap_or(Rect::new(0, 0, 0, 0))
+    }
+
+    /// El director (para las pruebas).
+    pub fn director(&self) -> &Director<'static, &'a mut [TensorWidget], N, 0> {
+        &self.d
     }
 }
 
@@ -633,3 +734,136 @@ pub const VISTA_PROGRAMA: &[BotonChico] = &[
     bc(ic::FRONTAL, id::FRONTAL, "Frontal"),
     bc(ic::LATERAL, id::LATERAL, "Lateral"),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    extern crate std;
+    use std::vec;
+    use std::vec::Vec;
+
+    fn tensores() -> &'static mut [TensorWidget] {
+        Vec::leak(vec![TensorWidget::nuevo(); TENSORES])
+    }
+
+    const AREA: Rect = Rect::new(0, 30, 1280, ALTO_BOTONES);
+    const PESTANAS_R: Rect = Rect::new(0, 130, 1280, ALTO_PESTANAS);
+
+    fn clic(c: &mut Cinta, p: Point2D, activos: u128) -> Option<Comando> {
+        c.procesar(&Evento::MouseClick(p), AREA, PESTANAS_R, activos);
+        c.procesar(&Evento::MouseSuelto(p), AREA, PESTANAS_R, activos).1
+    }
+
+    #[test]
+    fn cada_nombre_lleva_a_un_solo_comando() {
+        for (i, a) in BOTONES.iter().enumerate() {
+            assert!(!a.ayuda.is_empty(), "«{}» sin ayuda", a.texto);
+            for b in &BOTONES[..i] {
+                if a.ayuda == b.ayuda {
+                    assert!(a.cmd == b.cmd, "«{}» lleva a dos comandos", a.ayuda);
+                }
+            }
+            assert!(!NOMBRES.contains(&a.ayuda));
+        }
+        assert!(NP + NB <= 128, "las condiciones entran en la vuelta");
+    }
+
+    /// Las pestañas en su fila y los botones de la elegida en su franja, de izquierda a
+    /// derecha y en el orden de la tabla; un clic en una pestaña la elige y uno en un botón da
+    /// su comando; el puntero encima pide dibujar una vez; lo de otra pestaña no está.
+    #[test]
+    fn acomoda_elige_y_da_su_comando() {
+        let mut c = Cinta::nueva(tensores());
+        c.procesar(&Evento::MouseMove(Point2D::new(1000, 400)), AREA, PESTANAS_R, 0);
+        assert!(!c.recortada(), "en 1280 entra todo");
+        let mut x = 0;
+        for i in 0..NP {
+            let r = c.rect_pestana(i);
+            assert!(r.x >= x && r.y == PESTANAS_R.y && r.h == ALTO_PESTANAS - 1, "pestaña {i}: {r:?}");
+            x = r.right() as i32;
+        }
+        for k in 0..NP {
+            c.pestana = k;
+            let mut fin = 0;
+            for (i, bt) in BOTONES.iter().enumerate().filter(|(i, _)| PESTANA_DE[*i] as usize == k) {
+                let r = c.rect_comando(bt.cmd).expect("a la vista");
+                assert!(AREA.contains(Point2D::new(r.x, r.y)) && r.bottom() <= AREA.bottom(), "«{}»: {r:?}", bt.texto);
+                // Un botón repetido en la pestaña se encuentra en su primer lugar.
+                if (0..i).all(|j| PESTANA_DE[j] as usize != k || BOTONES[j].cmd != bt.cmd) {
+                    assert!(r.x >= fin || r.y > AREA.y + 10, "«{}» en orden", bt.texto);
+                    fin = fin.max(r.x);
+                }
+            }
+        }
+        // La línea es del sketch: en el material no está.
+        c.pestana = PESTANA_MATERIAL;
+        let linea = Comando::Diseno(Accion::Herr(Herramienta::Linea));
+        assert!(c.rect_comando(linea).is_none());
+        // Un clic en «Sketch» la elige; y en «Línea», su comando.
+        let sk = c.rect_pestana(PESTANA_SKETCH).centro();
+        assert_eq!(clic(&mut c, sk, 0), None);
+        assert_eq!(c.pestana, PESTANA_SKETCH);
+        let r = c.rect_comando(linea).unwrap();
+        assert_eq!(clic(&mut c, r.centro(), 0), Some(linea));
+        // Encima: dibujar una vez; quieto, no.
+        let p = Point2D::new(r.x + 2, r.y + 2);
+        c.procesar(&Evento::MouseMove(Point2D::new(1200, 400)), AREA, PESTANAS_R, 0);
+        assert!(c.procesar(&Evento::MouseMove(p), AREA, PESTANAS_R, 0).0);
+        assert!(!c.procesar(&Evento::MouseMove(Point2D::new(p.x + 1, p.y)), AREA, PESTANAS_R, 0).0);
+        // Lo del material, escondido, no se toca.
+        let material = c.rect_pestana(PESTANA_MATERIAL);
+        c.pestana = PESTANA_MATERIAL;
+        let nuevo = c.rect_comando(Comando::App(id::NUEVO_DISENO)).unwrap();
+        c.pestana = PESTANA_SKETCH;
+        let en_sketch = clic(&mut c, nuevo.centro(), 0);
+        assert_ne!(en_sketch, Some(Comando::App(id::NUEVO_DISENO)));
+        assert_eq!(clic(&mut c, material.centro(), 0), None);
+        assert_eq!(clic(&mut c, nuevo.centro(), 0), Some(Comando::App(id::NUEVO_DISENO)));
+    }
+
+    /// Encendido lo que dice la app; los dibujos son los de cada botón (28 de lado el grande,
+    /// 16 el chico) en los dos temas; la ayuda aparece bajo el puntero.
+    #[test]
+    fn se_enciende_y_se_dibuja() {
+        use rustgraph_logica::tensor::estado;
+        let mut c = Cinta::nueva(tensores());
+        c.pestana = PESTANA_SKETCH;
+        let linea = Comando::Diseno(Accion::Herr(Herramienta::Linea));
+        let act = activos(|x| x == linea);
+        let (w, h) = (1280usize, 300usize);
+        let mut px = vec![0u32; w * h];
+        // SAFETY: el buffer mide w × h y vive mientras se usa la vista.
+        let s = unsafe { Surface::new(px.as_mut_ptr(), w as u32, h as u32, w as u32, 16, 8, 0) };
+        for pa in [Paleta::oscura(), Paleta::clara()] {
+            c.dibujar(&s, &pa, AREA, PESTANAS_R, act);
+        }
+        let i = (0..NB).find(|&i| PESTANA_DE[i] as usize == PESTANA_SKETCH && BOTONES[i].cmd == linea).unwrap();
+        let t = c.director().tensor(FILA_DE[i]).unwrap();
+        assert!(t.bits(c0::ESTADO) & estado::ACTIVO != 0, "la línea en uso, encendida");
+        let r = c.rect_comando(linea).unwrap();
+        let fondo = px[(AREA.y as usize + 2) * w + 1275];
+        assert!((r.y..r.bottom() as i32).any(|y| (r.x..r.right() as i32).any(|x| px[y as usize * w + x as usize] != fondo)), "con su dibujo");
+        // La ayuda, bajo el puntero.
+        c.procesar(&Evento::MouseMove(r.centro()), AREA, PESTANAS_R, act);
+        let antes = px.clone();
+        c.dibujar_ayuda(&s, &Paleta::clara());
+        assert!((r.bottom() as usize..h).any(|y| (0..w).any(|x| px[y * w + x] != antes[y * w + x])), "la ayuda se ve");
+    }
+
+    /// En una pantalla angosta los botones del sketch no entran: se ven cortados y se dice una
+    /// sola vez; los que entran siguen andando.
+    #[test]
+    fn en_una_pantalla_angosta_se_corta_y_lo_dice() {
+        let mut c = Cinta::nueva(tensores());
+        let area = Rect::new(0, 30, 500, ALTO_BOTONES);
+        let pest = Rect::new(0, 130, 500, ALTO_PESTANAS);
+        c.procesar(&Evento::MouseMove(Point2D::new(0, 0)), area, pest, 0);
+        assert!(c.recortada());
+        assert!(c.recien_recortada() && !c.recien_recortada(), "una sola vez");
+        c.pestana = PESTANA_SKETCH;
+        let r = c.rect_comando(Comando::App(id::TERMINAR_SKETCH)).unwrap();
+        assert_eq!(r.y, area.y + 4);
+        c.procesar(&Evento::MouseClick(r.centro()), area, pest, 0);
+        assert_eq!(c.procesar(&Evento::MouseSuelto(r.centro()), area, pest, 0).1, Some(Comando::App(id::TERMINAR_SKETCH)));
+    }
+}

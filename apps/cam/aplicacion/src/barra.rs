@@ -89,6 +89,13 @@ mod tests {
     const PANT: Rect = Rect::new(0, 0, 1280, 800);
     const LUGAR: Rect = Rect::new(0, 0, 1280, ALTO_BARRA);
 
+    /// Carga en una pantalla de portátil común (1366 × 768): todas las listas entran hasta el pie.
+    #[test]
+    fn entra_en_una_pantalla_de_768() {
+        let b = BarraCam::nueva(Rect::new(0, 0, 1366, componentes::menu::ALTO_BARRA), 768);
+        assert!(!b.abierto());
+    }
+
     #[test]
     fn se_ve_y_contesta_como_la_de_antes() {
         let pintar = |p: &Paleta, f: &mut dyn FnMut(&Surface)| {
