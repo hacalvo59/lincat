@@ -24,7 +24,7 @@
 
 /// La versión de todos los catálogos juntos. Sube cuando se agrega un número; nunca se cambia
 /// lo que un número ya significa.
-pub const VERSION: u16 = 17;
+pub const VERSION: u16 = 18;
 
 /// Los catálogos.
 pub mod cat {
@@ -604,8 +604,11 @@ pub mod variante {
     /// El botón con ícono como pestaña (solo su texto; alternado, es la elegida), y la franja de
     /// herramientas como fila de pestañas (desde la versión 17).
     pub const PESTANA: u8 = 7;
+    /// El deslizador sin su nombre ni su número: solo el riel, de lado a lado (la barra de la
+    /// reproducción; desde la versión 18).
+    pub const RIEL: u8 = 8;
     /// Cuántas hay.
-    pub const N: u8 = 8;
+    pub const N: u8 = 9;
 }
 
 /// Los nodos de lógica: qué funciones corren y en qué orden (en `rustgraph-logica`, `nodos`).

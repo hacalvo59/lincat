@@ -102,8 +102,13 @@ pub mod medida {
 
 /// El riel de un deslizador en `lugar`: a la izquierda, con lugar a la derecha para su nombre
 /// (en la fuente normal o en negrita, la más ancha) y el número más largo (el máximo). Todo
-/// adentro del lugar. (x, y, ancho, alto).
-pub fn riel_deslizador(lugar: [Q64; 4], etiqueta: &str, max: Q64) -> [Q64; 4] {
+/// adentro del lugar. (x, y, ancho, alto). Con la variante `RIEL`, el riel va de lado a lado.
+pub fn riel_deslizador(lugar: [Q64; 4], etiqueta: &str, max: Q64, v: u8) -> [Q64; 4] {
+    if v == variante::RIEL {
+        // Solo el riel: de lado a lado, sin el nombre ni el número.
+        let [x, y, w, h] = lugar;
+        return [x + Q64::de_entero(medida::RIEL_MARGEN), y, Q64::de_entero((w.piso() - 2 * medida::RIEL_MARGEN).max(0)), h];
+    }
     let mut b = [0u8; 20];
     let n = i64_a_dec(max.piso(), &mut b);
     let numero = core::str::from_utf8(&b[..n]).unwrap_or("");
@@ -911,7 +916,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                 }
                 if fila.widget == widget::DESLIZADOR {
                     // El riel es la zona de su capa Contenido: ahí lo busca DESLIZAR.
-                    t.poner_rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X), riel_deslizador(r, fila.etiqueta, fila.max));
+                    t.poner_rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X), riel_deslizador(r, fila.etiqueta, fila.max, fila.variante));
                 }
                 if fila.widget == widget::TITULO {
                     // La lista, debajo del título (al pie de la barra): la zona de su capa Contenido.

@@ -30,7 +30,7 @@ where
     match d.widget(e) {
         Some(widget::CAJA) => dibujar_caja(s, p, d, e, t, textos),
         Some(widget::BOTON) => dibujar_boton_con(s, p, d, e, &estilo_boton(p, t.variante(capa::CONTENIDO))),
-        Some(widget::ETIQUETA) => dibujar_etiqueta(s, p, d, e),
+        Some(widget::ETIQUETA) => dibujar_etiqueta(s, p, d, e, textos),
         Some(widget::CASILLA) => dibujar_casilla_con(s, p, d, e, &estilo_casilla(p, false), &estilo_casilla(p, true)),
         Some(widget::DESLIZADOR) => dibujar_deslizador_con(s, p, d, e, &estilo_riel(p), &estilo_pomo(p)),
         Some(widget::DESPLEGABLE) => dibujar_desplegable_con(s, p, d, e, &estilo_boton(p, variante::NORMAL), &estilo_lista(p)),
@@ -1019,14 +1019,16 @@ const SIEMPRE: u8 = NORMAL | HOVER | PRESIONADO | FOCO;
 
 /// La etiqueta: su texto arriba a la izquierda de su lugar. Es Contenido: con esa capa
 /// apagada no se ve.
-pub fn dibujar_etiqueta<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8)
+pub fn dibujar_etiqueta<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, textos: &[&str])
 where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
 {
     let Some(t) = d.tensor(e) else { return };
     let Some(r) = lugar_visible(t) else { return };
     if t.encendida(capa::CONTENIDO) {
-        dibujar_texto(s, r.x, r.y, d.etiqueta(e).unwrap_or(""), p.texto);
+        // Con `titulo_de`, el texto de la app; si no, su etiqueta.
+        let texto = d.titulo(e, textos).unwrap_or(d.etiqueta(e).unwrap_or(""));
+        dibujar_texto(s, r.x, r.y, texto, p.texto);
     }
 }
 
@@ -1131,7 +1133,7 @@ where
     }
     let bola = Rect::new(px - POMO as i32 / 2, r.y + (r.h as i32 - POMO as i32) / 2, POMO, POMO);
     s.pintar_estilo(bola, POMO / 2, &solo_encendidas(pomo, t), estado_del_tensor(t));
-    if !contenido {
+    if !contenido || t.variante(capa::CONTENIDO) == variante::RIEL {
         return;
     }
     let nombre = d.etiqueta(e).unwrap_or("");
@@ -1632,6 +1634,71 @@ mod tests {
     /// La casilla se da vuelta con un clic o con Espacio y avisa; el deslizador sigue al clic, al
     /// arrastre (aunque salga) y a las flechas, sin salirse del rango; moverse sin apretar no lo
     /// cambia.
+    /// La etiqueta con un texto de la app (versión 18): dice ese texto, igual que una etiqueta
+    /// que lo tuviera fijo; sin él en la app, no carga.
+    #[test]
+    fn la_etiqueta_dice_el_texto_de_la_app() {
+        let q = Q64::de_entero;
+        let lugar = Lugar::En([q(10), q(10), q(200), q(24)]);
+        let pintar = |d: &Director<[TensorWidget; 1], 1, 0>, textos: &[&str]| {
+            let mut px = std::vec![0u32; 240 * 50];
+            // SAFETY: el buffer mide 240 × 50 y vive mientras se usa la vista.
+            let s = unsafe { Surface::new(px.as_mut_ptr(), 240, 50, 240, 16, 8, 0) };
+            dibujar_todos(&s, &Paleta::oscura(), d, textos);
+            px
+        };
+        let r: &'static mut Relaciones<1, 0> = std::boxed::Box::leak(std::boxed::Box::new(Relaciones::nueva()));
+        r.agregar(widget::ETIQUETA, "", lugar, "").unwrap();
+        r.titulo_de("tiempo").unwrap();
+        let app = Aplicacion { funciones: &[], condiciones: &[], textos: &["tiempo"], paneles: &[], pantalla: [q(240), q(50)] };
+        let d = Director::cargar(r, &app, [TensorWidget::nuevo()]).unwrap();
+        let fijo: &'static mut Relaciones<1, 0> = std::boxed::Box::leak(std::boxed::Box::new(Relaciones::nueva()));
+        fijo.agregar(widget::ETIQUETA, "0:12.5 / 1:30.0", lugar, "").unwrap();
+        let df = Director::cargar(fijo, &Aplicacion { textos: &[], ..app }, [TensorWidget::nuevo()]).unwrap();
+        assert!(pintar(&d, &["0:12.5 / 1:30.0"]) == pintar(&df, &[]));
+        assert!(pintar(&d, &["0:13.0 / 1:30.0"]) != pintar(&df, &[]), "cambia con el texto");
+        let sin = Aplicacion { textos: &[], ..app };
+        assert!(Director::cargar(r, &sin, [TensorWidget::nuevo()]).is_err());
+    }
+
+    /// El deslizador que es solo el riel (versión 18): de lado a lado, sin el nombre ni el
+    /// número (con cualquier etiqueta se ve igual), y se arrastra como el de siempre.
+    #[test]
+    fn el_deslizador_solo_riel_va_de_lado_a_lado() {
+        use rustgraph_catalogo::variante;
+        use rustgraph_logica::director::medida;
+        use rustgraph_logica::Suceso;
+        let q = Q64::de_entero;
+        let cargar = |nombre: &'static str| {
+            let r: &'static mut Relaciones<1, 0> = std::boxed::Box::leak(std::boxed::Box::new(Relaciones::nueva()));
+            r.agregar(widget::DESLIZADOR, nombre, Lugar::En([q(20), q(10), q(400), q(30)]), "ir").unwrap();
+            r.variante(variante::RIEL).unwrap();
+            r.rango(q(0), q(1000)).unwrap();
+            let app = Aplicacion { funciones: &["ir"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(500), q(60)] };
+            Director::cargar(r, &app, [TensorWidget::nuevo()]).unwrap()
+        };
+        let mut d = cargar("Tiempo");
+        let z = d.tensor(0).unwrap().rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X)).map(|v| v.piso());
+        assert_eq!(z, [20 + medida::RIEL_MARGEN, 10, 400 - 2 * medida::RIEL_MARGEN, 30]);
+        // Un clic en la mitad: la mitad del rango; arrastrado hasta afuera, el máximo.
+        d.vuelta(&Entrada::en(z[0] + z[2] / 2, 25, Suceso::Clic), 0);
+        assert_eq!(d.valor(0), Some(q(1000 * (z[2] / 2) / z[2])));
+        d.vuelta(&Entrada::en(900, 25, Suceso::Movio), 0);
+        d.vuelta(&Entrada::en(900, 25, Suceso::Suelto), 0);
+        assert_eq!(d.valor(0), Some(q(1000)));
+        // Sin texto: con otra etiqueta, los mismos puntos.
+        let pintar = |d: &Director<[TensorWidget; 1], 1, 0>| {
+            let mut px = std::vec![0u32; 500 * 60];
+            // SAFETY: el buffer mide 500 × 60 y vive mientras se usa la vista.
+            let s = unsafe { Surface::new(px.as_mut_ptr(), 500, 60, 500, 16, 8, 0) };
+            dibujar_todos(&s, &Paleta::oscura(), d, &[]);
+            px
+        };
+        let mut otro = cargar("");
+        assert!(otro.poner_valor(0, q(1000)));
+        assert!(pintar(&d) == pintar(&otro), "sin el nombre ni el número");
+    }
+
     #[test]
     fn la_casilla_y_el_deslizador_cambian_y_avisan() {
         use rustgraph_logica::Suceso;
@@ -2014,8 +2081,10 @@ mod tests {
         assert_eq!(*dib.0.borrow(), std::vec![0, 3], "los dibujos de «Línea» y «Borrar»");
         let b = pintar(&d, &["Pieza"], &dib);
         assert!(a != b, "el título es el texto de la app");
-        // Fuera del contextual no van.
+        // Fuera del contextual no van (el título, sí en la etiqueta: lo que dice).
         let mut r: Relaciones<2, 2> = Relaciones::nueva();
+        r.agregar(widget::ETIQUETA, "", zona, "").unwrap();
+        assert_eq!(r.titulo_de("x"), Ok(()));
         r.agregar(widget::CAJA, "", zona, "").unwrap();
         assert_eq!(r.titulo_de("x"), Err(ErrorRelacion::SoloContextual));
         assert_eq!(r.con_iconos(), Err(ErrorRelacion::SoloContextual));

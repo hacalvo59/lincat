@@ -257,7 +257,7 @@ impl ErrorRelacion {
             ErrorRelacion::AvisoDesconocido(_) => "ese aviso no lleva función propia; usá uno de rustgraph_catalogo::aviso del 2 en adelante (tocado y cambiado van al destino de la fila)",
             ErrorRelacion::SoloHerramienta => "la ayuda aparte (ayuda) es del botón con ícono (herramienta); en otro widget, el texto es su etiqueta",
             ErrorRelacion::NoSeEsconde => "este widget aparece y se esconde solo (un menú, un diálogo); no lleva ver: sacalo",
-            ErrorRelacion::SoloContextual => "el título (titulo_de), los dibujos (con_iconos) y las órdenes que se esconden (ver) son del menú contextual; en otro widget, sacalos",
+            ErrorRelacion::SoloContextual => "los dibujos (con_iconos) y las órdenes que se esconden (ver) son del menú contextual, y el título (titulo_de) del menú contextual o de la etiqueta; en otro widget, sacalos",
             ErrorRelacion::ValorFueraDeRango => "el valor queda fuera del rango; da un valor entre el mínimo y el máximo (el rango primero; en la desplegable, después de sus opciones)",
         }
     }
@@ -466,12 +466,14 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
     /// de proyectos): `declarar(r.un_clic())`.
     /// El último widget declarado (un menú contextual) lleva arriba un título: el valor del
     /// texto de la app con ese nombre (lo que está elegido): `declarar(r.titulo_de("elegido"))`.
+    /// En una etiqueta, lo que dice es ese texto de la app (el tiempo de la reproducción; desde
+    /// la versión 18).
     pub const fn titulo_de(&mut self, texto_de_la_app: &'static str) -> Result<(), ErrorRelacion> {
         let mut f = match self.ultima() {
             Ok(f) => f,
             Err(e) => return Err(e),
         };
-        if f.widget != widget::CONTEXTUAL {
+        if f.widget != widget::CONTEXTUAL && f.widget != widget::ETIQUETA {
             return Err(ErrorRelacion::SoloContextual);
         }
         f.titulo_de = texto_de_la_app;
