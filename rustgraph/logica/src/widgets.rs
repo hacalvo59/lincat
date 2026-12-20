@@ -46,6 +46,9 @@ pub enum Contenedor {
     /// Partido en dos zonas por una raya (el divisor): en cada una va un widget, que la ocupa
     /// entera (`Lugar::Lado`).
     Partido,
+    /// Uno debajo del otro, a lo ancho de la columna, desde `arriba` píxeles y con `entre`
+    /// entre uno y otro (la columna de botones chicos de la cinta; desde la versión 17).
+    Columna { arriba: i64, entre: i64 },
 }
 
 /// El relleno de los contenedores: entre el borde y lo de adentro, y entre uno y otro.
@@ -73,7 +76,7 @@ const fn bit(n: u8) -> u8 {
 }
 
 /// Los widgets, en el orden del catálogo.
-pub const WIDGETS: [DefWidget; 29] = [
+pub const WIDGETS: [DefWidget; 30] = [
     DefWidget {
         numero: widget::CAJA,
         logica: logica::CAJA,
@@ -455,6 +458,19 @@ pub const WIDGETS: [DefWidget; 29] = [
         valor: Valor::Sin,
         tamano: [240, 34],
         contenedor: Contenedor::No,
+    },
+    // La columna: no se ve; acomoda lo de adentro uno debajo del otro, con 1 píxel entre uno y
+    // otro, y mide lo que su más ancho. Comparte el nodo de la etiqueta.
+    DefWidget {
+        numero: widget::COLUMNA,
+        logica: logica::ETIQUETA,
+        activas: bit(capa::TRANSFORMACION),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: false,
+        valor: Valor::Sin,
+        tamano: [0, 0],
+        contenedor: Contenedor::Columna { arriba: 0, entre: 1 },
     },
 ];
 

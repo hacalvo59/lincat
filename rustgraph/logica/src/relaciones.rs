@@ -81,6 +81,12 @@ pub struct Relacion {
     /// El menú contextual deja a la izquierda de cada orden el lugar de su dibujo, que hace la
     /// app (`r.con_iconos()`). Desde la versión 16.
     pub iconos: bool,
+    /// La ayuda que aparece con el puntero encima del botón con ícono ("" = su etiqueta;
+    /// `r.ayuda("Línea (L)")`). Desde la versión 17.
+    pub ayuda: &'static str,
+    /// La condición de la app sin la cual no se ve, con todo lo que lleva adentro ("" =
+    /// siempre; `r.ver("pestana_sketch")`). Desde la versión 17.
+    pub ver: &'static str,
 }
 
 /// Los avisos que pueden llevar a una función propia: del 2 (`cerrar`) en adelante.
@@ -216,6 +222,10 @@ pub enum ErrorRelacion {
     AvisoDesconocido(u8),
     /// El título, los dibujos o las órdenes que se esconden son del menú contextual.
     SoloContextual,
+    /// La ayuda aparte es del botón con ícono.
+    SoloHerramienta,
+    /// Ese widget aparece y se esconde solo: no se esconde con una condición.
+    NoSeEsconde,
 }
 
 impl ErrorRelacion {
@@ -245,6 +255,8 @@ impl ErrorRelacion {
             ErrorRelacion::SinWidgetArriba => "el ícono, la condición (si) o el alternado no tienen un widget arriba; escribí el widget primero",
             ErrorRelacion::IconoDesconocido(_) => "no hay ningún ícono con ese número; usá uno de rustgraph_catalogo::icono",
             ErrorRelacion::AvisoDesconocido(_) => "ese aviso no lleva función propia; usá uno de rustgraph_catalogo::aviso del 2 en adelante (tocado y cambiado van al destino de la fila)",
+            ErrorRelacion::SoloHerramienta => "la ayuda aparte (ayuda) es del botón con ícono (herramienta); en otro widget, el texto es su etiqueta",
+            ErrorRelacion::NoSeEsconde => "este widget aparece y se esconde solo (un menú, un diálogo); no lleva ver: sacalo",
             ErrorRelacion::SoloContextual => "el título (titulo_de), los dibujos (con_iconos) y las órdenes que se esconden (ver) son del menú contextual; en otro widget, sacalos",
             ErrorRelacion::ValorFueraDeRango => "el valor queda fuera del rango; da un valor entre el mínimo y el máximo (el rango primero; en la desplegable, después de sus opciones)",
         }
@@ -314,7 +326,7 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
                     None => Contenedor::No,
                 };
                 match (lugar, c) {
-                    (Lugar::Dentro { .. }, Contenedor::Pila { .. } | Contenedor::Fila { .. }) => {}
+                    (Lugar::Dentro { .. }, Contenedor::Pila { .. } | Contenedor::Fila { .. } | Contenedor::Columna { .. }) => {}
                     (Lugar::Dentro { .. }, _) => return Err(ErrorRelacion::NoApila),
                     (Lugar::Celda { fila, columna, .. }, Contenedor::Grilla) => {
                         if fila >= afuera.filas || columna >= afuera.columnas {
@@ -336,7 +348,7 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
             Some(DefWidget { valor: Valor::Fijo { min, max } | Valor::Libre { min, max }, .. }) => (Q64::de_entero(min), Q64::de_entero(max)),
             _ => (Q64::CERO, Q64::CERO),
         };
-        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max, filas: 1, columnas: 1, icono: 0, si: "", activo_si: "", un_clic: false, al: [""; AVISOS_AL], titulo_de: "", iconos: false });
+        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max, filas: 1, columnas: 1, icono: 0, si: "", activo_si: "", un_clic: false, al: [""; AVISOS_AL], titulo_de: "", iconos: false, ayuda: "", ver: "" });
         self.n += 1;
         Ok((self.n - 1) as u8)
     }
@@ -478,6 +490,38 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
             return Err(ErrorRelacion::SoloContextual);
         }
         f.iconos = true;
+        self.filas[self.n - 1] = Some(f);
+        Ok(())
+    }
+
+    /// La ayuda del último widget declarado (un botón con ícono), si no es su etiqueta: la cinta
+    /// muestra «Línea» y ayuda «Línea (L)». `declarar(r.ayuda("Línea (L)"))`.
+    pub const fn ayuda(&mut self, texto: &'static str) -> Result<(), ErrorRelacion> {
+        let mut f = match self.ultima() {
+            Ok(f) => f,
+            Err(e) => return Err(e),
+        };
+        if f.widget != widget::HERRAMIENTA {
+            return Err(ErrorRelacion::SoloHerramienta);
+        }
+        f.ayuda = texto;
+        self.filas[self.n - 1] = Some(f);
+        Ok(())
+    }
+
+    /// El último widget declarado se ve solo mientras se cumpla esa condición, con todo lo que
+    /// lleva adentro (las pestañas de la cinta: cada una muestra su franja):
+    /// `declarar(r.ver("pestana_sketch"))`. Solo para los que están siempre a la vista (los que
+    /// aparecen y se esconden solos, como los menús, ya lo hacen a su manera).
+    pub const fn ver(&mut self, condicion: &'static str) -> Result<(), ErrorRelacion> {
+        let mut f = match self.ultima() {
+            Ok(f) => f,
+            Err(e) => return Err(e),
+        };
+        if !matches!(def(f.widget), Some(DefWidget { nace_vivo: true, .. })) {
+            return Err(ErrorRelacion::NoSeEsconde);
+        }
+        f.ver = condicion;
         self.filas[self.n - 1] = Some(f);
         Ok(())
     }

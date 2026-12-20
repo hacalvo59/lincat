@@ -24,7 +24,7 @@
 
 /// La versión de todos los catálogos juntos. Sube cuando se agrega un número; nunca se cambia
 /// lo que un número ya significa.
-pub const VERSION: u16 = 16;
+pub const VERSION: u16 = 17;
 
 /// Los catálogos.
 pub mod cat {
@@ -475,9 +475,12 @@ pub mod widget {
     /// Un renglón donde se escribe con acentos y eñes (un nombre de archivo, una búsqueda,
     /// una clave): hasta 255 bytes de UTF-8 en el tensor (desde la versión 15).
     pub const LINEA: u8 = 29;
+    /// Una columna adentro de una franja: lo de adentro va uno debajo del otro (los botones
+    /// chicos de la cinta, de a tres); mide lo que su más ancho (desde la versión 17).
+    pub const COLUMNA: u8 = 30;
 }
 
-pub const WIDGETS: [Entrada; 29] = [
+pub const WIDGETS: [Entrada; 30] = [
     entrada(widget::CAJA, "caja"),
     entrada(widget::BOTON, "boton"),
     entrada(widget::ETIQUETA, "etiqueta"),
@@ -507,6 +510,7 @@ pub const WIDGETS: [Entrada; 29] = [
     entrada(widget::VISTA, "vista"),
     entrada(widget::ARCHIVOS, "archivos"),
     entrada(widget::LINEA, "linea"),
+    entrada(widget::COLUMNA, "columna"),
 ];
 
 /// Los íconos: el número va en la casilla `ICONO` de la capa Contenido de un widget, y el
@@ -592,8 +596,16 @@ pub mod variante {
     /// Acostado: el divisor con la raya a lo ancho (una zona arriba de la otra; desde la
     /// versión 13).
     pub const HORIZONTAL: u8 = 4;
+    /// El botón con ícono grande y su texto debajo (los de la cinta; desde la versión 17).
+    pub const GRANDE: u8 = 5;
+    /// El botón con ícono chico y su texto al lado (los de la cinta que van de a tres en una
+    /// columna; desde la versión 17).
+    pub const CHICA: u8 = 6;
+    /// El botón con ícono como pestaña (solo su texto; alternado, es la elegida), y la franja de
+    /// herramientas como fila de pestañas (desde la versión 17).
+    pub const PESTANA: u8 = 7;
     /// Cuántas hay.
-    pub const N: u8 = 5;
+    pub const N: u8 = 8;
 }
 
 /// Los nodos de lógica: qué funciones corren y en qué orden (en `rustgraph-logica`, `nodos`).

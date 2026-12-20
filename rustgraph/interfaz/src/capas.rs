@@ -43,7 +43,8 @@ where
         Some(widget::BARRA) => dibujar_barra(s, p, d, e),
         Some(widget::TITULO) => dibujar_titulo_partes(s, p, d, e, textos, true, true),
         Some(widget::HERRAMIENTAS) => dibujar_herramientas(s, p, d, e),
-        Some(widget::HERRAMIENTA) => dibujar_herramienta(s, p, d, e),
+        Some(widget::HERRAMIENTA) => dibujar_herramienta(s, p, d, e, &SinRenglones),
+        Some(widget::COLUMNA) => {}
         Some(widget::SEPARADOR) => dibujar_separador(s, p, d, e),
         Some(widget::DIALOGO | widget::PEDIR) => {}
         Some(widget::CAMPO) => dibujar_campo(s, p, d, e),
@@ -133,6 +134,19 @@ where
     dibujar_un_pase(s, p, d, textos, Pase::Widgets);
 }
 
+/// Lo mismo que [`dibujar_widgets`], con los renglones de la app (los dibujos de los botones de
+/// la cinta, que hace la app).
+pub fn dibujar_widgets_con<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, textos: &[&str], renglones: &dyn Renglones)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    for e in 0..d.len() as u8 {
+        if let Some(sv) = vista_de(s, d, e) {
+            dibujar_pase(&sv, p, d, e, textos, renglones, Pase::Widgets);
+        }
+    }
+}
+
 /// Solo las listas abiertas (y las ayudas) de todos los widgets: lo que flota encima de lo que
 /// dibujó [`dibujar_widgets`].
 pub fn dibujar_listas<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, textos: &[&str])
@@ -214,6 +228,7 @@ where
             (Some(widget::DESPLEGABLE), Some(t)) => dibujar_desplegable_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), true, false),
             (Some(widget::MENU), Some(t)) => dibujar_menu_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), true, false),
             (Some(widget::CONTEXTUAL), _) => {}
+            (Some(widget::HERRAMIENTA), _) => dibujar_herramienta(s, p, d, e, renglones),
             (Some(widget::TITULO), _) => dibujar_titulo_partes(s, p, d, e, textos, true, false),
             _ => dibujar(s, p, d, e, textos),
         },
@@ -662,18 +677,27 @@ where
 {
     let Some(t) = d.tensor(e) else { return };
     let Some(r) = lugar_visible(t) else { return };
+    let pestanas = t.variante(capa::CONTENIDO) == variante::PESTANA;
     if t.encendida(capa::CONTENIDO) {
-        s.fill_rect(r, p.fondo);
+        // La fila de pestañas va del color de la cabecera.
+        s.fill_rect(r, if pestanas { p.cabecera } else { p.fondo });
     }
     if t.encendida(capa::BORDE) {
+        if pestanas {
+            s.fill_rect(Rect::new(r.x, r.y, r.w, 1), p.borde());
+        }
         s.fill_rect(Rect::new(r.x, r.bottom() as i32 - 1, r.w, 1), p.borde());
     }
 }
 
 /// La herramienta de la entidad `e`: el fondo según su estado (Resaltado: hundida, alternada o
 /// con el puntero encima; apagada, ninguno) y su ícono al centro (Contenido; apagada, tenue).
-/// La ayuda va al final del cuadro ([`dibujar_ayuda`]).
-pub fn dibujar_herramienta<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8)
+/// Sin ícono del catálogo, el dibujo lo hace la app (`renglones.dibujar_icono(e, 0, …)`). Las de
+/// la cinta llevan su texto (su etiqueta): la grande, el ícono arriba y el texto abajo; la
+/// chica, el ícono a la izquierda y el texto al lado; la pestaña, solo el texto (alternada es
+/// la elegida: del fondo, con la raya del acento abajo). La ayuda va al final del cuadro
+/// ([`dibujar_ayuda`]).
+pub fn dibujar_herramienta<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, renglones: &dyn Renglones)
 where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
 {
@@ -681,6 +705,25 @@ where
     let Some(r) = lugar_visible(t) else { return };
     let est = t.bits(c0::ESTADO);
     let apagada = est & estado::APAGADO != 0;
+    let v = t.variante(capa::CONTENIDO);
+    let texto = d.etiqueta(e).unwrap_or("");
+    let f = &Fuente::PEQUENA;
+    if v == variante::PESTANA {
+        let elegida = est & estado::ACTIVO != 0;
+        if t.encendida(capa::RESALTADO) {
+            if elegida {
+                s.fill_rect(r, p.fondo);
+                s.fill_rect(Rect::new(r.x, r.bottom() as i32 - 2, r.w, 2), p.acento);
+            } else if est & estado::ENCIMA != 0 && !apagada {
+                s.fill_rect(r, p.control_hover());
+            }
+        }
+        if t.encendida(capa::CONTENIDO) {
+            let w = ancho_texto_con(texto, f) as i32;
+            dibujar_texto_con(s, r.x + (r.w as i32 - w) / 2, r.y + 3, texto, f, if elegida { p.texto } else { p.texto_tenue });
+        }
+        return;
+    }
     if t.encendida(capa::RESALTADO) && !apagada {
         let fondo = if est & estado::PRESIONADO != 0 {
             Some(p.control_presionado())
@@ -696,13 +739,30 @@ where
         }
     }
     if t.encendida(capa::CONTENIDO) {
+        let (base, acento) = if apagada { (p.texto_tenue, p.texto_tenue) } else { (p.texto, p.acento) };
+        let (cx, cy, lado) = match v {
+            variante::GRANDE => (r.centro().x, r.y + 6 + LADO_GRANDE as i32 / 2, LADO_GRANDE),
+            variante::CHICA => (r.x + 4 + medida::LADO_CHICA as i32 / 2, r.centro().y, medida::LADO_CHICA as u32),
+            _ => (r.centro().x, r.centro().y, LADO_ICONO),
+        };
         let n = t.leer(Dir::nueva(capa::CONTENIDO, cn::ICONO)).piso();
-        if let Some(i) = Icono::de_numero(n.clamp(0, 255) as u8) {
-            let color = if apagada { p.texto_tenue } else { p.texto };
-            i.dibujar_centrado(s, r.centro().x, r.centro().y, LADO_ICONO, color);
+        match Icono::de_numero(n.clamp(0, 255) as u8).filter(|_| n > 0) {
+            Some(i) => i.dibujar_centrado(s, cx, cy, lado, base),
+            None => renglones.dibujar_icono(e, 0, s, cx, cy, lado, base, acento),
+        }
+        match v {
+            variante::GRANDE => {
+                let w = ancho_texto_con(texto, f) as i32;
+                dibujar_texto_con(s, r.x + (r.w as i32 - w) / 2, r.y + 40, texto, f, base);
+            }
+            variante::CHICA => dibujar_texto_con(s, r.x + medida::LADO_CHICA as i32 + 10, r.y + 2, texto, f, base),
+            _ => {}
         }
     }
 }
+
+/// El lado del ícono del botón grande de la cinta.
+const LADO_GRANDE: u32 = 28;
 
 /// La ayuda de la herramienta `e`, si tiene el puntero encima y no está hundida: una caja con
 /// el texto (su etiqueta) en su zona de la capa Contenido, debajo del botón.
@@ -715,8 +775,8 @@ where
         return;
     }
     let est = t.bits(c0::ESTADO);
-    let texto = d.etiqueta(e).unwrap_or("");
-    if est & estado::ENCIMA == 0 || est & estado::PRESIONADO != 0 || texto.is_empty() {
+    let texto = d.ayuda(e).unwrap_or("");
+    if est & estado::ENCIMA == 0 || est & estado::PRESIONADO != 0 || texto.is_empty() || t.variante(capa::CONTENIDO) == variante::PESTANA {
         return;
     }
     let caja = rect_de(t.rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X)));
@@ -1734,6 +1794,105 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// La cinta (versión 17): una fila de pestañas (botones con ícono como pestañas: la
+    /// alternada es la elegida) y una franja de botones por pestaña, que se ve solo con su
+    /// condición (`ver`, con todo lo de adentro). Los grandes miden lo de su texto (al menos 50),
+    /// los chicos van de a tres en una columna que mide lo de su más ancho; la ayuda es aparte
+    /// del texto, y el dibujo de cada uno lo hace la app.
+    #[test]
+    fn la_cinta_acomoda_esconde_y_ayuda() {
+        use rustgraph_catalogo::variante;
+        use rustgraph_logica::director::medida;
+        use rustgraph_logica::{ErrorRelacion, Suceso};
+        let q = Q64::de_entero;
+        let dentro = |de: u8| Lugar::Dentro { de, ancho: q(0), alto: q(0) };
+        let mut r: Relaciones<12, 0> = Relaciones::nueva();
+        r.agregar(widget::HERRAMIENTAS, "", Lugar::En([q(0), q(70), q(600), q(24)]), "").unwrap(); // 0
+        r.variante(variante::PESTANA).unwrap();
+        for (nombre, cual) in [("Material", "pestana_0"), ("Sketch", "pestana_1")] {
+            r.agregar(widget::HERRAMIENTA, nombre, dentro(0), cual).unwrap(); // 1, 2
+            r.variante(variante::PESTANA).unwrap();
+            r.activo_si(cual).unwrap();
+        }
+        r.agregar(widget::HERRAMIENTAS, "", Lugar::En([q(0), q(0), q(600), q(70)]), "").unwrap(); // 3
+        r.ver("pestana_0").unwrap();
+        r.agregar(widget::HERRAMIENTA, "Nuevo", dentro(3), "nuevo").unwrap(); // 4
+        r.variante(variante::GRANDE).unwrap();
+        r.ayuda("Trabajo nuevo").unwrap();
+        r.agregar(widget::HERRAMIENTA, "Propiedades físicas", dentro(3), "nuevo").unwrap(); // 5
+        r.variante(variante::GRANDE).unwrap();
+        r.agregar(widget::SEPARADOR, "", dentro(3), "").unwrap(); // 6
+        r.agregar(widget::COLUMNA, "", dentro(3), "").unwrap(); // 7
+        for (k, t) in ["Mover", "Matriz circular", "Rotar"].iter().enumerate() {
+            r.agregar(widget::HERRAMIENTA, t, dentro(7), "mover").unwrap(); // 8, 9, 10
+            r.variante(variante::CHICA).unwrap();
+            if k == 0 {
+                r.ayuda("Mover lo elegido (W)").unwrap();
+            }
+        }
+        r.agregar(widget::HERRAMIENTAS, "", Lugar::En([q(0), q(0), q(600), q(70)]), "").unwrap(); // 11
+        r.ver("pestana_1").unwrap();
+        let app = Aplicacion { funciones: &["pestana_0", "pestana_1", "nuevo", "mover"], condiciones: &["pestana_0", "pestana_1"], textos: &[], paneles: &[], pantalla: [q(600), q(400)] };
+        let mut d = Director::cargar(&r, &app, core::array::from_fn::<_, 12, _>(|_| TensorWidget::nuevo())).unwrap();
+        let lugar = |d: &Director<[TensorWidget; 12], 12, 0>, e: u8| d.tensor(e).unwrap().rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso());
+        let chico = |t: &str| ancho_texto_con(t, &Fuente::PEQUENA) as i64;
+        // Las pestañas: pegadas arriba, a lo alto de la fila menos su raya, con aire a los lados.
+        assert_eq!(lugar(&d, 1), [6, 70, chico("Material") + 28, 23]);
+        // Los grandes: lo de su texto, al menos 50; a lo alto, la franja menos 4 arriba y abajo.
+        assert_eq!(lugar(&d, 4), [6, 4, 50, 62], "«Nuevo» es corto: 50");
+        assert_eq!(lugar(&d, 5)[2], chico("Propiedades físicas") + 12);
+        // Los chicos, uno debajo del otro, a lo ancho de su columna (la del más ancho).
+        let col = lugar(&d, 7);
+        assert_eq!(col[2], chico("Matriz circular") + medida::LADO_CHICA + 12);
+        for (k, e) in [8u8, 9, 10].iter().enumerate() {
+            assert_eq!(lugar(&d, *e), [col[0], col[1] + k as i64 * (medida::ALTO_CHICA + 1), col[2], medida::ALTO_CHICA]);
+        }
+        // Lo que se ve: la franja de la pestaña elegida, con lo de adentro.
+        let vivo = |d: &Director<[TensorWidget; 12], 12, 0>, e: u8| d.tensor(e).unwrap().visible();
+        d.vuelta(&Entrada::en(0, 0, Suceso::Nada), 0b10);
+        assert!(!vivo(&d, 3) && !vivo(&d, 4) && !vivo(&d, 9) && vivo(&d, 11));
+        assert!(d.tensor(2).unwrap().bits(c0::ESTADO) & rustgraph_logica::tensor::estado::ACTIVO != 0, "«Sketch» es la elegida");
+        // Escondido no se toca.
+        let [x, y, w, h] = lugar(&d, 4);
+        let (cx, cy) = (x + w / 2, y + h / 2);
+        d.vuelta(&Entrada::en(cx, cy, Suceso::Clic), 0b10);
+        assert!(d.vuelta(&Entrada::en(cx, cy, Suceso::Suelto), 0b10).funciones().is_empty());
+        // Un clic en «Material»: su función; y con su condición se ve su franja otra vez.
+        let [x, y, ..] = lugar(&d, 1);
+        d.vuelta(&Entrada::en(x + 5, y + 5, Suceso::Clic), 0b10);
+        assert_eq!(d.vuelta(&Entrada::en(x + 5, y + 5, Suceso::Suelto), 0b10).funciones(), &[0]);
+        d.vuelta(&Entrada::en(0, 0, Suceso::Nada), 0b01);
+        assert!(vivo(&d, 3) && vivo(&d, 4) && vivo(&d, 9) && !vivo(&d, 11), "lo de adentro vuelve");
+        d.vuelta(&Entrada::en(cx, cy, Suceso::Clic), 0b01);
+        assert_eq!(d.vuelta(&Entrada::en(cx, cy, Suceso::Suelto), 0b01).funciones(), &[2]);
+        // La ayuda es la suya (o la etiqueta), y su zona mide lo de ese texto.
+        assert_eq!(d.ayuda(4), Some("Trabajo nuevo"));
+        assert_eq!(d.ayuda(5), Some("Propiedades físicas"));
+        assert_eq!(d.tensor(8).unwrap().rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X))[2].piso(), chico("Mover lo elegido (W)") + 2 * medida::RELLENO_AYUDA);
+        // El dibujo lo hace la app: el grande con 28 de lado y el chico con 16.
+        struct Dibujos(core::cell::RefCell<std::vec::Vec<(u8, u32)>>);
+        impl Renglones for Dibujos {
+            fn texto(&self, _e: u8, _k: usize) -> &str {
+                ""
+            }
+            fn dibujar_icono(&self, e: u8, _k: usize, _s: &Surface, _cx: i32, _cy: i32, lado: u32, _b: Rgb, _a: Rgb) {
+                self.0.borrow_mut().push((e, lado));
+            }
+        }
+        let dib = Dibujos(core::cell::RefCell::new(std::vec::Vec::new()));
+        let mut px = std::vec![0u32; 600 * 400];
+        // SAFETY: el buffer mide 600 × 400 y vive mientras se usa la vista.
+        let sup = unsafe { Surface::new(px.as_mut_ptr(), 600, 400, 600, 16, 8, 0) };
+        dibujar_todos_con(&sup, &Paleta::oscura(), &d, &[], &dib);
+        assert_eq!(*dib.0.borrow(), std::vec![(4, 28), (5, 28), (8, 16), (9, 16), (10, 16)], "las pestañas no llevan dibujo");
+        // La ayuda aparte es del botón con ícono, y lo que aparece solo no se esconde con ver.
+        let mut r: Relaciones<2, 0> = Relaciones::nueva();
+        r.agregar(widget::BOTON, "a", Lugar::En([q(0); 4]), "").unwrap();
+        assert_eq!(r.ayuda("x"), Err(ErrorRelacion::SoloHerramienta));
+        r.agregar(widget::CONTEXTUAL, "", Lugar::En([q(0), q(0), q(100), q(100)]), "").unwrap();
+        assert_eq!(r.ver("x"), Err(ErrorRelacion::NoSeEsconde));
     }
 
     /// El menú contextual con órdenes que se esconden (versión 16): se ven las que tienen

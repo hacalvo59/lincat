@@ -29,7 +29,7 @@ use crate::widgets::{def, Contenedor, Valor, ALTO_CABECERA, RELLENO};
 use core::fmt::Write;
 use motor::q64::Q64;
 use crate::tensor::cn;
-use rustgraph_catalogo::{aviso, capa, cat, widget, Clave};
+use rustgraph_catalogo::{aviso, capa, cat, variante, widget, Clave};
 use rustgraph_teclado::codigo;
 use rustgraph_texto::{ancho_texto_con, i64_a_dec, Fuente};
 
@@ -82,6 +82,11 @@ pub mod medida {
     pub const TITULO_CONTEXTUAL: i64 = 26;
     /// El menú contextual con dibujos: lo que ocupa el dibujo a la izquierda de cada texto.
     pub const ICONO_CONTEXTUAL: i64 = 24;
+    /// El botón grande de la cinta: lo menos que mide a lo ancho.
+    pub const ANCHO_GRANDE: i64 = 50;
+    /// El botón chico de la cinta: el lado de su ícono y su alto.
+    pub const LADO_CHICA: i64 = 16;
+    pub const ALTO_CHICA: i64 = 20;
     /// La barra de menú: entre el título y su lista (lo que el título deja abajo en la barra),
     /// y el ancho mínimo de la lista.
     pub const SEPARACION_BARRA: i64 = 3;
@@ -393,6 +398,8 @@ pub struct Director<'a, S, const R: usize, const O: usize> {
     con_ver: [bool; R],
     /// Los menús contextuales cuyas órdenes a la vista no entran a lo alto en su zona (bit e).
     no_entra: u128,
+    /// Por entidad: la condición sin la cual no se ve (con lo de adentro).
+    ver_de: [u16; R],
     /// El ancho de cada texto de la app (lo que hace falta para colocar).
     ancho_texto: [i64; MAX_TEXTOS],
     /// Lo mismo, en la fuente normal (los atajos del menú contextual).
@@ -458,6 +465,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             titulo_de: [NINGUNO; R],
             con_ver: [false; R],
             no_entra: 0,
+            ver_de: [NINGUNO; R],
             ancho_texto: [0; MAX_TEXTOS],
             ancho_texto_normal: [0; MAX_TEXTOS],
             ancho_texto_negrita: [0; MAX_TEXTOS],
@@ -596,6 +604,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         self.si_de[e as usize] = buscar_nombre(fila.si, app.condiciones, TipoError::SinCondicion, e)?;
         self.activo_de[e as usize] = buscar_nombre(fila.activo_si, app.condiciones, TipoError::SinCondicion, e)?;
         self.titulo_de[e as usize] = buscar_nombre(fila.titulo_de, app.textos, TipoError::SinTexto, e)?;
+        self.ver_de[e as usize] = buscar_nombre(fila.ver, app.condiciones, TipoError::SinCondicion, e)?;
         for (k, d) in fila.al.iter().enumerate() {
             self.al_de[e as usize][k] = buscar_nombre(d, app.funciones, TipoError::SinDestino, e)?;
         }
@@ -705,6 +714,78 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         n
     }
 
+    /// Lo que se ve según las condiciones: un widget con `ver` está vivo mientras se cumpla, y
+    /// lo de adentro de uno escondido también se esconde (y olvida el puntero y lo hundido).
+    fn aplicar_ver(&mut self, condiciones: u128) {
+        let mut oculto = 0u128;
+        for e in 0..self.n {
+            let afuera = self.afuera_de(e as u8);
+            let por_afuera = afuera.is_some_and(|a| oculto & (1 << a) != 0);
+            let v = self.ver_de[e];
+            if v == NINGUNO && afuera.is_none_or(|a| !self.bajo_ver(a)) {
+                continue;
+            }
+            let ve = !por_afuera && (v == NINGUNO || condiciones & (1 << v) != 0);
+            if !ve {
+                oculto |= 1 << e;
+            }
+            let t = &mut self.tensores.as_mut()[e];
+            if t.visible() != ve {
+                t.con_bits(c0::ACTIVAS, VIVO, ve);
+                if !ve {
+                    t.con_bits(c0::ESTADO, estado::ENCIMA | estado::PRESIONADO, false);
+                }
+            }
+        }
+    }
+
+    /// ¿`e` o algo de afuera de él se esconde con una condición?
+    fn bajo_ver(&self, e: u8) -> bool {
+        let mut k = Some(e);
+        while let Some(x) = k {
+            if self.ver_de[x as usize] != NINGUNO {
+                return true;
+            }
+            k = self.afuera_de(x);
+        }
+        false
+    }
+
+    /// Lo que mide a lo ancho un widget en una fila, si no dice otra cosa: el título de la
+    /// barra, lo de su texto más el relleno; los botones de la cinta, lo de su texto (el
+    /// grande, al menos 50; el chico, con su ícono al lado; la pestaña, con aire a los lados);
+    /// la columna, lo de su más ancho; lo demás, su tamaño de siempre.
+    fn ancho_natural(&self, e: u8, fila: &Relacion) -> i64 {
+        let chico = |t: &str| ancho_texto_con(t, &Fuente::PEQUENA) as i64;
+        match (fila.widget, fila.variante) {
+            (widget::TITULO, _) => ancho_texto_con(fila.etiqueta, &Fuente::NORMAL) as i64 + 2 * medida::RELLENO,
+            (widget::HERRAMIENTA, variante::GRANDE) => (chico(fila.etiqueta) + 12).max(medida::ANCHO_GRANDE),
+            (widget::HERRAMIENTA, variante::CHICA) => chico(fila.etiqueta) + medida::LADO_CHICA + 12,
+            (widget::HERRAMIENTA, variante::PESTANA) => chico(fila.etiqueta) + 28,
+            (widget::COLUMNA, _) => (0..self.n as u8)
+                .filter(|&k| matches!(self.rel.fila(k).map(|f| f.lugar), Some(Lugar::Dentro { de, .. }) if de == e))
+                .map(|k| {
+                    let f = *self.rel.fila(k).expect("la fila existe");
+                    match f.lugar {
+                        Lugar::Dentro { ancho, .. } if ancho > Q64::CERO => ancho.piso(),
+                        _ => self.ancho_natural(k, &f),
+                    }
+                })
+                .max()
+                .unwrap_or(0),
+            _ => def(fila.widget).expect("Relaciones solo acepta widgets del catálogo").tamano[0],
+        }
+    }
+
+    /// Lo que mide a lo alto un widget en una columna, si no dice otra cosa: el botón chico de
+    /// la cinta, [`medida::ALTO_CHICA`]; lo demás, su tamaño de siempre.
+    fn alto_natural(&self, fila: &Relacion) -> i64 {
+        match (fila.widget, fila.variante) {
+            (widget::HERRAMIENTA, variante::CHICA) => medida::ALTO_CHICA,
+            _ => def(fila.widget).expect("Relaciones solo acepta widgets del catálogo").tamano[1],
+        }
+    }
+
     /// Coloca todos, en el orden de la tabla (lo de afuera antes que lo de adentro).
     fn colocar_todos(&mut self) -> Result<(), ErrorCarga> {
         self.apilado = [0; R];
@@ -739,13 +820,15 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                 // menos `arriba` arriba y abajo. El título de la barra mide lo que su texto más el
                 // relleno.
                 let Some(Contenedor::Fila { izquierda, arriba, entre }) = def(afuera.widget).map(|w| w.contenedor) else { unreachable!() };
-                let tamano = def(fila.widget).expect("Relaciones solo acepta widgets del catálogo").tamano;
+                // La fila de pestañas: pegadas arriba, y cada una a lo alto de la fila menos
+                // la raya de abajo.
+                let pestanas = afuera.widget == widget::HERRAMIENTAS && afuera.variante == variante::PESTANA;
+                let (arriba, abajo) = if pestanas { (0, 1) } else { (arriba, arriba) };
                 let ancho = match ancho.piso() {
-                    0 if fila.widget == widget::TITULO => ancho_texto_con(fila.etiqueta, &Fuente::NORMAL) as i64 + 2 * medida::RELLENO,
-                    0 => tamano[0],
+                    0 => self.ancho_natural(e, &fila),
                     a => a,
                 };
-                let alto = if alto == Q64::CERO { ph - 2 * arriba } else { alto.piso() };
+                let alto = if alto == Q64::CERO { ph - arriba - abajo } else { alto.piso() };
                 let x = px + izquierda + self.apilado[de as usize];
                 let (derecha, abajo) = (x + ancho - (px + pw), arriba + alto - ph);
                 if derecha > 0 || abajo > 0 {
@@ -753,6 +836,18 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                 }
                 self.apilado[de as usize] += ancho + entre;
                 Ok([q(x), q(py + arriba), q(ancho), q(alto)])
+            }
+            Lugar::Dentro { alto, .. } if matches!(def(afuera.widget).map(|w| w.contenedor), Some(Contenedor::Columna { .. })) => {
+                // En columna: uno debajo del otro, a lo ancho de la columna.
+                let Some(Contenedor::Columna { arriba, entre }) = def(afuera.widget).map(|w| w.contenedor) else { unreachable!() };
+                let alto = if alto == Q64::CERO { self.alto_natural(&fila) } else { alto.piso() };
+                let y = py + arriba + self.apilado[de as usize];
+                let abajo = y + alto - (py + ph);
+                if abajo > 0 {
+                    return Err(se_pasa(abajo));
+                }
+                self.apilado[de as usize] += alto + entre;
+                Ok([q(px), q(y), q(pw), q(alto)])
             }
             Lugar::Dentro { ancho, alto, .. } => {
                 let arriba = match def(afuera.widget).map(|w| w.contenedor) {
@@ -810,7 +905,8 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                 if fila.widget == widget::HERRAMIENTA {
                     // La ayuda, debajo del botón: la zona de su capa Contenido.
                     let [x, y, _, h] = r.map(|v| v.piso());
-                    let ancho = ancho_texto_con(fila.etiqueta, &Fuente::PEQUENA) as i64 + 2 * medida::RELLENO_AYUDA;
+                    let ayuda = if fila.ayuda.is_empty() { fila.etiqueta } else { fila.ayuda };
+                    let ancho = ancho_texto_con(ayuda, &Fuente::PEQUENA) as i64 + 2 * medida::RELLENO_AYUDA;
                     t.poner_rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X), [q(x), q(y + h + medida::SEPARACION_AYUDA), q(ancho), q(medida::ALTO_AYUDA)]);
                 }
                 if fila.widget == widget::DESLIZADOR {
@@ -825,7 +921,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                     let n = fila.opciones as i64;
                     let alto = n * medida::ALTO_OPCION + 2 * medida::MARGEN + ALTO_RAYA * rayas;
                     if arriba + alto > pie {
-                        let entran = ((pie - arriba - 2 * medida::MARGEN).max(0) / medida::ALTO_OPCION) as usize;
+                        let entran = ((pie - arriba - 2 * medida::MARGEN - ALTO_RAYA * rayas).max(0) / medida::ALTO_OPCION) as usize;
                         return Err(ErrorCarga { nombre: fila.etiqueta, tiene: n as usize, entran, ..ErrorCarga::nuevo(TipoError::ListaNoEntra, e) });
                     }
                     t.poner_rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X), [q(x), q(arriba), q(ancho), q(alto)]);
@@ -838,7 +934,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                     let n = fila.opciones as i64;
                     let alto = n * medida::ALTO_OPCION + 2 * medida::MARGEN + ALTO_RAYA * rayas;
                     if arriba + alto > pie {
-                        let entran = ((pie - arriba - 2 * medida::MARGEN).max(0) / medida::ALTO_OPCION) as usize;
+                        let entran = ((pie - arriba - 2 * medida::MARGEN - ALTO_RAYA * rayas).max(0) / medida::ALTO_OPCION) as usize;
                         return Err(ErrorCarga { nombre: fila.etiqueta, tiene: n as usize, entran, ..ErrorCarga::nuevo(TipoError::ListaNoEntra, e) });
                     }
                     t.poner_rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X), [q(x), q(arriba), q(w.max(minimo)), q(alto)]);
@@ -1420,6 +1516,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
     pub fn vuelta(&mut self, entrada: &Entrada, condiciones: u128) -> Salida {
         let mut s = Salida::vacia();
         let mut e_vuelta = *entrada;
+        self.aplicar_ver(condiciones);
         // Tab pasa el foco al widget enfocable siguiente (de a uno, en el orden de la tabla; con
         // Mayús, al anterior), salvo con un diálogo abierto (ahí Tab es del diálogo) o con el
         // foco en una vista (Tab es de su contenido: el editor sangra con Tab).
@@ -1691,6 +1788,11 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
     /// La etiqueta de una entidad (el texto de su fila: «Guardar»).
     pub fn etiqueta(&self, entidad: u8) -> Option<&'static str> {
         self.rel.fila(entidad).map(|f| f.etiqueta)
+    }
+
+    /// La ayuda de una entidad (el botón con ícono): la suya, o su etiqueta si no tiene.
+    pub fn ayuda(&self, entidad: u8) -> Option<&'static str> {
+        self.rel.fila(entidad).map(|f| if f.ayuda.is_empty() { f.etiqueta } else { f.ayuda })
     }
 
     /// Qué widget es una entidad (su número en el catálogo Widgets).
