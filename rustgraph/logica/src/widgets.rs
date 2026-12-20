@@ -70,7 +70,7 @@ const fn bit(n: u8) -> u8 {
 }
 
 /// Los widgets, en el orden del catálogo.
-pub const WIDGETS: [DefWidget; 26] = [
+pub const WIDGETS: [DefWidget; 28] = [
     DefWidget {
         numero: widget::CAJA,
         logica: logica::CAJA,
@@ -413,6 +413,31 @@ pub const WIDGETS: [DefWidget; 26] = [
         enfocable: false,
         valor: Valor::Sin,
         tamano: [100, 30],
+        contenedor: Contenedor::No,
+    },
+    // La vista: su contenido lo dibuja su módulo (el editor, la terminal), en el Contenido.
+    DefWidget {
+        numero: widget::VISTA,
+        logica: logica::VISTA,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: true,
+        valor: Valor::Sin,
+        tamano: [400, 300],
+        contenedor: Contenedor::No,
+    },
+    // El diálogo de archivos: una vista que nace escondida y, abierta, tapa todo. Su contenido
+    // (la caja, los lugares, la lista, el nombre) lo dibuja su módulo, al final del cuadro.
+    DefWidget {
+        numero: widget::ARCHIVOS,
+        logica: logica::ARCHIVOS,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO),
+        max_opciones: 0,
+        nace_vivo: false,
+        enfocable: false,
+        valor: Valor::Sin,
+        tamano: [720, 480],
         contenedor: Contenedor::No,
     },
 ];

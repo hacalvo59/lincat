@@ -211,6 +211,13 @@ fn tabla(s: &Surface, p: &Paleta, x: i32, mut y: i32, d: &D, f: &Ficha) {
                     lineas.push(format!("X0 (12) = {} (dónde se tomó la raya) · variante {}", t.entero_cn(cn::X0), if rustgraph_logica::divisor::horizontal(t) { "HORIZONTAL" } else { "0 (lado a lado)" }));
                     lineas.push(format!("partes: {a:?} · raya {b:?} · {c:?}"));
                 }
+                if d.widget(f.ent) == Some(widget::VISTA) {
+                    lineas.push(format!("APRETADA (11) = {} (apretado desde ella) · ULTIMO (20) = {} (el puntero estaba encima)", t.entero_cn(cn::APRETADA), t.entero_cn(cn::ULTIMO)));
+                    lineas.push("el contenido lo guarda y lo dibuja su módulo (acá, el editor)".to_string());
+                }
+                if d.widget(f.ent) == Some(widget::ARCHIVOS) {
+                    lineas.push("el contenido lo guarda y lo dibuja su módulo (DialogoArchivo)".to_string());
+                }
                 if d.widget(f.ent) == Some(widget::GLOBO) {
                     lineas.push(format!("PUNTERO (22, 23) = {} {} · ULTIMO_NS (21) = {} (desde cuándo está quieto)", t.entero_cn(cn::PUNTERO_X), t.entero_cn(cn::PUNTERO_Y), t.entero_cn(cn::ULTIMO_NS)));
                 }
@@ -1986,6 +1993,250 @@ pub fn globo_casos() -> Vec<Caso> {
     ]
 }
 
+// ── La vista ────────────────────────────────────────────────────────────────
+
+const ORDENES_VISTA: &[&str] = &["al_editor", "otro"];
+const CODIGO: &[u8] = b"fn main() {\n    let piezas = 3;\n    for i in 0..piezas {\n        cortar(i);\n    }\n}\n";
+
+/// Un editor con su memoria (de por vida: es un ejemplo).
+fn editor_de_muestra() -> rustgraph_editor::Editor<'static> {
+    let m: &'static mut [u8] = Box::leak(vec![0u8; rustgraph_editor::bytes_memoria(4096)].into_boxed_slice());
+    let mut e = rustgraph_editor::Editor::nuevo(m).unwrap();
+    e.cargar(CODIGO).unwrap();
+    e.poner_lenguaje(&rustgraph_editor::lenguaje::RUST);
+    e
+}
+
+/// Una terminal con algo escrito.
+fn terminal_de_muestra() -> rustgraph_terminal::Terminal<'static> {
+    use rustgraph_terminal::{celdas_memoria, Terminal, CELDA_VACIA};
+    let c: &'static mut [rustgraph_terminal::Celda] = Box::leak(vec![CELDA_VACIA; celdas_memoria(48, 10, 4)].into_boxed_slice());
+    let mut t = Terminal::nueva(c, 48, 10).unwrap();
+    t.recibir(b"\x1b[32m~/lincat\x1b[0m $ cargo test\r\ntest result: \x1b[32mok\x1b[0m. 980 passed\r\n\x1b[32m~/lincat\x1b[0m $ ");
+    t
+}
+
+/// El contenido de la vista en las imágenes: un editor (la ficha es una constante: va en un
+/// hilo, de por vida). En las imágenes el contenido no cambia: lo que muestran es a quién va
+/// cada suceso.
+struct ContenidoVista;
+thread_local! {
+    static EDITOR_VISTA: std::cell::RefCell<rustgraph_editor::Editor<'static>> = std::cell::RefCell::new(editor_de_muestra());
+    static DIALOGO_ARCHIVOS: std::cell::RefCell<rustgraph_interfaz::archivos::DialogoArchivo<'static>> = std::cell::RefCell::new(dialogo_archivo(rustgraph_interfaz::archivos::ModoDialogo::Abrir));
+}
+
+impl Renglones for ContenidoVista {
+    fn texto(&self, _e: u8, _k: usize) -> &str {
+        ""
+    }
+    fn dibujar_vista(&self, _e: u8, s: &Surface, p: &Paleta, r: Rect) {
+        EDITOR_VISTA.with(|e| e.borrow_mut().dibujar(s, p, r, 0));
+    }
+}
+
+/// Una terminal como contenido (para «qué tocar»).
+struct ContenidoTerminal(std::cell::RefCell<rustgraph_terminal::Terminal<'static>>);
+
+impl Renglones for ContenidoTerminal {
+    fn texto(&self, _e: u8, _k: usize) -> &str {
+        ""
+    }
+    fn dibujar_vista(&self, _e: u8, s: &Surface, p: &Paleta, r: Rect) {
+        self.0.borrow().dibujar(s, p, r, &Fuente::MONO);
+    }
+}
+
+/// La vista (entidad 0) en (x, y, w, h) y un botón al lado (entidad 1).
+fn vista_con(x: i64, y: i64, w: i64, h: i64) -> D {
+    use rustgraph_catalogo::aviso;
+    armar_con(ORDENES_VISTA, &[], |r| {
+        r.agregar(widget::VISTA, "Editor", en(x, y, w, h), "").unwrap();
+        r.al(aviso::ENTRADA, "al_editor").unwrap();
+        r.agregar(widget::BOTON, "Otro", en(x + w + 10, y, 80, 32), "otro").unwrap();
+    })
+}
+
+fn armar_vista(x: i64, y: i64) -> D {
+    vista_con(x, y, 380, 150)
+}
+
+pub const VISTA: Ficha = Ficha {
+    archivo: "vista",
+    ent: 0,
+    renglones: &ContenidoVista,
+    nombre: "La vista",
+    funciones: ORDENES_VISTA,
+    armar: armar_vista,
+    tam: (500, 175),
+    en: (10, 12),
+    pinta: ["", "su contenido, que dibuja su módulo (el editor, la terminal) en su lugar", "", "", "", "", ""],
+    preparar: |d, x, y| {
+        vuelta(d, x + 100, y + 40, Suceso::Clic);
+    },
+    marcas: &[((-40, -50), (0, 0), 0), ((200, 175), (200, 100), 1)],
+    vueltas: &[
+        ("cargado", (-12, -12), Suceso::Nada),
+        ("el puntero encima: «entrada»", (100, 40), Suceso::Movio),
+        ("clic: el foco; «entrada»", (100, 40), Suceso::Clic),
+        ("soltar: «entrada»", (100, 40), Suceso::Suelto),
+        ("una tecla con el foco: «entrada»", (100, 40), Suceso::Tecla(30)),
+        ("Tab: es del contenido", (100, 40), Suceso::Tecla(codigo::TAB)),
+        ("clic en el botón: pierde el foco", (420, 16), Suceso::Clic),
+        ("una tecla sin el foco: nada", (420, 16), Suceso::Tecla(30)),
+    ],
+};
+
+pub fn vista_casos() -> Vec<Caso> {
+    let (x, y) = VISTA.en;
+    vec![
+        caso("con el foco: el editor", move |s, p| {
+            let mut d = vista_con(x, y, 380, 150);
+            vuelta(&mut d, x + 100, y + 40, Suceso::Clic);
+            let mut e = editor_de_muestra();
+            e.poner_foco(true);
+            let c = ContenidoEditor(std::cell::RefCell::new(e));
+            dibujar_todos_con(s, p, &d, &[], &c);
+        }),
+        caso("sin el foco", move |s, p| {
+            let c = ContenidoEditor(std::cell::RefCell::new(editor_de_muestra()));
+            dibujar_todos_con(s, p, &vista_con(x, y, 380, 150), &[], &c);
+        }),
+        caso("otro módulo: la terminal", move |s, p| {
+            let c = ContenidoTerminal(std::cell::RefCell::new(terminal_de_muestra()));
+            dibujar_todos_con(s, p, &vista_con(x, y, 380, 150), &[], &c);
+        }),
+        caso("su lugar: más chica", move |s, p| {
+            let c = ContenidoEditor(std::cell::RefCell::new(editor_de_muestra()));
+            dibujar_todos_con(s, p, &vista_con(x, y, 240, 90), &[], &c);
+        }),
+        caso("ojo CONTENIDO apagado", move |s, p| {
+            let mut d = vista_con(x, y, 380, 150);
+            assert!(d.encender(0, capa::CONTENIDO, false));
+            let c = ContenidoEditor(std::cell::RefCell::new(editor_de_muestra()));
+            dibujar_todos_con(s, p, &d, &[], &c);
+        }),
+        caso("p.acento verde (el cursor, lo elegido)", move |s, p| {
+            let mut e = editor_de_muestra();
+            e.poner_foco(true);
+            let c = ContenidoEditor(std::cell::RefCell::new(e));
+            dibujar_todos_con(s, &verde(p), &vista_con(x, y, 380, 150), &[], &c);
+        }),
+    ]
+}
+
+/// Un editor como contenido (para «qué tocar»).
+struct ContenidoEditor(std::cell::RefCell<rustgraph_editor::Editor<'static>>);
+
+impl Renglones for ContenidoEditor {
+    fn texto(&self, _e: u8, _k: usize) -> &str {
+        ""
+    }
+    fn dibujar_vista(&self, _e: u8, s: &Surface, p: &Paleta, r: Rect) {
+        self.0.borrow_mut().dibujar(s, p, r, 0);
+    }
+}
+
+// ── El diálogo de archivos ──────────────────────────────────────────────────
+
+const ORDENES_ARCHIVOS: &[&str] = &["abrir", "al_dialogo"];
+
+/// Una carpeta de ejemplo con programas.
+fn carpeta_de_muestra() -> String {
+    let d = format!("{}/programas", std::env::temp_dir().display());
+    let _ = std::fs::create_dir_all(format!("{d}/Puertas"));
+    let _ = std::fs::create_dir_all(format!("{d}/Cajones"));
+    for f in ["tapa.nc", "lateral.nc", "fondo.nc", "notas.txt"] {
+        let _ = std::fs::write(format!("{d}/{f}"), b"G0 X0\n");
+    }
+    d
+}
+
+fn dialogo_archivo(modo: rustgraph_interfaz::archivos::ModoDialogo) -> rustgraph_interfaz::archivos::DialogoArchivo<'static> {
+    use rustgraph_interfaz::archivos::{DialogoArchivo, Entrada as Fila, BANCO_NOMBRES, MAX_ENTRADAS};
+    let titulo = match modo {
+        rustgraph_interfaz::archivos::ModoDialogo::Abrir => "Abrir programa",
+        rustgraph_interfaz::archivos::ModoDialogo::Guardar => "Guardar programa",
+        rustgraph_interfaz::archivos::ModoDialogo::Carpeta => "Elegir la carpeta del proyecto",
+    };
+    let mut a = DialogoArchivo::nuevo(modo, titulo, Vec::leak(vec![0u8; BANCO_NOMBRES]), Vec::leak(vec![Fila::default(); MAX_ENTRADAS]));
+    a.extensiones = &["nc"];
+    let _ = a.abrir_en(carpeta_de_muestra().as_bytes());
+    a
+}
+
+struct ContenidoArchivos;
+
+impl Renglones for ContenidoArchivos {
+    fn texto(&self, _e: u8, _k: usize) -> &str {
+        ""
+    }
+    fn dibujar_vista(&self, _e: u8, s: &Surface, p: &Paleta, r: Rect) {
+        DIALOGO_ARCHIVOS.with(|a| a.borrow_mut().dibujar(s, p, r));
+    }
+}
+
+struct ContenidoArchivo(std::cell::RefCell<rustgraph_interfaz::archivos::DialogoArchivo<'static>>);
+
+impl Renglones for ContenidoArchivo {
+    fn texto(&self, _e: u8, _k: usize) -> &str {
+        ""
+    }
+    fn dibujar_vista(&self, _e: u8, s: &Surface, p: &Paleta, r: Rect) {
+        self.0.borrow_mut().dibujar(s, p, r);
+    }
+}
+
+/// Un botón (entidad 0) y el diálogo de archivos (entidad 1) en (x, y, 560, 340), abierto.
+fn archivos_con(x: i64, y: i64) -> D {
+    use rustgraph_catalogo::aviso;
+    let mut d = armar_con(ORDENES_ARCHIVOS, &[], |r| {
+        r.agregar(widget::BOTON, "Abrir…", en(x + 10, y + 10, 100, 30), "abrir").unwrap();
+        r.agregar(widget::ARCHIVOS, "Abrir programa", en(x, y, 560, 340), "").unwrap();
+        r.al(aviso::ENTRADA, "al_dialogo").unwrap();
+    });
+    assert!(d.abrir_archivos(1, true));
+    d
+}
+
+pub const ARCHIVOS: Ficha = Ficha {
+    archivo: "archivos",
+    ent: 1,
+    renglones: &ContenidoArchivos,
+    nombre: "El diálogo de archivos",
+    funciones: ORDENES_ARCHIVOS,
+    armar: archivos_con,
+    tam: (580, 360),
+    en: (10, 10),
+    pinta: ["", "su contenido, que dibuja su módulo (la caja, los lugares, la carpeta, la lista, el nombre)", "", "", "", "", ""],
+    preparar: |_, _, _| {},
+    marcas: &[((-40, -50), (0, 0), 0), ((280, 360), (280, 200), 1)],
+    vueltas: &[
+        ("abierto con abrir_archivos", (-12, -12), Suceso::Nada),
+        ("el puntero: «entrada»", (300, 150), Suceso::Movio),
+        ("clic donde está el botón de abajo: es suyo", (20, 20), Suceso::Clic),
+        ("flecha abajo: «entrada»", (20, 20), Suceso::Tecla(codigo::ABAJO)),
+        ("Tab: suyo, no pasa el foco", (20, 20), Suceso::Tecla(codigo::TAB)),
+        ("Escape: «entrada» (la app lo cierra)", (20, 20), Suceso::Tecla(codigo::ESC)),
+    ],
+};
+
+pub fn archivos_casos() -> Vec<Caso> {
+    use rustgraph_interfaz::archivos::ModoDialogo;
+    let (x, y) = ARCHIVOS.en;
+    let con = move |modo: ModoDialogo| ContenidoArchivo(std::cell::RefCell::new(dialogo_archivo(modo)));
+    vec![
+        caso("ModoDialogo::Abrir", move |s, p| dibujar_todos_con(s, p, &archivos_con(x, y), &[], &con(ModoDialogo::Abrir))),
+        caso("ModoDialogo::Guardar", move |s, p| dibujar_todos_con(s, p, &archivos_con(x, y), &[], &con(ModoDialogo::Guardar))),
+        caso("ModoDialogo::Carpeta", move |s, p| dibujar_todos_con(s, p, &archivos_con(x, y), &[], &con(ModoDialogo::Carpeta))),
+        caso("cerrado: abrir_archivos(e, false)", move |s, p| {
+            let mut d = archivos_con(x, y);
+            assert!(d.abrir_archivos(1, false));
+            dibujar_todos_con(s, p, &d, &[], &con(ModoDialogo::Abrir));
+        }),
+        caso("p.acento verde", move |s, p| dibujar_todos_con(s, &verde(p), &archivos_con(x, y), &[], &con(ModoDialogo::Abrir))),
+    ]
+}
+
 /// Todas las fichas.
 pub fn todas_las_fichas(dir: &str, p: &Paleta, sufijo: &str) {
     todas(dir, p, sufijo, &ETIQUETA, &etiqueta_casos());
@@ -2009,4 +2260,6 @@ pub fn todas_las_fichas(dir: &str, p: &Paleta, sufijo: &str) {
     todas(dir, p, sufijo, &PROGRESO, &progreso_casos());
     todas(dir, p, sufijo, &DIVISOR, &divisor_casos());
     todas(dir, p, sufijo, &GLOBO, &globo_casos());
+    todas(dir, p, sufijo, &VISTA, &vista_casos());
+    todas(dir, p, sufijo, &ARCHIVOS, &archivos_casos());
 }

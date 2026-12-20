@@ -994,9 +994,32 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         (self.widget(e) == Some(widget::DIVISOR)).then(|| crate::divisor::partes(self.tensor(e).expect("la entidad existe")))
     }
 
-    /// ¿Está abierto el diálogo `e` (también el que pide un texto)?
+    /// ¿Tiene el foco la entidad `e`? (La app se lo dice al contenido de una vista:
+    /// `editor.poner_foco(d.tiene_foco(e))`.)
+    pub fn tiene_foco(&self, e: u8) -> bool {
+        self.tensor(e).is_some_and(|t| t.bits(c0::ESTADO) & tensor::estado::FOCO != 0)
+    }
+
+    /// El lugar de la entidad `e`, en píxeles ([x, y, ancho, alto]): donde la app dibuja el
+    /// contenido de una vista y el área que le da a su `procesar`.
+    pub fn lugar(&self, e: u8) -> Option<[i64; 4]> {
+        self.tensor(e).map(|t| t.rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso()))
+    }
+
+    /// ¿Está abierto el diálogo `e` (también el que pide un texto y el de archivos)?
     pub fn dialogo_abierto(&self, e: u8) -> bool {
-        self.widget(e).is_some_and(es_dialogo) && self.tensor(e).is_some_and(|t| t.visible())
+        self.widget(e).is_some_and(|w| es_dialogo(w) || w == widget::ARCHIVOS) && self.tensor(e).is_some_and(|t| t.visible())
+    }
+
+    /// Abre o cierra el diálogo de archivos `e` (lo que muestra lo prepara la app en su módulo:
+    /// `abrir_en`). `false` si no es un diálogo de archivos.
+    #[must_use = "devuelve false si no es un diálogo de archivos"]
+    pub fn abrir_archivos(&mut self, e: u8, si: bool) -> bool {
+        if self.widget(e) != Some(widget::ARCHIVOS) {
+            return false;
+        }
+        self.tensores.as_mut()[e as usize].con_bits(c0::ACTIVAS, VIVO, si);
+        true
     }
 
     /// Dónde soltaron lo que se arrastró afuera (aviso «afuera»), o dónde quedó el puntero.
@@ -1045,9 +1068,11 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         let mut s = Salida::vacia();
         let mut e_vuelta = *entrada;
         // Tab pasa el foco al widget enfocable siguiente (de a uno, en el orden de la tabla; con
-        // Mayús, al anterior), salvo con un diálogo abierto: ahí Tab es del diálogo.
+        // Mayús, al anterior), salvo con un diálogo abierto (ahí Tab es del diálogo) o con el
+        // foco en una vista (Tab es de su contenido: el editor sangra con Tab).
         let modal = (0..self.n).any(|e| self.dialogo_abierto(e as u8));
-        if entrada.suceso == Suceso::Tecla(codigo::TAB) && !modal && self.pasar_foco(entrada.mayus) {
+        let en_vista = (0..self.n).any(|e| self.widget(e as u8) == Some(widget::VISTA) && self.tiene_foco(e as u8));
+        if entrada.suceso == Suceso::Tecla(codigo::TAB) && !modal && !en_vista && self.pasar_foco(entrada.mayus) {
             s.tomado = true;
             e_vuelta.suceso = Suceso::Nada;
         }
@@ -1057,6 +1082,9 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         let abiertos_antes = self.titulos_abiertos();
         // Un suceso del ratón que ya tomó uno de más arriba: los de abajo están tapados.
         let mut tapado = false;
+        // Un clic que tomó uno de más arriba: los de abajo pierden el foco (el clic fue en otro
+        // lado, aunque a ellos les llegue como nada).
+        let mut clic_en_otro = false;
         // El de más arriba primero (el último declarado).
         for e in (0..self.n).rev() {
             let fila = *self.rel.fila(e as u8).expect("la fila existe");
@@ -1080,6 +1108,9 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             if tapado {
                 // El puntero está sobre otro, que lo tapa: este no lo tiene encima.
                 t.con_bits(c0::ESTADO, estado::ENCIMA, false);
+            }
+            if clic_en_otro {
+                t.con_bits(c0::ESTADO, estado::FOCO, false);
             }
             // Apagado mientras no se cumpla su condición; alternado mientras se cumpla la otra.
             let mut est = t.bits(c0::ESTADO) & !(estado::APAGADO | estado::ACTIVO);
@@ -1127,6 +1158,9 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                 // ratón, quedan tapados.
                 s.tomado = true;
                 tapado = e_vuelta.suceso.de_raton();
+                // (Un diálogo abierto se queda con todo, pero al cerrarse el foco sigue donde
+                // estaba.)
+                clic_en_otro = e_vuelta.suceso == Suceso::Clic && !es_dialogo(fila.widget) && fila.widget != widget::ARCHIVOS;
                 e_vuelta.suceso = Suceso::Nada;
             }
         }

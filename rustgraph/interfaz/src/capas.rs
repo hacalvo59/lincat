@@ -49,7 +49,7 @@ where
         Some(widget::CAMPO) => dibujar_campo(s, p, d, e),
         Some(widget::PROGRESO) => dibujar_progreso(s, p, d, e),
         Some(widget::DIVISOR) => dibujar_divisor(s, p, d, e),
-        Some(widget::GLOBO) => {}
+        Some(widget::GLOBO | widget::VISTA | widget::ARCHIVOS) => {}
         _ => {}
     }
 }
@@ -68,6 +68,10 @@ pub trait Renglones {
     fn marca(&self, _e: u8, _k: usize) -> crate::arbol::Marca {
         crate::arbol::Marca::NINGUNA
     }
+    /// El contenido de la vista `e` (el editor, la terminal), en su lugar `r`: lo dibuja su
+    /// módulo, que es de la app (`editor.dibujar(s, p, r, ahora)`). Se llama en su turno, en el
+    /// orden de la tabla, así lo que va encima (un menú, un diálogo) la tapa.
+    fn dibujar_vista(&self, _e: u8, _s: &Surface, _p: &Paleta, _r: Rect) {}
 }
 
 /// Sin renglones de la app.
@@ -106,6 +110,11 @@ where
             (Some(widget::PESTANAS), _) => dibujar_pestanas(s, p, d, e, renglones),
             (Some(widget::LISTA), _) => dibujar_lista_app(s, p, d, e, renglones),
             (Some(widget::ARBOL), _) => dibujar_arbol(s, p, d, e, renglones),
+            (Some(widget::VISTA), Some(t)) => {
+                if let Some(r) = lugar_visible(t).filter(|_| t.encendida(capa::CONTENIDO)) {
+                    renglones.dibujar_vista(e, s, p, r);
+                }
+            }
             // La desplegable y el menú, sin su lista (va al final).
             (Some(widget::DESPLEGABLE), Some(t)) => dibujar_desplegable_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), true, false),
             (Some(widget::MENU), Some(t)) => dibujar_menu_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), true, false),
@@ -136,8 +145,14 @@ where
     }
     // Los diálogos, encima de todo (oscurecen lo de atrás).
     for e in 0..d.len() as u8 {
-        if matches!(d.widget(e), Some(widget::DIALOGO | widget::PEDIR)) {
-            dibujar_dialogo(s, p, d, e, textos, renglones);
+        match (d.widget(e), d.tensor(e)) {
+            (Some(widget::DIALOGO | widget::PEDIR), _) => dibujar_dialogo(s, p, d, e, textos, renglones),
+            (Some(widget::ARCHIVOS), Some(t)) => {
+                if let Some(r) = lugar_visible(t).filter(|_| t.encendida(capa::CONTENIDO)) {
+                    renglones.dibujar_vista(e, s, p, r);
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -2876,6 +2891,264 @@ mod tests {
             d.vuelta(&Entrada::en(120, 110, Suceso::Clic), 0);
             let s = d.vuelta(&Entrada::en(120, 110, Suceso::Suelto), 0);
             assert_eq!(s.funciones(), &[0], "el botón de abajo se tocó");
+        }
+    }
+
+    /// Un editor y una terminal manejados por una vista (la vista toma lo suyo y avisa
+    /// «entrada»; la app se lo pasa) quedan igual, y se dibujan igual, que los de siempre, que
+    /// recibían todos los eventos y se ocupaban solos de su foco.
+    #[test]
+    fn la_vista_le_pasa_a_su_contenido_lo_suyo() {
+        use core::cell::RefCell;
+        use motor::Point2D;
+        use rustgraph_catalogo::aviso;
+        use rustgraph_editor::Editor;
+        use rustgraph_teclado::codigo;
+        use rustgraph_terminal::{celdas_memoria, Terminal, CELDA_VACIA};
+        let q = Q64::de_entero;
+        let (ancho, alto) = (640u32, 480u32);
+        let (le, lt) = ([20i64, 20, 380, 200], [20i64, 240, 380, 200]);
+        let r4 = |l: [i64; 4]| Rect::new(l[0] as i32, l[1] as i32, l[2] as u32, l[3] as u32);
+        struct Contenido<'a, 'b> {
+            editor: RefCell<Editor<'a>>,
+            terminal: RefCell<Terminal<'b>>,
+        }
+        impl Renglones for Contenido<'_, '_> {
+            fn texto(&self, _e: u8, _k: usize) -> &str {
+                ""
+            }
+            fn dibujar_vista(&self, e: u8, s: &Surface, p: &Paleta, r: Rect) {
+                match e {
+                    1 => self.editor.borrow_mut().dibujar(s, p, r, 0),
+                    _ => self.terminal.borrow().dibujar(s, p, r, &Fuente::MONO),
+                }
+            }
+        }
+        // (evento, entrada)
+        let tecla = |k: u32| [Evento::TeclaPresionada(k), Evento::TeclaLiberada(k)];
+        let en = |l: [i64; 4], dx: i64, dy: i64| Point2D::new((l[0] + dx) as i32, (l[1] + dy) as i32);
+        let mut evs: std::vec::Vec<Evento> = std::vec::Vec::new();
+        evs.push(Evento::MouseMove(en(le, 60, 20)));
+        evs.push(Evento::MouseClick(en(le, 60, 20)));
+        evs.push(Evento::MouseSuelto(en(le, 60, 20)));
+        for k in [30, 48, codigo::TAB, 46] {
+            evs.extend(tecla(k));
+        }
+        evs.push(Evento::TeclaPresionada(codigo::MAYUS_IZQ));
+        evs.extend(tecla(codigo::IZQUIERDA));
+        evs.extend(tecla(codigo::IZQUIERDA));
+        evs.push(Evento::TeclaLiberada(codigo::MAYUS_IZQ));
+        evs.extend(tecla(30));
+        // Arrastrar para elegir, saliendo del editor y soltando afuera.
+        evs.push(Evento::MouseClick(en(le, 30, 20)));
+        evs.push(Evento::MouseMove(en(le, 80, 20)));
+        evs.push(Evento::MouseMove(en(le, 500, 20)));
+        evs.push(Evento::MouseSuelto(en(le, 500, 20)));
+        // A la terminal: el editor pierde el foco; las teclas van a la terminal.
+        evs.push(Evento::MouseMove(en(lt, 50, 50)));
+        evs.push(Evento::MouseClick(en(lt, 50, 50)));
+        evs.push(Evento::MouseSuelto(en(lt, 50, 50)));
+        for k in [38, 31, codigo::TAB, codigo::ENTER] {
+            evs.extend(tecla(k));
+        }
+        // Al botón: nadie tiene el foco; la tecla no va a ninguno.
+        evs.push(Evento::MouseMove(Point2D::new(500, 40)));
+        evs.push(Evento::MouseClick(Point2D::new(500, 40)));
+        evs.push(Evento::MouseSuelto(Point2D::new(500, 40)));
+        evs.extend(tecla(30));
+        // La rueda sobre el editor.
+        evs.push(Evento::MouseMove(en(le, 60, 60)));
+        evs.push(Evento::Rueda(-1));
+        for p in [Paleta::oscura(), Paleta::clara()] {
+            let mut r: Relaciones<3, 1> = Relaciones::nueva();
+            r.agregar(widget::BOTON, "Otro", Lugar::En([q(440), q(20), q(120), q(32)]), "otro").unwrap();
+            r.agregar(widget::VISTA, "Editor", Lugar::En(le.map(q)), "").unwrap();
+            r.al(aviso::ENTRADA, "al_editor").unwrap();
+            r.agregar(widget::VISTA, "Terminal", Lugar::En(lt.map(q)), "").unwrap();
+            r.al(aviso::ENTRADA, "a_la_terminal").unwrap();
+            let app = Aplicacion { funciones: &["otro", "al_editor", "a_la_terminal"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(ancho as i64), q(alto as i64)] };
+            let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo(), TensorWidget::nuevo(), TensorWidget::nuevo()]).unwrap();
+            let (mut ma, mut mb) = (std::vec![0u8; rustgraph_editor::bytes_memoria(4096)], std::vec![0u8; rustgraph_editor::bytes_memoria(4096)]);
+            let mut va = Editor::nuevo(&mut ma).unwrap();
+            va.cargar(b"fn main() {\n    let x = 1;\n}\n").unwrap();
+            let mut vb = Editor::nuevo(&mut mb).unwrap();
+            vb.cargar(b"fn main() {\n    let x = 1;\n}\n").unwrap();
+            let (mut ca, mut cb) = (std::vec![CELDA_VACIA; celdas_memoria(40, 10, 4)], std::vec![CELDA_VACIA; celdas_memoria(40, 10, 4)]);
+            let mut ta = Terminal::nueva(&mut ca, 40, 10).unwrap();
+            let tb = Terminal::nueva(&mut cb, 40, 10).unwrap();
+            ta.recibir(b"\x1b[32m~/lincat\x1b[0m $ ");
+            let c = Contenido { editor: RefCell::new(vb), terminal: RefCell::new(tb) };
+            c.terminal.borrow_mut().recibir(b"\x1b[32m~/lincat\x1b[0m $ ");
+            let mut puntero = Point2D::new(0, 0);
+            for (k, ev) in evs.iter().enumerate() {
+                // El de siempre: todo a los dos, y cada uno ve su foco con sus clics.
+                va.procesar(ev, r4(le));
+                if let Evento::MouseClick(pt) = ev {
+                    ta.foco = r4(lt).contains(*pt);
+                }
+                if ta.foco || !matches!(ev, Evento::TeclaPresionada(_)) {
+                    ta.procesar(ev, r4(lt));
+                }
+                // El del tensor: lo que la vista dice que es suyo.
+                if let Evento::MouseMove(pt) | Evento::MouseClick(pt) | Evento::MouseSuelto(pt) = ev {
+                    puntero = *pt;
+                }
+                let s = d.vuelta(&Entrada::de_evento(ev, puntero), 0);
+                for &f in s.funciones() {
+                    match f {
+                        1 => { c.editor.borrow_mut().procesar(ev, r4(le)); }
+                        2 => { c.terminal.borrow_mut().procesar(ev, r4(lt)); }
+                        _ => {}
+                    }
+                }
+                c.editor.borrow_mut().poner_foco(d.tiene_foco(1));
+                c.terminal.borrow_mut().foco = d.tiene_foco(2);
+                assert_eq!(va.texto(), c.editor.borrow().texto(), "paso {k}: el texto del editor");
+                assert_eq!(ta.para_enviar(), c.terminal.borrow().para_enviar(), "paso {k}: lo que manda la terminal");
+            }
+            assert!(c.terminal.borrow().para_enviar().len() >= 3, "la terminal recibió las teclas");
+            assert!(va.texto() != b"fn main() {\n    let x = 1;\n}\n", "el editor recibió las teclas");
+            let a = pintar_con(&p, ancho, alto, &|s| dibujar_todos_con(s, &p, &d, &[], &c));
+            let va = RefCell::new(va);
+            let b = pintar_con(&p, ancho, alto, &|s| {
+                dibujar(s, &p, &d, 0, &[]);
+                va.borrow_mut().dibujar(s, &p, r4(le), 0);
+                ta.dibujar(s, &p, r4(lt), &Fuente::MONO);
+            });
+            if a != b {
+                let difs: std::vec::Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+                std::eprintln!("{} distintos, primero en ({}, {})", difs.len(), difs[0] % ancho as usize, difs[0] / ancho as usize);
+            }
+            assert!(a == b);
+        }
+    }
+
+    /// El diálogo de archivos como vista modal: abierto, todo es de su contenido (el mismo
+    /// DialogoArchivo de siempre contesta lo mismo y se dibuja igual) y lo de abajo no ve nada;
+    /// cerrado, lo de abajo vuelve a ver.
+    #[test]
+    fn el_dialogo_de_archivos_es_una_vista_que_tapa_todo() {
+        use crate::archivos::{DialogoArchivo, Entrada as Fila, ModoDialogo, RespuestaDialogo, BANCO_NOMBRES, MAX_ENTRADAS};
+        use core::cell::RefCell;
+        use motor::Point2D;
+        use rustgraph_catalogo::aviso;
+        use rustgraph_logica::Suceso;
+        use rustgraph_teclado::codigo;
+        let q = Q64::de_entero;
+        let (ancho, alto) = (800u32, 560u32);
+        let dir = std::format!("{}/rg-vista-archivos-{}", std::env::temp_dir().display(), std::process::id());
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(std::format!("{dir}/Programas")).unwrap();
+        for f in ["pieza.nc", "brida.nc", "notas.txt"] {
+            std::fs::write(std::format!("{dir}/{f}"), b"G0 X0\n").unwrap();
+        }
+        std::fs::write(std::format!("{dir}/Programas/tapa.nc"), b"G0\n").unwrap();
+        struct Contenido<'a>(RefCell<DialogoArchivo<'a>>);
+        impl Renglones for Contenido<'_> {
+            fn texto(&self, _e: u8, _k: usize) -> &str {
+                ""
+            }
+            fn dibujar_vista(&self, _e: u8, s: &Surface, p: &Paleta, r: Rect) {
+                self.0.borrow_mut().dibujar(s, p, r);
+            }
+        }
+        let nuevo = || {
+            let mut a = DialogoArchivo::nuevo(ModoDialogo::Abrir, "Abrir programa", std::vec::Vec::leak(std::vec![0u8; BANCO_NOMBRES]), std::vec::Vec::leak(std::vec![Fila::default(); MAX_ENTRADAS]));
+            a.extensiones = &["nc"];
+            a.abrir_en(dir.as_bytes()).unwrap();
+            a
+        };
+        let lugar = [40i64, 30, 720, 480];
+        let area = Rect::new(40, 30, 720, 480);
+        let tecla = |k: u32| [Evento::TeclaPresionada(k), Evento::TeclaLiberada(k)];
+        for p in [Paleta::oscura(), Paleta::clara()] {
+            let mut r: Relaciones<3, 1> = Relaciones::nueva();
+            r.agregar(widget::BOTON, "Abrir…", Lugar::En([q(10), q(10), q(100), q(30)]), "abrir").unwrap();
+            r.agregar(widget::CAMPO, "Buscar", Lugar::En([q(120), q(10), q(200), q(30)]), "").unwrap();
+            r.agregar(widget::ARCHIVOS, "Abrir programa", Lugar::En(lugar.map(q)), "").unwrap();
+            r.al(aviso::ENTRADA, "al_dialogo").unwrap();
+            let app = Aplicacion { funciones: &["abrir", "al_dialogo"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(ancho as i64), q(alto as i64)] };
+            let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo(), TensorWidget::nuevo(), TensorWidget::nuevo()]).unwrap();
+            assert!(!d.dialogo_abierto(2), "nace escondido");
+            assert!(d.abrir_archivos(2, true) && d.dialogo_abierto(2));
+            assert!(!d.abrir_archivos(0, true), "un botón no es un diálogo de archivos");
+            let mut v = nuevo();
+            let c = Contenido(RefCell::new(nuevo()));
+            // Abierto: el botón de abajo no ve el clic, Tab no pasa el foco al campo, y las
+            // teclas y los clics van al diálogo.
+            let mut evs: std::vec::Vec<Evento> = std::vec![Evento::MouseMove(Point2D::new(50, 20)), Evento::MouseClick(Point2D::new(50, 20)), Evento::MouseSuelto(Point2D::new(50, 20))];
+            evs.extend(tecla(codigo::TAB));
+            evs.extend(tecla(codigo::ABAJO));
+            evs.push(Evento::MouseMove(Point2D::new(400, 200)));
+            evs.extend(tecla(codigo::ENTER));
+            let mut puntero = Point2D::new(0, 0);
+            let mut respuesta = None;
+            for (k, ev) in evs.iter().chain(tecla(codigo::ESC).iter()).enumerate() {
+                let antes = v.procesar(ev, area).1;
+                if let Evento::MouseMove(pt) | Evento::MouseClick(pt) | Evento::MouseSuelto(pt) = ev {
+                    puntero = *pt;
+                }
+                let s = d.vuelta(&Entrada::de_evento(ev, puntero), 0);
+                assert!(!s.funciones().contains(&0), "paso {k}: el botón de abajo no ve nada");
+                assert!(!d.tiene_foco(1), "paso {k}: Tab no pasa el foco con el diálogo abierto");
+                let mut ahora = None;
+                for &f in s.funciones() {
+                    if f == 1 {
+                        ahora = c.0.borrow_mut().procesar(ev, area).1;
+                    }
+                }
+                assert_eq!(antes, ahora, "paso {k}");
+                assert_eq!(v.carpeta(), c.0.borrow().carpeta(), "paso {k}");
+                if ahora.is_some() {
+                    respuesta = ahora;
+                    break;
+                }
+                if k == evs.len() - 1 {
+                    // Antes de Escape: se dibujan igual.
+                    let a = pintar_con(&p, ancho, alto, &|s| dibujar_todos_con(s, &p, &d, &[], &c));
+                    let vv = RefCell::new(&mut v);
+                    let b = pintar_con(&p, ancho, alto, &|s| {
+                        dibujar(s, &p, &d, 0, &[]);
+                        dibujar(s, &p, &d, 1, &[]);
+                        vv.borrow_mut().dibujar(s, &p, area);
+                    });
+                    assert!(a == b, "se dibuja igual");
+                }
+            }
+            assert_eq!(respuesta, Some(RespuestaDialogo::Cancelar));
+            assert!(c.0.borrow().carpeta().ends_with(b"Programas"), "Enter entró a la carpeta");
+            // Cerrado por la app: el botón vuelve a ver.
+            assert!(d.abrir_archivos(2, false) && !d.dialogo_abierto(2));
+            d.vuelta(&Entrada::en(50, 20, Suceso::Clic), 0);
+            let s = d.vuelta(&Entrada::en(50, 20, Suceso::Suelto), 0);
+            assert_eq!(s.funciones(), &[0]);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Un clic en un widget de más arriba le saca el foco al campo y a la vista de abajo (antes,
+    /// como a ellos el clic les llegaba como nada, se quedaban con el foco y con las teclas).
+    #[test]
+    fn un_clic_en_otro_saca_el_foco() {
+        use rustgraph_catalogo::aviso;
+        use rustgraph_logica::Suceso;
+        let q = Q64::de_entero;
+        let mut r: Relaciones<3, 1> = Relaciones::nueva();
+        r.agregar(widget::CAMPO, "Nombre", Lugar::En([q(10), q(10), q(200), q(34)]), "cambio").unwrap();
+        r.agregar(widget::VISTA, "Editor", Lugar::En([q(10), q(60), q(300), q(200)]), "").unwrap();
+        r.al(aviso::ENTRADA, "al_editor").unwrap();
+        r.agregar(widget::BOTON, "Otro", Lugar::En([q(400), q(10), q(100), q(32)]), "otro").unwrap();
+        let app = Aplicacion { funciones: &["cambio", "al_editor", "otro"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(600), q(400)] };
+        let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo(), TensorWidget::nuevo(), TensorWidget::nuevo()]).unwrap();
+        for (e, (x, y)) in [(0u8, (50, 20)), (1, (50, 100))] {
+            d.vuelta(&Entrada::en(x, y, Suceso::Clic), 0);
+            d.vuelta(&Entrada::en(x, y, Suceso::Suelto), 0);
+            assert!(d.tiene_foco(e), "{e}: el clic adentro le da el foco");
+            d.vuelta(&Entrada::en(420, 20, Suceso::Clic), 0);
+            assert_eq!(d.vuelta(&Entrada::en(420, 20, Suceso::Suelto), 0).funciones(), &[2]);
+            assert!(!d.tiene_foco(e), "{e}: el clic en el botón se lo saca");
+            let s = d.vuelta(&Entrada::en(420, 20, Suceso::Tecla(30)), 0);
+            assert!(s.funciones().is_empty() && !s.tomado, "{e}: la tecla ya no es suya");
         }
     }
 

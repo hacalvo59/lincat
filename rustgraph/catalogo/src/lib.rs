@@ -24,7 +24,7 @@
 
 /// La versión de todos los catálogos juntos. Sube cuando se agrega un número; nunca se cambia
 /// lo que un número ya significa.
-pub const VERSION: u16 = 13;
+pub const VERSION: u16 = 14;
 
 /// Los catálogos.
 pub mod cat {
@@ -272,9 +272,16 @@ pub mod funcion {
     /// El globo: aparece cuando el puntero se queda quieto un rato sobre su lugar y se va al
     /// moverse (desde la versión 13).
     pub const MOSTRAR_AL_QUEDARSE_QUIETO: u8 = 57;
+    /// La vista: el suceso que es de su contenido (el ratón encima, o apretado desde ella; las
+    /// teclas con el foco) lo toma y avisa «entrada», para que la app se lo pase a su módulo
+    /// (desde la versión 14).
+    pub const PASAR_A_SU_CONTENIDO: u8 = 58;
+    /// El diálogo de archivos: abierto, todo suceso es suyo y de su contenido (avisa
+    /// «entrada»); lo de abajo no ve nada (desde la versión 14).
+    pub const PASAR_TODO_A_SU_CONTENIDO: u8 = 59;
 }
 
-pub const FUNCIONES: [Entrada; 57] = [
+pub const FUNCIONES: [Entrada; 59] = [
     entrada(funcion::ENCIMA, "puntero encima"),
     entrada(funcion::CERCA, "puntero cerca"),
     entrada(funcion::TOMAR, "tomar el suceso"),
@@ -332,6 +339,8 @@ pub const FUNCIONES: [Entrada; 57] = [
     entrada(funcion::AJUSTAR_EL_CAMPO_DEL_DIALOGO, "ajustar el campo del diálogo"),
     entrada(funcion::ARRASTRAR_EL_DIVISOR, "arrastrar el divisor"),
     entrada(funcion::MOSTRAR_AL_QUEDARSE_QUIETO, "mostrar al quedarse quieto"),
+    entrada(funcion::PASAR_A_SU_CONTENIDO, "pasar a su contenido"),
+    entrada(funcion::PASAR_TODO_A_SU_CONTENIDO, "pasar todo a su contenido"),
 ];
 
 /// Los bits del aviso de un widget: el número es el bit (se suman con OR sin perder nada).
@@ -359,11 +368,14 @@ pub mod aviso {
     pub const AFUERA: u8 = 7;
     /// Pidieron aceptar lo escrito (Enter en un campo de un renglón; desde la versión 11).
     pub const ACEPTAR: u8 = 8;
+    /// El suceso es del contenido de una vista: la app se lo pasa a su módulo (el editor, la
+    /// terminal; desde la versión 14).
+    pub const ENTRADA: u8 = 9;
     /// Cuántos hay.
-    pub const N: u8 = 9;
+    pub const N: u8 = 10;
 }
 
-pub const AVISOS: [Entrada; 9] = [
+pub const AVISOS: [Entrada; 10] = [
     entrada(aviso::TOCADO, "tocado"),
     entrada(aviso::CAMBIADO, "cambiado"),
     entrada(aviso::CERRAR, "cerrar"),
@@ -373,6 +385,7 @@ pub const AVISOS: [Entrada; 9] = [
     entrada(aviso::ALTERNAR, "alternar"),
     entrada(aviso::AFUERA, "afuera"),
     entrada(aviso::ACEPTAR, "aceptar"),
+    entrada(aviso::ENTRADA, "entrada"),
 ];
 
 /// Los widgets: cada palabra del dialecto. Lo que cada uno enciende y qué nodo usa está en
@@ -446,9 +459,17 @@ pub mod widget {
     /// El cartelito de ayuda que aparece al dejar el puntero quieto sobre su lugar: su texto es
     /// su etiqueta (desde la versión 13).
     pub const GLOBO: u8 = 26;
+    /// Un lugar cuyo contenido es de un módulo con su propia memoria (el editor, la terminal):
+    /// el tensor lleva dónde está, el foco y a quién va cada suceso; el módulo, lo de adentro
+    /// (desde la versión 14).
+    pub const VISTA: u8 = 27;
+    /// El diálogo de archivos (abrir, guardar como, elegir una carpeta): una vista que mientras
+    /// está abierta tapa todo; su contenido es el módulo que lee las carpetas (desde la
+    /// versión 14).
+    pub const ARCHIVOS: u8 = 28;
 }
 
-pub const WIDGETS: [Entrada; 26] = [
+pub const WIDGETS: [Entrada; 28] = [
     entrada(widget::CAJA, "caja"),
     entrada(widget::BOTON, "boton"),
     entrada(widget::ETIQUETA, "etiqueta"),
@@ -475,6 +496,8 @@ pub const WIDGETS: [Entrada; 26] = [
     entrada(widget::PROGRESO, "progreso"),
     entrada(widget::DIVISOR, "divisor"),
     entrada(widget::GLOBO, "globo"),
+    entrada(widget::VISTA, "vista"),
+    entrada(widget::ARCHIVOS, "archivos"),
 ];
 
 /// Los íconos: el número va en la casilla `ICONO` de la capa Contenido de un widget, y el
@@ -618,9 +641,14 @@ pub mod logica {
     pub const DIVISOR: u8 = 19;
     /// El del globo: aparece con el puntero quieto (desde la versión 13).
     pub const GLOBO: u8 = 20;
+    /// El de la vista: se enfoca con el clic y le pasa a su contenido lo que es suyo (desde la
+    /// versión 14).
+    pub const VISTA: u8 = 21;
+    /// El del diálogo de archivos: abierto, todo es de su contenido (desde la versión 14).
+    pub const ARCHIVOS: u8 = 22;
 }
 
-pub const LOGICA: [Entrada; 20] = [
+pub const LOGICA: [Entrada; 22] = [
     entrada(logica::CAJA, "caja"),
     entrada(logica::BOTON, "boton"),
     entrada(logica::ETIQUETA, "etiqueta"),
@@ -641,6 +669,8 @@ pub const LOGICA: [Entrada; 20] = [
     entrada(logica::PEDIR, "pedir"),
     entrada(logica::DIVISOR, "divisor"),
     entrada(logica::GLOBO, "globo"),
+    entrada(logica::VISTA, "vista"),
+    entrada(logica::ARCHIVOS, "archivos"),
 ];
 
 /// Las filas de un catálogo (`None` si el catálogo no existe).
