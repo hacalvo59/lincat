@@ -64,8 +64,19 @@ Nodo {
     numero: logica::DESPLEGABLE,
     // Dónde está el puntero; si el suceso es suyo (encima o sobre la lista); elegir en la lista
     // antes que abrir y cerrar (el clic que elige ya la cerró); las flechas; lo elegido es el
-    // valor; al final lo que se ve (marcar y resaltar en la lista).
-    funciones: &[f::ENCIMA, f::TOMAR_CON_LISTA, f::ELEGIR_EN_LISTA, f::ABRIR_Y_CERRAR, f::ELEGIR_CON_FLECHAS, f::ELEGIDO_ES_VALOR, f::MARCAR_EN_LISTA, f::RESALTAR_MARCADO],
+    // valor; la rueda corre la lista abierta (si no entran todas); al final lo que se ve (marcar
+    // y resaltar en la lista).
+    funciones: &[
+        f::ENCIMA,
+        f::TOMAR_CON_LISTA,
+        f::ELEGIR_EN_LISTA,
+        f::ABRIR_Y_CERRAR,
+        f::ELEGIR_CON_FLECHAS,
+        f::ELEGIDO_ES_VALOR,
+        f::CORRER_LA_LISTA_CON_LA_RUEDA,
+        f::MARCAR_EN_LISTA,
+        f::RESALTAR_MARCADO,
+    ],
 },
 Nodo {
     numero: logica::MENU,

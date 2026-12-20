@@ -932,17 +932,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                     t.poner_rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X), [q(x), q(arriba), q(ancho), q(alto)]);
                 }
                 if fila.widget == widget::DESPLEGABLE || fila.widget == widget::MENU {
-                    // La lista, debajo de la cabeza: la zona de su capa Contenido.
-                    let minimo = if fila.widget == widget::MENU { medida::ANCHO_LISTA_MENU } else { medida::ANCHO_LISTA_DESPLEGABLE };
-                    let [x, y, w, h] = r.map(|v| v.piso());
-                    let arriba = y + h + medida::SEPARACION_LISTA;
-                    let n = fila.opciones as i64;
-                    let alto = n * medida::ALTO_OPCION + 2 * medida::MARGEN + ALTO_RAYA * rayas;
-                    if arriba + alto > pie {
-                        let entran = ((pie - arriba - 2 * medida::MARGEN - ALTO_RAYA * rayas).max(0) / medida::ALTO_OPCION) as usize;
-                        return Err(ErrorCarga { nombre: fila.etiqueta, tiene: n as usize, entran, ..ErrorCarga::nuevo(TipoError::ListaNoEntra, e) });
-                    }
-                    t.poner_rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X), [q(x), q(arriba), q(w.max(minimo)), q(alto)]);
+                    return self.poner_zona_lista(e, &fila);
                 }
             }
             Lugar::BordeDerecho(p) => {
@@ -984,6 +974,34 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                 t.poner_rect(Dir::c0(c0::LLAMADA_X), [q(derecha - medida::FRANJA), q(py), q(medida::FRANJA), q(ph)]);
             }
         }
+        Ok(())
+    }
+
+    /// La lista de la desplegable y del menú, debajo de la cabeza: la zona de su capa
+    /// Contenido. Con las opciones de la tabla tienen que entrar todas hasta el pie de la
+    /// pantalla; con las de la app (la desplegable sin opciones en la tabla) la lista mide las
+    /// que entran y se corre (tiene que entrar al menos una).
+    fn poner_zona_lista(&mut self, e: u8, fila: &Relacion) -> Result<(), ErrorCarga> {
+        let q = Q64::de_entero;
+        let pie = self.pantalla[1].piso();
+        let rayas = self.rayas(e);
+        let de_la_app = fila.widget == widget::DESPLEGABLE && fila.opciones == 0;
+        let minimo = if fila.widget == widget::MENU { medida::ANCHO_LISTA_MENU } else { medida::ANCHO_LISTA_DESPLEGABLE };
+        let t = &mut self.tensores.as_mut()[e as usize];
+        let [x, y, w, h] = t.rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso());
+        let arriba = y + h + medida::SEPARACION_LISTA;
+        let entran = (pie - arriba - 2 * medida::MARGEN - ALTO_RAYA * rayas).max(0) / medida::ALTO_OPCION;
+        let n = if de_la_app { t.entero(c0::RENGLONES).max(0) } else { fila.opciones as i64 };
+        let filas = if de_la_app { n.min(entran) } else { n };
+        let no_entra = if de_la_app { n > 0 && entran < 1 } else { n > entran };
+        if no_entra {
+            return Err(ErrorCarga { nombre: fila.etiqueta, tiene: n as usize, entran: entran as usize, ..ErrorCarga::nuevo(TipoError::ListaNoEntra, e) });
+        }
+        let alto = filas * medida::ALTO_OPCION + 2 * medida::MARGEN + ALTO_RAYA * rayas;
+        t.poner_rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X), [q(x), q(arriba), q(w.max(minimo)), q(alto)]);
+        // Que no quede corrida de más (la lista pudo crecer o achicarse).
+        let k = t.entero(c0::ELEGIDO);
+        crate::funciones::traer_a_la_lista(t, k);
         Ok(())
     }
 
@@ -1120,6 +1138,12 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         let _ = self.colocar_contextual(e, &fila, zona);
     }
 
+    /// ¿La desplegable `e` toma sus opciones de la app? (No tiene opciones en la tabla: cuántas
+    /// las pone `poner_cuantos` y sus textos los da la app al dibujar; desde la versión 20.)
+    pub fn opciones_de_la_app(&self, e: u8) -> bool {
+        self.rel.fila(e).is_some_and(|f| f.widget == widget::DESPLEGABLE && f.opciones == 0)
+    }
+
     /// La opción (en el orden de la tabla) que muestra el renglón `k` de `e`: la misma, salvo
     /// en el menú contextual con órdenes que se esconden (la k-ésima que se ve).
     pub fn opcion_de(&self, e: u8, k: usize) -> Option<usize> {
@@ -1240,7 +1264,11 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
     /// elegida. Si la elegida ya no está, queda la última. Si el widget no es una lista, lo dice
     /// (y no cambia nada).
     pub fn poner_cuantos(&mut self, e: u8, n: usize, elegido: Option<usize>) -> Result<(), ErrorCarga> {
-        if self.rel.fila(e).map(|f| f.widget) != Some(widget::LISTA) {
+        let fila = *self.rel.fila(e).ok_or(ErrorCarga::nuevo(TipoError::NoLlevaRenglones, e))?;
+        if fila.widget == widget::DESPLEGABLE && fila.opciones == 0 {
+            return self.poner_opciones(e, &fila, n, elegido);
+        }
+        if fila.widget != widget::LISTA {
             return Err(ErrorCarga::nuevo(TipoError::NoLlevaRenglones, e));
         }
         let t = &mut self.tensores.as_mut()[e as usize];
@@ -1257,6 +1285,26 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         }
         crate::lista::ajustar(t);
         Ok(())
+    }
+
+    /// Las opciones de la desplegable que las toma de la app: cuántas son (hasta
+    /// [`tensor::MAX_RENGLONES`]), todas habilitadas, y cuál va elegida (es su valor; sin
+    /// elegida, la primera). Rearma su lista: mide las que entran hasta el pie.
+    fn poner_opciones(&mut self, e: u8, fila: &Relacion, n: usize, elegido: Option<usize>) -> Result<(), ErrorCarga> {
+        if n > tensor::MAX_RENGLONES as usize {
+            return Err(ErrorCarga { nombre: fila.etiqueta, tiene: n, entran: tensor::MAX_RENGLONES as usize, ..ErrorCarga::nuevo(TipoError::DemasiadosRenglones, e) });
+        }
+        let t = &mut self.tensores.as_mut()[e as usize];
+        let n = n as i64;
+        let el = elegido.map_or(0, |k| (k as i64).min(n - 1)).max(0);
+        assert!(t.poner_rango(Q64::CERO, Q64::de_entero((n - 1).max(0)), Q64::de_entero(el)), "el rango va de 0 a la última");
+        t.poner_entero(c0::RENGLONES, n);
+        t.poner_entero(c0::ELEGIDO, el);
+        t.poner_bits(c0::HABILITADOS, if n >= 128 { u128::MAX } else { (1u128 << n) - 1 });
+        if t.entero(c0::MARCADO) >= n {
+            t.poner_entero(c0::MARCADO, tensor::NINGUNO);
+        }
+        self.poner_zona_lista(e, fila)
     }
 
     /// Las filas que se ven del árbol `e` (las de sus carpetas abiertas, en orden: las da la
@@ -1571,8 +1619,11 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                 }
             }
             let vis = if self.con_ver[e] { t.bits(c0::VISIBLES) } else { todas(fila.opciones as usize) };
-            t.poner_bits(c0::HABILITADOS, juntar(hab, vis));
-            t.poner_bits(c0::ALTERNAS, juntar(alt, vis));
+            // Las opciones de la app las habilitó `poner_cuantos` (todas): no son de la tabla.
+            if !(fila.widget == widget::DESPLEGABLE && fila.opciones == 0) {
+                t.poner_bits(c0::HABILITADOS, juntar(hab, vis));
+                t.poner_bits(c0::ALTERNAS, juntar(alt, vis));
+            }
             if tapado {
                 // El puntero está sobre otro, que lo tapa: este no lo tiene encima.
                 t.con_bits(c0::ESTADO, estado::ENCIMA, false);
@@ -1787,7 +1838,16 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         if self.valor(entidad).is_none() {
             return false;
         }
-        self.tensores.as_mut()[entidad as usize].poner_valor(v)
+        let renglon = self.widget(entidad).and_then(def).is_some_and(|w| w.valor == Valor::Renglon);
+        let t = &mut self.tensores.as_mut()[entidad as usize];
+        if !t.poner_valor(v) {
+            return false;
+        }
+        if renglon {
+            // En la desplegable lo elegido es el valor: las flechas siguen desde acá.
+            t.poner_entero(c0::ELEGIDO, v.piso());
+        }
+        true
     }
 
     /// La etiqueta de una entidad (el texto de su fila: «Guardar»).

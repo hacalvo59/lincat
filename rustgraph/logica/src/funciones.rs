@@ -21,7 +21,7 @@ pub fn funcion(numero: u8) -> Option<Funcion> {
 }
 
 /// Número → función, en el orden del catálogo.
-const TABLA: [(u8, Funcion); 60] = [
+const TABLA: [(u8, Funcion); 61] = [
     (f::ENCIMA, encima),
     (f::CERCA, cerca),
     (f::TOMAR, tomar),
@@ -82,6 +82,7 @@ const TABLA: [(u8, Funcion); 60] = [
     (f::PASAR_A_SU_CONTENIDO, vista::pasar_a_su_contenido),
     (f::PASAR_TODO_A_SU_CONTENIDO, vista::pasar_todo_a_su_contenido),
     (f::ESCRIBIR_EN_LA_LINEA, linea::escribir_en_la_linea),
+    (f::CORRER_LA_LISTA_CON_LA_RUEDA, correr_la_lista_con_la_rueda),
 ];
 
 // ── Lo que comparten ──
@@ -126,7 +127,35 @@ fn rect_renglon(t: &TensorWidget, n: i64) -> [Q64; 4] {
     let alto = t.leer(Dir::c0(c0::ALTO_RENGLON));
     let arriba = Q64::de_entero(t.entero(c0::ARRIBA));
     let rayas = Q64::de_entero(ALTO_RAYA * rayas_hasta(t, n));
+    // Corrida (la lista de una desplegable con más opciones de las que entran): sube lo que se
+    // corrió.
+    let n = n - corrida(t);
     [x + m, y + arriba + m + Q64(alto.0 * n as i128) + rayas, w - m - m, alto]
+}
+
+/// Desde qué renglón se ve la lista abierta (0 si entran todos; desde la versión 20).
+pub(crate) fn corrida(t: &TensorWidget) -> i64 {
+    t.entero_cn(cn::DESDE).max(0)
+}
+
+/// Cuántos renglones entran en la lista abierta (al menos uno).
+pub(crate) fn entran_en_la_lista(t: &TensorWidget) -> i64 {
+    let alto = t.leer(Dir::c0(c0::ALTO_RENGLON)).piso().max(1);
+    let m = t.leer(Dir::c0(c0::MARGEN)).piso();
+    ((lista(t)[3].piso() - 2 * m) / alto).max(1)
+}
+
+/// Que el renglón `k` se vea en la lista abierta: si está arriba, sube; si está abajo, baja lo
+/// justo. Y nunca se corre de más (la última queda abajo de todo).
+pub(crate) fn traer_a_la_lista(t: &mut TensorWidget, k: i64) {
+    let (n, v) = (t.entero(c0::RENGLONES).max(0), entran_en_la_lista(t));
+    let mut d = corrida(t);
+    if k >= 0 && k < d {
+        d = k;
+    } else if k >= d + v {
+        d = k + 1 - v;
+    }
+    t.poner_entero_cn(cn::DESDE, d.clamp(0, (n - v).max(0)));
 }
 
 /// El renglón bajo (x, y), o [`NINGUNO`]. Una división entera de los crudos: exacta.
@@ -285,6 +314,25 @@ fn sobre_lista(t: &TensorWidget, e: &Entrada) -> bool {
     esta(t, estado::ABIERTO) && dentro(e.x, e.y, lista(t))
 }
 
+/// Abre la lista con la elegida a la vista (si no entran todas, se corre hasta ella).
+fn abrir(t: &mut TensorWidget) {
+    t.con_bits(c0::ESTADO, estado::ABIERTO, true);
+    let k = t.entero(c0::ELEGIDO);
+    traer_a_la_lista(t, k);
+}
+
+/// `CORRER_LA_LISTA_CON_LA_RUEDA`: con la lista abierta y el puntero encima de ella, la rueda
+/// corre sus renglones de a tres, sin pasarse.
+fn correr_la_lista_con_la_rueda(t: &mut TensorWidget, e: &Entrada) {
+    if let Suceso::Rueda(d) = e.suceso {
+        if t.visible() && sobre_lista(t, e) {
+            let max = (t.entero(c0::RENGLONES).max(0) - entran_en_la_lista(t)).max(0);
+            t.poner_entero_cn(cn::DESDE, (corrida(t) - 3 * d as i64).clamp(0, max));
+            t.con_bits(c0::ESTADO, estado::TOMADO, true);
+        }
+    }
+}
+
 /// Cierra la lista y olvida lo marcado.
 fn cerrar(t: &mut TensorWidget) {
     t.con_bits(c0::ESTADO, estado::ABIERTO, false);
@@ -321,11 +369,11 @@ fn abrir_y_cerrar(t: &mut TensorWidget, e: &Entrada) {
     let abierta = esta(t, estado::ABIERTO);
     match e.suceso {
         Suceso::Clic if esta(t, estado::ENCIMA) => {
-            if abierta { cerrar(t) } else { t.con_bits(c0::ESTADO, estado::ABIERTO, true) }
+            if abierta { cerrar(t) } else { abrir(t) }
         }
         Suceso::Clic if abierta && !sobre_lista(t, e) => cerrar(t),
         Suceso::Tecla(codigo::ENTER) if esta(t, estado::FOCO) => {
-            if abierta { cerrar(t) } else { t.con_bits(c0::ESTADO, estado::ABIERTO, true) }
+            if abierta { cerrar(t) } else { abrir(t) }
             t.con_bits(c0::ESTADO, estado::TOMADO, true);
         }
         Suceso::Tecla(codigo::ESC) if abierta => {

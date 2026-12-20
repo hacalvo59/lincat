@@ -131,7 +131,7 @@ pub fn dibujar_widgets<S, const R: usize, const O: usize>(s: &Surface, p: &Palet
 where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
 {
-    dibujar_un_pase(s, p, d, textos, Pase::Widgets);
+    dibujar_un_pase(s, p, d, textos, &SinRenglones, Pase::Widgets);
 }
 
 /// Lo mismo que [`dibujar_widgets`], con los renglones de la app (los dibujos de los botones de
@@ -153,16 +153,25 @@ pub fn dibujar_listas<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta
 where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
 {
-    dibujar_un_pase(s, p, d, textos, Pase::Listas);
+    dibujar_un_pase(s, p, d, textos, &SinRenglones, Pase::Listas);
 }
 
-fn dibujar_un_pase<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, textos: &[&str], pase: Pase)
+/// Como [`dibujar_listas`], con los renglones de la app (las opciones de una desplegable que
+/// las toma de la app; desde la versión 20).
+pub fn dibujar_listas_con<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, textos: &[&str], renglones: &dyn Renglones)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    dibujar_un_pase(s, p, d, textos, renglones, Pase::Listas);
+}
+
+fn dibujar_un_pase<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, textos: &[&str], renglones: &dyn Renglones, pase: Pase)
 where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
 {
     for e in 0..d.len() as u8 {
         if let Some(sv) = vista_de(s, d, e) {
-            dibujar_pase(&sv, p, d, e, textos, &SinRenglones, pase);
+            dibujar_pase(&sv, p, d, e, textos, renglones, pase);
         }
     }
 }
@@ -225,7 +234,7 @@ where
                 }
             }
             // La desplegable y el menú, sin su lista (va después).
-            (Some(widget::DESPLEGABLE), Some(t)) => dibujar_desplegable_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), true, false),
+            (Some(widget::DESPLEGABLE), Some(t)) => dibujar_desplegable_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), true, false, renglones),
             (Some(widget::MENU), Some(t)) => dibujar_menu_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), true, false),
             (Some(widget::CONTEXTUAL), _) => {}
             (Some(widget::HERRAMIENTA), _) => dibujar_herramienta(s, p, d, e, renglones),
@@ -233,7 +242,7 @@ where
             _ => dibujar(s, p, d, e, textos),
         },
         Pase::Listas => match (w, t) {
-            (Some(widget::DESPLEGABLE), Some(t)) => dibujar_desplegable_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), false, true),
+            (Some(widget::DESPLEGABLE), Some(t)) => dibujar_desplegable_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), false, true, renglones),
             (Some(widget::MENU), Some(t)) => dibujar_menu_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), false, true),
             (Some(widget::TITULO), _) => dibujar_titulo_partes(s, p, d, e, textos, false, true),
             (Some(widget::HERRAMIENTA), _) => dibujar_ayuda(s, p, d, e),
@@ -442,7 +451,14 @@ fn rect_renglon(t: &TensorWidget, caja: Rect, k: usize) -> Rect {
     let arriba = t.entero(c0::ARRIBA) as i32;
     let hasta = if k >= 127 { u128::MAX } else { (1u128 << (k + 1)) - 1 };
     let rayas = (t.bits(c0::RAYAS) & hasta).count_ones() as i32;
-    Rect::new(caja.x + m, caja.y + arriba + m + k as i32 * alto + rayas * ALTO_RAYA as i32, caja.w.saturating_sub(2 * m as u32), alto as u32)
+    // Corrida: la lista de la desplegable con más opciones de las que entran.
+    let k = k as i32 - corrida(t) as i32;
+    Rect::new(caja.x + m, caja.y + arriba + m + k * alto + rayas * ALTO_RAYA as i32, caja.w.saturating_sub(2 * m as u32), alto as u32)
+}
+
+/// Desde qué renglón se ve la lista abierta (0 si entran todos).
+fn corrida(t: &TensorWidget) -> usize {
+    t.entero_cn(cn::DESDE).max(0) as usize
 }
 
 /// La raya fina arriba del renglón `r` si la lleva (separa dos grupos), al medio del hueco, a
@@ -1181,25 +1197,38 @@ const fn estado_cabeza(t: &TensorWidget) -> u8 {
 
 /// La lista abierta, en la zona de la capa Contenido: la tarjeta, los renglones (el `marcado`
 /// con su fondo y su tilde; los apagados, tenues) y el resaltado bajo el puntero.
-fn dibujar_lista<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, t: &TensorWidget, estilo: &Estilo, marcado: Option<usize>)
+/// Los renglones son los de la tabla; la desplegable sin opciones en la tabla los toma de
+/// `renglones` (los de la app), y si no entran todos se ven los de su corrida.
+#[allow(clippy::too_many_arguments)]
+fn dibujar_lista<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, t: &TensorWidget, estilo: &Estilo, marcado: Option<usize>, renglones: &dyn Renglones)
 where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
 {
     let caja = rect_de(t.rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X)));
     s.pintar_estilo(caja, RADIO_LISTA, &solo_encendidas(estilo, t), NORMAL);
+    let s = &s.con_recorte(caja);
     if t.encendida(capa::CONTENIDO) {
         let alto = medida::ALTO_OPCION as i32;
         let ht = alto_texto() as i32;
-        for k in 0..t.entero(c0::RENGLONES).max(0) as usize {
-            let Some(g) = d.renglon(e, k, &[]) else { break };
+        let de_la_app = d.opciones_de_la_app(e);
+        for k in corrida(t)..t.entero(c0::RENGLONES).max(0) as usize {
+            let (texto, habilitado) = if de_la_app {
+                (renglones.texto(e, k), t.habilitado(k as i64))
+            } else {
+                let Some(g) = d.renglon(e, k, &[]) else { break };
+                (g.texto, g.habilitado)
+            };
             let celda = rect_renglon(t, caja, k);
+            if celda.y >= caja.bottom() as i32 {
+                break;
+            }
             let fy = celda.y;
             raya_de(s, p, t, caja, celda, k, 8);
             if marcado == Some(k) {
                 s.fill_rounded_rect(celda, 6, p.seleccion());
                 Icono::Marca.dibujar(s, celda.x + celda.w as i32 - 24, fy + (alto - 16) / 2, 16, p.texto);
             }
-            dibujar_texto(s, celda.x + 10, fy + (alto - ht) / 2, g.texto, if g.habilitado { p.texto } else { p.texto_tenue });
+            dibujar_texto(s, celda.x + 10, fy + (alto - ht) / 2, texto, if habilitado { p.texto } else { p.texto_tenue });
         }
     }
     let zona = rect_de(t.rect(Dir::nueva(capa::RESALTADO, cn::ZONA_X)));
@@ -1217,12 +1246,12 @@ where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
 {
     let Some(t) = d.tensor(e) else { return };
-    dibujar_desplegable_partes(s, p, d, e, t, cabeza, lista, true, true);
+    dibujar_desplegable_partes(s, p, d, e, t, cabeza, lista, true, true, &SinRenglones);
 }
 
 /// La cabeza y la lista de la desplegable, las dos o una (la lista va al final del cuadro).
 #[allow(clippy::too_many_arguments)]
-fn dibujar_desplegable_partes<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, t: &TensorWidget, cabeza: &Estilo, lista: &Estilo, con_cabeza: bool, con_lista: bool)
+fn dibujar_desplegable_partes<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, t: &TensorWidget, cabeza: &Estilo, lista: &Estilo, con_cabeza: bool, con_lista: bool, renglones: &dyn Renglones)
 where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
 {
@@ -1232,13 +1261,13 @@ where
         s.pintar_estilo(r, RADIO_BOTON, &solo_encendidas(cabeza, t), estado_cabeza(t));
     }
     if con_cabeza && t.encendida(capa::CONTENIDO) {
-        let texto = d.renglon(e, elegida, &[]).map_or("", |g| g.texto);
+        let texto = if d.opciones_de_la_app(e) { renglones.texto(e, elegida) } else { d.renglon(e, elegida, &[]).map_or("", |g| g.texto) };
         dibujar_texto(s, r.x + 10, r.y + (r.h as i32 - alto_texto() as i32) / 2, texto, p.texto);
         let li = lado_icono(r.h);
         Icono::Abajo.dibujar(s, r.x + r.w as i32 - li as i32 - 8, r.y + (r.h as i32 - li as i32) / 2, li, p.texto);
     }
     if con_lista && t.bits(c0::ESTADO) & estado::ABIERTO != 0 {
-        dibujar_lista(s, p, d, e, t, lista, Some(elegida));
+        dibujar_lista(s, p, d, e, t, lista, Some(elegida), renglones);
     }
 }
 
@@ -1269,7 +1298,7 @@ where
         dibujar_texto(s, r.x + 8 + li as i32 + 8, r.y + (r.h as i32 - alto_texto() as i32) / 2, d.etiqueta(e).unwrap_or(""), p.texto);
     }
     if con_lista && t.bits(c0::ESTADO) & estado::ABIERTO != 0 {
-        dibujar_lista(s, p, d, e, t, lista, None);
+        dibujar_lista(s, p, d, e, t, lista, None, &SinRenglones);
     }
 }
 
@@ -4029,6 +4058,83 @@ mod tests {
     /// La desplegable se abre con el clic, elige con el clic en la lista (y su valor cambia y
     /// avisa) o con las flechas; Esc y el clic afuera la cierran. El menú lleva cada opción a
     /// su función. El renglón bajo el puntero se resalta.
+    #[test]
+    fn la_desplegable_con_opciones_de_la_app_se_corre() {
+        use rustgraph_logica::Suceso;
+        use rustgraph_teclado::codigo;
+        extern crate std;
+        let q = Q64::de_entero;
+        // Sin opciones en la tabla: las da la app (cuántas, con poner_cuantos; los textos, al
+        // dibujar). Son más de las que entran hasta el pie: la lista mide las que entran y se corre.
+        let mut r: Relaciones<1, 0> = Relaciones::nueva();
+        r.agregar(widget::DESPLEGABLE, "Capa", Lugar::En([q(0), q(0), q(150), q(30)]), "capa").unwrap();
+        let app = Aplicacion { funciones: &["capa"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(400), q(300)] };
+        let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+        assert!(d.opciones_de_la_app(0));
+        d.poner_cuantos(0, 40, Some(30)).unwrap();
+        assert_eq!(d.valor(0), Some(q(30)), "la elegida es el valor");
+        let t = d.tensor(0).unwrap();
+        let [_, y, _, alto] = t.rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X)).map(|v| v.piso());
+        let entran = (alto - 2 * medida::MARGEN) / medida::ALTO_OPCION;
+        assert!(entran > 3 && entran < 40 && y + alto <= 300, "mide las que entran hasta el pie: {entran}");
+        let abierta = |d: &Director<[TensorWidget; 1], 1, 0>| d.tensor(0).unwrap().bits(c0::ESTADO) & estado::ABIERTO != 0;
+        let desde = |d: &Director<[TensorWidget; 1], 1, 0>| d.tensor(0).unwrap().entero_cn(cn::DESDE);
+        // Al abrirse, la elegida queda a la vista (abajo de todo).
+        d.vuelta(&Entrada::en(10, 10, Suceso::Clic), 0);
+        assert!(abierta(&d));
+        assert_eq!(desde(&d), 31 - entran);
+        // La rueda corre de a tres, sin pasarse.
+        let (xl, yl) = (20, y + medida::MARGEN + 5);
+        let s = d.vuelta(&Entrada::en(xl, yl, Suceso::Rueda(1)), 0);
+        assert!(s.tomado);
+        assert_eq!(desde(&d), 28 - entran);
+        for _ in 0..20 {
+            d.vuelta(&Entrada::en(xl, yl, Suceso::Rueda(-1)), 0);
+        }
+        assert_eq!(desde(&d), 40 - entran, "la última queda abajo de todo");
+        // Un clic en el primer renglón que se ve elige ese (el de la corrida).
+        let s = d.vuelta(&Entrada::en(xl, yl, Suceso::Clic), 0);
+        assert_eq!((s.funciones(), d.valor(0), abierta(&d)), (&[0u16][..], Some(q(40 - entran)), false));
+        // La app pone otra y las flechas siguen desde ahí.
+        assert!(d.poner_valor(0, q(5)));
+        assert!(d.enfocar(0));
+        d.vuelta(&Entrada::en(0, 0, Suceso::Tecla(codigo::ABAJO)), 0);
+        assert_eq!(d.valor(0), Some(q(6)));
+        // Menos opciones: la lista se achica y la elegida no pasa de la última.
+        d.poner_cuantos(0, 3, Some(9)).unwrap();
+        assert_eq!((d.valor(0), desde(&d)), (Some(q(2)), 0));
+        let alto3 = d.tensor(0).unwrap().leer(Dir::nueva(capa::CONTENIDO, cn::ZONA_ALTO)).piso();
+        assert_eq!(alto3, 3 * medida::ALTO_OPCION + 2 * medida::MARGEN);
+        assert!(d.poner_cuantos(0, 200, None).is_err(), "más de 128 no se pueden");
+        // Los textos son de la app; se dibujan la cabeza y la lista abierta (en los dos temas).
+        struct Capas;
+        impl Renglones for Capas {
+            fn texto(&self, _e: u8, k: usize) -> &str {
+                ["Marco", "Agujeros", "Grabado"][k.min(2)]
+            }
+        }
+        d.vuelta(&Entrada::en(10, 10, Suceso::Clic), 0);
+        assert!(abierta(&d));
+        let (w, h) = (400u32, 300u32);
+        let mut px = std::vec![0u32; (w * h) as usize];
+        // SAFETY: el buffer mide w × h y vive mientras se usa la vista.
+        let sf = unsafe { Surface::new(px.as_mut_ptr(), w, h, w, 16, 8, 0) };
+        for pa in [Paleta::oscura(), Paleta::clara()] {
+            sf.clear(Rgb::new(0, 0, 0));
+            dibujar_widgets_con(&sf, &pa, &d, &[], &Capas);
+            dibujar_listas_con(&sf, &pa, &d, &[], &Capas);
+            assert!(px.iter().any(|&c| c != 0));
+        }
+        // Una desplegable con opciones en la tabla no las toma de la app.
+        let mut r: Relaciones<1, 2> = Relaciones::nueva();
+        r.agregar(widget::DESPLEGABLE, "M", Lugar::En([q(0), q(0), q(150), q(30)]), "").unwrap();
+        r.opcion(Opcion::nueva("Pino", "")).unwrap();
+        r.opcion(Opcion::nueva("Roble", "")).unwrap();
+        let app = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(400), q(300)] };
+        let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+        assert!(!d.opciones_de_la_app(0) && d.poner_cuantos(0, 5, None).is_err());
+    }
+
     #[test]
     fn la_desplegable_y_el_menu_eligen() {
         use rustgraph_logica::Suceso;

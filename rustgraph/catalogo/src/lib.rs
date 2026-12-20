@@ -24,7 +24,7 @@
 
 /// La versión de todos los catálogos juntos. Sube cuando se agrega un número; nunca se cambia
 /// lo que un número ya significa.
-pub const VERSION: u16 = 19;
+pub const VERSION: u16 = 20;
 
 /// Los catálogos.
 pub mod cat {
@@ -283,9 +283,13 @@ pub mod funcion {
     /// la entrada (acentos, eñes, teclas muertas: ´ + a = á), borra o mueve el cursor; si
     /// cambió el texto avisa «cambiado», y Enter avisa «aceptar» (desde la versión 15).
     pub const ESCRIBIR_EN_LA_LINEA: u8 = 60;
+    /// La lista abierta de la desplegable: con el puntero encima, la rueda corre sus renglones
+    /// de a tres, sin pasarse (la última queda abajo de todo); para cuando no entran todos
+    /// (desde la versión 20).
+    pub const CORRER_LA_LISTA_CON_LA_RUEDA: u8 = 61;
 }
 
-pub const FUNCIONES: [Entrada; 60] = [
+pub const FUNCIONES: [Entrada; 61] = [
     entrada(funcion::ENCIMA, "puntero encima"),
     entrada(funcion::CERCA, "puntero cerca"),
     entrada(funcion::TOMAR, "tomar el suceso"),
@@ -346,6 +350,7 @@ pub const FUNCIONES: [Entrada; 60] = [
     entrada(funcion::PASAR_A_SU_CONTENIDO, "pasar a su contenido"),
     entrada(funcion::PASAR_TODO_A_SU_CONTENIDO, "pasar todo a su contenido"),
     entrada(funcion::ESCRIBIR_EN_LA_LINEA, "escribir en la línea"),
+    entrada(funcion::CORRER_LA_LISTA_CON_LA_RUEDA, "correr la lista con la rueda"),
 ];
 
 /// Los bits del aviso de un widget: el número es el bit (se suman con OR sin perder nada).
@@ -407,7 +412,8 @@ pub mod widget {
     /// Un riel con un pomo que elige un número entre un mínimo y un máximo (desde la versión 3).
     pub const DESLIZADOR: u8 = 5;
     /// Muestra la opción elegida; al tocarlo se abre la lista para elegir otra (desde la
-    /// versión 3).
+    /// versión 3). Sin opciones en la tabla, las da la app: cuántas con `poner_cuantos` y sus
+    /// textos al dibujar; si no entran todas, su lista se corre (desde la versión 20).
     pub const DESPLEGABLE: u8 = 6;
     /// Un ícono y un título; al tocarlo se abre la lista de lo que se puede hacer (desde la
     /// versión 3).
