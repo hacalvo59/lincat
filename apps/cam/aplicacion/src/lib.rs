@@ -13,6 +13,7 @@ mod capas;
 mod cubo;
 pub mod avisos;
 pub mod barra;
+pub mod barras;
 pub mod cinta;
 pub mod config;
 pub mod contextual;
@@ -30,7 +31,8 @@ pub mod paneles;
 pub mod proceso_ui;
 pub mod propiedades_grupo;
 
-use cinta::{BarraChica, Cinta, Comando, ALTO_BOTONES, ALTO_CINTA};
+use barras::{BarraChica, BarraEnsamble, BarraRapida};
+use cinta::{Cinta, Comando, ALTO_BOTONES, ALTO_CINTA};
 use paneles::IdPanel;
 use config::{Config, TextoFijo};
 use diseno::Diseno;
@@ -321,9 +323,9 @@ pub struct Memoria<'a> {
     pub campos: &'a mut [rustgraph_logica::TensorWidget],
 }
 
-/// Cuántos tensores del catálogo (unos 4 KB cada uno) llevan la cinta y los campos de texto de
-/// los diálogos.
-pub const CAMPOS: usize = cinta::TENSORES + propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS + dialogo_operacion::CAMPOS;
+/// Cuántos tensores del catálogo (unos 4 KB cada uno) llevan la cinta, las barras chicas y los
+/// campos de texto de los diálogos.
+pub const CAMPOS: usize = cinta::TENSORES + barras::TENSORES + propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS + dialogo_operacion::CAMPOS;
 
 /// Corta los primeros `n` tensores de `resto` (lo que queda sigue en `resto`).
 fn tomar<'a>(resto: &mut &'a mut [rustgraph_logica::TensorWidget], n: usize) -> &'a mut [rustgraph_logica::TensorWidget] {
@@ -425,7 +427,7 @@ pub struct App<'a> {
     menu: barra::BarraCam,
     /// Cinta de comandos, acceso rápido y barras flotantes de las vistas.
     pub cinta: Cinta<'a>,
-    rapida: BarraChica,
+    rapida: BarraRapida<'a>,
     /// Menú del botón derecho.
     pub contextual: contextual::MenuContextual,
     /// Paneles acoplables y flotantes (debajo de la cinta).
@@ -504,7 +506,7 @@ pub struct App<'a> {
     pieza_aux: Option<Diseno<'a>>,
     archivo_ensamble: Ruta,
     tiene_archivo_ensamble: bool,
-    barra_ensamble: BarraChica,
+    barra_ensamble: BarraEnsamble<'a>,
     modo: Modo,
     archivo_diseno: Ruta,
     tiene_archivo_diseno: bool,
@@ -608,7 +610,7 @@ impl<'a> App<'a> {
             avisos: avisos::Avisos::nuevos(),
             menu: barra::BarraCam::nueva(Rect::new(0, 0, ancho, ALTO_BARRA), alto),
             cinta: Cinta::nueva(tomar(&mut campos, cinta::TENSORES)),
-            rapida: BarraChica::nueva(cinta::RAPIDA, 30, false),
+            rapida: BarraChica::rapida(tomar(&mut campos, barras::NR)),
             contextual: contextual::MenuContextual::nuevo(),
             paneles: paneles::Paneles::nuevos(),
             divisor: Divisor::nuevo((ancho as u32 * 2 / 5).max(320), true, 260),
@@ -664,7 +666,7 @@ impl<'a> App<'a> {
             pieza_aux,
             archivo_ensamble: Ruta::vacia(),
             tiene_archivo_ensamble: false,
-            barra_ensamble: BarraChica::nueva(cinta::VISTA_PROGRAMA, 30, true),
+            barra_ensamble: BarraChica::ensamble(tomar(&mut campos, barras::NE)),
             modo: Modo::Diseno,
             archivo_diseno: Ruta::vacia(),
             tiene_archivo_diseno: false,
@@ -820,7 +822,7 @@ impl<'a> App<'a> {
         pn.empezar(id, self.pantalla == Pantalla::Principal && self.modo != Modo::Ensamble, "");
         let en_3d = self.diseno.vista_3d();
         let estilo = self.diseno.estilo;
-        let botones = if diseno { cinta::VISTA_MODELO } else { cinta::VISTA_PROGRAMA };
+        let botones = if diseno { barras::VISTA_MODELO } else { barras::VISTA_PROGRAMA };
         for b in botones {
             if b.id == 0 {
                 pn.raya(id);
@@ -3435,7 +3437,7 @@ impl<'a> App<'a> {
         self.dibujar_marca(s, &p);
         self.ubicar_barras();
         self.dibujar_documento(s, &p);
-        self.rapida.dibujar(s, &p, |_| false);
+        self.rapida.dibujar(s, &p);
         let area_cinta = self.area_cinta();
         let pestanas_cinta = self.area_pestanas_cinta();
         let activos = cinta::activos(|c| self.comando_activo(c));
@@ -3448,7 +3450,7 @@ impl<'a> App<'a> {
         if self.modo == Modo::Ensamble {
             let a = self.area_diseno();
             self.ensamble.dibujar(s, &p, a);
-            self.barra_ensamble.dibujar(s, &p, |_| false);
+            self.barra_ensamble.dibujar(s, &p);
         } else if self.modo == Modo::Diseno {
             let a = self.area_diseno();
             self.diseno.nombre = self.nombre_pieza();

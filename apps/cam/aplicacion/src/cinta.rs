@@ -12,7 +12,7 @@ use motor::{Point2D, Rect};
 use motor::q64::Q64;
 use rustgraph_catalogo::{variante, widget};
 use rustgraph_interfaz::capas::Renglones;
-use rustgraph_logica::tensor::c0;
+use rustgraph_logica::tensor::{c0, estado};
 use rustgraph_logica::{declarar, Aplicacion, Dir, Director, Entrada, Lugar, Relaciones, Suceso, TensorWidget};
 use rustgraph_render::{Capa, Estilo, Pintura, Rgb, Surface, NORMAL};
 use rustgraph_texto::{ancho_texto_con, dibujar_texto_con, Fuente};
@@ -505,9 +505,15 @@ impl<'a> Cinta<'a> {
         activos | 1 << self.pestana.min(NP - 1)
     }
 
-    /// Lo que se ve de cada fila: su estado y si está a la vista.
+    /// Lo que se ve de cada botón y de cada pestaña: encima, hundido, encendido y si está a la
+    /// vista (lo demás del estado, y las franjas, las columnas y las rayas, no cambian el dibujo).
     fn foto(&self) -> [u128; N] {
-        core::array::from_fn(|e| self.d.tensor(e as u8).map_or(0, |t| t.bits(c0::ESTADO) as u128 | (t.visible() as u128) << 127))
+        let visto = (estado::ENCIMA | estado::PRESIONADO | estado::ACTIVO) as u128;
+        let boton = |e: usize| (1..=NP).contains(&e) || BOTON_DE[e] != NINGUNO;
+        core::array::from_fn(|e| match self.d.tensor(e as u8) {
+            Some(t) if boton(e) => t.bits(c0::ESTADO) as u128 & visto | (t.visible() as u128) << 127,
+            _ => 0,
+        })
     }
 
     /// `(redibujar, comando)`. `area`: los botones; `pestanas`: su fila; `activos`: lo de
@@ -579,161 +585,6 @@ impl<'a> Cinta<'a> {
         &self.d
     }
 }
-
-// ── Barras chicas de íconos ──────────────────────────────────────────
-
-/// Botón de una barra chica: ícono, comando de la app y ayuda. `id` 0 = separador.
-pub struct BotonChico {
-    pub icono: Ico,
-    pub id: u16,
-    pub ayuda: &'static str,
-}
-
-pub const fn bc(icono: Ico, id: u16, ayuda: &'static str) -> BotonChico {
-    BotonChico { icono, id, ayuda }
-}
-pub const SEPARADOR: BotonChico = BotonChico { icono: ic::BORRAR, id: 0, ayuda: "" };
-
-/// Barra de íconos chicos: la de acceso rápido o la flotante de la vista.
-pub struct BarraChica {
-    botones: &'static [BotonChico],
-    /// Esquina de la barra (la fija quien la dibuja).
-    origen: Point2D,
-    lado: i32,
-    flotante: bool,
-    hover: Option<usize>,
-    presionado: Option<usize>,
-}
-
-impl BarraChica {
-    pub const fn nueva(botones: &'static [BotonChico], lado: i32, flotante: bool) -> Self {
-        Self { botones, origen: Point2D { x: 0, y: 0 }, lado, flotante, hover: None, presionado: None }
-    }
-
-    /// Ancho total de la barra.
-    pub fn ancho(&self) -> u32 {
-        let pad = if self.flotante { 8 } else { 0 };
-        (self.botones.iter().map(|b| if b.id == 0 { 9 } else { self.lado + 2 }).sum::<i32>() + pad) as u32
-    }
-
-    pub fn rect(&self) -> Rect {
-        Rect::new(self.origen.x, self.origen.y, self.ancho(), self.lado as u32 + if self.flotante { 8 } else { 0 })
-    }
-
-    /// Ubica la barra con su esquina en `p`.
-    pub fn ubicar(&mut self, p: Point2D) {
-        self.origen = p;
-    }
-
-    fn rect_boton(&self, i: usize) -> Rect {
-        let pad = if self.flotante { 4 } else { 0 };
-        let mut x = self.origen.x + pad;
-        for (k, b) in self.botones.iter().enumerate() {
-            let w = if b.id == 0 { 9 } else { self.lado + 2 };
-            if k == i {
-                return Rect::new(x, self.origen.y + pad, if b.id == 0 { 1 } else { self.lado as u32 }, self.lado as u32);
-            }
-            x += w;
-        }
-        Rect::new(0, 0, 0, 0)
-    }
-
-    fn boton_en(&self, p: Point2D) -> Option<usize> {
-        (0..self.botones.len()).find(|&i| self.botones[i].id != 0 && self.rect_boton(i).contains(p))
-    }
-
-    /// `(redibujar, id)`. Un clic sobre la barra (aunque no en un botón) la usa igual.
-    pub fn procesar(&mut self, ev: &Evento) -> (bool, Option<u16>, bool) {
-        match *ev {
-            Evento::MouseMove(p) => {
-                let h = self.boton_en(p);
-                let cambio = h != self.hover;
-                self.hover = h;
-                (cambio, None, false)
-            }
-            Evento::MouseClick(p) => {
-                self.presionado = self.boton_en(p);
-                (self.presionado.is_some(), None, self.rect().contains(p))
-            }
-            Evento::MouseSuelto(p) => {
-                let antes = self.presionado.take();
-                let id = antes.filter(|&i| self.boton_en(p) == Some(i)).map(|i| self.botones[i].id);
-                (antes.is_some(), id, antes.is_some())
-            }
-            _ => (false, None, false),
-        }
-    }
-
-    pub fn dibujar(&self, s: &Surface, p: &Paleta, activo: impl Fn(u16) -> bool) {
-        if self.flotante {
-            caja_flotante(s, self.rect(), 8, p);
-        }
-        for (i, b) in self.botones.iter().enumerate() {
-            let r = self.rect_boton(i);
-            if b.id == 0 {
-                s.fill_rect(Rect::new(r.x + 4, r.y + 4, 1, r.h.saturating_sub(8)), p.borde());
-                continue;
-            }
-            let encendido = activo(b.id);
-            let fondo = if self.presionado == Some(i) {
-                Some(p.control_presionado())
-            } else if encendido {
-                Some(mezclar(p.acento, p.fondo, 90))
-            } else if self.hover == Some(i) {
-                Some(p.control_hover())
-            } else {
-                None
-            };
-            if let Some(f) = fondo {
-                s.fill_rounded_rect(r, 6, f);
-            }
-            let lado = (self.lado as u32).saturating_sub(8).max(12);
-            b.icono.dibujar(s, r.centro().x, r.centro().y, lado, p.texto, p.acento);
-        }
-    }
-
-    pub fn dibujar_ayuda(&self, s: &Surface, p: &Paleta) {
-        if let (Some(i), None) = (self.hover, self.presionado) {
-            dibujar_ayuda_en(s, p, self.rect_boton(i), self.botones[i].ayuda);
-        }
-    }
-}
-
-/// Acceso rápido, en la barra de menú.
-pub const RAPIDA: &[BotonChico] = &[
-    bc(ic::NUEVO, id::NUEVO, "Nuevo (Ctrl+N)"),
-    bc(ic::ABRIR, id::ABRIR, "Abrir (Ctrl+O)"),
-    bc(ic::GUARDAR, id::GUARDAR, "Guardar (Ctrl+S)"),
-    SEPARADOR,
-    bc(ic::DESHACER, id::DESHACER, "Deshacer (Ctrl+Z)"),
-    bc(ic::REHACER, id::REHACER, "Rehacer (Ctrl+Y)"),
-];
-
-/// Barra flotante de la vista del modelo.
-pub const VISTA_MODELO: &[BotonChico] = &[
-    bc(ic::ENCUADRAR, id::ENCUADRAR, "Encuadrar (ver todo)"),
-    SEPARADOR,
-    bc(ic::ISOMETRICA, id::ISOMETRICA, "Isométrica"),
-    bc(ic::SUPERIOR, id::SUPERIOR, "Superior"),
-    bc(ic::FRONTAL, id::FRONTAL, "Frontal"),
-    bc(ic::LATERAL, id::LATERAL, "Lateral"),
-    SEPARADOR,
-    bc(ic::VISTA_SOLIDO, id::ESTILO_SOLIDO, "Sólido (sombreado con aristas)"),
-    bc(ic::VISTA_TRANSPARENTE, id::ESTILO_TRANSPARENTE, "Transparente (se ve lo de atrás)"),
-    bc(ic::VISTA_ALAMBRE, id::ESTILO_ALAMBRE, "Alambre (solo aristas)"),
-    SEPARADOR,
-    bc(ic::CROQUIS, id::VER_CROQUIS, "Volver al croquis"),
-];
-
-/// Barra flotante de la vista del programa.
-pub const VISTA_PROGRAMA: &[BotonChico] = &[
-    bc(ic::ENCUADRAR, id::ENCUADRAR, "Encuadrar (ver todo)"),
-    SEPARADOR,
-    bc(ic::ISOMETRICA, id::ISOMETRICA, "Isométrica"),
-    bc(ic::SUPERIOR, id::SUPERIOR, "Superior"),
-    bc(ic::FRONTAL, id::FRONTAL, "Frontal"),
-    bc(ic::LATERAL, id::LATERAL, "Lateral"),
-];
 
 #[cfg(test)]
 mod tests {
@@ -810,6 +661,9 @@ mod tests {
         c.procesar(&Evento::MouseMove(Point2D::new(1200, 400)), AREA, PESTANAS_R, 0);
         assert!(c.procesar(&Evento::MouseMove(p), AREA, PESTANAS_R, 0).0);
         assert!(!c.procesar(&Evento::MouseMove(Point2D::new(p.x + 1, p.y)), AREA, PESTANAS_R, 0).0);
+        // Por el fondo de la franja, sin botones: nada que dibujar.
+        c.procesar(&Evento::MouseMove(Point2D::new(1200, AREA.y + 30)), AREA, PESTANAS_R, 0);
+        assert!(!c.procesar(&Evento::MouseMove(Point2D::new(1250, AREA.y + 30)), AREA, PESTANAS_R, 0).0);
         // Lo del material, escondido, no se toca.
         let material = c.rect_pestana(PESTANA_MATERIAL);
         c.pestana = PESTANA_MATERIAL;
@@ -825,7 +679,6 @@ mod tests {
     /// 16 el chico) en los dos temas; la ayuda aparece bajo el puntero.
     #[test]
     fn se_enciende_y_se_dibuja() {
-        use rustgraph_logica::tensor::estado;
         let mut c = Cinta::nueva(tensores());
         c.pestana = PESTANA_SKETCH;
         let linea = Comando::Diseno(Accion::Herr(Herramienta::Linea));
