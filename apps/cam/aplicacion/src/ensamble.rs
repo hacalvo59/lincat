@@ -9,21 +9,23 @@ use crate::config::TextoFijo;
 use crate::masa::{Marco, Solido};
 use crate::render3d;
 use core::fmt::Write;
-use rustgraph_aspecto::{mezclar, Paleta};
+use rustgraph_aspecto::Paleta;
 use bus::Evento;
-use rustgraph_interfaz::{solo_lineas, Lineas};
-use rustgraph_logica::{Relaciones, TensorWidget};
+use rustgraph_logica::TensorWidget;
 use componentes::teclado::{codigo, Teclado};
 use componentes::vista::Camara;
 use motor::q64::{Caja3, Punto3, Q64};
 use motor::{Point2D, Rect};
 use rustgraph_render::{Rgb, Surface};
-use rustgraph_texto::{ancho_texto_con, dibujar_texto_con, Fuente};
+use rustgraph_texto::{dibujar_texto_con, Fuente};
+
+mod panel;
+pub use panel::CAMPOS;
+use panel::fila;
 
 pub const MAX_COMPONENTES: usize = 8;
 /// Ancho del panel de la izquierda.
 pub const ANCHO_PANEL: u32 = 250;
-const ALTO_FILA: i32 = 24;
 
 const fn alinear(n: usize) -> usize {
     (n + 15) & !15
@@ -88,23 +90,6 @@ fn tomar(buf: &mut [u8]) -> Option<(&mut Solido, &mut [u8])> {
     }
     let (este, resto) = resto.split_at_mut(n);
     Some((croquis::en_memoria::<Solido>(este)?, resto))
-}
-
-/// Campos del componente elegido.
-const ETIQUETAS_CAMPOS: [&str; 6] = ["X (mm)", "Y (mm)", "Z (mm)", "Giro X (°)", "Giro Y (°)", "Giro Z (°)"];
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum Zona {
-    Solapa(Solapa),
-    Fila(usize),
-    Campo(usize),
-    Color,
-    Ocultar,
-    Quitar,
-    Relacion(usize),
-    Tipo(TipoRelacion),
-    Valor,
-    Agregar,
 }
 
 /// Solapas del panel.
@@ -258,15 +243,6 @@ pub struct PropiedadesEnsamble {
     pub componentes: usize,
 }
 
-/// Cuántos campos de texto lleva (sus tensores los da `main`): los seis de la posición y el giro
-/// del componente elegido (0 a 5) y el valor de la relación ([`VALOR`]).
-pub const CAMPOS: usize = 7;
-/// El campo del valor de la relación (distancia o ángulo).
-const VALOR: u8 = 6;
-
-/// Los campos, declarados (del catálogo: los lleva el director; lo escrito vive en sus tensores).
-static DECLARADOS: Relaciones<CAMPOS, 0> = solo_lineas();
-
 pub struct Ensamble<'a> {
     piezas: [&'a mut Solido; MAX_COMPONENTES],
     componentes: [Componente; MAX_COMPONENTES],
@@ -286,13 +262,15 @@ pub struct Ensamble<'a> {
     caras_sel: [Option<RefCara>; 2],
     tipo_rel: TipoRelacion,
     solapa: Solapa,
-    campos: Lineas<&'a mut [TensorWidget], CAMPOS>,
+    /// El panel de la izquierda (del catálogo).
+    d: panel::DirectorPanel<'a>,
+    /// Dónde quedó ubicado el panel.
+    ubicado: Rect,
     pub teclado: Teclado,
     area: Rect,
     raton: Point2D,
     orbita: Option<(Point2D, bool)>,
     pulsado: Option<Point2D>,
-    hover: Option<Zona>,
     aviso: TextoFijo<160>,
     pub modificado: bool,
     /// Encuadrar al dibujar (se pidió antes de que la vista tuviera tamaño).
@@ -300,7 +278,7 @@ pub struct Ensamble<'a> {
 }
 
 impl<'a> Ensamble<'a> {
-    /// `tensores`: los de sus campos (al menos [`CAMPOS`]).
+    /// `tensores`: los de su panel (al menos [`CAMPOS`]).
     pub fn nuevo(memoria: &'a mut [u8], capa: &'a mut [u32], caras: &'a mut [u32], teclado: Teclado, tensores: &'a mut [TensorWidget]) -> Option<Self> {
         let mut resto = memoria;
         let mut piezas: [Option<&'a mut Solido>; MAX_COMPONENTES] = Default::default();
@@ -326,13 +304,13 @@ impl<'a> Ensamble<'a> {
             caras_sel: [None; 2],
             tipo_rel: TipoRelacion::Coincidente,
             solapa: Solapa::Componentes,
-            campos: Lineas::cargar_en(&DECLARADOS, tensores),
+            d: panel::cargar(tensores),
+            ubicado: Rect::new(0, 0, 0, 0),
             teclado,
             area: Rect::new(0, 0, 0, 0),
             raton: Point2D::new(0, 0),
             orbita: None,
             pulsado: None,
-            hover: None,
             aviso: TextoFijo::vacio(),
             modificado: false,
             encuadre_pendiente: false,
@@ -733,11 +711,9 @@ impl<'a> Ensamble<'a> {
         let c = self.componentes[i];
         for (k, v) in c.posicion.iter().chain(c.giro.iter()).enumerate() {
             let mut b = [0u8; 48];
-            self.campos.poner(k as u8, v.escribir_corto(3, &mut b));
+            self.poner_campo(k as u8, v.escribir_corto(3, &mut b));
         }
-        if self.campos.foco() != Some(VALOR) {
-            self.campos.enfocar(None);
-        }
+        self.sin_foco_en_campos();
     }
 
     /// Caja del conjunto en el mundo.
@@ -965,111 +941,18 @@ impl<'a> Ensamble<'a> {
         (cara != 0).then_some(crate::masa::cuerpo_de_cara(cara))
     }
 
-    // ── Panel ────────────────────────────────────────────────────────
-
-    fn rect_solapa(&self, s: Solapa) -> Rect {
-        let a = self.area;
-        match s {
-            Solapa::Componentes => Rect::new(a.x + 6, a.y + 4, 116, 26),
-            Solapa::Relaciones => Rect::new(a.x + 124, a.y + 4, 110, 26),
-        }
-    }
-
-    fn rect_relacion(&self, i: usize) -> Rect {
-        Rect::new(self.area.x + 6, self.area.y + 36 + i as i32 * 22, ANCHO_PANEL - 12, 22)
-    }
-
-    fn y_editor(&self) -> i32 {
-        self.area.y + 36 + 10 * 22 + 14
-    }
-
-    fn rect_tipo(&self, t: TipoRelacion) -> Rect {
-        let k = TipoRelacion::TODAS.iter().position(|x| *x == t).unwrap_or(0) as i32;
-        let w = (ANCHO_PANEL as i32 - 26) / 2;
-        Rect::new(self.area.x + 10 + (k % 2) * (w + 6), self.y_editor() + 44 + (k / 2) * 32, w as u32, 28)
-    }
-
-    fn rect_valor(&self) -> Rect {
-        Rect::new(self.area.x + 110, self.y_editor() + 44 + 2 * 32 + 6, ANCHO_PANEL - 120, 28)
-    }
-
-    fn rect_agregar(&self) -> Rect {
-        Rect::new(self.area.x + 10, self.y_editor() + 44 + 3 * 32 + 12, ANCHO_PANEL - 20, 30)
-    }
-
-    fn rect_fila(&self, i: usize) -> Rect {
-        Rect::new(self.area.x + 6, self.area.y + 36 + i as i32 * ALTO_FILA, ANCHO_PANEL - 12, ALTO_FILA as u32)
-    }
-
-    fn y_propiedades(&self) -> i32 {
-        self.area.y + 36 + MAX_COMPONENTES as i32 * ALTO_FILA + 16
-    }
-
-    fn rect_campo(&self, k: usize) -> Rect {
-        let y = self.y_propiedades() + 26 + k as i32 * 34;
-        Rect::new(self.area.x + 110, y, ANCHO_PANEL - 120, 28)
-    }
-
-    fn rect_boton(&self, z: Zona) -> Rect {
-        let y = self.y_propiedades() + 26 + 6 * 34 + 6;
-        let w = (ANCHO_PANEL as i32 - 32) / 3;
-        let k = match z {
-            Zona::Color => 0,
-            Zona::Ocultar => 1,
-            _ => 2,
-        };
-        Rect::new(self.area.x + 10 + k * (w + 6), y, w as u32, 28)
-    }
-
-    fn zona_en(&self, p: Point2D) -> Option<Zona> {
-        for s in [Solapa::Componentes, Solapa::Relaciones] {
-            if self.rect_solapa(s).contains(p) {
-                return Some(Zona::Solapa(s));
-            }
-        }
-        if self.solapa == Solapa::Relaciones {
-            for i in 0..self.n_rel.min(10) {
-                if self.rect_relacion(i).contains(p) {
-                    return Some(Zona::Relacion(i));
-                }
-            }
-            if self.caras_sel[1].is_none() {
-                return None;
-            }
-            if let Some(t) = TipoRelacion::TODAS.iter().copied().find(|&t| self.rect_tipo(t).contains(p)) {
-                return Some(Zona::Tipo(t));
-            }
-            if self.rect_valor().contains(p) {
-                return Some(Zona::Valor);
-            }
-            return self.rect_agregar().contains(p).then_some(Zona::Agregar);
-        }
-        for i in 0..self.n {
-            if self.rect_fila(i).contains(p) {
-                return Some(Zona::Fila(i));
-            }
-        }
-        self.elegido?;
-        for k in 0..6 {
-            if self.rect_campo(k).contains(p) {
-                return Some(Zona::Campo(k));
-            }
-        }
-        [Zona::Color, Zona::Ocultar, Zona::Quitar].into_iter().find(|&z| self.rect_boton(z).contains(p))
-    }
-
     /// Aplica los seis campos al componente elegido.
     fn aplicar_campos(&mut self) {
         let Some(i) = self.elegido else { return };
         let mut v = [Q64::CERO; 6];
         for k in 0..6 {
-            let t: TextoFijo<32> = TextoFijo::de(self.campos.campo(k as u8).texto().trim());
+            let t: TextoFijo<32> = TextoFijo::de(self.linea(fila::CAMPOS + k as u8).texto().trim());
             let t = t.como_str().replace_coma();
             match Q64::leer(t.como_bytes()) {
                 Some(x) => v[k] = x,
                 None => {
                     let mut a: TextoFijo<80> = TextoFijo::vacio();
-                    let _ = write!(a, "\"{}\" no es un número válido.", ETIQUETAS_CAMPOS[k]);
+                    let _ = write!(a, "\"{}\" no es un número válido.", panel::ETIQUETAS_CAMPOS[k]);
                     self.avisar(a.como_str());
                     return;
                 }
@@ -1087,7 +970,7 @@ impl<'a> Ensamble<'a> {
         };
         let valor = match self.tipo_rel {
             TipoRelacion::Distancia | TipoRelacion::Angulo => {
-                let t: TextoFijo<32> = TextoFijo::de(self.campos.campo(VALOR).texto().trim());
+                let t: TextoFijo<32> = TextoFijo::de(self.linea(fila::VALOR).texto().trim());
                 match Q64::leer(t.como_str().replace_coma().como_bytes()) {
                     Some(v) => v,
                     None => {
@@ -1104,49 +987,7 @@ impl<'a> Ensamble<'a> {
     /// Elige el tipo de relación del editor.
     pub fn fijar_tipo_relacion(&mut self, t: TipoRelacion) {
         self.tipo_rel = t;
-        if matches!(t, TipoRelacion::Distancia | TipoRelacion::Angulo) {
-            self.campos.enfocar(Some(VALOR));
-        } else if self.campos.foco() == Some(VALOR) {
-            self.campos.enfocar(None);
-        }
-    }
-
-    fn clic_panel(&mut self, z: Zona) {
-        match z {
-            Zona::Solapa(s) => self.solapa = s,
-            Zona::Relacion(i) => self.sel_rel = if self.sel_rel == Some(i) { None } else { Some(i) },
-            Zona::Tipo(t) => self.fijar_tipo_relacion(t),
-            Zona::Valor => self.campos.enfocar(Some(VALOR)),
-            Zona::Agregar => {
-                self.agregar_relacion_elegida();
-            }
-            Zona::Fila(i) => {
-                self.elegido = Some(i);
-                self.cargar_campos();
-            }
-            Zona::Campo(k) => self.campos.enfocar(Some(k as u8)),
-            Zona::Color => {
-                if let Some(i) = self.elegido {
-                    let c = &mut self.componentes[i];
-                    let colores = crate::diseno::COLORES;
-                    let k = colores.iter().position(|x| *x == c.color).map_or(0, |k| (k + 1) % colores.len());
-                    c.color = colores[k];
-                    // Solo la apariencia: no se retraza.
-                    self.modificado = true;
-                }
-            }
-            Zona::Ocultar => {
-                if let Some(i) = self.elegido {
-                    self.componentes[i].oculto = !self.componentes[i].oculto;
-                    self.tocar();
-                }
-            }
-            Zona::Quitar => {
-                if let Some(i) = self.elegido {
-                    self.quitar(i);
-                }
-            }
-        }
+        self.enfocar_valor(matches!(t, TipoRelacion::Distancia | TipoRelacion::Angulo));
     }
 
     /// Indicación para la barra de estado.
@@ -1175,13 +1016,18 @@ impl<'a> Ensamble<'a> {
                 self.teclado.registrar(k, false);
                 return false;
             }
+            Evento::MouseMove(p) | Evento::MouseClick(p) | Evento::MouseSuelto(p) => self.raton = p,
             _ => {}
+        }
+        // El panel primero: lo que es suyo no llega a la vista.
+        let (dibujar, suyo) = self.procesar_panel(ev);
+        if suyo {
+            self.pulsado = None;
+            return true;
         }
         let lienzo = self.lienzo();
         match *ev {
             Evento::MouseMove(p) => {
-                self.raton = p;
-                self.hover = self.zona_en(p);
                 if let Some(d) = self.pulsado {
                     if (p.x - d.x).abs() > 4 || (p.y - d.y).abs() > 4 {
                         self.pulsado = None;
@@ -1192,19 +1038,16 @@ impl<'a> Ensamble<'a> {
                     let (dx, dy) = (p.x - desde.x, p.y - desde.y);
                     if desplazar { self.camara.desplazar(dx, dy) } else { self.camara.orbitar(dx, dy) }
                     self.orbita = Some((p, desplazar));
-                }
-                true
-            }
-            Evento::MouseClick(p) => {
-                if let Some(z) = self.zona_en(p) {
-                    self.clic_panel(z);
                     return true;
                 }
-                if lienzo.contains(p) {
+                dibujar
+            }
+            Evento::MouseClick(p) => {
+                if lienzo.contains(p) && !self.en_panel(p) {
                     self.pulsado = Some(p);
                     return true;
                 }
-                false
+                dibujar
             }
             Evento::MouseSuelto(p) => {
                 if self.pulsado.take().is_some() {
@@ -1228,57 +1071,28 @@ impl<'a> Ensamble<'a> {
                 self.camara.zoom(d, self.raton, lienzo);
                 true
             }
-            Evento::TeclaPresionada(k) => {
-                let t = self.teclado;
-                if self.campos.foco() == Some(VALOR) {
-                    match k {
-                        codigo::ENTER | codigo::KP_ENTER => {
-                            self.agregar_relacion_elegida();
-                        }
-                        codigo::ESC => self.campos.enfocar(None),
-                        _ => {
-                            self.campos.tecla(VALOR, k, &t);
-                        }
+            Evento::TeclaPresionada(k) => match k {
+                codigo::SUPRIMIR => {
+                    if let (Solapa::Relaciones, Some(i)) = (self.solapa, self.sel_rel) {
+                        self.quitar_relacion(i);
+                    } else if let Some(i) = self.elegido {
+                        self.quitar(i);
                     }
-                    return true;
+                    true
                 }
-                if let Some(f) = self.campos.foco() {
-                    match k {
-                        codigo::ENTER | codigo::KP_ENTER => self.aplicar_campos(),
-                        codigo::TAB => {
-                            self.campos.enfocar(Some((f + 1) % 6));
-                            self.aplicar_campos();
-                        }
-                        codigo::ESC => self.cargar_campos(),
-                        _ => {
-                            self.campos.tecla(f, k, &t);
-                        }
-                    }
-                    return true;
+                codigo::ESC => {
+                    self.elegido = None;
+                    true
                 }
-                match k {
-                    codigo::SUPRIMIR => {
-                        if let (Solapa::Relaciones, Some(i)) = (self.solapa, self.sel_rel) {
-                            self.quitar_relacion(i);
-                        } else if let Some(i) = self.elegido {
-                            self.quitar(i);
-                        }
-                        true
-                    }
-                    codigo::ESC => {
-                        self.elegido = None;
-                        true
-                    }
-                    _ => false,
-                }
-            }
-            _ => false,
+                _ => false,
+            },
+            _ => dibujar,
         }
     }
 
     /// ¿Hay un campo escribiéndose? (la app no usa las teclas como atajos)
     pub fn escribiendo(&self) -> bool {
-        self.campos.foco().is_some()
+        self.campo_con_foco().is_some()
     }
 
     // ── Dibujo ───────────────────────────────────────────────────────
@@ -1345,112 +1159,6 @@ impl<'a> Ensamble<'a> {
             dibujar_texto_con(s, bx + dx * 4 / 3 - 4, by - dy * 4 / 3 - 8, letra, &Fuente::PEQUENA, color);
         }
         dibujar_texto_con(s, l.x + 14, l.bottom() as i32 - 24, "*Ensamblaje", &Fuente::PEQUENA, p.texto_tenue);
-    }
-
-    fn dibujar_panel(&self, s: &Surface, p: &Paleta) {
-        let a = self.area;
-        let panel = Rect::new(a.x, a.y, ANCHO_PANEL, a.h);
-        s.fill_rect(panel, p.fondo);
-        s.fill_rect(Rect::new(panel.right() as i32 - 1, a.y, 1, a.h), p.borde());
-        s.fill_rect(Rect::new(a.x, a.y, ANCHO_PANEL - 1, 30), p.cabecera);
-        for (sol, nombre, n) in [(Solapa::Componentes, "Componentes", self.n), (Solapa::Relaciones, "Relaciones", self.n_rel)] {
-            let r = self.rect_solapa(sol);
-            let activa = self.solapa == sol;
-            if activa {
-                s.fill_rect(r, p.fondo);
-                s.fill_rect(Rect::new(r.x, r.y, r.w, 2), p.acento);
-            } else if self.hover == Some(Zona::Solapa(sol)) {
-                s.fill_rect(r, p.control_hover());
-            }
-            let mut t: TextoFijo<40> = TextoFijo::vacio();
-            let _ = write!(t, "{} ({})", nombre, n);
-            let w = ancho_texto_con(t.como_str(), &Fuente::PEQUENA) as i32;
-            dibujar_texto_con(s, r.x + (r.w as i32 - w) / 2, r.y + 5, t.como_str(), &Fuente::PEQUENA, if activa { p.texto } else { p.texto_tenue });
-        }
-        if self.solapa == Solapa::Relaciones {
-            self.dibujar_relaciones(s, p);
-            return;
-        }
-        for (i, c) in self.componentes[..self.n].iter().enumerate() {
-            let r = self.rect_fila(i);
-            if self.elegido == Some(i) {
-                s.fill_rounded_rect(r, 4, mezclar(p.acento, p.fondo, 60));
-            } else if self.hover == Some(Zona::Fila(i)) {
-                s.fill_rounded_rect(r, 4, p.control_hover());
-            }
-            crate::iconos::CUERPO.dibujar(s, r.x + 12, r.centro().y, 16, p.texto, p.acento);
-            dibujar_texto_con(s, r.x + 26, r.y + 4, c.nombre.como_str(), &Fuente::PEQUENA, if c.oculto { p.texto_tenue } else { p.texto });
-            s.fill_rounded_rect(Rect::new(r.right() as i32 - 18, r.y + 6, 12, 12), 3, Rgb::new(c.color[0], c.color[1], c.color[2]));
-        }
-        let Some(i) = self.elegido else { return };
-        let y = self.y_propiedades();
-        let mut t: TextoFijo<64> = TextoFijo::vacio();
-        let _ = write!(t, "Colocación de {}", self.componentes[i].nombre.como_str());
-        dibujar_texto_con(s, a.x + 10, y, t.como_str(), &Fuente::NEGRITA, p.texto_tenue);
-        for k in 0..6 {
-            let r = self.rect_campo(k);
-            dibujar_texto_con(s, a.x + 10, r.y + 6, ETIQUETAS_CAMPOS[k], &Fuente::PEQUENA, p.texto_tenue);
-            self.campos.dibujar_en(s, p, k as u8, r, "");
-        }
-        for (z, texto) in [(Zona::Color, "Color"), (Zona::Ocultar, if self.componentes[i].oculto { "Mostrar" } else { "Ocultar" }), (Zona::Quitar, "Quitar")] {
-            let r = self.rect_boton(z);
-            s.fill_rounded_rect(r, 6, if self.hover == Some(z) { p.control_hover() } else { p.control() });
-            let w = ancho_texto_con(texto, &Fuente::PEQUENA) as i32;
-            dibujar_texto_con(s, r.x + (r.w as i32 - w) / 2, r.y + 6, texto, &Fuente::PEQUENA, if z == Zona::Quitar { p.destructivo } else { p.texto });
-        }
-    }
-}
-
-impl Ensamble<'_> {
-    fn dibujar_relaciones(&self, s: &Surface, p: &Paleta) {
-        let a = self.area;
-        if self.n_rel == 0 {
-            dibujar_texto_con(s, a.x + 10, a.y + 42, "Sin relaciones.", &Fuente::PEQUENA, p.texto_tenue);
-        }
-        for (i, r) in self.relaciones[..self.n_rel.min(10)].iter().enumerate() {
-            let fila = self.rect_relacion(i);
-            if self.sel_rel == Some(i) {
-                s.fill_rounded_rect(fila, 4, mezclar(p.acento, p.fondo, 60));
-            } else if self.hover == Some(Zona::Relacion(i)) {
-                s.fill_rounded_rect(fila, 4, p.control_hover());
-            }
-            let mut t: TextoFijo<96> = TextoFijo::vacio();
-            let nombre = |c: u8| self.componentes[(c as usize).min(MAX_COMPONENTES - 1)].nombre;
-            let _ = write!(t, "{}  {} – {}", r.tipo.nombre(), nombre(r.a.comp).como_str(), nombre(r.b.comp).como_str());
-            if matches!(r.tipo, TipoRelacion::Distancia | TipoRelacion::Angulo) {
-                let mut b = [0u8; 48];
-                let _ = write!(t, "  {}{}", r.valor.escribir_corto(2, &mut b), if r.tipo == TipoRelacion::Angulo { "°" } else { " mm" });
-            }
-            dibujar_texto_con(s, fila.x + 6, fila.y + 3, t.como_str(), &Fuente::PEQUENA, p.texto);
-        }
-        let y = self.y_editor();
-        s.fill_rect(Rect::new(a.x + 10, y - 6, ANCHO_PANEL - 20, 1), p.borde());
-        dibujar_texto_con(s, a.x + 10, y, "Relación nueva", &Fuente::NEGRITA, p.texto_tenue);
-        let estado = match self.caras_sel {
-            [None, _] => "Clic en una cara de un componente.",
-            [Some(_), None] => "Mayús+clic en una cara de otro componente.",
-            _ => "Elegí el tipo y Agregar.",
-        };
-        dibujar_texto_con(s, a.x + 10, y + 20, estado, &Fuente::PEQUENA, p.texto_tenue);
-        if self.caras_sel[1].is_none() {
-            return;
-        }
-        for t in TipoRelacion::TODAS {
-            let r = self.rect_tipo(t);
-            let activo = self.tipo_rel == t;
-            s.fill_rounded_rect(r, 6, if activo { p.acento } else if self.hover == Some(Zona::Tipo(t)) { p.control_hover() } else { p.control() });
-            let w = ancho_texto_con(t.nombre(), &Fuente::PEQUENA) as i32;
-            dibujar_texto_con(s, r.x + (r.w as i32 - w) / 2, r.y + 6, t.nombre(), &Fuente::PEQUENA, if activo { p.sobre_acento } else { p.texto });
-        }
-        if matches!(self.tipo_rel, TipoRelacion::Distancia | TipoRelacion::Angulo) {
-            let r = self.rect_valor();
-            dibujar_texto_con(s, a.x + 10, r.y + 6, if self.tipo_rel == TipoRelacion::Angulo { "Ángulo (°)" } else { "Distancia (mm)" }, &Fuente::PEQUENA, p.texto_tenue);
-            self.campos.dibujar_en(s, p, VALOR, r, "");
-        }
-        let r = self.rect_agregar();
-        s.fill_rounded_rect(r, 6, if self.hover == Some(Zona::Agregar) { p.control_hover() } else { p.control() });
-        let w = ancho_texto_con("Agregar relación", &Fuente::PEQUENA) as i32;
-        dibujar_texto_con(s, r.x + (r.w as i32 - w) / 2, r.y + 7, "Agregar relación", &Fuente::PEQUENA, p.texto);
     }
 }
 

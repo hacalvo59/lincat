@@ -543,6 +543,17 @@ fn main() {
         app.dibujar(&s, 0);
         app.dibujar(&s, 0);
         guardar("1i_ensamblaje.png", &s);
+        // La pestaña de las relaciones: una distancia entre las caras de abajo.
+        let abajo = |a: &cam::App, k| a.ensamble.cara_plana(k, [Q64::CERO, Q64::CERO, Q64::de_entero(-1)]);
+        if let (Some(c0), Some(c1)) = (abajo(&app, 0), abajo(&app, 1)) {
+            app.ensamble.agregar_relacion(cam::ensamble::TipoRelacion::Distancia, Q64::de_entero(40), c0, c1);
+        }
+        for e in [Evento::MouseMove(Point2D::new(150, 189)), Evento::MouseClick(Point2D::new(150, 189)), Evento::MouseSuelto(Point2D::new(150, 189))] {
+            app.evento(&e);
+        }
+        app.dibujar(&s, 0);
+        app.dibujar(&s, 0);
+        guardar("1i_relaciones.png", &s);
         let _ = std::fs::remove_file(&ruta);
     }
 
