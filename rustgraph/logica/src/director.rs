@@ -352,6 +352,12 @@ pub struct Director<'a, S, const R: usize, const O: usize> {
     pantalla: [Q64; 2],
     /// Por entidad que apila (panel, ventana): el alto ya ocupado adentro, al colocar.
     apilado: [i64; R],
+    /// Por divisor: la posición de la raya con que se colocaron sus lados (si cambia, se
+    /// vuelven a colocar al final de la vuelta).
+    partido: [i64; R],
+    /// El que tomó el clic: hasta que se suelta el botón, el ratón es suyo primero (arrastrar
+    /// una raya, un deslizador o un nodo por encima de otros). `NINGUNO` si no hay.
+    captura: u16,
 }
 
 impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const O: usize> Director<'a, S, R, O> {
@@ -399,13 +405,107 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             n_paneles: app.paneles.len(),
             pantalla: app.pantalla,
             apilado: [0; R],
+            partido: [0; R],
+            captura: NINGUNO,
         };
         d.paneles[..app.paneles.len()].copy_from_slice(app.paneles);
         for e in 0..n {
             d.unir(e as u8, app)?;
         }
         d.colocar_todos()?;
+        // Lo que va a los lados de un divisor tiene que entrar con la raya en cualquier lugar.
+        for e in 0..n as u8 {
+            if d.es_divisor(e) && d.divisor_de(e).is_none() {
+                d.probar_divisor(e)?;
+            }
+        }
         Ok(d)
+    }
+
+    fn es_divisor(&self, e: u8) -> bool {
+        self.widget(e) == Some(widget::DIVISOR)
+    }
+
+    /// El de afuera de `e`, si va adentro de otro (en un panel, una celda o un lado).
+    fn afuera_de(&self, e: u8) -> Option<u8> {
+        match self.rel.fila(e)?.lugar {
+            Lugar::Dentro { de, .. } | Lugar::Celda { de, .. } | Lugar::Lado { de, .. } => Some(de),
+            _ => None,
+        }
+    }
+
+    /// ¿Va `e` adentro de `de` (directamente o adentro de algo que va adentro)?
+    fn desciende(&self, e: u8, de: u8) -> bool {
+        let mut e = e;
+        while let Some(a) = self.afuera_de(e) {
+            if a == de {
+                return true;
+            }
+            e = a;
+        }
+        false
+    }
+
+    /// El divisor más cercano que tiene a `e` adentro, si hay.
+    fn divisor_de(&self, e: u8) -> Option<u8> {
+        let mut e = e;
+        while let Some(a) = self.afuera_de(e) {
+            if self.es_divisor(a) {
+                return Some(a);
+            }
+            e = a;
+        }
+        None
+    }
+
+    /// Vuelve a colocar todo lo que va adentro del divisor `d` (en el orden de la tabla: lo de
+    /// afuera antes que lo de adentro) y guarda la posición de la raya.
+    fn recolocar_en(&mut self, d: u8) -> Result<(), ErrorCarga> {
+        for e in d as usize + 1..self.n {
+            if self.desciende(e as u8, d) {
+                self.apilado[e] = 0;
+            }
+        }
+        for e in d as usize + 1..self.n {
+            if self.desciende(e as u8, d) {
+                self.colocar(e as u8)?;
+                if self.es_divisor(e as u8) {
+                    self.partido[e] = crate::divisor::posicion(&self.tensores.as_ref()[e]);
+                }
+            }
+        }
+        self.partido[d as usize] = crate::divisor::posicion(&self.tensores.as_ref()[d as usize]);
+        Ok(())
+    }
+
+    /// Prueba el divisor `d` con la raya en sus dos puntas (y, en cada una, los divisores que
+    /// tiene adentro): si algo de un lado no entra, lo dice. Lo deja como estaba.
+    fn probar_divisor(&mut self, d: u8) -> Result<(), ErrorCarga> {
+        let casilla = Dir::nueva(capa::CONTENIDO, cn::VALOR);
+        let antes = self.tensores.as_ref()[d as usize].leer(casilla);
+        // La posición se recorta a lo que permite el área: cero es la punta de un lado y un
+        // número enorme la del otro.
+        for punta in [0, 1 << 40] {
+            assert!(self.tensores.as_mut()[d as usize].escribir(casilla, Q64::de_entero(punta)));
+            self.recolocar_en(d)?;
+            for c in d as usize + 1..self.n {
+                if self.divisor_de(c as u8) == Some(d) && self.es_divisor(c as u8) {
+                    self.probar_divisor(c as u8)?;
+                }
+            }
+        }
+        assert!(self.tensores.as_mut()[d as usize].escribir(casilla, antes));
+        self.recolocar_en(d)
+    }
+
+    /// Al final de la vuelta: si una raya se movió, lo de sus lados va a su nuevo lugar (se
+    /// probó al cargar con la raya en sus dos puntas: siempre entra).
+    fn seguir_divisores(&mut self) {
+        for d in 0..self.n {
+            if self.es_divisor(d as u8) && crate::divisor::posicion(&self.tensores.as_ref()[d]) != self.partido[d] {
+                self.recolocar_en(d as u8).expect("lo de los lados se probó al cargar con la raya en sus dos puntas");
+            }
+        }
     }
 
     /// Une una fila: su nodo, su destino y los de sus opciones; y le da su tensor.
@@ -540,6 +640,9 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         self.apilado = [0; R];
         for e in 0..self.n {
             self.colocar(e as u8)?;
+            if self.es_divisor(e as u8) {
+                self.partido[e] = crate::divisor::posicion(&self.tensores.as_ref()[e]);
+            }
         }
         Ok(())
     }
@@ -550,6 +653,11 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         let q = Q64::de_entero;
         let (de, afuera) = match fila.lugar {
             Lugar::Dentro { de, .. } | Lugar::Celda { de, .. } => (de, *self.rel.fila(de).expect("Relaciones lo revisó")),
+            Lugar::Lado { de, lado } => {
+                // La zona entera de su lado, como la parte el divisor.
+                let p = crate::divisor::partes(&self.tensores.as_ref()[de as usize]);
+                return Ok(p[if lado == 0 { 0 } else { 2 }].map(Q64::de_entero));
+            }
             Lugar::En(r) => return Ok(r),
             Lugar::BordeDerecho(_) => unreachable!("la caja del borde se coloca aparte"),
         };
@@ -613,7 +721,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         let fila = *self.rel.fila(e).expect("la fila existe");
         let q = Q64::de_entero;
         match fila.lugar {
-            Lugar::En(_) | Lugar::Dentro { .. } | Lugar::Celda { .. } => {
+            Lugar::En(_) | Lugar::Dentro { .. } | Lugar::Celda { .. } | Lugar::Lado { .. } => {
                 let r = self.rect_de_lugar(e, &fila)?;
                 if fila.widget == widget::CONTEXTUAL {
                     return self.colocar_contextual(e, &fila, r);
@@ -1085,8 +1193,11 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         // Un clic que tomó uno de más arriba: los de abajo pierden el foco (el clic fue en otro
         // lado, aunque a ellos les llegue como nada).
         let mut clic_en_otro = false;
-        // El de más arriba primero (el último declarado).
-        for e in (0..self.n).rev() {
+        // El de más arriba primero (el último declarado); con el botón apretado, el que tomó el
+        // clic va antes que todos al moverse y al soltar (un clic nuevo empieza de cero).
+        let captor = if matches!(e_vuelta.suceso, Suceso::Movio | Suceso::Suelto) && (self.captura as usize) < self.n { Some(self.captura as usize) } else { None };
+        let mut tomo_el_clic = None;
+        for e in captor.into_iter().chain((0..self.n).rev().filter(|&e| Some(e) != captor)) {
             let fila = *self.rel.fila(e as u8).expect("la fila existe");
             let t = &mut self.tensores.as_mut()[e];
             // El aviso dura una vuelta.
@@ -1161,6 +1272,9 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                 // (Un diálogo abierto se queda con todo, pero al cerrarse el foco sigue donde
                 // estaba.)
                 clic_en_otro = e_vuelta.suceso == Suceso::Clic && !es_dialogo(fila.widget) && fila.widget != widget::ARCHIVOS;
+                if e_vuelta.suceso == Suceso::Clic {
+                    tomo_el_clic = Some(e as u16);
+                }
                 e_vuelta.suceso = Suceso::Nada;
             }
         }
@@ -1175,6 +1289,13 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                 }
             }
         }
+        // La captura empieza con el clic que alguien tomó y termina al soltar el botón.
+        match entrada.suceso {
+            Suceso::Clic => self.captura = tomo_el_clic.unwrap_or(NINGUNO),
+            Suceso::Suelto => self.captura = NINGUNO,
+            _ => {}
+        }
+        self.seguir_divisores();
         s
     }
 
@@ -1412,7 +1533,7 @@ fn distancia(a: &[u8], b: &[u8]) -> Option<usize> {
 mod tests {
     extern crate std;
     use super::*;
-    use crate::relaciones::Opcion;
+    use crate::relaciones::{ErrorRelacion, Opcion};
     use crate::tensor::NINGUNO as SIN_RENGLON;
     use rustgraph_catalogo::{capa, widget};
     use rustgraph_teclado::codigo;
@@ -1655,5 +1776,120 @@ mod tests {
         assert_eq!(distancia(b"", b"abc"), Some(3));
         assert_eq!(parecido("guradar", &["guardar", "abrir"]), Some("guardar"));
         assert_eq!(parecido("xyz", &["guardar"]), None);
+    }
+
+    /// Un divisor de 600 × 300 con la raya a 200 y `minimo` por lado, un panel en cada lado y
+    /// un botón de 100 en el de la derecha.
+    fn partido(minimo: i64) -> Relaciones<8, 8> {
+        let mut r = Relaciones::nueva();
+        r.agregar(widget::DIVISOR, "", Lugar::En([q(0), q(0), q(600), q(300)]), "").unwrap();
+        r.rango(q(minimo), q(1_000_000)).unwrap();
+        r.valor(q(200)).unwrap();
+        r.agregar(widget::PANEL, "Árbol", Lugar::Lado { de: 0, lado: 0 }, "").unwrap();
+        r.agregar(widget::PANEL, "Editor", Lugar::Lado { de: 0, lado: 1 }, "").unwrap();
+        r.agregar(widget::BOTON, "Correr", Lugar::Dentro { de: 2, ancho: q(100), alto: q(30) }, "").unwrap();
+        r
+    }
+
+    #[test]
+    fn lo_de_los_lados_sigue_a_la_raya() {
+        let r = partido(150);
+        let mut ts: [TensorWidget; 8] = core::array::from_fn(|_| TensorWidget::nuevo());
+        let mut d = Director::cargar(&r, &app(), &mut ts).unwrap();
+        assert_eq!(d.lugar(1), Some([0, 0, 200, 300]));
+        assert_eq!(d.lugar(2), Some([206, 0, 394, 300]));
+        assert_eq!(d.lugar(3).unwrap()[0], 206 + RELLENO);
+        // Se toma la raya y se la lleva 100 a la derecha: al final de la misma vuelta, los
+        // paneles y el botón ya están en su nuevo lugar.
+        d.vuelta(&Entrada::en(203, 150, Suceso::Clic), 0);
+        d.vuelta(&Entrada::en(303, 150, Suceso::Movio), 0);
+        assert_eq!(d.partir_divisor(0).unwrap()[0], [0, 0, 300, 300]);
+        assert_eq!(d.lugar(1), Some([0, 0, 300, 300]));
+        assert_eq!(d.lugar(2), Some([306, 0, 294, 300]));
+        assert_eq!(d.lugar(3).unwrap()[0], 306 + RELLENO);
+        // Más allá del mínimo del otro lado no va: el botón sigue entrando.
+        d.vuelta(&Entrada::en(900, 150, Suceso::Movio), 0);
+        d.vuelta(&Entrada::en(900, 150, Suceso::Suelto), 0);
+        assert_eq!(d.lugar(2), Some([450, 0, 150, 300]));
+        assert_eq!(d.lugar(3).unwrap()[0], 450 + RELLENO);
+        // Un clic en el botón es del botón.
+        d.vuelta(&Entrada::en(470, 20, Suceso::Clic), 0);
+        assert_ne!(d.tensor(3).unwrap().bits(c0::ESTADO) & estado::TOMADO, 0);
+    }
+
+    #[test]
+    fn lo_que_no_entra_en_un_lado_se_dice_al_cargar() {
+        // Con 40 por lado, el botón de 100 no entra cuando la raya va a la derecha del todo:
+        // se dice al cargar, aunque con la raya donde arranca entre.
+        let r = partido(40);
+        let mut ts: [TensorWidget; 8] = core::array::from_fn(|_| TensorWidget::nuevo());
+        let Err(e) = Director::cargar(&r, &app(), &mut ts) else { panic!("el botón no entra con la raya en la punta") };
+        assert_eq!((e.tipo, e.entidad, e.nombre), (TipoError::NoEntraAdentro, 3, "Correr"));
+        assert_eq!(e.tiene, 2 * RELLENO as usize + 100 - 40);
+        // Con 120, justo.
+        let r = partido(120);
+        let mut ts: [TensorWidget; 8] = core::array::from_fn(|_| TensorWidget::nuevo());
+        let d = Director::cargar(&r, &app(), &mut ts).unwrap();
+        assert_eq!(d.lugar(1), Some([0, 0, 200, 300]), "probarlo lo deja como estaba");
+    }
+
+    #[test]
+    fn un_divisor_adentro_de_otro() {
+        let mut r: Relaciones<8, 8> = Relaciones::nueva();
+        r.agregar(widget::DIVISOR, "", Lugar::En([q(0), q(0), q(600), q(400)]), "").unwrap();
+        r.valor(q(200)).unwrap();
+        r.agregar(widget::DIVISOR, "", Lugar::Lado { de: 0, lado: 1 }, "").unwrap();
+        r.variante(rustgraph_catalogo::variante::HORIZONTAL).unwrap();
+        r.valor(q(300)).unwrap();
+        r.agregar(widget::PANEL, "Terminal", Lugar::Lado { de: 1, lado: 1 }, "").unwrap();
+        let mut ts: [TensorWidget; 8] = core::array::from_fn(|_| TensorWidget::nuevo());
+        let mut d = Director::cargar(&r, &app(), &mut ts).unwrap();
+        assert_eq!(d.lugar(1), Some([206, 0, 394, 400]));
+        assert_eq!(d.lugar(2), Some([206, 306, 394, 94]));
+        // La raya de afuera, 50 a la izquierda: el de adentro y su panel se agrandan.
+        d.vuelta(&Entrada::en(203, 100, Suceso::Clic), 0);
+        d.vuelta(&Entrada::en(153, 100, Suceso::Movio), 0);
+        assert_eq!(d.lugar(2), Some([156, 306, 444, 94]));
+        d.vuelta(&Entrada::en(153, 100, Suceso::Suelto), 0);
+        // La de adentro, 100 arriba.
+        d.vuelta(&Entrada::en(300, 303, Suceso::Clic), 0);
+        d.vuelta(&Entrada::en(300, 203, Suceso::Movio), 0);
+        assert_eq!(d.lugar(2), Some([156, 206, 444, 194]));
+    }
+
+    #[test]
+    fn los_lados_son_de_un_divisor() {
+        let mut r: Relaciones<8, 8> = Relaciones::nueva();
+        r.agregar(widget::PANEL, "", Lugar::En([q(0), q(0), q(600), q(300)]), "").unwrap();
+        assert_eq!(r.agregar(widget::BOTON, "", Lugar::Lado { de: 0, lado: 0 }, ""), Err(ErrorRelacion::NoEsDivisor));
+        r.agregar(widget::DIVISOR, "", Lugar::En([q(0), q(0), q(600), q(300)]), "").unwrap();
+        assert_eq!(r.agregar(widget::BOTON, "", Lugar::Lado { de: 1, lado: 2 }, ""), Err(ErrorRelacion::LadoFuera));
+        assert_eq!(r.agregar(widget::BOTON, "", Lugar::Lado { de: 5, lado: 0 }, ""), Err(ErrorRelacion::ContenedorDesconocido(5)));
+        assert_eq!(r.agregar(widget::BOTON, "", Lugar::Dentro { de: 1, ancho: q(0), alto: q(0) }, ""), Err(ErrorRelacion::NoApila));
+    }
+
+    #[test]
+    fn el_que_tomo_el_clic_tiene_el_raton_hasta_soltar() {
+        // Un deslizador y, encima (declarado después), un botón por donde pasa el arrastre.
+        let mut r: Relaciones<4, 0> = Relaciones::nueva();
+        r.agregar(widget::DESLIZADOR, "", Lugar::En([q(0), q(100), q(400), q(40)]), "").unwrap();
+        r.rango(q(0), q(100)).unwrap();
+        r.agregar(widget::BOTON, "Correr", Lugar::En([q(250), q(90), q(100), q(60)]), "preguntar").unwrap();
+        let mut ts = tensores();
+        let mut d = Director::cargar(&r, &app(), &mut ts).unwrap();
+        let riel = d.tensor(0).unwrap().rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X)).map(|v| v.piso());
+        d.vuelta(&Entrada::en(riel[0] + 10, 120, Suceso::Movio), 0);
+        d.vuelta(&Entrada::en(riel[0] + 10, 120, Suceso::Clic), 0);
+        let antes = d.valor(0).unwrap();
+        // Arrastrado por encima del botón: el valor sigue al puntero y el botón no se entera.
+        let s = d.vuelta(&Entrada::en(300, 120, Suceso::Movio), 0);
+        assert!(s.tomado && d.valor(0).unwrap() > antes);
+        assert_eq!(d.tensor(1).unwrap().bits(c0::ESTADO) & estado::ENCIMA, 0);
+        let s = d.vuelta(&Entrada::en(300, 120, Suceso::Suelto), 0);
+        assert!(s.funciones().is_empty(), "soltar encima del botón no lo toca");
+        // Suelto el botón del ratón, el botón vuelve a ver: clic y soltar lo tocan.
+        d.vuelta(&Entrada::en(300, 120, Suceso::Clic), 0);
+        let s = d.vuelta(&Entrada::en(300, 120, Suceso::Suelto), 0);
+        assert_eq!(s.funciones(), &[0]);
     }
 }

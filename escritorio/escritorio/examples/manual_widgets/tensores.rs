@@ -1857,8 +1857,13 @@ pub fn progreso_casos() -> Vec<Caso> {
 const ORDENES_DIVISOR: &[&str] = &["repartir"];
 
 /// El divisor (entidad 0) que reparte (x, y, 400, 200): lado a lado (o acostado), con ese
-/// mínimo y esa posición.
+/// mínimo y esa posición; sin nada a los lados.
 fn divisor_con(x: i64, y: i64, acostado: bool, min: i64, pos: i64) -> D {
+    divisor_y_lados(x, y, acostado, min, pos, false)
+}
+
+/// Lo mismo y, si `lados`, un panel en cada lado (`Lugar::Lado`) y un botón en el segundo.
+fn divisor_y_lados(x: i64, y: i64, acostado: bool, min: i64, pos: i64, lados: bool) -> D {
     let mut d = armar_con(ORDENES_DIVISOR, &[], |r| {
         r.agregar(widget::DIVISOR, "", en(x, y, 400, 200), "repartir").unwrap();
         r.rango(q(min), q(1_000_000)).unwrap();
@@ -1866,13 +1871,18 @@ fn divisor_con(x: i64, y: i64, acostado: bool, min: i64, pos: i64) -> D {
         if acostado {
             r.variante(rustgraph_catalogo::variante::HORIZONTAL).unwrap();
         }
+        if lados {
+            r.agregar(widget::PANEL, "Piezas", Lugar::Lado { de: 0, lado: 0 }, "").unwrap();
+            r.agregar(widget::PANEL, "Vista", Lugar::Lado { de: 0, lado: 1 }, "").unwrap();
+            r.agregar(widget::BOTON, "Ir", Lugar::Dentro { de: 2, ancho: q(56), alto: q(30) }, "").unwrap();
+        }
     });
     vuelta(&mut d, 0, 0, Suceso::Nada);
     d
 }
 
 fn armar_divisor(x: i64, y: i64) -> D {
-    divisor_con(x, y, false, 80, 150)
+    divisor_y_lados(x, y, false, 80, 150, true)
 }
 
 pub const DIVISOR: Ficha = Ficha {
@@ -1890,11 +1900,11 @@ pub const DIVISOR: Ficha = Ficha {
     },
     marcas: &[((-40, -50), (0, 0), 0), ((153, 230), (153, 150), 1)],
     vueltas: &[
-        ("cargado: r.valor(150)", (-12, -12), Suceso::Nada),
+        ("cargado: r.valor(150); un panel en cada lado", (-12, -12), Suceso::Nada),
         ("el puntero sobre la raya: nada", (153, 100), Suceso::Movio),
         ("clic en la raya: la toma", (153, 100), Suceso::Clic),
-        ("moverse: la lleva; «cambiado»", (233, 100), Suceso::Movio),
-        ("más allá: se para en el mínimo", (390, 100), Suceso::Movio),
+        ("moverse: la lleva; «cambiado»; los lados la siguen", (233, 100), Suceso::Movio),
+        ("más allá: se para en el mínimo (el botón entra)", (390, 100), Suceso::Movio),
         ("soltar", (390, 100), Suceso::Suelto),
         ("moverse: ya no la lleva", (100, 100), Suceso::Movio),
         ("clic afuera de la raya: nada", (50, 100), Suceso::Clic),
@@ -1911,6 +1921,8 @@ pub fn divisor_casos() -> Vec<Caso> {
     };
     vec![
         caso("lado a lado: r.valor(150)", move |s, p| dibujar_todos(s, p, &divisor_con(x, y, false, 80, 150), &[])),
+        caso("Lugar::Lado: un panel en cada lado", move |s, p| dibujar_todos(s, p, &divisor_y_lados(x, y, false, 80, 150, true), &[])),
+        caso("acostado, con sus lados", move |s, p| dibujar_todos(s, p, &divisor_y_lados(x, y, true, 70, 90, true), &[])),
         caso("variante HORIZONTAL: acostado", move |s, p| dibujar_todos(s, p, &divisor_con(x, y, true, 40, 80), &[])),
         caso("r.valor(300): otra posición", move |s, p| dibujar_todos(s, p, &divisor_con(x, y, false, 80, 300), &[])),
         caso("r.valor(390) con mínimo 80: se para en 314", move |s, p| dibujar_todos(s, p, &divisor_con(x, y, false, 80, 390), &[])),

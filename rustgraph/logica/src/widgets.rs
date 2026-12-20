@@ -43,6 +43,9 @@ pub enum Contenedor {
     /// desde `izquierda` píxeles del borde y `arriba` del de arriba; a lo alto ocupan todo menos
     /// `arriba` arriba y abajo (los títulos de la barra de menú, los botones de herramientas).
     Fila { izquierda: i64, arriba: i64, entre: i64 },
+    /// Partido en dos zonas por una raya (el divisor): en cada una va un widget, que la ocupa
+    /// entera (`Lugar::Lado`).
+    Partido,
 }
 
 /// El relleno de los contenedores: entre el borde y lo de adentro, y entre uno y otro.
@@ -400,7 +403,7 @@ pub const WIDGETS: [DefWidget; 28] = [
         enfocable: false,
         valor: Valor::Libre { min: 40, max: 1_000_000 },
         tamano: [400, 300],
-        contenedor: Contenedor::No,
+        contenedor: Contenedor::Partido,
     },
     // El globo: el cartelito con su etiqueta (Contenido), que se dibuja al final del cuadro
     // cuando el puntero se queda quieto sobre su lugar.

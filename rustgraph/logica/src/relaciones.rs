@@ -31,6 +31,11 @@ pub enum Lugar {
     Dentro { de: u8, ancho: Q64, alto: Q64 },
     /// En una celda de una grilla (la entidad `de`, declarada antes): ocupa la celda entera.
     Celda { de: u8, fila: u8, columna: u8 },
+    /// A un lado de un divisor (la entidad `de`, declarada antes): ocupa la zona entera, la
+    /// primera (`lado` 0: la de la izquierda, o la de arriba si está acostado) o la segunda
+    /// (`lado` 1). Cuando la raya se mueve, el director lo vuelve a colocar, con todo lo que
+    /// lleva adentro.
+    Lado { de: u8, lado: u8 },
 }
 
 /// Filas y columnas a lo sumo en una grilla.
@@ -181,6 +186,10 @@ pub enum ErrorRelacion {
     CeldaFuera,
     /// Una grilla de 0 o de más de [`MAX_CELDAS`] filas o columnas.
     CeldasDeMas,
+    /// Va a un lado de algo que no es un divisor.
+    NoEsDivisor,
+    /// Un divisor tiene dos lados: el 0 y el 1.
+    LadoFuera,
     /// Un ícono, una condición o un alternado sin un widget arriba.
     SinWidgetArriba,
     /// No hay ningún ícono con ese número en el catálogo.
@@ -211,6 +220,8 @@ impl ErrorRelacion {
             ErrorRelacion::NoEsGrilla => "las celdas son de una grilla; para un panel o una ventana usá Lugar::Dentro",
             ErrorRelacion::CeldaFuera => "esa celda no existe en la grilla; mirá sus filas y columnas (se cuentan desde 0) o agrandala con celdas",
             ErrorRelacion::CeldasDeMas => "una grilla va de 1 a 16 filas y columnas; repartila en dos",
+            ErrorRelacion::NoEsDivisor => "los lados son de un divisor; para un panel o una ventana usá Lugar::Dentro, para una grilla Lugar::Celda",
+            ErrorRelacion::LadoFuera => "un divisor tiene dos lados: el 0 (izquierda o arriba) y el 1 (derecha o abajo)",
             ErrorRelacion::SinWidgetArriba => "el ícono, la condición (si) o el alternado no tienen un widget arriba; escribí el widget primero",
             ErrorRelacion::IconoDesconocido(_) => "no hay ningún ícono con ese número; usá uno de rustgraph_catalogo::icono",
             ErrorRelacion::AvisoDesconocido(_) => "ese aviso no lleva función propia; usá uno de rustgraph_catalogo::aviso del 2 en adelante (tocado y cambiado van al destino de la fila)",
@@ -273,7 +284,7 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
         }
         // Lo que va adentro de otro: el de afuera ya declarado y del tipo que corresponde.
         match lugar {
-            Lugar::Dentro { de, .. } | Lugar::Celda { de, .. } => {
+            Lugar::Dentro { de, .. } | Lugar::Celda { de, .. } | Lugar::Lado { de, .. } => {
                 let Some(afuera) = (if (de as usize) < self.n { self.filas[de as usize] } else { None }) else {
                     return Err(ErrorRelacion::ContenedorDesconocido(de));
                 };
@@ -289,6 +300,12 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
                             return Err(ErrorRelacion::CeldaFuera);
                         }
                     }
+                    (Lugar::Lado { lado, .. }, Contenedor::Partido) => {
+                        if lado > 1 {
+                            return Err(ErrorRelacion::LadoFuera);
+                        }
+                    }
+                    (Lugar::Lado { .. }, _) => return Err(ErrorRelacion::NoEsDivisor),
                     _ => return Err(ErrorRelacion::NoEsGrilla),
                 }
             }
