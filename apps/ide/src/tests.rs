@@ -398,7 +398,7 @@ fn abrir_carpeta_arranca_en_el_ultimo_proyecto() {
     let mut a = app();
     a.cargar_recientes(std::format!("{}\n/no/existe\n", t.0).as_bytes());
     a.ejecutar(id::ABRIR_CARPETA);
-    assert!(a.archivos_abierto);
+    assert!(a.elegir.abierto());
     assert_eq!(a.archivos.carpeta(), t.0.as_bytes(), "en el último proyecto abierto");
     // Si el último ya no existe, en el inicio.
     let mut b = App::nueva(1280, 760, memoria(), Some(b"/tmp"));
@@ -1099,4 +1099,20 @@ fn la_barra_de_menus_es_del_catalogo() {
     assert!(a.barra.abierto());
     a.evento(&Evento::MouseClick(Point2D::new(600, 500)));
     assert!(!a.barra.abierto() && !a.dialogos.abierto());
+}
+
+#[test]
+fn el_dialogo_de_carpetas_es_del_catalogo_y_tapa_todo() {
+    use rustgraph_teclado::codigo;
+    let t = proyecto("elegir");
+    let mut a = app();
+    a.cargar_recientes(std::format!("{}\n", t.0).as_bytes());
+    a.ejecutar(id::ABRIR_CARPETA);
+    assert!(a.elegir.abierto());
+    // Tapa todo: un clic en el explorador de abajo no le llega; Escape lo cierra sin abrir nada.
+    a.evento(&Evento::MouseClick(Point2D::new(5, 300)));
+    assert!(a.elegir.abierto(), "el clic es suyo");
+    tecla(&mut a, codigo::ESC);
+    assert!(!a.elegir.abierto());
+    assert!(a.proyecto.is_none(), "cancelado: no abrió nada");
 }

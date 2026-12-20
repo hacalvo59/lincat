@@ -270,7 +270,7 @@ pub struct App {
     dialogos: dialogos::Dialogos,
     pendiente: Pendiente,
     archivos: &'static mut DialogoArchivo<'static>,
-    archivos_abierto: bool,
+    elegir: elegir_carpeta::ElegirCarpeta,
     pedido_carpeta: PedidoCarpeta,
     /// El formulario «Nuevo proyecto».
     form: nuevo::FormNuevo,
@@ -526,7 +526,7 @@ impl App {
             dialogos: dialogos::Dialogos::nuevo(),
             pendiente: Pendiente::Nada,
             archivos,
-            archivos_abierto: false,
+            elegir: elegir_carpeta::ElegirCarpeta::nuevo(),
             pedido_carpeta: PedidoCarpeta::Abrir,
             form: nuevo::FormNuevo::nuevo(),
             menu: contextual::MenuExplorador::nuevo(),
@@ -1796,7 +1796,10 @@ impl App {
             self.proyecto.clone().or(ultimo).or_else(|| self.inicio.clone()).unwrap_or_else(|| Ruta::de(b"/").unwrap_or(Ruta::vacia()))
         };
         let _ = self.archivos.abrir_en(desde.como_bytes());
-        self.archivos_abierto = true;
+        let lugar = self.rect_archivos();
+        if !self.elegir.abrir(lugar) {
+            self.avisar("El diálogo de carpetas no entra en la pantalla: no se abrió", true);
+        }
         self.sucio = true;
     }
 
@@ -2324,10 +2327,8 @@ impl App {
             _ => {}
         }
         // 1. Lo modal: el diálogo de archivos y los diálogos.
-        if self.archivos_abierto {
-            let area = self.rect_archivos();
-            if let (_, Some(r)) = self.archivos.procesar(ev, area) {
-                self.archivos_abierto = false;
+        if self.elegir.abierto() {
+            if let Some(r) = self.elegir.procesar(self.archivos, ev, self.raton, &self.teclado) {
                 if r == RespuestaDialogo::Aceptar {
                     let elegida = Ruta::de(self.archivos.ruta_elegida()).ok();
                     match (self.pedido_carpeta, elegida) {
@@ -2767,10 +2768,9 @@ impl App {
             let barra = &self.barra;
             self.lanzador.dibujar(s, &p, self.pantalla_rect(), MENUS, &|id| barra.habilitado(id));
         }
-        if self.archivos_abierto {
-            let a = self.rect_archivos();
+        if self.elegir.abierto() {
             s.velar(self.pantalla_rect(), Rgb::new(0, 0, 0), 140);
-            self.archivos.dibujar(s, &p, a);
+            self.elegir.dibujar(self.archivos, s, &p);
         }
         self.dialogos.dibujar(s, &p);
         // La caja de las opciones de la IA, encima de todo (puede salirse del panel).
@@ -3036,6 +3036,7 @@ pub mod contextual;
 pub mod conversacion;
 pub mod dialogos;
 pub mod explorador;
+pub mod elegir_carpeta;
 pub mod form_git;
 pub mod git;
 pub mod ia;
