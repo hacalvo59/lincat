@@ -319,7 +319,7 @@ pub struct Memoria<'a> {
 }
 
 /// Cuántos campos de texto llevan los diálogos (cada uno, un tensor del catálogo: unos 4 KB).
-pub const CAMPOS: usize = propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS;
+pub const CAMPOS: usize = propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS + dialogo_operacion::CAMPOS;
 
 /// Corta los primeros `n` tensores de `resto` (lo que queda sigue en `resto`).
 fn tomar<'a>(resto: &mut &'a mut [rustgraph_logica::TensorWidget], n: usize) -> &'a mut [rustgraph_logica::TensorWidget] {
@@ -444,7 +444,7 @@ pub struct App<'a> {
     ventana_herramientas: VentanaHerramientas<'a>,
     /// Propiedades del grupo de máquina (Archivos, Herramientas, Stock).
     ventana_propiedades: propiedades_grupo::VentanaPropiedades<'a>,
-    ventana_operacion: dialogo_operacion::VentanaOperacion,
+    ventana_operacion: dialogo_operacion::VentanaOperacion<'a>,
     dxf_texto: &'a mut [u8],
     dxf_elementos: &'a mut [Elemento],
     dxf_contornos: &'a mut [Contorno],
@@ -617,7 +617,7 @@ impl<'a> App<'a> {
             dialogo,
             biblioteca: Biblioteca::de_fabrica(),
             ventana_herramientas: VentanaHerramientas::nueva(Teclado::nuevo(config.teclado), tomar(&mut campos, herramientas::CAMPOS)),
-            ventana_operacion: dialogo_operacion::VentanaOperacion::nueva(Teclado::nuevo(config.teclado), gestor::GrupoMaquina::nuevo(gestor::TipoMaquina::Fresadora, Proceso::default().setup)),
+            ventana_operacion: dialogo_operacion::VentanaOperacion::nueva(Teclado::nuevo(config.teclado), gestor::GrupoMaquina::nuevo(gestor::TipoMaquina::Fresadora, Proceso::default().setup), tomar(&mut campos, dialogo_operacion::CAMPOS)),
             ventana_propiedades: propiedades_grupo::VentanaPropiedades::nueva(Teclado::nuevo(config.teclado), gestor::GrupoMaquina::nuevo(gestor::TipoMaquina::Fresadora, Proceso::default().setup), Proceso::default().material, tomar(&mut campos, propiedades_grupo::CAMPOS)),
             dxf_texto: m.dxf_texto,
             dxf_elementos: m.dxf_elementos,

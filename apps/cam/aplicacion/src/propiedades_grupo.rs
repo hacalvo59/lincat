@@ -548,6 +548,31 @@ mod tests {
     }
 
     #[test]
+    fn se_escribe_tecleando_con_acentos() {
+        extern crate std;
+        let g = GrupoMaquina::nuevo(TipoMaquina::Fresadora, Proceso::default().setup);
+        let tensores = std::vec::Vec::leak(std::vec![TensorWidget::nuevo(); CAMPOS]);
+        let mut v = VentanaPropiedades::nueva(Teclado::nuevo(componentes::teclado::Distribucion::Latinoamerica), g, Proceso::default().material, tensores);
+        v.abrir(&g, Proceso::default().material, 0);
+        let area = Rect::new(0, 0, 700, 560);
+        v.area = area;
+        escribir(&mut v, Control::NombreNc, "");
+        // Un clic en el campo le da el foco; la tecla muerta y la «e» dan «é».
+        let r = v.rect_control(Control::NombreNc).centro();
+        v.procesar(&Evento::MouseClick(r), area);
+        for k in [26, 18, 30] {
+            v.procesar(&Evento::TeclaPresionada(k), area);
+        }
+        assert_eq!(v.campos.campo(0).texto(), "éa");
+        assert_eq!(v.campos.foco(), Some(0));
+        // Retroceso borra la última.
+        v.procesar(&Evento::TeclaPresionada(codigo::RETROCESO), area);
+        assert_eq!(v.campos.campo(0).texto(), "é");
+        assert!(v.aplicar(), "{}", v.error());
+        assert_eq!(v.grupo.archivos.nombre_nc.como_str(), "é");
+    }
+
+    #[test]
     fn clics_en_pestanas_y_selectores() {
         let mut v = ventana();
         let clic = |v: &mut VentanaPropiedades, p: Point2D| v.procesar(&Evento::MouseClick(p), Rect::new(0, 0, 700, 560));

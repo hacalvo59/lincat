@@ -19,6 +19,8 @@ use cam_biblioteca::generador::Sentido;
 use cam_biblioteca::herramienta::{CorteLateral, TipoHerramienta};
 use cam_biblioteca::proceso::{nombre_tipo, CicloPerforado, Profundidad, Refrigerante, TipoOperacion, CICLOS, MAX_PUENTES, ORDENES};
 use componentes::campo::CampoLinea;
+use rustgraph_interfaz::{solo_lineas, Lineas};
+use rustgraph_logica::{Relaciones, TensorWidget};
 use componentes::teclado::{codigo, Teclado};
 use motor::q64::Q64;
 use motor::{Point2D, Rect};
@@ -156,7 +158,13 @@ pub enum RespuestaOperacion {
 const ALTO_FILA_HERR: i32 = 28;
 const MAX_LISTA: usize = cam_biblioteca::biblioteca::MAX_HERRAMIENTAS;
 
-pub struct VentanaOperacion {
+/// Cuántos campos de texto lleva (sus tensores los da `main`).
+pub const CAMPOS: usize = 48;
+
+/// Los campos, declarados (del catálogo: los lleva el director; lo escrito vive en sus tensores).
+static DECLARADOS: Relaciones<CAMPOS, 0> = solo_lineas();
+
+pub struct VentanaOperacion<'a> {
     /// La copia del grupo que se edita (Aceptar la devuelve).
     pub grupo: GrupoMaquina,
     /// La operación como estaba al abrir (para las marcas ✓).
@@ -170,7 +178,7 @@ pub struct VentanaOperacion {
     /// planeado (paso, sobrepaso, extensión), 41 remecanizado (Ø de la anterior),
     /// 42 solape del lado abierto, 43..=46 agujeros (diámetro, paso radial, paso de la
     /// hélice o de la rosca, pasadas de rosca), 47 ancho del grabado.
-    campos: [CampoLinea; 48],
+    campos: Lineas<&'a mut [TensorWidget], CAMPOS>,
     foco: Option<usize>,
     hover: Option<Zona>,
     filtro: Filtro,
@@ -346,14 +354,15 @@ const fn nombre_refrigerante(r: Refrigerante) -> &'static str {
     }
 }
 
-impl VentanaOperacion {
-    pub fn nueva(teclado: Teclado, grupo: GrupoMaquina) -> Self {
+impl<'a> VentanaOperacion<'a> {
+    /// `tensores`: los de sus campos (al menos [`CAMPOS`]).
+    pub fn nueva(teclado: Teclado, grupo: GrupoMaquina, tensores: &'a mut [TensorWidget]) -> Self {
         Self {
             grupo,
             original: grupo.ops().first().copied().unwrap_or(crate::gestor::OP_VACIA),
             indice: 0,
             pagina: Pagina::Tipo,
-            campos: core::array::from_fn(|_| CampoLinea::nuevo()),
+            campos: Lineas::cargar_en(&DECLARADOS, tensores),
             foco: None,
             hover: None,
             filtro: Filtro::Aptas,
@@ -375,52 +384,52 @@ impl VentanaOperacion {
         self.error = TextoFijo::vacio();
         self.foco = None;
         let o = self.grupo.ops()[i];
-        self.campos[0].fijar(o.comentario.como_str());
+        self.campos.poner(0, o.comentario.como_str());
         let mut t: TextoFijo<8> = TextoFijo::vacio();
         let _ = write!(t, "{}", o.op.puentes);
-        self.campos[1].fijar(t.como_str());
-        self.campos[2].fijar(q(o.op.paso_lateral).como_str());
-        self.campos[3].fijar(q(o.op.sobremetal).como_str());
+        self.campos.poner(1, t.como_str());
+        self.campos.poner(2, q(o.op.paso_lateral).como_str());
+        self.campos.poner(3, q(o.op.sobremetal).como_str());
         let c = o.op.contorno;
         for (k, v) in [(11, c.sobremetal_pared), (12, c.sobremetal_piso), (14, c.separacion_desbaste), (16, c.separacion_acabado), (17, c.paso_z), (19, c.paso_z_acabado)] {
-            self.campos[k].fijar(q(v).como_str());
+            self.campos.poner(k as u8, q(v).como_str());
         }
         for (k, v) in [(13, c.pasadas_desbaste), (15, c.pasadas_acabado), (18, c.pasadas_z_acabado)] {
             let mut t: TextoFijo<8> = TextoFijo::vacio();
             let _ = write!(t, "{v}");
-            self.campos[k].fijar(t.como_str());
+            self.campos.poner(k as u8, t.como_str());
         }
         let es = c.entrada_salida;
         for (k, v) in [(20, es.entrada.largo_recta), (21, es.entrada.radio_arco), (22, es.entrada.barrido_arco), (23, es.salida.largo_recta), (24, es.salida.radio_arco), (25, es.salida.barrido_arco), (26, es.solape)] {
-            self.campos[k].fijar(q(v).como_str());
+            self.campos.poner(k as u8, q(v).como_str());
         }
-        self.campos[41].fijar(q(o.op.cajera.opciones.remecanizar).como_str());
-        self.campos[42].fijar(q(o.op.cajera.opciones.solape_abierta).como_str());
+        self.campos.poner(41, q(o.op.cajera.opciones.remecanizar).como_str());
+        self.campos.poner(42, q(o.op.cajera.opciones.solape_abierta).como_str());
         let ag = o.op.agujeros;
         for (k, v) in [(43, ag.diametro), (44, ag.paso_radial), (45, ag.paso_helice), (47, o.op.grabado_ancho)] {
-            self.campos[k].fijar(q(v).como_str());
+            self.campos.poner(k as u8, q(v).como_str());
         }
         let mut t: TextoFijo<8> = TextoFijo::vacio();
         let _ = write!(t, "{}", ag.pasadas_rosca);
-        self.campos[46].fijar(t.como_str());
+        self.campos.poner(46, t.como_str());
         let pl = o.op.planeado;
         for (k, v) in [(38, pl.paso), (39, pl.sobrepaso), (40, pl.extension)] {
-            self.campos[k].fijar(q(v).como_str());
+            self.campos.poner(k as u8, q(v).como_str());
         }
         let cj = o.op.cajera;
         for (k, v) in [(29, cj.sobremetal_pared), (30, cj.sobremetal_piso), (31, cj.opciones.paso), (33, cj.opciones.separacion_acabado), (34, cj.paso_z), (36, cj.paso_z_acabado), (37, cj.opciones.helice)] {
-            self.campos[k].fijar(q(v).como_str());
+            self.campos.poner(k as u8, q(v).como_str());
         }
         for (k, v) in [(32, cj.opciones.acabados), (35, cj.pasadas_z_acabado)] {
             let mut t: TextoFijo<8> = TextoFijo::vacio();
             let _ = write!(t, "{v}");
-            self.campos[k].fijar(t.como_str());
+            self.campos.poner(k as u8, t.como_str());
         }
         let ch = c.chaflan.unwrap_or(cam_biblioteca::proceso::Chaflan { ancho: Q64::UNO, punta: Q64::de_fraccion(1, 2) });
-        self.campos[27].fijar(q(ch.ancho).como_str());
-        self.campos[28].fijar(q(ch.punta).como_str());
-        self.campos[9].fijar(q(o.op.perforado.picoteo).como_str());
-        self.campos[10].fijar(q(o.op.perforado.espera).como_str());
+        self.campos.poner(27, q(ch.ancho).como_str());
+        self.campos.poner(28, q(ch.punta).como_str());
+        self.campos.poner(9, q(o.op.perforado.picoteo).como_str());
+        self.campos.poner(10, q(o.op.perforado.espera).como_str());
         self.refrescar_alturas();
         self.marcar_foco();
     }
@@ -456,8 +465,8 @@ impl VentanaOperacion {
             let v = if a.modo == ModoAltura::Asociativo { z[k] } else { Some(a.valor) };
             match v {
                 // Un número escrito o «pasante»: siempre entra en el campo.
-                Some(v) => { self.campos[4 + k].fijar(q(v).como_str()); }
-                None => { self.campos[4 + k].fijar("pasante"); }
+                Some(v) => { self.campos.poner((4 + k) as u8, q(v).como_str()); }
+                None => { self.campos.poner((4 + k) as u8, "pasante"); }
             }
         }
     }
@@ -468,7 +477,7 @@ impl VentanaOperacion {
             if !self.editable(4 + k) {
                 continue;
             }
-            if let Some(v) = Q64::leer(sin_coma(self.campos[4 + k].texto()).como_bytes()) {
+            if let Some(v) = Q64::leer(sin_coma(self.campos.campo((4 + k) as u8).texto()).como_bytes()) {
                 if let Some(a) = self.modo_mut(k) {
                     a.valor = v;
                 }
@@ -557,9 +566,7 @@ impl VentanaOperacion {
     }
 
     fn marcar_foco(&mut self) {
-        for (i, c) in self.campos.iter_mut().enumerate() {
-            c.foco = self.foco == Some(i);
-        }
+        self.campos.enfocar(self.foco.map(|i| i as u8));
     }
 
     // ── Disposición ──────────────────────────────────────────────────
@@ -946,7 +953,8 @@ impl VentanaOperacion {
         let texto = |c: &CampoLinea| -> TextoFijo<32> { sin_coma(c.texto()) };
         let mut leer = [Q64::CERO; 48];
         let mut enteros = [0u8; 48];
-        for (i, c) in self.campos.iter().enumerate().skip(2) {
+        let campos = self.campos.todos();
+        for (i, c) in campos.iter().enumerate().skip(2) {
             if !self.editable(i) {
                 continue;
             }
@@ -1032,7 +1040,7 @@ impl VentanaOperacion {
                 }
             }
         }
-        let Ok(puentes) = self.campos[1].texto().trim().parse::<u8>() else {
+        let Ok(puentes) = self.campos.campo(1).texto().trim().parse::<u8>() else {
             self.error = TextoFijo::de("Puentes: tiene que ser un número entero.");
             return false;
         };
@@ -1040,7 +1048,7 @@ impl VentanaOperacion {
             let _ = write!(self.error, "Puentes: como mucho {MAX_PUENTES}.");
             return false;
         }
-        let comentario = TextoFijo::de(self.campos[0].texto());
+        let comentario = TextoFijo::de(self.campos.campo(0).texto());
         let editable: [bool; 5] = core::array::from_fn(|k| self.editable(4 + k));
         {
             let o = self.op_mut();
@@ -1202,8 +1210,8 @@ impl VentanaOperacion {
                     }
                     Zona::CopiarEntrada => {
                         for (de, a) in [(20, 23), (21, 24), (22, 25)] {
-                            let t: TextoFijo<32> = TextoFijo::de(self.campos[de].texto());
-                            self.campos[a].fijar(t.como_str());
+                            let t: TextoFijo<32> = TextoFijo::de(self.campos.campo(de as u8).texto());
+                            self.campos.poner(a as u8, t.como_str());
                         }
                         let es = &mut self.op_mut().op.contorno.entrada_salida;
                         es.salida.perpendicular = es.entrada.perpendicular;
@@ -1239,7 +1247,7 @@ impl VentanaOperacion {
                         let ops = self.grupo.ops();
                         let anterior = (0..self.indice).rev().find(|&j| ops[j].op.tipo == TipoOperacion::Vaciado).map(|j| ops[j].op.herramienta);
                         match anterior.and_then(|t| bib.buscar(t)) {
-                            Some(f) => { self.campos[41].fijar(q(f.herramienta.diametro).como_str()); }
+                            Some(f) => { self.campos.poner(41, q(f.herramienta.diametro).como_str()); }
                             None => self.error = TextoFijo::de("No hay una cajera antes de esta en el gestor: escribí el diámetro de la herramienta anterior."),
                         }
                     }
@@ -1252,13 +1260,13 @@ impl VentanaOperacion {
                         o.acabado_solo_al_fondo = !o.acabado_solo_al_fondo;
                     }
                     Zona::Chaflan => {
-                        let ancho = Q64::leer(sin_coma(self.campos[27].texto()).como_bytes()).filter(|v| *v > Q64::CERO).unwrap_or(Q64::UNO);
-                        let punta = Q64::leer(sin_coma(self.campos[28].texto()).como_bytes()).filter(|v| *v >= Q64::CERO).unwrap_or(Q64::de_fraccion(1, 2));
+                        let ancho = Q64::leer(sin_coma(self.campos.campo(27).texto()).como_bytes()).filter(|v| *v > Q64::CERO).unwrap_or(Q64::UNO);
+                        let punta = Q64::leer(sin_coma(self.campos.campo(28).texto()).como_bytes()).filter(|v| *v >= Q64::CERO).unwrap_or(Q64::de_fraccion(1, 2));
                         let c = &mut self.op_mut().op.contorno;
                         c.chaflan = if c.chaflan.is_some() { None } else { Some(cam_biblioteca::proceso::Chaflan { ancho, punta }) };
                         if let Some(ch) = c.chaflan {
-                            self.campos[27].fijar(q(ch.ancho).como_str());
-                            self.campos[28].fijar(q(ch.punta).como_str());
+                            self.campos.poner(27, q(ch.ancho).como_str());
+                            self.campos.poner(28, q(ch.punta).como_str());
                         }
                         if self.foco.is_some_and(|f| !self.editable(f)) {
                             self.foco = None;
@@ -1333,7 +1341,7 @@ impl VentanaOperacion {
                     }
                     Zona::Modo(k) => self.cambiar_modo(k),
                     Zona::DespejeSi => {
-                        let valor = Q64::leer(sin_coma(self.campos[4].texto()).como_bytes()).unwrap_or(Q64::de_entero(50));
+                        let valor = Q64::leer(sin_coma(self.campos.campo(4).texto()).como_bytes()).unwrap_or(Q64::de_entero(50));
                         let e = &mut self.op_mut().enlace;
                         e.despeje = if e.despeje.is_some() { None } else { Some(Altura { valor, modo: ModoAltura::Absoluto }) };
                         if self.foco == Some(4) {
@@ -1374,7 +1382,7 @@ impl VentanaOperacion {
                 match self.foco {
                     Some(i) => {
                         let t = self.teclado;
-                        (self.campos[i].tecla(k, &t), None)
+                        (self.campos.tecla(i as u8, k, &t), None)
                     }
                     None => (false, None),
                 }
@@ -1546,7 +1554,7 @@ impl VentanaOperacion {
         dibujar_texto_con(s, x, self.rect_campo_texto(0).y + 6, "Comentario", &Fuente::PEQUENA, p.texto_tenue);
         let mut c = self.rect_campo_texto(0);
         c.w = (self.area.right() as i32 - 16 - c.x).max(80) as u32;
-        self.campos[0].dibujar(s, p, c, "");
+        self.campos.dibujar_en(s, p, 0, c, "");
     }
 
     fn dibujar_herramienta(&self, s: &Surface, p: &Paleta, bib: &Biblioteca) {
@@ -1599,7 +1607,7 @@ impl VentanaOperacion {
                 etiqueta(r, t);
                 dibujar_texto_con(s, r.right() as i32 + 10, r.y + 6, ayuda, &Fuente::PEQUENA, p.texto_tenue);
                 if self.editable(c) {
-                    self.campos[c].dibujar(s, p, r, u);
+                    self.campos.dibujar_en(s, p, c as u8, r, u);
                 } else {
                     s.fill_rounded_rect(r, 6, mezclar(p.control(), p.fondo, 128));
                     dibujar_texto_con(s, r.x + 10, r.y + 6, "no aplica", &Fuente::PEQUENA, p.texto_tenue);
@@ -1638,7 +1646,7 @@ impl VentanaOperacion {
             for (c, t, ayuda) in [(38, "Paso entre filas", "0 = el 75 % del diámetro; no puede pasar el diámetro"), (39, "Sobrepaso a los costados", "cuánto pasa el filo más allá del borde (0 = medio diámetro)"), (40, "Extensión de las filas", "cuánto más afuera empieza y termina cada fila (0 = 2 mm)")] {
                 let r = self.rect_campo_texto(c);
                 dibujar_texto_con(s, x, r.y + 6, t, &Fuente::PEQUENA, p.texto_tenue);
-                self.campos[c].dibujar(s, p, r, "mm");
+                self.campos.dibujar_en(s, p, c as u8, r, "mm");
                 dibujar_texto_con(s, r.right() as i32 + 12, r.y + 6, ayuda, &Fuente::PEQUENA, p.texto_tenue);
             }
             dibujar_texto_con(s, x, self.area.y + 164 + 3 * 46 + 6, "Planea el rectángulo del material entero; baja con la fresa afuera. La profundidad es la de Parámetros de enlace.", &Fuente::PEQUENA, p.texto_tenue);
@@ -1650,12 +1658,12 @@ impl VentanaOperacion {
             self.selector(s, p, Rect::new(x + 170, self.area.y + 72, 240, 30), t, Zona::Sentido);
             let r = self.rect_campo_texto(1);
             dibujar_texto_con(s, x, r.y + 6, "Puentes", &Fuente::PEQUENA, p.texto_tenue);
-            self.campos[1].dibujar(s, p, r, "");
+            self.campos.dibujar_en(s, p, 1, r, "");
             dibujar_texto_con(s, r.right() as i32 + 10, r.y + 6, "por pieza, en los contornos pasantes", &Fuente::PEQUENA, p.texto_tenue);
             if o.op.tipo == TipoOperacion::Grabado {
                 let r = self.rect_campo_texto(47);
                 dibujar_texto_con(s, x, r.y + 6, "Ancho de la línea", &Fuente::PEQUENA, p.texto_tenue);
-                self.campos[47].dibujar(s, p, r, "mm");
+                self.campos.dibujar_en(s, p, 47, r, "mm");
                 dibujar_texto_con(s, r.right() as i32 + 12, r.y + 6, "con fresa en V: la profundidad sale sola (0 = la de Parámetros de enlace)", &Fuente::PEQUENA, p.texto_tenue);
             }
             if self.es_contorno() {
@@ -1670,7 +1678,7 @@ impl VentanaOperacion {
                     let c = 11 + k;
                     let r = self.rect_campo_texto(c);
                     let u = if matches!(c, 13 | 15 | 18) { "" } else { "mm" };
-                    self.campos[c].dibujar(s, p, r, u);
+                    self.campos.dibujar_en(s, p, c as u8, r, u);
                     if col == 1 {
                         let t = match c {
                             12 => "en el piso",
@@ -1695,7 +1703,7 @@ impl VentanaOperacion {
                 for (c, t) in [(27, "ancho"), (28, "punta")] {
                     let r = self.rect_campo_texto(c);
                     if on {
-                        self.campos[c].dibujar(s, p, r, "mm");
+                        self.campos.dibujar_en(s, p, c as u8, r, "mm");
                     } else {
                         s.fill_rounded_rect(r, 6, mezclar(p.control(), p.fondo, 128));
                     }
@@ -1718,7 +1726,7 @@ impl VentanaOperacion {
             for (c, t) in [(2, "Paso lateral (mm, 0 = automático)"), (3, "Sobremetal (mm)")] {
                 let r = self.rect_campo_texto(c);
                 dibujar_texto_con(s, x, r.y + 6, t, &Fuente::PEQUENA, p.texto_tenue);
-                self.campos[c].dibujar(s, p, r, "mm");
+                self.campos.dibujar_en(s, p, c as u8, r, "mm");
             }
         }
     }
@@ -1745,7 +1753,7 @@ impl VentanaOperacion {
                 _ => ("Pasadas", "radiales, de la menos honda a la final"),
             };
             dibujar_texto_con(s, x, r.y + 6, t, &Fuente::PEQUENA, p.texto_tenue);
-            self.campos[c].dibujar(s, p, r, if c == 46 { "" } else { "mm" });
+            self.campos.dibujar_en(s, p, c as u8, r, if c == 46 { "" } else { "mm" });
             dibujar_texto_con(s, r.right() as i32 + 12, r.y + 6, ayuda, &Fuente::PEQUENA, p.texto_tenue);
         }
         if rosca {
@@ -1797,7 +1805,7 @@ impl VentanaOperacion {
         for (k, &(_, col)) in POS_CAJERA.iter().enumerate() {
             let campo = 29 + k;
             let r = self.rect_campo_texto(campo);
-            self.campos[campo].dibujar(s, p, r, if matches!(campo, 32 | 35) { "" } else { "mm" });
+            self.campos.dibujar_en(s, p, campo as u8, r, if matches!(campo, 32 | 35) { "" } else { "mm" });
             if col == 1 {
                 let t = match campo {
                     30 => "en el piso",
@@ -1820,7 +1828,7 @@ impl VentanaOperacion {
         }
         // Remecanizado y solape del lado abierto.
         for campo in [41, 42] {
-            self.campos[campo].dibujar(s, p, self.rect_campo_texto(campo), "mm");
+            self.campos.dibujar_en(s, p, campo as u8, self.rect_campo_texto(campo), "mm");
         }
         let r = self.rect_de_la_anterior();
         s.fill_rounded_rect(r, 6, if self.hover == Some(Zona::DeLaAnterior) { p.control_hover() } else { p.control() });
@@ -1855,7 +1863,7 @@ impl VentanaOperacion {
         }
         for c in 20..=25 {
             let u = if (c - 20) % 3 == 2 { "°" } else { "mm" };
-            self.campos[c].dibujar(s, p, self.rect_campo_texto(c), u);
+            self.campos.dibujar_en(s, p, c as u8, self.rect_campo_texto(c), u);
         }
         for k in 0..2 {
             let c = self.rect_perpendicular(k);
@@ -1867,7 +1875,7 @@ impl VentanaOperacion {
         }
         let r = self.rect_campo_texto(26);
         dibujar_texto_con(s, x0, r.y + 6, "Solape (mm)", &Fuente::PEQUENA, p.texto_tenue);
-        self.campos[26].dibujar(s, p, r, "mm");
+        self.campos.dibujar_en(s, p, 26, r, "mm");
         dibujar_texto_con(s, r.right() as i32 + 12, r.y + 6, "en los cerrados, repasa el principio antes de salir", &Fuente::PEQUENA, p.texto_tenue);
         dibujar_texto_con(s, x0, r.bottom() as i32 + 18, "Van del lado de lo que se descarta. Si chocan con la pieza se achican; si ni así entran, ese contorno va sin ellas y se avisa.", &Fuente::PEQUENA, p.texto_tenue);
         self.dibujar_esquema_guias(s, p, &es);
@@ -2058,10 +2066,10 @@ impl VentanaOperacion {
             }
             if activa {
                 if self.editable(*campo) {
-                    self.campos[*campo].dibujar(s, p, r, "mm");
+                    self.campos.dibujar_en(s, p, (*campo) as u8, r, "mm");
                 } else {
                     s.fill_rounded_rect(r, 6, mezclar(p.control(), p.fondo, 128));
-                    dibujar_texto_con(s, r.x + 10, r.y + 6, self.campos[*campo].texto(), &Fuente::PEQUENA, p.texto_tenue);
+                    dibujar_texto_con(s, r.x + 10, r.y + 6, self.campos.campo((*campo) as u8).texto(), &Fuente::PEQUENA, p.texto_tenue);
                 }
                 let modo = [e.despeje.map_or(ModoAltura::Absoluto, |d| d.modo), e.retiro.modo, e.plano_avance.modo, e.tope.modo, e.profundidad.modo][k];
                 self.selector(s, p, self.rect_modo(k), nombre_modo(modo), Zona::Modo(k));
@@ -2115,12 +2123,18 @@ mod tests {
     use crate::gestor::{propuesta_de, TipoMaquina};
     use cam_biblioteca::proceso::Proceso;
 
-    fn ventana() -> VentanaOperacion {
+    /// Los tensores de los campos de una ventana de prueba.
+    fn tensores() -> &'static mut [TensorWidget] {
+        extern crate std;
+        std::vec::Vec::leak(std::vec![TensorWidget::nuevo(); CAMPOS])
+    }
+
+    fn ventana() -> VentanaOperacion<'static> {
         let b = Biblioteca::de_fabrica();
         let f = propuesta_de(&FuenteMaquinado { trama: None, hoja: 3, k: 1, capa: TextoFijo::de("CORTE 5"), mecanizado: Mecanizado::Vaciado(Q64::de_entero(5)), herr: 0, nombre: TextoFijo::de("Rebaje prof. 5") }, &b);
         let mut g = GrupoMaquina::nuevo(TipoMaquina::Fresadora, Proceso::default().setup);
         g.sincronizar(&[f], &b).unwrap();
-        let mut v = VentanaOperacion::nueva(Teclado::default(), g);
+        let mut v = VentanaOperacion::nueva(Teclado::default(), g, tensores());
         v.abrir(&g, 0, Pagina::Tipo);
         v.area = Rect::new(0, 0, 1000, 640);
         v
@@ -2168,17 +2182,17 @@ mod tests {
         // Despeje sí, 40.
         let d = v.rect_despeje_si().centro();
         clic(&mut v, d);
-        v.campos[4].fijar("40");
+        v.campos.poner(4, "40");
         assert!(v.aplicar(), "{}", v.error());
         assert_eq!(v.grupo.enlace_absoluto(0).0.despeje, Some(Q64::de_entero(40)));
         assert!(v.editada(Pagina::Enlace));
         // Despeje por debajo del retiro: no.
-        v.campos[4].fijar("2");
+        v.campos.poner(4, "2");
         assert!(!v.aplicar() && v.error().contains("despeje"));
-        v.campos[4].fijar("40");
+        v.campos.poner(4, "40");
         // Las asociativas muestran lo que resulta y no se escriben.
-        assert_eq!(v.campos[5].texto(), "5", "retiro = Z seguro del stock");
-        assert_eq!(v.campos[8].texto(), "-5", "fondo = tope − profundidad del maquinado");
+        assert_eq!(v.campos.campo(5).texto(), "5", "retiro = Z seguro del stock");
+        assert_eq!(v.campos.campo(8).texto(), "-5", "fondo = tope − profundidad del maquinado");
         assert!(!v.editable(5) && !v.editable(8));
         let c = v.rect_campo_texto(5).centro();
         clic(&mut v, c);
@@ -2186,29 +2200,29 @@ mod tests {
         // Cambiar el modo no hace saltar la altura: retiro absoluto 5, incremental 5.
         let m = v.rect_modo(1).centro();
         clic(&mut v, m);
-        assert_eq!((v.op().enlace.retiro.modo, v.campos[5].texto()), (ModoAltura::Absoluto, "5"));
+        assert_eq!((v.op().enlace.retiro.modo, v.campos.campo(5).texto()), (ModoAltura::Absoluto, "5"));
         clic(&mut v, m);
-        assert_eq!((v.op().enlace.retiro.modo, v.campos[5].texto()), (ModoAltura::Incremental, "5"));
+        assert_eq!((v.op().enlace.retiro.modo, v.campos.campo(5).texto()), (ModoAltura::Incremental, "5"));
         assert_eq!(v.grupo.alturas_resueltas(0)[1], Some(Q64::de_entero(5)));
         // Profundidad en modo absoluto Z −8 (baja 8 desde el tope).
         let m = v.rect_modo(4).centro();
         clic(&mut v, m); // asociativo → absoluto
-        assert_eq!(v.campos[8].texto(), "-5", "sigue en la misma Z");
-        v.campos[8].fijar("-8");
+        assert_eq!(v.campos.campo(8).texto(), "-5", "sigue en la misma Z");
+        v.campos.poner(8, "-8");
         assert!(v.aplicar(), "{}", v.error());
         assert_eq!(v.grupo.enlace_absoluto(0).1, Profundidad::Fija(Q64::de_entero(8)));
         // Profundidad hacia arriba: no.
-        v.campos[8].fijar("3");
+        v.campos.poner(8, "3");
         assert!(!v.aplicar() && v.error().contains("profundidad"));
         // Incremental: −8 desde el tope baja 8.
         let m = v.rect_modo(4).centro();
         clic(&mut v, m);
         assert_eq!(v.op().enlace.profundidad.modo, ModoAltura::Incremental);
-        v.campos[8].fijar("-8");
+        v.campos.poner(8, "-8");
         assert!(v.aplicar(), "{}", v.error());
         assert_eq!(v.grupo.enlace_absoluto(0).1, Profundidad::Fija(Q64::de_entero(8)));
         // Refrigerante y Esc.
-        v.campos[8].fijar("-8");
+        v.campos.poner(8, "-8");
         let t = v.rect_pagina(indice_de(Pagina::Refrigerante)).centro();
         clic(&mut v, t);
         let r = v.rect_selector().centro();
@@ -2237,7 +2251,7 @@ mod tests {
         let c = v.rect_perforado(Zona::Ciclo).centro();
         clic(&mut v, c);
         assert_eq!(v.op().op.perforado.ciclo, CicloPerforado::Rompevirutas);
-        v.campos[9].fijar("1,5");
+        v.campos.poner(9, "1,5");
         assert!(v.aplicar(), "{}", v.error());
         assert_eq!(v.op().op.perforado.picoteo, Q64::de_fraccion(3, 2));
         assert!(v.editada(Pagina::Corte));
@@ -2254,9 +2268,9 @@ mod tests {
             clic(&mut v, c);
         }
         assert!(v.editable(10) && !v.editable(9));
-        v.campos[10].fijar("x");
+        v.campos.poner(10, "x");
         assert!(!v.aplicar() && v.error().contains("Espera"));
-        v.campos[10].fijar("0.4");
+        v.campos.poner(10, "0.4");
         assert!(v.aplicar(), "{}", v.error());
         assert_eq!(v.op().op.perforado.espera, Q64::de_fraccion(2, 5));
     }
@@ -2277,7 +2291,7 @@ mod tests {
         let elementos = [circulo(0, "A"), circulo(50, "A"), circulo(100, "A")];
         let puntos = [PuntoCapa { p: Punto2::de_enteros(30, 30), capa: Nombre::nuevo("B") }];
         let dib = Dibujo { elementos: &elementos, puntos: &puntos, material: (Q64::de_entero(120), Q64::de_entero(60)) };
-        let mut v = VentanaOperacion::nueva(Teclado::default(), g);
+        let mut v = VentanaOperacion::nueva(Teclado::default(), g, tensores());
         v.abrir(&g, 0, Pagina::Geometria);
         let area = Rect::new(0, 0, 1000, 640);
         v.area = area;
@@ -2333,7 +2347,7 @@ mod tests {
         clic(&mut v, c);
         assert_eq!(v.foco, Some(14));
         for (k, t) in [(11, "0,2"), (12, "1"), (13, "2"), (14, "3"), (15, "1"), (16, "0.5"), (17, "1.5"), (18, "2"), (19, "0.25")] {
-            v.campos[k].fijar(t);
+            v.campos.poner(k as u8, t);
         }
         let c = v.rect_solo_al_fondo().centro();
         clic(&mut v, c);
@@ -2344,14 +2358,14 @@ mod tests {
         assert!(c.acabado_solo_al_fondo && v.editada(Pagina::Corte));
         // Lo que no vale.
         for (k, t, error) in [(13, "0", "al menos una"), (13, "x", "número entero"), (14, "0", "separación"), (18, "1", ""), (13, "16", "Demasiadas")] {
-            let previo: TextoFijo<32> = TextoFijo::de(v.campos[k].texto());
-            v.campos[k].fijar(t);
+            let previo: TextoFijo<32> = TextoFijo::de(v.campos.campo(k as u8).texto());
+            v.campos.poner(k as u8, t);
             if k == 18 {
-                v.campos[19].fijar("0");
+                v.campos.poner(19, "0");
             }
             assert!(!v.aplicar() && v.error().contains(error), "{k}={t}: {}", v.error());
-            v.campos[k].fijar(previo.como_str());
-            v.campos[19].fijar("0.25");
+            v.campos.poner(k as u8, previo.como_str());
+            v.campos.poner(19, "0.25");
         }
         assert!(v.aplicar(), "{}", v.error());
     }
@@ -2370,7 +2384,7 @@ mod tests {
         clic(&mut v, c);
         assert_eq!(v.foco, Some(21));
         for (k, t) in [(20, "5"), (21, "4"), (22, "90"), (26, "1,5")] {
-            v.campos[k].fijar(t);
+            v.campos.poner(k as u8, t);
         }
         let c = v.rect_perpendicular(0).centro();
         clic(&mut v, c);
@@ -2381,9 +2395,9 @@ mod tests {
         assert_eq!(es.entrada, es.salida, "la salida igual que la entrada");
         assert!(es.entrada.perpendicular && es.entrada.radio_arco == Q64::de_entero(4) && es.solape == Q64::de_fraccion(3, 2));
         assert!(v.editada(Pagina::EntradaSalida));
-        v.campos[22].fijar("200");
+        v.campos.poner(22, "200");
         assert!(!v.aplicar() && v.error().contains("180"));
-        v.campos[22].fijar("-1");
+        v.campos.poner(22, "-1");
         assert!(!v.aplicar() && v.error().contains("negativos"));
         // En un vaciado no aplica.
         v.grupo.op_mut(i).unwrap().op.tipo = TipoOperacion::Vaciado;
@@ -2405,8 +2419,8 @@ mod tests {
         assert!(v.editada(Pagina::Corte) && !v.editada(Pagina::EntradaSalida));
         // Sin rectas de entrada y salida, G41/G42 no se aceptan.
         assert!(!v.aplicar() && v.error().contains("rectas de entrada y de salida"), "{}", v.error());
-        v.campos[20].fijar("5");
-        v.campos[23].fijar("5");
+        v.campos.poner(20, "5");
+        v.campos.poner(23, "5");
         assert!(v.aplicar(), "{}", v.error());
         // La vuelta entera vuelve a la computadora.
         for _ in 0..4 {
@@ -2430,12 +2444,12 @@ mod tests {
         let a = v.rect_campo_texto(27).centro();
         clic(&mut v, a);
         assert_eq!(v.foco, Some(27));
-        v.campos[27].fijar("1,5");
-        v.campos[28].fijar("0.3");
+        v.campos.poner(27, "1,5");
+        v.campos.poner(28, "0.3");
         assert!(v.aplicar(), "{}", v.error());
         assert_eq!(v.op().op.contorno.chaflan, Some(cam_biblioteca::proceso::Chaflan { ancho: Q64::de_fraccion(3, 2), punta: Q64::de_fraccion(3, 10) }));
         assert!(v.editada(Pagina::Corte));
-        v.campos[27].fijar("0");
+        v.campos.poner(27, "0");
         assert!(!v.aplicar() && v.error().contains("ancho"));
         // Otro clic lo saca.
         clic(&mut v, c);
@@ -2463,7 +2477,7 @@ mod tests {
         clic(&mut v, c);
         assert_eq!(v.foco, Some(37));
         for (k, t) in [(29, "0,3"), (30, "0.5"), (31, "2"), (32, "2"), (33, "0.5"), (34, "1.5"), (35, "1"), (36, "0.25"), (37, "2")] {
-            v.campos[k].fijar(t);
+            v.campos.poner(k as u8, t);
         }
         let f = v.rect_solo_al_fondo_cajera().centro();
         clic(&mut v, f);
@@ -2471,10 +2485,10 @@ mod tests {
         let cj = v.op().op.cajera;
         assert_eq!((cj.opciones.acabados, cj.pasadas_z_acabado, cj.opciones.helice), (2, 1, Q64::de_entero(2)));
         assert!(cj.opciones.acabado_solo_al_fondo && v.editada(Pagina::Corte));
-        v.campos[33].fijar("0");
+        v.campos.poner(33, "0");
         assert!(!v.aplicar() && v.error().contains("separación"));
-        v.campos[33].fijar("0.5");
-        v.campos[32].fijar("x");
+        v.campos.poner(33, "0.5");
+        v.campos.poner(32, "x");
         assert!(!v.aplicar() && v.error().contains("entero"));
     }
 
@@ -2494,12 +2508,12 @@ mod tests {
         clic(&mut v, c);
         assert_eq!(v.foco, Some(40));
         for (k, t) in [(38, "4"), (39, "2,5"), (40, "6")] {
-            v.campos[k].fijar(t);
+            v.campos.poner(k as u8, t);
         }
         assert!(v.aplicar(), "{}", v.error());
         assert_eq!(v.op().op.planeado, cam_biblioteca::proceso::ParamPlaneado { paso: Q64::de_entero(4), sobrepaso: Q64::de_fraccion(5, 2), extension: Q64::de_entero(6), un_sentido: true });
         assert!(v.editada(Pagina::Corte));
-        v.campos[39].fijar("-1");
+        v.campos.poner(39, "-1");
         assert!(!v.aplicar() && v.error().contains("negativos"));
     }
 
@@ -2511,14 +2525,14 @@ mod tests {
         let j = g.copiar_despues(0).unwrap();
         let chica = b.iter().find(|f| f.herramienta.diametro == Q64::de_entero(3)).unwrap().numero_t;
         g.op_mut(j).unwrap().op.herramienta = chica;
-        let mut v = VentanaOperacion::nueva(Teclado::default(), g);
+        let mut v = VentanaOperacion::nueva(Teclado::default(), g, tensores());
         v.abrir(&g, j, Pagina::Corte);
         let area = Rect::new(0, 0, 1000, 640);
         v.area = area;
         let c = v.rect_de_la_anterior().centro();
         v.procesar(&Evento::MouseClick(c), area, &b, &Dibujo::VACIO);
         let grande = b.buscar(g.ops()[0].op.herramienta).unwrap().herramienta.diametro;
-        assert_eq!(Q64::leer(v.campos[41].texto().as_bytes()), Some(grande));
+        assert_eq!(Q64::leer(v.campos.campo(41).texto().as_bytes()), Some(grande));
         assert!(v.aplicar(), "{}", v.error());
         assert_eq!(v.op().op.cajera.opciones.remecanizar, grande);
         // En la primera no hay anterior: lo dice.
@@ -2548,9 +2562,9 @@ mod tests {
         let f = v.rect_campo_texto(45).centro();
         clic(&mut v, f);
         assert_eq!(v.foco, Some(45));
-        v.campos[43].fijar("12");
-        v.campos[45].fijar("1,75");
-        v.campos[46].fijar("3");
+        v.campos.poner(43, "12");
+        v.campos.poner(45, "1,75");
+        v.campos.poner(46, "3");
         for k in 0..2 {
             let cas = v.rect_casilla_rosca(k).centro();
             clic(&mut v, cas);
@@ -2558,7 +2572,7 @@ mod tests {
         assert!(v.aplicar(), "{}", v.error());
         let a = v.op().op.agujeros;
         assert_eq!((a.diametro, a.paso_helice, a.pasadas_rosca, a.rosca_exterior, a.rosca_izquierda), (Q64::de_entero(12), Q64::de_fraccion(7, 4), 3, true, true));
-        v.campos[46].fijar("0");
+        v.campos.poner(46, "0");
         assert!(!v.aplicar() && v.error().contains("Pasadas"));
         // El planeado no deja elegir el tipo.
         let i = v.indice;
