@@ -21,6 +21,8 @@
 pub mod arbol;
 pub mod campo;
 pub mod dialogo;
+pub mod divisor;
+pub mod globo;
 pub mod pedir;
 pub mod director;
 pub mod entrada;

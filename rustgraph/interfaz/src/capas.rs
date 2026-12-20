@@ -47,6 +47,9 @@ where
         Some(widget::SEPARADOR) => dibujar_separador(s, p, d, e),
         Some(widget::DIALOGO | widget::PEDIR) => {}
         Some(widget::CAMPO) => dibujar_campo(s, p, d, e),
+        Some(widget::PROGRESO) => dibujar_progreso(s, p, d, e),
+        Some(widget::DIVISOR) => dibujar_divisor(s, p, d, e),
+        Some(widget::GLOBO) => {}
         _ => {}
     }
 }
@@ -125,12 +128,69 @@ where
             dibujar_contextual(s, p, d, e, textos);
         }
     }
+    // Los globos, encima de lo que explican (y debajo de un diálogo abierto).
+    for e in 0..d.len() as u8 {
+        if d.widget(e) == Some(widget::GLOBO) {
+            dibujar_globo(s, p, d, e);
+        }
+    }
     // Los diálogos, encima de todo (oscurecen lo de atrás).
     for e in 0..d.len() as u8 {
         if matches!(d.widget(e), Some(widget::DIALOGO | widget::PEDIR)) {
             dibujar_dialogo(s, p, d, e, textos, renglones);
         }
     }
+}
+
+// ── El progreso, el divisor y el globo ──────────────────────────────────────
+
+/// El progreso de la entidad `e`, leído del tensor: en el Contenido, la barra entera y el tramo
+/// hecho (lo que va de su valor desde el mínimo, sobre el rango), en acento.
+pub fn dibujar_progreso<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    let Some(t) = d.tensor(e) else { return };
+    let Some(r) = lugar_visible(t) else { return };
+    if !t.encendida(capa::CONTENIDO) {
+        return;
+    }
+    let (min, max) = t.rango();
+    let hecho = (t.valor() - min).piso().max(0) as u64;
+    crate::aviso::dibujar_progreso(s, p, r, hecho, (max - min).piso().max(0) as u64);
+}
+
+/// El divisor de la entidad `e`, leído del tensor: en el Contenido, la raya (del color del
+/// fondo) con su línea del medio, del borde o, mientras se arrastra, del acento.
+pub fn dibujar_divisor<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    use rustgraph_logica::divisor as dv;
+    let Some(t) = d.tensor(e) else { return };
+    if lugar_visible(t).is_none() || !t.encendida(capa::CONTENIDO) {
+        return;
+    }
+    let [x, y, w, h] = dv::partes(t)[1];
+    let m = Rect::new(x as i32, y as i32, w.max(0) as u32, h.max(0) as u32);
+    s.fill_rect(m, p.fondo);
+    let linea = if dv::horizontal(t) { Rect::new(m.x, m.y + m.h as i32 / 2, m.w, 1) } else { Rect::new(m.x + m.w as i32 / 2, m.y, 1, m.h) };
+    s.fill_rect(linea, if dv::arrastrando(t) { p.acento } else { p.borde() });
+}
+
+/// El globo de la entidad `e`, leído del tensor: abierto (el puntero quieto sobre su lugar),
+/// el cartelito con su etiqueta debajo del puntero (o arriba, si no entra), sin salirse de la
+/// pantalla. Se dibuja al final del cuadro.
+pub fn dibujar_globo<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    let Some(t) = d.tensor(e) else { return };
+    if !t.visible() || !t.encendida(capa::CONTENIDO) || t.bits(c0::ESTADO) & estado::ABIERTO == 0 {
+        return;
+    }
+    let (x, y) = rustgraph_logica::globo::punto(t);
+    crate::aviso::dibujar_aviso(s, p, motor::Point2D::new(x as i32, y as i32), d.etiqueta(e).unwrap_or(""), s.bounds(), &Fuente::PEQUENA);
 }
 
 // ── El campo de texto ───────────────────────────────────────────────────────
@@ -2641,6 +2701,182 @@ mod tests {
         let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
         assert_eq!(d.pedir_texto(0, "x", "y").unwrap_err().tipo, rustgraph_logica::TipoError::NoLlevaRenglones);
         assert!(d.campo(0).is_none());
+    }
+
+    /// El progreso leído del tensor da los mismos píxeles que `dibujar_progreso` de siempre.
+    #[test]
+    fn el_progreso_del_tensor_es_el_de_siempre() {
+        let q = Q64::de_entero;
+        let (ancho, alto) = (500u32, 60u32);
+        let casos: &[(i64, i64, i64, [i64; 4])] = &[
+            (0, 100, 0, [20, 20, 400, 8]),
+            (0, 100, 64, [20, 20, 400, 8]),
+            (0, 100, 100, [20, 20, 400, 8]),
+            (10, 20, 15, [20, 10, 300, 20]),
+            (0, 0, 0, [20, 20, 400, 8]),
+            (0, 1000, 3, [20, 20, 400, 8]),
+        ];
+        for p in [Paleta::oscura(), Paleta::clara()] {
+            for &(min, max, v, l) in casos {
+                let mut r: Relaciones<1, 1> = Relaciones::nueva();
+                r.agregar(widget::PROGRESO, "Calculando", Lugar::En(l.map(q)), "").unwrap();
+                r.rango(q(min), q(max)).unwrap();
+                let app = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(ancho as i64), q(alto as i64)] };
+                let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+                assert!(d.poner_valor(0, q(v)));
+                assert!(!d.poner_valor(0, q(max + 1)), "fuera del rango no se pone");
+                let a = pintar_con(&p, ancho, alto, &|s| dibujar_todos(s, &p, &d, &[]));
+                let rect = Rect::new(l[0] as i32, l[1] as i32, l[2] as u32, l[3] as u32);
+                let b = pintar_con(&p, ancho, alto, &|s| crate::aviso::dibujar_progreso(s, &p, rect, (v - min) as u64, (max - min) as u64));
+                assert!(a == b, "{v} de {min} a {max}");
+            }
+        }
+    }
+
+    /// El divisor leído del tensor reparte lo mismo, arrastra lo mismo, avisa cuando cambia y
+    /// da los mismos píxeles que el Divisor de siempre.
+    #[test]
+    fn el_divisor_del_tensor_es_el_de_siempre() {
+        use crate::herramientas::Divisor;
+        use motor::Point2D;
+        use rustgraph_logica::divisor as dv;
+        use rustgraph_logica::Suceso;
+        let q = Q64::de_entero;
+        let (ancho, alto) = (700u32, 460u32);
+        // (vertical, mínimo, posición, área)
+        let clases: &[(bool, i64, i64, [i64; 4])] = &[
+            (true, 120, 260, [20, 10, 600, 400]),
+            (false, 80, 150, [20, 10, 600, 400]),
+            (true, 120, 500, [20, 10, 600, 400]),
+            (true, 120, 260, [20, 10, 200, 400]),
+            (false, 40, 40, [0, 0, 700, 300]),
+        ];
+        #[derive(Copy, Clone)]
+        enum Paso { Mover(i64), Clic(i64), Soltar }
+        use Paso::*;
+        // Las coordenadas, desde la raya (a lo largo del eje que corta).
+        let pasos: &[Paso] = &[Mover(2), Clic(2), Mover(52), Mover(-400), Mover(900), Mover(30), Soltar, Mover(-60), Clic(-30)];
+        for p in [Paleta::oscura(), Paleta::clara()] {
+            for &(vertical, min, pos, l) in clases {
+                let nombre = std::format!("vertical {vertical}, mínimo {min}, posición {pos}, área {l:?}");
+                let mut r: Relaciones<1, 1> = Relaciones::nueva();
+                r.agregar(widget::DIVISOR, "", Lugar::En(l.map(q)), "repartir").unwrap();
+                r.rango(q(min), q(1_000_000)).unwrap();
+                r.valor(q(pos)).unwrap();
+                if !vertical {
+                    r.variante(variante::HORIZONTAL).unwrap();
+                }
+                let app = Aplicacion { funciones: &["repartir"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(ancho as i64), q(alto as i64)] };
+                let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+                let area = Rect::new(l[0] as i32, l[1] as i32, l[2] as u32, l[3] as u32);
+                let mut v = Divisor::nuevo(pos as u32, vertical, min as u32);
+                let r4 = |r: Rect| [r.x as i64, r.y as i64, r.w as i64, r.h as i64];
+                let igual = |v: &mut Divisor, d: &Director<[TensorWidget; 1], 1, 1>, donde: &str| {
+                    let (a, b, c) = v.partir(area);
+                    assert_eq!(d.partir_divisor(0).unwrap(), [r4(a), r4(b), r4(c)], "{nombre}: {donde}");
+                    assert_eq!(v.arrastrando(), dv::arrastrando(d.tensor(0).unwrap()), "{nombre}: {donde}");
+                };
+                d.vuelta(&Entrada::en(0, 0, Suceso::Nada), 0);
+                igual(&mut v, &d, "cargado");
+                for (k, &paso) in pasos.iter().enumerate() {
+                    let raya = d.partir_divisor(0).unwrap()[1];
+                    let a_lo_largo = |c: i64| if vertical { (raya[0] + c, raya[1] + raya[3] / 2) } else { (raya[0] + raya[2] / 2, raya[1] + c) };
+                    let (x, y, ev, su) = match paso {
+                        Mover(c) => { let (x, y) = a_lo_largo(c); (x, y, Evento::MouseMove(Point2D::new(x as i32, y as i32)), Suceso::Movio) }
+                        Clic(c) => { let (x, y) = a_lo_largo(c); (x, y, Evento::MouseClick(Point2D::new(x as i32, y as i32)), Suceso::Clic) }
+                        Soltar => (0, 0, Evento::MouseSuelto(Point2D::new(0, 0)), Suceso::Suelto),
+                    };
+                    let antes = v.arrastrando();
+                    let en_la_raya = x >= raya[0] && x < raya[0] + raya[2] && y >= raya[1] && y < raya[1] + raya[3];
+                    let cambio = v.procesar(&ev, area);
+                    let s = d.vuelta(&Entrada::en(x, y, su), 0);
+                    assert_eq!(cambio, s.funciones().contains(&0), "{nombre}: paso {k}, «cambiado» cuando cambió");
+                    let suyo = match paso { Clic(_) => en_la_raya, Mover(_) | Soltar => antes };
+                    assert_eq!(s.tomado, suyo, "{nombre}: paso {k}, el suceso es suyo solo con la raya");
+                    igual(&mut v, &d, &std::format!("paso {k}"));
+                }
+                let a = pintar_con(&p, ancho, alto, &|s| dibujar_todos(s, &p, &d, &[]));
+                let v = core::cell::RefCell::new(v);
+                let b = pintar_con(&p, ancho, alto, &|s| v.borrow_mut().dibujar(s, &p, area));
+                assert!(a == b, "{nombre}");
+                // Mientras se arrastra, la línea es del acento.
+                let mut d2 = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+                let raya = d2.partir_divisor(0).unwrap()[1];
+                d2.vuelta(&Entrada::en(raya[0] + 1, raya[1] + 1, Suceso::Clic), 0);
+                let mut v2 = Divisor::nuevo(pos as u32, vertical, min as u32);
+                v2.procesar(&Evento::MouseClick(Point2D::new(raya[0] as i32 + 1, raya[1] as i32 + 1)), area);
+                assert!(v2.arrastrando() && dv::arrastrando(d2.tensor(0).unwrap()), "{nombre}");
+                let a = pintar_con(&p, ancho, alto, &|s| dibujar_todos(s, &p, &d2, &[]));
+                let v2 = core::cell::RefCell::new(v2);
+                let b = pintar_con(&p, ancho, alto, &|s| v2.borrow_mut().dibujar(s, &p, area));
+                assert!(a == b, "{nombre}: arrastrando");
+            }
+        }
+        // Lo que no es un divisor no se parte.
+        let mut r: Relaciones<1, 1> = Relaciones::nueva();
+        r.agregar(widget::PROGRESO, "", Lugar::En([q(0), q(0), q(10), q(10)]), "").unwrap();
+        let app = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(10), q(10)] };
+        assert!(Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap().partir_divisor(0).is_none());
+    }
+
+    /// El globo leído del tensor aparece y se va cuando el Reposo de siempre lo dice, da los
+    /// mismos píxeles que `dibujar_aviso` y no le quita el ratón a lo de abajo.
+    #[test]
+    fn el_globo_del_tensor_es_el_de_siempre() {
+        use crate::aviso::{Reposo, REPOSO_AVISO_NS as R};
+        use motor::Point2D;
+        use rustgraph_logica::Suceso;
+        let q = Q64::de_entero;
+        let (ancho, alto) = (500u32, 300u32);
+        let pantalla = Rect::new(0, 0, ancho, alto);
+        let texto = "Abrir una carpeta (Ctrl+O)";
+        let lugar = [100, 100, 150, 40];
+        // (x, y, momento, suceso)
+        let pasos: &[(i64, i64, u64, Suceso)] = &[
+            (0, 0, 0, Suceso::Nada),
+            (120, 110, 1000, Suceso::Movio),
+            (120, 110, 1000 + R - 1, Suceso::Nada),
+            (120, 110, 1000 + R, Suceso::Nada),
+            (120, 110, 5 * R, Suceso::Movio),
+            (121, 110, 5 * R + 1, Suceso::Movio),
+            (121, 110, 6 * R, Suceso::Nada),
+            (121, 110, 6 * R + 1, Suceso::Nada),
+            (240, 135, 7 * R, Suceso::Movio),
+            (240, 135, 9 * R, Suceso::Nada),
+            (400, 250, 10 * R, Suceso::Movio),
+            (400, 250, 12 * R, Suceso::Nada),
+        ];
+        for p in [Paleta::oscura(), Paleta::clara()] {
+            let mut r: Relaciones<2, 1> = Relaciones::nueva();
+            r.agregar(widget::BOTON, "Abrir", Lugar::En(lugar.map(q)), "abrir").unwrap();
+            r.agregar(widget::GLOBO, texto, Lugar::En(lugar.map(q)), "").unwrap();
+            let app = Aplicacion { funciones: &["abrir"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(ancho as i64), q(alto as i64)] };
+            let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo(), TensorWidget::nuevo()]).unwrap();
+            let mut v = Reposo::nuevo();
+            let rect = Rect::new(lugar[0] as i32, lugar[1] as i32, lugar[2] as u32, lugar[3] as u32);
+            for (k, &(x, y, ns, su)) in pasos.iter().enumerate() {
+                if su.de_raton() {
+                    v.puntero(Point2D::new(x as i32, y as i32), ns);
+                }
+                d.vuelta(&Entrada::en(x, y, su).en_momento(ns), 0);
+                let abierto = d.tensor(1).unwrap().bits(c0::ESTADO) & estado::ABIERTO != 0;
+                assert_eq!(abierto, v.quieto_sobre(rect, ns), "paso {k}");
+                // Solo el botón: el globo se dibuja aparte, encima.
+                let a = pintar_con(&p, ancho, alto, &|s| dibujar_todos(s, &p, &d, &[]));
+                let pt = v.punto();
+                let b = pintar_con(&p, ancho, alto, &|s| {
+                    dibujar(s, &p, &d, 0, &[]);
+                    if abierto {
+                        crate::aviso::dibujar_aviso(s, &p, pt, texto, pantalla, &Fuente::PEQUENA);
+                    }
+                });
+                assert!(a == b, "paso {k}");
+            }
+            // El ratón sigue siendo del botón de abajo.
+            d.vuelta(&Entrada::en(120, 110, Suceso::Clic), 0);
+            let s = d.vuelta(&Entrada::en(120, 110, Suceso::Suelto), 0);
+            assert_eq!(s.funciones(), &[0], "el botón de abajo se tocó");
+        }
     }
 
     #[test]

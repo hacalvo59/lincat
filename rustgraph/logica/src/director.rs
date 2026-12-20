@@ -507,6 +507,11 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             crate::campo::guardar(t, &rustgraph_entrada_texto::Campo::nuevo());
             t.poner_entero_cn(cn::APRETADA, 0);
         }
+        if fila.widget == widget::GLOBO {
+            // Sin puntero: nada quieto todavía.
+            t.poner_entero_cn(cn::PUNTERO_X, tensor::SIN_PUNTERO);
+            t.poner_entero_cn(cn::PUNTERO_Y, tensor::SIN_PUNTERO);
+        }
         if es_dialogo(fila.widget) {
             // Sin botones no se puede contestar.
             if fila.opciones == 0 {
@@ -981,6 +986,12 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             Some(widget::PEDIR) => Some(crate::pedir::campo_de(self.tensor(e).expect("la entidad existe"))),
             _ => None,
         }
+    }
+
+    /// Las tres partes del divisor `e` (la primera zona, la raya y la segunda, en píxeles), para
+    /// acomodar lo de cada lado. `None` si no es un divisor.
+    pub fn partir_divisor(&self, e: u8) -> Option<[[i64; 4]; 3]> {
+        (self.widget(e) == Some(widget::DIVISOR)).then(|| crate::divisor::partes(self.tensor(e).expect("la entidad existe")))
     }
 
     /// ¿Está abierto el diálogo `e` (también el que pide un texto)?

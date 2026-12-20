@@ -24,7 +24,7 @@
 
 /// La versión de todos los catálogos juntos. Sube cuando se agrega un número; nunca se cambia
 /// lo que un número ya significa.
-pub const VERSION: u16 = 12;
+pub const VERSION: u16 = 13;
 
 /// Los catálogos.
 pub mod cat {
@@ -266,9 +266,15 @@ pub mod funcion {
     /// En el diálogo que pide un texto, que el cursor de su campo se vea y el momento del
     /// parpadeo (desde la versión 12).
     pub const AJUSTAR_EL_CAMPO_DEL_DIALOGO: u8 = 55;
+    /// El divisor: el clic en su raya la toma, moverse la lleva (sin achicar ningún lado de
+    /// más) y avisa «cambiado»; soltar la deja (desde la versión 13).
+    pub const ARRASTRAR_EL_DIVISOR: u8 = 56;
+    /// El globo: aparece cuando el puntero se queda quieto un rato sobre su lugar y se va al
+    /// moverse (desde la versión 13).
+    pub const MOSTRAR_AL_QUEDARSE_QUIETO: u8 = 57;
 }
 
-pub const FUNCIONES: [Entrada; 55] = [
+pub const FUNCIONES: [Entrada; 57] = [
     entrada(funcion::ENCIMA, "puntero encima"),
     entrada(funcion::CERCA, "puntero cerca"),
     entrada(funcion::TOMAR, "tomar el suceso"),
@@ -324,6 +330,8 @@ pub const FUNCIONES: [Entrada; 55] = [
     entrada(funcion::SELECCIONAR_EN_EL_DIALOGO, "seleccionar en el diálogo"),
     entrada(funcion::ELEGIR_O_ESCRIBIR, "elegir el botón o escribir"),
     entrada(funcion::AJUSTAR_EL_CAMPO_DEL_DIALOGO, "ajustar el campo del diálogo"),
+    entrada(funcion::ARRASTRAR_EL_DIVISOR, "arrastrar el divisor"),
+    entrada(funcion::MOSTRAR_AL_QUEDARSE_QUIETO, "mostrar al quedarse quieto"),
 ];
 
 /// Los bits del aviso de un widget: el número es el bit (se suman con OR sin perder nada).
@@ -429,9 +437,18 @@ pub mod widget {
     /// El diálogo que pide un texto: el diálogo con un campo entre el texto y los botones (un
     /// nombre nuevo, una medida); lo escrito vive en el tensor (desde la versión 12).
     pub const PEDIR: u8 = 23;
+    /// Una barra que se llena mientras algo trabaja: su valor dentro de su rango (desde la
+    /// versión 13).
+    pub const PROGRESO: u8 = 24;
+    /// La raya entre dos zonas que se arrastra para darle más lugar a una o a otra: su valor es
+    /// el tamaño de la primera (desde la versión 13).
+    pub const DIVISOR: u8 = 25;
+    /// El cartelito de ayuda que aparece al dejar el puntero quieto sobre su lugar: su texto es
+    /// su etiqueta (desde la versión 13).
+    pub const GLOBO: u8 = 26;
 }
 
-pub const WIDGETS: [Entrada; 23] = [
+pub const WIDGETS: [Entrada; 26] = [
     entrada(widget::CAJA, "caja"),
     entrada(widget::BOTON, "boton"),
     entrada(widget::ETIQUETA, "etiqueta"),
@@ -455,6 +472,9 @@ pub const WIDGETS: [Entrada; 23] = [
     entrada(widget::DIALOGO, "dialogo"),
     entrada(widget::CAMPO, "campo"),
     entrada(widget::PEDIR, "pedir"),
+    entrada(widget::PROGRESO, "progreso"),
+    entrada(widget::DIVISOR, "divisor"),
+    entrada(widget::GLOBO, "globo"),
 ];
 
 /// Los íconos: el número va en la casilla `ICONO` de la capa Contenido de un widget, y el
@@ -537,8 +557,11 @@ pub mod variante {
     pub const DESTRUCTIVO: u8 = 2;
     /// Sin fondo hasta que llega el puntero.
     pub const PLANO: u8 = 3;
+    /// Acostado: el divisor con la raya a lo ancho (una zona arriba de la otra; desde la
+    /// versión 13).
+    pub const HORIZONTAL: u8 = 4;
     /// Cuántas hay.
-    pub const N: u8 = 4;
+    pub const N: u8 = 5;
 }
 
 /// Los nodos de lógica: qué funciones corren y en qué orden (en `rustgraph-logica`, `nodos`).
@@ -591,9 +614,13 @@ pub mod logica {
     /// El del diálogo que pide un texto: como el del diálogo, y las teclas que no son suyas
     /// van a su campo (desde la versión 12).
     pub const PEDIR: u8 = 18;
+    /// El del divisor: se toma su raya y se arrastra (desde la versión 13).
+    pub const DIVISOR: u8 = 19;
+    /// El del globo: aparece con el puntero quieto (desde la versión 13).
+    pub const GLOBO: u8 = 20;
 }
 
-pub const LOGICA: [Entrada; 18] = [
+pub const LOGICA: [Entrada; 20] = [
     entrada(logica::CAJA, "caja"),
     entrada(logica::BOTON, "boton"),
     entrada(logica::ETIQUETA, "etiqueta"),
@@ -612,6 +639,8 @@ pub const LOGICA: [Entrada; 18] = [
     entrada(logica::DIALOGO, "dialogo"),
     entrada(logica::CAMPO, "campo"),
     entrada(logica::PEDIR, "pedir"),
+    entrada(logica::DIVISOR, "divisor"),
+    entrada(logica::GLOBO, "globo"),
 ];
 
 /// Las filas de un catálogo (`None` si el catálogo no existe).

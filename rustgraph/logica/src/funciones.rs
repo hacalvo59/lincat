@@ -5,7 +5,7 @@
 //! ni quién las llama: el nodo de lógica dice cuáles corren y en qué orden.
 
 use crate::entrada::{Entrada, Suceso};
-use crate::{arbol, campo, dialogo, lista, pedir};
+use crate::{arbol, campo, dialogo, divisor, globo, lista, pedir};
 use crate::pestanas;
 use crate::tensor::{c0, cn, estado, Dir, TensorWidget, ALTO_RAYA, NINGUNO, VIVO};
 use motor::q64::Q64;
@@ -21,7 +21,7 @@ pub fn funcion(numero: u8) -> Option<Funcion> {
 }
 
 /// Número → función, en el orden del catálogo.
-const TABLA: [(u8, Funcion); 55] = [
+const TABLA: [(u8, Funcion); 57] = [
     (f::ENCIMA, encima),
     (f::CERCA, cerca),
     (f::TOMAR, tomar),
@@ -77,6 +77,8 @@ const TABLA: [(u8, Funcion); 55] = [
     (f::SELECCIONAR_EN_EL_DIALOGO, pedir::seleccionar_en_el_dialogo),
     (f::ELEGIR_O_ESCRIBIR, pedir::elegir_o_escribir),
     (f::AJUSTAR_EL_CAMPO_DEL_DIALOGO, pedir::ajustar_el_campo_del_dialogo),
+    (f::ARRASTRAR_EL_DIVISOR, divisor::arrastrar_el_divisor),
+    (f::MOSTRAR_AL_QUEDARSE_QUIETO, globo::mostrar_al_quedarse_quieto),
 ];
 
 // ── Lo que comparten ──

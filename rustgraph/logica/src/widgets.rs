@@ -70,7 +70,7 @@ const fn bit(n: u8) -> u8 {
 }
 
 /// Los widgets, en el orden del catálogo.
-pub const WIDGETS: [DefWidget; 23] = [
+pub const WIDGETS: [DefWidget; 26] = [
     DefWidget {
         numero: widget::CAJA,
         logica: logica::CAJA,
@@ -374,6 +374,45 @@ pub const WIDGETS: [DefWidget; 23] = [
         enfocable: false,
         valor: Valor::Sin,
         tamano: [crate::dialogo::ANCHO, 240],
+        contenedor: Contenedor::No,
+    },
+    // El progreso: la barra y el tramo hecho (Contenido). No hace nada con el ratón: lleva el
+    // nodo de la etiqueta. De 0 a 100 si no dice otro; su valor lo pone la app.
+    DefWidget {
+        numero: widget::PROGRESO,
+        logica: logica::ETIQUETA,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: false,
+        valor: Valor::Libre { min: 0, max: 100 },
+        tamano: [200, 8],
+        contenedor: Contenedor::No,
+    },
+    // El divisor: la raya entre las dos zonas de su lugar (Contenido). Su valor es el tamaño de
+    // la primera; el mínimo, lo menos que mide cada una (40 si no dice otro).
+    DefWidget {
+        numero: widget::DIVISOR,
+        logica: logica::DIVISOR,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: false,
+        valor: Valor::Libre { min: 40, max: 1_000_000 },
+        tamano: [400, 300],
+        contenedor: Contenedor::No,
+    },
+    // El globo: el cartelito con su etiqueta (Contenido), que se dibuja al final del cuadro
+    // cuando el puntero se queda quieto sobre su lugar.
+    DefWidget {
+        numero: widget::GLOBO,
+        logica: logica::GLOBO,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: false,
+        valor: Valor::Sin,
+        tamano: [100, 30],
         contenedor: Contenedor::No,
     },
 ];

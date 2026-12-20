@@ -206,6 +206,14 @@ fn tabla(s: &Surface, p: &Paleta, x: i32, mut y: i32, d: &D, f: &Ficha) {
                     lineas.push(format!("DESP (28) = {} · DESPV (29) = {} · ANCHO_UTIL (30) = {}", t.entero_cn(cn::DESP), t.entero_cn(cn::DESPV), t.entero_cn(cn::ANCHO_UTIL)));
                     lineas.push(format!("ULTIMO_NS (21) = {} (el momento de la vuelta: el parpadeo) · APRETADA (11) = {}", t.entero_cn(cn::ULTIMO_NS), t.entero_cn(cn::APRETADA)));
                 }
+                if d.widget(f.ent) == Some(widget::DIVISOR) {
+                    let [a, b, c] = d.partir_divisor(f.ent).unwrap();
+                    lineas.push(format!("X0 (12) = {} (dónde se tomó la raya) · variante {}", t.entero_cn(cn::X0), if rustgraph_logica::divisor::horizontal(t) { "HORIZONTAL" } else { "0 (lado a lado)" }));
+                    lineas.push(format!("partes: {a:?} · raya {b:?} · {c:?}"));
+                }
+                if d.widget(f.ent) == Some(widget::GLOBO) {
+                    lineas.push(format!("PUNTERO (22, 23) = {} {} · ULTIMO_NS (21) = {} (desde cuándo está quieto)", t.entero_cn(cn::PUNTERO_X), t.entero_cn(cn::PUNTERO_Y), t.entero_cn(cn::ULTIMO_NS)));
+                }
                 if matches!(d.widget(f.ent), Some(widget::DIALOGO | widget::PEDIR)) {
                     lineas.push(format!("LINEAS (25) = {} (los renglones del texto, contados al abrir)", t.entero_cn(cn::LINEAS)));
                     lineas.push(format!("PUNTERO (22, 23) = {} {} (dónde quedó el puntero)", t.entero_cn(cn::PUNTERO_X), t.entero_cn(cn::PUNTERO_Y)));
@@ -286,8 +294,10 @@ pub fn vueltas(dir: &str, p: &Paleta, sufijo: &str, f: &Ficha) {
         let (x, y) = f.en;
         let mut d = (f.armar)(x, y);
         let mut salida = None;
-        for (_, (px, py), su) in &f.vueltas[..=i] {
-            salida = Some(vuelta(&mut d, x + px, y + py, *su));
+        // El globo necesita que pase el tiempo: cada vuelta, 300 ms. Los demás, en el momento 0.
+        let paso_ns = if d.widget(f.ent) == Some(widget::GLOBO) { 300_000_000 } else { 0 };
+        for (k, (_, (px, py), su)) in f.vueltas[..=i].iter().enumerate() {
+            salida = Some(d.vuelta(&Entrada::en(x + px, y + py, *su).en_momento(k as u64 * paso_ns), 0));
         }
         let salida = salida.unwrap();
         dibujar_todos_con(s, p, &d, &[], f.renglones);
@@ -1770,6 +1780,212 @@ pub fn pedir_casos() -> Vec<Caso> {
     ]
 }
 
+// ── El progreso ─────────────────────────────────────────────────────────────
+
+/// El progreso (entidad 0) en (x, y), de `w` × `h`, de `min` a `max`, en `v`.
+fn progreso_con(x: i64, y: i64, w: i64, h: i64, min: i64, max: i64, v: i64) -> D {
+    let mut d = armar_con(&[], &[], |r| {
+        r.agregar(widget::PROGRESO, "Calculando trayectorias", en(x, y, w, h), "").unwrap();
+        r.rango(q(min), q(max)).unwrap();
+    });
+    assert!(d.poner_valor(0, q(v)));
+    d
+}
+
+fn armar_progreso(x: i64, y: i64) -> D {
+    progreso_con(x, y, 400, 8, 0, 100, 64)
+}
+
+pub const PROGRESO: Ficha = Ficha {
+    archivo: "progreso",
+    ent: 0,
+    renglones: &SinRenglones,
+    nombre: "El progreso",
+    funciones: &[],
+    armar: armar_progreso,
+    tam: (430, 60),
+    en: (15, 26),
+    pinta: ["", "la barra entera y, en acento, el tramo hecho", "", "", "", "", ""],
+    preparar: |_, _, _| {},
+    marcas: &[((-40, -50), (0, 0), 0), ((120, 60), (100, 4), 1), ((320, 60), (330, 4), 1)],
+    vueltas: &[
+        ("cargado: r.rango y d.poner_valor(64)", (-12, -12), Suceso::Nada),
+        ("el puntero encima: no hace nada", (200, 4), Suceso::Movio),
+        ("un clic: tampoco; el valor lo pone la app", (200, 4), Suceso::Clic),
+        ("soltar", (200, 4), Suceso::Suelto),
+    ],
+};
+
+pub fn progreso_casos() -> Vec<Caso> {
+    let (x, y) = PROGRESO.en;
+    vec![
+        caso("d.poner_valor(0)", move |s, p| dibujar_todos(s, p, &progreso_con(x, y, 400, 8, 0, 100, 0), &[])),
+        caso("d.poner_valor(64)", move |s, p| dibujar_todos(s, p, &progreso_con(x, y, 400, 8, 0, 100, 64), &[])),
+        caso("d.poner_valor(100)", move |s, p| dibujar_todos(s, p, &progreso_con(x, y, 400, 8, 0, 100, 100), &[])),
+        caso("r.rango(10, 20) y 15", move |s, p| dibujar_todos(s, p, &progreso_con(x, y, 400, 8, 10, 20, 15), &[])),
+        caso("más alto: 20 píxeles", move |s, p| dibujar_todos(s, p, &progreso_con(x, y - 6, 400, 20, 0, 100, 64), &[])),
+        caso("3 de 1000: lo mínimo se ve", move |s, p| dibujar_todos(s, p, &progreso_con(x, y, 400, 8, 0, 1000, 3), &[])),
+        caso("ojo CONTENIDO apagado", move |s, p| {
+            let mut d = progreso_con(x, y, 400, 8, 0, 100, 64);
+            assert!(d.encender(0, capa::CONTENIDO, false));
+            dibujar_todos(s, p, &d, &[]);
+        }),
+        caso("p.acento verde", move |s, p| dibujar_todos(s, &verde(p), &progreso_con(x, y, 400, 8, 0, 100, 64), &[])),
+    ]
+}
+
+// ── El divisor ──────────────────────────────────────────────────────────────
+
+const ORDENES_DIVISOR: &[&str] = &["repartir"];
+
+/// El divisor (entidad 0) que reparte (x, y, 400, 200): lado a lado (o acostado), con ese
+/// mínimo y esa posición.
+fn divisor_con(x: i64, y: i64, acostado: bool, min: i64, pos: i64) -> D {
+    let mut d = armar_con(ORDENES_DIVISOR, &[], |r| {
+        r.agregar(widget::DIVISOR, "", en(x, y, 400, 200), "repartir").unwrap();
+        r.rango(q(min), q(1_000_000)).unwrap();
+        r.valor(q(pos)).unwrap();
+        if acostado {
+            r.variante(rustgraph_catalogo::variante::HORIZONTAL).unwrap();
+        }
+    });
+    vuelta(&mut d, 0, 0, Suceso::Nada);
+    d
+}
+
+fn armar_divisor(x: i64, y: i64) -> D {
+    divisor_con(x, y, false, 80, 150)
+}
+
+pub const DIVISOR: Ficha = Ficha {
+    archivo: "divisor",
+    ent: 0,
+    renglones: &SinRenglones,
+    nombre: "El divisor",
+    funciones: ORDENES_DIVISOR,
+    armar: armar_divisor,
+    tam: (430, 230),
+    en: (15, 15),
+    pinta: ["", "la raya (del color del fondo) y su línea del medio (del acento mientras se arrastra)", "", "", "", "", ""],
+    preparar: |d, x, y| {
+        vuelta(d, x + 153, y + 100, Suceso::Clic);
+    },
+    marcas: &[((-40, -50), (0, 0), 0), ((153, 230), (153, 150), 1)],
+    vueltas: &[
+        ("cargado: r.valor(150)", (-12, -12), Suceso::Nada),
+        ("el puntero sobre la raya: nada", (153, 100), Suceso::Movio),
+        ("clic en la raya: la toma", (153, 100), Suceso::Clic),
+        ("moverse: la lleva; «cambiado»", (233, 100), Suceso::Movio),
+        ("más allá: se para en el mínimo", (390, 100), Suceso::Movio),
+        ("soltar", (390, 100), Suceso::Suelto),
+        ("moverse: ya no la lleva", (100, 100), Suceso::Movio),
+        ("clic afuera de la raya: nada", (50, 100), Suceso::Clic),
+    ],
+};
+
+pub fn divisor_casos() -> Vec<Caso> {
+    let (x, y) = DIVISOR.en;
+    let tomado = move |acostado: bool, min: i64, pos: i64| {
+        let mut d = divisor_con(x, y, acostado, min, pos);
+        let raya = d.partir_divisor(0).unwrap()[1];
+        vuelta(&mut d, raya[0] + 1, raya[1] + 1, Suceso::Clic);
+        d
+    };
+    vec![
+        caso("lado a lado: r.valor(150)", move |s, p| dibujar_todos(s, p, &divisor_con(x, y, false, 80, 150), &[])),
+        caso("variante HORIZONTAL: acostado", move |s, p| dibujar_todos(s, p, &divisor_con(x, y, true, 40, 80), &[])),
+        caso("r.valor(300): otra posición", move |s, p| dibujar_todos(s, p, &divisor_con(x, y, false, 80, 300), &[])),
+        caso("r.valor(390) con mínimo 80: se para en 314", move |s, p| dibujar_todos(s, p, &divisor_con(x, y, false, 80, 390), &[])),
+        caso("tomado: la línea del acento", move |s, p| dibujar_todos(s, p, &tomado(false, 80, 150), &[])),
+        caso("acostado y tomado", move |s, p| dibujar_todos(s, p, &tomado(true, 40, 80), &[])),
+        caso("ojo CONTENIDO apagado", move |s, p| {
+            let mut d = divisor_con(x, y, false, 80, 150);
+            assert!(d.encender(0, capa::CONTENIDO, false));
+            dibujar_todos(s, p, &d, &[]);
+        }),
+        caso("p.acento verde (tomado)", move |s, p| dibujar_todos(s, &verde(p), &tomado(false, 80, 150), &[])),
+    ]
+}
+
+// ── El globo ────────────────────────────────────────────────────────────────
+
+const ORDENES_GLOBO: &[&str] = &["abrir"];
+const AYUDA: &str = "Abrir una carpeta (Ctrl+O)";
+
+/// Un botón «Abrir» en (x + 20, y + 20, 120, 32) y, sobre el mismo lugar, el globo (entidad 1)
+/// con `texto`.
+fn globo_con(x: i64, y: i64, texto: &'static str) -> D {
+    armar_con(ORDENES_GLOBO, &[], |r| {
+        r.agregar(widget::BOTON, "Abrir", en(x + 20, y + 20, 120, 32), "abrir").unwrap();
+        r.agregar(widget::GLOBO, texto, en(x + 20, y + 20, 120, 32), "").unwrap();
+    })
+}
+
+/// Deja el puntero quieto en (px, py) lo suficiente: el globo aparece.
+fn quieto(d: &mut D, px: i64, py: i64) {
+    d.vuelta(&Entrada::en(px, py, Suceso::Movio).en_momento(1_000), 0);
+    d.vuelta(&Entrada::en(px, py, Suceso::Nada).en_momento(1_000 + rustgraph_logica::globo::REPOSO_NS), 0);
+}
+
+fn armar_globo(x: i64, y: i64) -> D {
+    globo_con(x, y, AYUDA)
+}
+
+pub const GLOBO: Ficha = Ficha {
+    archivo: "globo",
+    ent: 1,
+    renglones: &SinRenglones,
+    nombre: "El globo",
+    funciones: ORDENES_GLOBO,
+    armar: armar_globo,
+    tam: (330, 130),
+    en: (10, 10),
+    pinta: ["", "el cartelito con su etiqueta, debajo del puntero (o arriba, si no entra)", "", "", "", "", ""],
+    preparar: |d, x, y| quieto(d, x + 60, y + 36),
+    marcas: &[((-40, -50), (0, 0), 0), ((150, 130), (90, 58), 1)],
+    vueltas: &[
+        ("cargado", (-12, -12), Suceso::Nada),
+        ("el puntero llega al botón", (60, 36), Suceso::Movio),
+        ("quieto 300 ms: todavía no", (60, 36), Suceso::Nada),
+        ("quieto 600 ms: aparece", (60, 36), Suceso::Nada),
+        ("se mueve: se va", (70, 36), Suceso::Movio),
+        ("quieto 300 ms", (70, 36), Suceso::Nada),
+        ("quieto 600 ms: aparece otra vez", (70, 36), Suceso::Nada),
+        ("el puntero sale", (220, 100), Suceso::Movio),
+    ],
+};
+
+pub fn globo_casos() -> Vec<Caso> {
+    let (x, y) = GLOBO.en;
+    let con = move |texto: &'static str, px: i64, py: i64| {
+        let mut d = globo_con(x, y, texto);
+        quieto(&mut d, x + px, y + py);
+        d
+    };
+    vec![
+        caso("el de siempre", move |s, p| dibujar_todos(s, p, &con(AYUDA, 60, 36), &[])),
+        caso("su etiqueta: otro texto", move |s, p| dibujar_todos(s, p, &con("Guardar (Ctrl+S)", 60, 36), &[])),
+        caso("un texto largo: en renglones", move |s, p| dibujar_todos(s, p, &con("Abre la carpeta de un proyecto: sus piezas, sus programas y sus herramientas quedan a mano en el árbol", 60, 36), &[])),
+        caso("el puntero en otro punto: sale de ahí", move |s, p| dibujar_todos(s, p, &con(AYUDA, 135, 50), &[])),
+        caso("sin quedarse quieto: nada", move |s, p| {
+            let mut d = globo_con(x, y, AYUDA);
+            vuelta(&mut d, x + 60, y + 36, Suceso::Movio);
+            dibujar_todos(s, p, &d, &[]);
+        }),
+        caso("ojo CONTENIDO apagado", move |s, p| {
+            let mut d = con(AYUDA, 60, 36);
+            assert!(d.encender(1, capa::CONTENIDO, false));
+            dibujar_todos(s, p, &d, &[]);
+        }),
+        caso("se mueve un píxel: se va", move |s, p| {
+            let mut d = con(AYUDA, 60, 36);
+            d.vuelta(&Entrada::en(x + 61, y + 36, Suceso::Movio).en_momento(5_000), 0);
+            dibujar_todos(s, p, &d, &[]);
+        }),
+        caso("p.fondo: otro color", move |s, p| dibujar_todos(s, &Paleta { fondo: Rgb::new(40, 60, 90), ..*p }, &con(AYUDA, 60, 36), &[])),
+    ]
+}
+
 /// Todas las fichas.
 pub fn todas_las_fichas(dir: &str, p: &Paleta, sufijo: &str) {
     todas(dir, p, sufijo, &ETIQUETA, &etiqueta_casos());
@@ -1790,4 +2006,7 @@ pub fn todas_las_fichas(dir: &str, p: &Paleta, sufijo: &str) {
     todas(dir, p, sufijo, &DIALOGO, &dialogo_casos());
     todas(dir, p, sufijo, &CAMPO, &campo_casos());
     todas(dir, p, sufijo, &PEDIR, &pedir_casos());
+    todas(dir, p, sufijo, &PROGRESO, &progreso_casos());
+    todas(dir, p, sufijo, &DIVISOR, &divisor_casos());
+    todas(dir, p, sufijo, &GLOBO, &globo_casos());
 }
