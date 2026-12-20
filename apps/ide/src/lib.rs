@@ -19,7 +19,7 @@ use kernel::{self as k, Errno, Ruta, TipoEntrada};
 use motor::{Point2D, Rect};
 use rustgraph_aspecto::{Icono, Paleta};
 use rustgraph_editor::{lenguaje, Editor};
-use rustgraph_interfaz::menu::{BarraMenu, ItemMenu, Menu, ALTO_BARRA};
+use rustgraph_interfaz::menu::{ItemMenu, Menu, ALTO_BARRA};
 use rustgraph_interfaz::{AccionLanzador, Lanzador};
 use rustgraph_interfaz::{AccionArbol, AccionPestana, Arbol, Distribucion, Marca, ModoDialogo, NodoArbol, Pestanas, Respuesta, RespuestaDialogo, ALTO_PESTANAS};
 use rustgraph_render::{Rgb, Surface};
@@ -170,8 +170,6 @@ const MENUS: &[Menu] = &[
 pub type EditorRanura = Editor<'static>;
 pub use rustgraph_interfaz::DialogoArchivo;
 
-/// El menú del botón derecho en el explorador.
-
 /// Los lenguajes que el editor reconoce por la extensión.
 const LENGUAJES: &[&lenguaje::Lenguaje] = &[&indice::RUST_LINCAT, &lenguaje::TOML, &lenguaje::GCODE, &lenguaje::CODIGO_W, &lenguaje::TEXTO];
 
@@ -253,7 +251,7 @@ pub struct App {
     h: u32,
     pub paleta: Paleta,
     pub pantalla: Pantalla,
-    barra: BarraMenu,
+    barra: barra::BarraIde,
     dist: Distribucion,
     ver_explorador: bool,
     ver_terminal: bool,
@@ -506,7 +504,7 @@ impl App {
             tarea_n: 0,
             ultima_salida_tarea: 0,
             pantalla: Pantalla::Bienvenida,
-            barra: BarraMenu::nueva(MENUS),
+            barra: barra::BarraIde::nueva(Self::rect_barra(w), h),
             dist,
             ver_explorador: true,
             ver_terminal: true,
@@ -728,14 +726,9 @@ impl App {
     /// Los ítems del menú Git, según haya repositorio o no.
     fn habilitar_menus(&mut self) {
         let hay = self.proyecto.is_some();
-        // Los ítems son de la barra del IDE: si uno faltara, las pruebas en debug lo dicen.
-        let mut todos = self.barra.fijar_habilitado(id::GIT_INICIAR, hay && self.git_visto && !self.git.es_repo && !self.tarea_corriendo);
-        todos &= self.barra.fijar_habilitado(id::GIT_ACTUALIZAR, hay);
+        let iniciar = hay && self.git_visto && !self.git.es_repo && !self.tarea_corriendo;
         let repo = hay && self.git.es_repo && !self.tarea_corriendo;
-        for i in [id::GIT_CONFIRMAR, id::GIT_SUBIR, id::GIT_BAJAR] {
-            todos &= self.barra.fijar_habilitado(i, repo);
-        }
-        debug_assert!(todos, "un ítem de git no está en la barra del IDE");
+        self.barra.poner_condiciones(iniciar, hay, repo);
     }
 
     /// Al cambiar de proyecto: lo de git era del otro (si la orden sigue corriendo, lo que traiga
@@ -2217,9 +2210,9 @@ impl App {
         Rect::new(0, 0, self.w, self.h)
     }
 
-    /// La barra de menús (a la derecha del cangrejo).
-    fn rect_barra(&self) -> Rect {
-        Rect::new(ANCHO_LOGO as i32, 0, self.w.saturating_sub(ANCHO_LOGO), ALTO_BARRA)
+    /// La barra de menús (a la derecha del cangrejo), en una pantalla de ancho `w`.
+    const fn rect_barra(w: u32) -> Rect {
+        Rect::new(ANCHO_LOGO as i32, 0, w.saturating_sub(ANCHO_LOGO), ALTO_BARRA)
     }
 
     fn rect_estado(&self) -> Rect {
@@ -2410,13 +2403,11 @@ impl App {
             return;
         }
         // 2. La barra de menús.
-        let barra = self.rect_barra();
-        let (_, elegido) = self.barra.procesar(ev, barra);
-        if let Some(a) = elegido {
+        if let Some(a) = self.barra.procesar(ev, self.raton, &self.teclado) {
             self.ejecutar(a);
             return;
         }
-        if self.barra.esta_abierto() {
+        if self.barra.abierto() {
             return;
         }
         // 3. Los atajos.
@@ -2753,8 +2744,7 @@ impl App {
         }
         self.dibujar_estado(s, &p);
         self.habilitar_menus();
-        let barra = self.rect_barra();
-        self.barra.dibujar(s, &p, barra);
+        self.barra.dibujar(s, &p);
         s.fill_rect(Rect::new(0, 0, ANCHO_LOGO, ALTO_BARRA), p.cabecera);
         Icono::Cangrejo.dibujar_centrado(s, ANCHO_LOGO as i32 / 2 + 4, ALTO_BARRA as i32 / 2, 30, p.acento);
         if self.form.abierta {
@@ -2787,7 +2777,7 @@ impl App {
                 self.panel_ia.dibujar_caja(s, &p, Self::area_abajo(r), texto_de(&m.0[..m.1]));
             }
         }
-        self.barra.dibujar_desplegable(s, &p);
+        self.barra.dibujar_lista(s, &p);
         self.menu.dibujar(s, &p);
         self.dibujar_cursor(s);
     }
@@ -3038,6 +3028,7 @@ impl core::fmt::Write for Escritor<'_> {
 }
 
 /// El formulario «Nuevo proyecto».
+pub mod barra;
 pub mod busqueda;
 pub mod contextual;
 pub mod conversacion;

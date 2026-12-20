@@ -119,6 +119,36 @@ where
     }
 }
 
+/// Solo lo de abajo de cada widget, sin lo que flota (listas, ayudas, contextuales, globos,
+/// diálogos): para la app que dibuja otras cosas entre lo de abajo y lo que flota (la barra de
+/// menús, con el resto de la pantalla encima, y sus listas después: [`dibujar_listas`]).
+pub fn dibujar_widgets<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, textos: &[&str])
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    dibujar_un_pase(s, p, d, textos, Pase::Widgets);
+}
+
+/// Solo las listas abiertas (y las ayudas) de todos los widgets: lo que flota encima de lo que
+/// dibujó [`dibujar_widgets`].
+pub fn dibujar_listas<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, textos: &[&str])
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    dibujar_un_pase(s, p, d, textos, Pase::Listas);
+}
+
+fn dibujar_un_pase<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, textos: &[&str], pase: Pase)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    for e in 0..d.len() as u8 {
+        if let Some(sv) = vista_de(s, d, e) {
+            dibujar_pase(&sv, p, d, e, textos, &SinRenglones, pase);
+        }
+    }
+}
+
 /// El widget `e` entero (su lista, su ayuda, su globo o su diálogo incluidos), sin su
 /// transformación: lo que va en su capa del compositor.
 pub fn dibujar_uno_con<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, textos: &[&str], renglones: &dyn Renglones)

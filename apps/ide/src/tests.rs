@@ -1075,3 +1075,28 @@ fn el_menu_del_explorador_es_del_catalogo() {
     a.evento(&Evento::MouseClick(afuera));
     assert!(!a.menu.abierto() && !a.dialogos.abierto());
 }
+
+#[test]
+fn la_barra_de_menus_es_del_catalogo() {
+    use rustgraph_teclado::codigo;
+    let mut a = app();
+    // «Ayuda», abajo y Enter: los atajos.
+    let ayuda = a.barra.centro_titulo(4);
+    a.evento(&Evento::MouseMove(ayuda));
+    a.evento(&Evento::MouseClick(ayuda));
+    assert!(a.barra.abierto());
+    tecla(&mut a, codigo::ABAJO);
+    tecla(&mut a, codigo::ENTER);
+    assert!(!a.barra.abierto());
+    assert_eq!(a.dialogos.cual(), Some(dialogos::ATAJOS));
+    tecla(&mut a, codigo::ESC);
+    // Sin proyecto, «Iniciar repositorio» no se puede elegir (ni en el lanzador).
+    a.habilitar_menus();
+    assert!(!a.barra.habilitado(id::GIT_INICIAR) && !a.barra.habilitado(id::GIT_ACTUALIZAR));
+    // Un clic en un título abre; otro clic afuera cierra, y el clic sigue para la pantalla.
+    let archivo = a.barra.centro_titulo(0);
+    a.evento(&Evento::MouseClick(archivo));
+    assert!(a.barra.abierto());
+    a.evento(&Evento::MouseClick(Point2D::new(600, 500)));
+    assert!(!a.barra.abierto() && !a.dialogos.abierto());
+}
