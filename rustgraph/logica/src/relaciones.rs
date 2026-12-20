@@ -664,7 +664,7 @@ mod tests {
         let mut r: Relaciones<2, 0> = Relaciones::nueva();
         assert_eq!(r.variante(variante::SUGERIDO), Err(ErrorRelacion::VarianteSinWidget));
         r.agregar(widget::BOTON, "Guardar", Lugar::En([Q64::CERO; 4]), "guardar").unwrap();
-        assert_eq!(r.variante(9), Err(ErrorRelacion::VarianteDesconocida(9)));
+        assert_eq!(r.variante(variante::N), Err(ErrorRelacion::VarianteDesconocida(variante::N)));
         r.variante(variante::SUGERIDO).unwrap();
         assert_eq!(r.fila(0).unwrap().variante, variante::SUGERIDO);
         assert_eq!(r.opcion(Opcion::nueva("x", "x")), Err(ErrorRelacion::NoLlevaOpciones), "el botón no lleva opciones");

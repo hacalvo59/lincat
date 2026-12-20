@@ -1017,8 +1017,8 @@ const SIEMPRE: u8 = NORMAL | HOVER | PRESIONADO | FOCO;
 
 // ── La etiqueta ─────────────────────────────────────────────────────────────
 
-/// La etiqueta: su texto arriba a la izquierda de su lugar. Es Contenido: con esa capa
-/// apagada no se ve.
+/// La etiqueta: su texto arriba a la izquierda de su lugar (en la letra y el color de su
+/// variante). Es Contenido: con esa capa apagada no se ve.
 pub fn dibujar_etiqueta<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, textos: &[&str])
 where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
@@ -1026,9 +1026,16 @@ where
     let Some(t) = d.tensor(e) else { return };
     let Some(r) = lugar_visible(t) else { return };
     if t.encendida(capa::CONTENIDO) {
-        // Con `titulo_de`, el texto de la app; si no, su etiqueta.
+        // Con `titulo_de`, el texto de la app; si no, su etiqueta. La variante dice la letra y
+        // el color: chica y tenue, negrita, o del color de lo destructivo (un error).
         let texto = d.titulo(e, textos).unwrap_or(d.etiqueta(e).unwrap_or(""));
-        dibujar_texto(s, r.x, r.y, texto, p.texto);
+        let (fuente, color) = match t.variante(capa::CONTENIDO) {
+            variante::TENUE => (Fuente::PEQUENA, p.texto_tenue),
+            variante::NEGRITA => (Fuente::NEGRITA, p.texto),
+            variante::DESTRUCTIVO => (Fuente::NORMAL, p.destructivo),
+            _ => (Fuente::NORMAL, p.texto),
+        };
+        dibujar_texto_con(s, r.x, r.y, texto, &fuente, color);
     }
 }
 
@@ -1634,6 +1641,35 @@ mod tests {
     /// La casilla se da vuelta con un clic o con Espacio y avisa; el deslizador sigue al clic, al
     /// arrastre (aunque salga) y a las flechas, sin salirse del rango; moverse sin apretar no lo
     /// cambia.
+    /// La letra y el color de la etiqueta según su variante (versión 19): la de siempre, chica y
+    /// tenue, negrita y del color de lo destructivo; cuatro dibujos distintos, y la chica ocupa
+    /// menos a lo ancho.
+    #[test]
+    fn la_etiqueta_tiene_letra_y_color_por_variante() {
+        use rustgraph_catalogo::variante;
+        let q = Q64::de_entero;
+        let pintar = |v: u8| {
+            let r: &'static mut Relaciones<1, 0> = std::boxed::Box::leak(std::boxed::Box::new(Relaciones::nueva()));
+            r.agregar(widget::ETIQUETA, "Diámetro (mm)", Lugar::En([q(10), q(10), q(200), q(24)]), "").unwrap();
+            r.variante(v).unwrap();
+            let app = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(240), q(50)] };
+            let d = Director::cargar(r, &app, [TensorWidget::nuevo()]).unwrap();
+            let mut px = std::vec![0u32; 240 * 50];
+            // SAFETY: el buffer mide 240 × 50 y vive mientras se usa la vista.
+            let s = unsafe { Surface::new(px.as_mut_ptr(), 240, 50, 240, 16, 8, 0) };
+            dibujar_todos(&s, &Paleta::oscura(), &d, &[]);
+            px
+        };
+        let caras = [variante::NORMAL, variante::TENUE, variante::NEGRITA, variante::DESTRUCTIVO].map(pintar);
+        for i in 0..4 {
+            for j in 0..i {
+                assert!(caras[i] != caras[j], "las variantes {i} y {j} se ven distintas");
+            }
+        }
+        let ancho = |px: &std::vec::Vec<u32>| (0..240).rev().find(|&x| (0..50).any(|y| px[y * 240 + x] != 0)).unwrap_or(0);
+        assert!(ancho(&caras[1]) < ancho(&caras[0]), "la chica, más angosta");
+    }
+
     /// La etiqueta con un texto de la app (versión 18): dice ese texto, igual que una etiqueta
     /// que lo tuviera fijo; sin él en la app, no carga.
     #[test]

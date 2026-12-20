@@ -24,7 +24,7 @@
 
 /// La versión de todos los catálogos juntos. Sube cuando se agrega un número; nunca se cambia
 /// lo que un número ya significa.
-pub const VERSION: u16 = 18;
+pub const VERSION: u16 = 19;
 
 /// Los catálogos.
 pub mod cat {
@@ -589,7 +589,8 @@ pub mod variante {
     pub const NORMAL: u8 = 0;
     /// La acción principal: con el color del acento.
     pub const SUGERIDO: u8 = 1;
-    /// La que borra o descarta: con el color de lo destructivo.
+    /// La que borra o descarta: con el color de lo destructivo (la etiqueta: un error, desde la
+    /// versión 19).
     pub const DESTRUCTIVO: u8 = 2;
     /// Sin fondo hasta que llega el puntero.
     pub const PLANO: u8 = 3;
@@ -607,8 +608,12 @@ pub mod variante {
     /// El deslizador sin su nombre ni su número: solo el riel, de lado a lado (la barra de la
     /// reproducción; desde la versión 18).
     pub const RIEL: u8 = 8;
+    /// La etiqueta en letra chica y tenue: el nombre de un campo, una ayuda (desde la versión 19).
+    pub const TENUE: u8 = 9;
+    /// La etiqueta en negrita: el título de una ventana (desde la versión 19).
+    pub const NEGRITA: u8 = 10;
     /// Cuántas hay.
-    pub const N: u8 = 9;
+    pub const N: u8 = 11;
 }
 
 /// Los nodos de lógica: qué funciones corren y en qué orden (en `rustgraph-logica`, `nodos`).
