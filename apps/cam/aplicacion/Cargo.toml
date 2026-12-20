@@ -29,6 +29,7 @@ rustgraph-imagen = { path = "../../../rustgraph/imagen" }
 rustgraph-interfaz = { path = "../../../rustgraph/interfaz" }
 rustgraph-logica = { path = "../../../rustgraph/logica" }
 rustgraph-catalogo = { path = "../../../rustgraph/catalogo" }
+rustgraph-entrada-texto = { path = "../../../rustgraph/entrada_texto" }
 componentes = { path = "../../../apps/componentes" }
 cam-biblioteca = { path = "../../../apps/cam/biblioteca" }
 croquis = { path = "../../../modulos/croquis" }

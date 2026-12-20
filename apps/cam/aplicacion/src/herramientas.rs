@@ -4,22 +4,29 @@
 //! escribe en `herramientas.conf`), "Cancelar" la descarta. Cada cambio del
 //! formulario se valida al instante: si es válido, actualiza la ficha; si no,
 //! muestra el motivo y la ficha queda como estaba.
+//!
+//! Es una tabla del catálogo: el fondo, el título, los seis botones (los que no tienen sentido
+//! se apagan), la lista de la biblioteca (sus filas las da la ventana), los diecisiete
+//! controles (campos de una línea y listas desplegables, con su nombre al lado; las medidas de
+//! la punta se ven según el tipo de punta) y el renglón de abajo (la ayuda o el error). El foco
+//! pasa con Tab; Enter en un campo pasa al siguiente.
 
 use crate::config::TextoFijo;
 use core::fmt::Write;
-use rustgraph_aspecto::{mezclar, Icono, Paleta};
+use rustgraph_aspecto::Paleta;
 use bus::Evento;
 use cam_biblioteca::biblioteca::{leer_decimal, Biblioteca, DatosCorte, Ficha, TIPOS};
 use cam_biblioteca::herramienta::{CorteLateral, Entrada, Herramienta, TipoHerramienta, TipoPunta};
 use cam_biblioteca::nombre::Nombre;
-use rustgraph_interfaz::{solo_lineas, Lineas};
-use rustgraph_logica::{Relaciones, TensorWidget};
-use componentes::selector::Selector;
+use rustgraph_catalogo::{aviso, variante, widget};
+use rustgraph_entrada_texto::linea::CampoLinea;
+use rustgraph_interfaz::capas::Renglones;
+use rustgraph_logica::{declarar, Aplicacion, Director, Lugar, Opcion, Relaciones, Suceso, TensorWidget};
 use componentes::teclado::{codigo, Teclado};
 use motor::q64::Q64;
 use motor::{Point2D, Rect};
-use rustgraph_render::{Capa, Estilo, Lado, Pintura, Rgb, Surface, NORMAL};
-use rustgraph_texto::{ancho_texto_con, dibujar_texto_con, Fuente};
+use rustgraph_render::Surface;
+use rustgraph_texto::{ancho_texto_con, Fuente};
 
 const TIPOS_UI: &[&str] = &["Fresa", "Broca", "Sierra", "Agregado", "Macho", "Mandrinador", "Avellanador", "Grabador"];
 const PUNTAS_UI: &[&str] = &["Plana", "Esférica", "Cónica"];
@@ -69,7 +76,7 @@ const CONTROLES: [Control; 17] = [
 ];
 
 impl Control {
-    fn etiqueta(self) -> &'static str {
+    const fn etiqueta(self) -> &'static str {
         match self {
             Control::Numero => "Número T",
             Control::Nombre => "Nombre",
@@ -91,8 +98,8 @@ impl Control {
         }
     }
 
-    /// Índice del campo de texto (los selectores no tienen).
-    fn campo(self) -> Option<usize> {
+    /// Índice del campo de texto (las listas desplegables no tienen).
+    const fn campo(self) -> Option<usize> {
         Some(match self {
             Control::Numero => 0,
             Control::Nombre => 1,
@@ -110,6 +117,34 @@ impl Control {
             _ => return None,
         })
     }
+
+    /// Las opciones de la lista desplegable (los campos no tienen).
+    const fn opciones(self) -> &'static [&'static str] {
+        match self {
+            Control::Tipo => TIPOS_UI,
+            Control::Punta => PUNTAS_UI,
+            Control::Lateral => LATERAL_UI,
+            Control::Entrada => ENTRADA_UI,
+            _ => &[],
+        }
+    }
+
+    /// La condición sin la cual no se ve ("" = siempre): las medidas de la punta.
+    const fn ver(self) -> &'static str {
+        match self {
+            Control::PuntaRadio => "punta_esferica",
+            Control::PuntaAngulo | Control::PuntaLargo => "punta_conica",
+            _ => "",
+        }
+    }
+
+    /// La fila del control en la tabla y la de su nombre.
+    const fn fila(self) -> u8 {
+        fila::CONTROLES + self as u8
+    }
+    const fn fila_nombre(self) -> u8 {
+        fila::NOMBRES + self as u8
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -122,6 +157,21 @@ enum Boton {
     Usar,
 }
 
+impl Boton {
+    const TODOS: [Boton; 6] = [Boton::Cancelar, Boton::Guardar, Boton::Nueva, Boton::Duplicar, Boton::Borrar, Boton::Usar];
+
+    const fn fila(self) -> u8 {
+        match self {
+            Boton::Cancelar => fila::BOTONES,
+            Boton::Guardar => fila::BOTONES + 1,
+            Boton::Nueva => fila::BOTONES + 2,
+            Boton::Duplicar => fila::BOTONES + 3,
+            Boton::Borrar => fila::BOTONES + 4,
+            Boton::Usar => fila::BOTONES + 5,
+        }
+    }
+}
+
 /// Lo que pide la ventana al cerrarse.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum RespuestaHerramientas {
@@ -130,32 +180,109 @@ pub enum RespuestaHerramientas {
     Cancelar,
 }
 
-const ALTO_FILA_LISTA: i32 = 34;
 const ALTO_FILA: i32 = 42;
 const ANCHO_LISTA: i32 = 290;
 
-/// Cuántos campos de texto lleva (sus tensores los da `main`).
-pub const CAMPOS: usize = 13;
+/// Las filas de la tabla.
+mod fila {
+    pub const FONDO: u8 = 0;
+    pub const TITULO: u8 = 1;
+    /// Cancelar, Guardar, Nueva, Duplicar, Borrar, Usar.
+    pub const BOTONES: u8 = 2;
+    pub const LISTA: u8 = 8;
+    /// Los diecisiete controles, en el orden de `CONTROLES`.
+    pub const CONTROLES: u8 = 9;
+    /// Sus nombres, en el mismo orden.
+    pub const NOMBRES: u8 = 26;
+    pub const AYUDA: u8 = 43;
+    pub const ERROR: u8 = 44;
+}
 
-/// Los campos, declarados (del catálogo: los lleva el director; lo escrito vive en sus tensores).
-static DECLARADOS: Relaciones<CAMPOS, 0> = solo_lineas();
+/// Cuántos tensores lleva (los da `main`).
+pub const CAMPOS: usize = 45;
+const N: usize = CAMPOS;
+/// Las opciones de las cuatro listas desplegables.
+const O: usize = TIPOS_UI.len() + PUNTAS_UI.len() + LATERAL_UI.len() + ENTRADA_UI.len();
+
+const FUNCIONES: [&str; 9] = ["cancelar", "guardar", "nueva", "duplicar", "borrar", "usar", "elegir", "cambio", "siguiente"];
+const CONDICIONES: [&str; 5] = ["sin_error", "hay", "punta_esferica", "punta_conica", "hay_error"];
+const TEXTOS: [&str; 2] = ["ayuda", "error"];
+
+const fn q(v: i64) -> Q64 {
+    Q64((v as i128) << 64)
+}
+
+/// Donde se declara todo (en marcha, el lugar de verdad lo pone `ubicar`).
+const CERO: Lugar = Lugar::En([Q64(0), Q64(0), q(200), q(32)]);
+
+/// La tabla de la ventana.
+static TABLA: Relaciones<N, O> = {
+    let mut r = Relaciones::nueva();
+    declarar(r.agregar(widget::PANEL, "", Lugar::En([Q64(0), Q64(0), q(960), q(600)]), ""));
+    declarar(r.agregar(widget::ETIQUETA, "Biblioteca de herramientas", CERO, ""));
+    declarar(r.variante(variante::NEGRITA));
+    declarar(r.agregar(widget::BOTON, "Cancelar", CERO, "cancelar"));
+    declarar(r.agregar(widget::BOTON, "Guardar", CERO, "guardar"));
+    declarar(r.variante(variante::SUGERIDO));
+    declarar(r.si("sin_error"));
+    declarar(r.agregar(widget::BOTON, "Nueva", CERO, "nueva"));
+    declarar(r.agregar(widget::BOTON, "Duplicar", CERO, "duplicar"));
+    declarar(r.si("hay"));
+    declarar(r.agregar(widget::BOTON, "Borrar", CERO, "borrar"));
+    declarar(r.si("hay"));
+    declarar(r.agregar(widget::BOTON, "Usar", CERO, "usar"));
+    declarar(r.si("hay"));
+    declarar(r.agregar(widget::LISTA, "", Lugar::En([Q64(0), Q64(0), q(278), q(400)]), "elegir"));
+    let mut i = 0;
+    while i < CONTROLES.len() {
+        let c = CONTROLES[i];
+        if c.campo().is_some() {
+            declarar(r.agregar(widget::LINEA, "", CERO, ""));
+            declarar(r.al(aviso::ACEPTAR, "siguiente"));
+        } else {
+            declarar(r.agregar(widget::DESPLEGABLE, c.etiqueta(), CERO, "cambio"));
+            let ops = c.opciones();
+            let mut k = 0;
+            while k < ops.len() {
+                declarar(r.opcion(Opcion::nueva(ops[k], "")));
+                k += 1;
+            }
+        }
+        if !c.ver().is_empty() {
+            declarar(r.ver(c.ver()));
+        }
+        i += 1;
+    }
+    i = 0;
+    while i < CONTROLES.len() {
+        let c = CONTROLES[i];
+        declarar(r.agregar(widget::ETIQUETA, c.etiqueta(), CERO, ""));
+        declarar(r.variante(variante::TENUE));
+        if !c.ver().is_empty() {
+            declarar(r.ver(c.ver()));
+        }
+        i += 1;
+    }
+    declarar(r.agregar(widget::ETIQUETA, "", CERO, ""));
+    declarar(r.titulo_de("ayuda"));
+    declarar(r.variante(variante::TENUE));
+    declarar(r.ver("sin_error"));
+    declarar(r.agregar(widget::ETIQUETA, "", CERO, ""));
+    declarar(r.titulo_de("error"));
+    declarar(r.variante(variante::DESTRUCTIVO));
+    declarar(r.ver("hay_error"));
+    r
+};
 
 pub struct VentanaHerramientas<'a> {
     /// Copia en edición.
     pub biblioteca: Biblioteca,
     elegida: usize,
-    campos: Lineas<&'a mut [TensorWidget], CAMPOS>,
-    tipo: Selector,
-    punta: Selector,
-    lateral: Selector,
-    entrada: Selector,
-    /// `None` = la lista tiene el foco.
-    foco: Option<Control>,
+    d: Director<'static, &'a mut [TensorWidget], N, O>,
     error: TextoFijo<200>,
     pub teclado: Teclado,
-    hover: Option<Boton>,
     area: Rect,
-    primera: usize,
+    puntero: Point2D,
 }
 
 fn texto_q(v: Q64) -> TextoFijo<32> {
@@ -169,33 +296,112 @@ fn texto_u(v: u32) -> TextoFijo<32> {
     t
 }
 
-impl<'a> VentanaHerramientas<'a> {
-    /// `tensores`: los de sus campos (al menos [`CAMPOS`]).
-    pub fn nueva(teclado: Teclado, tensores: &'a mut [TensorWidget]) -> Self {
-        Self {
-            biblioteca: Biblioteca::vacia(),
-            elegida: 0,
-            campos: Lineas::cargar_en(&DECLARADOS, tensores),
-            tipo: Selector::nuevo(TIPOS_UI, 0),
-            punta: Selector::nuevo(PUNTAS_UI, 0),
-            lateral: Selector::nuevo(LATERAL_UI, 0),
-            entrada: Selector::nuevo(ENTRADA_UI, 0),
-            foco: None,
-            error: TextoFijo::vacio(),
-            teclado,
-            hover: None,
-            area: Rect::new(0, 0, 0, 0),
-            primera: 0,
+/// La fila de la tabla del campo de texto `e`.
+fn fila_campo(e: u8) -> u8 {
+    let i = CONTROLES.iter().position(|c| c.campo() == Some(e as usize)).unwrap_or(0);
+    fila::CONTROLES + i as u8
+}
+
+fn lugar(r: Rect) -> [Q64; 4] {
+    [q(r.x as i64), q(r.y as i64), q(r.w as i64), q(r.h as i64)]
+}
+
+/// Las filas de la lista: «T3   Fresa plana 6», y la activa lo dice.
+struct Filas {
+    textos: [TextoFijo<64>; cam_biblioteca::biblioteca::MAX_HERRAMIENTAS],
+}
+
+impl Filas {
+    fn de(b: &Biblioteca) -> Filas {
+        let mut textos = [TextoFijo::vacio(); cam_biblioteca::biblioteca::MAX_HERRAMIENTAS];
+        for (i, t) in textos.iter_mut().enumerate() {
+            let Some(f) = b.en(i) else { break };
+            let _ = write!(t, "T{}   {}", f.numero_t, f.herramienta.nombre.como_str());
+            if b.activa == Some(f.numero_t) {
+                t.agregar("   (activa)");
+            }
         }
+        Filas { textos }
+    }
+}
+
+impl Renglones for Filas {
+    fn texto(&self, _e: u8, k: usize) -> &str {
+        self.textos.get(k).map_or("", |t| t.como_str())
+    }
+}
+
+impl<'a> VentanaHerramientas<'a> {
+    /// `tensores`: los de la ventana (al menos [`CAMPOS`]). Si la tabla no carga es una falla
+    /// del programa (es fija y la prueban las pruebas): lo dice y para.
+    pub fn nueva(teclado: Teclado, tensores: &'a mut [TensorWidget]) -> Self {
+        let app = Aplicacion { funciones: &FUNCIONES, condiciones: &CONDICIONES, textos: &TEXTOS, paneles: &[], pantalla: [q(1920), q(1080)] };
+        let d = match Director::cargar(&TABLA, &app, tensores) {
+            Ok(d) => d,
+            Err(e) => {
+                let mut b = [0u8; rustgraph_logica::LARGO_MENSAJE];
+                let (Ok(t) | Err(t)) = e.escribir(&mut b);
+                panic!("la ventana de herramientas no se pudo cargar: {t}")
+            }
+        };
+        Self { biblioteca: Biblioteca::vacia(), elegida: 0, d, error: TextoFijo::vacio(), teclado, area: Rect::new(0, 0, 0, 0), puntero: Point2D::new(-1, -1) }
     }
 
-    /// Abre con una copia de `b`, elegida la herramienta activa.
+    /// Abre con una copia de `b`, elegida la herramienta activa (la lista con el foco).
     pub fn abrir(&mut self, b: &Biblioteca) {
         self.biblioteca = *b;
         self.elegida = b.activa.and_then(|t| b.posicion(t)).unwrap_or(0);
-        self.foco = None;
-        self.primera = 0;
         self.cargar_controles();
+        self.enfocar(None);
+        self.sincronizar_lista();
+        self.refrescar();
+    }
+
+    /// Una vuelta sin suceso: lo que cambió (la ficha, el error, la punta) se ve ya.
+    fn refrescar(&mut self) {
+        let e = rustgraph_logica::Entrada::en(self.puntero.x as i64, self.puntero.y as i64, Suceso::Nada);
+        self.d.vuelta(&e, self.condiciones());
+    }
+
+    // ── Lo que guardan los tensores ──────────────────────────────────
+
+    /// Lo escrito en el campo `e`.
+    fn linea(&self, e: u8) -> CampoLinea {
+        self.d.linea(fila_campo(e)).unwrap_or_else(CampoLinea::nuevo)
+    }
+
+    fn poner_texto(&mut self, e: u8, texto: &str) {
+        // Lo que no entra (más de 255 bytes) no se pone: el nombre ya viene acotado.
+        let _ = self.d.poner_texto(fila_campo(e), texto);
+    }
+
+    /// La opción elegida de la lista desplegable `c`.
+    fn indice(&self, c: Control) -> usize {
+        self.d.valor(c.fila()).map_or(0, |v| v.piso().max(0) as usize)
+    }
+
+    fn poner_indice(&mut self, c: Control, i: usize) {
+        let _ = self.d.poner_valor(c.fila(), Q64::de_entero(i as i64));
+    }
+
+    /// El foco a un control, o a la lista.
+    fn enfocar(&mut self, c: Option<Control>) {
+        let e = c.map_or(fila::LISTA, Control::fila);
+        if !self.d.enfocar(e) {
+            self.d.sin_foco();
+        }
+    }
+
+    /// El control que tiene el foco (`None`: la lista u otra cosa).
+    #[cfg(test)]
+    fn foco(&self) -> Option<Control> {
+        CONTROLES.into_iter().find(|c| self.d.tiene_foco(c.fila()))
+    }
+
+    fn condiciones(&self) -> u128 {
+        let sin_error = self.error.esta_vacio();
+        let punta = self.indice(Control::Punta);
+        (sin_error as u128) | ((!self.biblioteca.esta_vacia()) as u128) << 1 | ((punta == 1) as u128) << 2 | ((punta == 2) as u128) << 3 | ((!sin_error) as u128) << 4
     }
 
     pub fn error(&self) -> &str {
@@ -211,7 +417,7 @@ impl<'a> VentanaHerramientas<'a> {
         self.error = TextoFijo::vacio();
         let Some(f) = self.ficha() else {
             for e in 0..CAMPOS as u8 {
-                self.campos.poner(e, "");
+                self.poner_texto(e, "");
             }
             return;
         };
@@ -237,22 +443,22 @@ impl<'a> VentanaHerramientas<'a> {
             texto_u(f.corrector_d),
         ];
         for (e, t) in textos.iter().enumerate() {
-            self.campos.poner(e as u8, t.como_str());
+            self.poner_texto(e as u8, t.como_str());
         }
         // El nombre puede ser más largo que 32: se toma entero.
-        self.campos.poner(1, h.nombre.como_str());
-        self.tipo.indice = TIPOS.iter().position(|(t, _)| *t == h.tipo).unwrap_or(0);
-        self.punta.indice = match h.tipo_punta {
+        self.poner_texto(1, h.nombre.como_str());
+        self.poner_indice(Control::Tipo, TIPOS.iter().position(|(t, _)| *t == h.tipo).unwrap_or(0));
+        self.poner_indice(Control::Punta, match h.tipo_punta {
             TipoPunta::Plana => 0,
             TipoPunta::Esferica { .. } => 1,
             TipoPunta::Pasante { .. } => 2,
-        };
-        self.lateral.indice = if h.corte_lateral == CorteLateral::Si { 0 } else { 1 };
-        self.entrada.indice = match h.entrada {
+        });
+        self.poner_indice(Control::Lateral, if h.corte_lateral == CorteLateral::Si { 0 } else { 1 });
+        self.poner_indice(Control::Entrada, match h.entrada {
             Entrada::Directa => 0,
             Entrada::Rampa => 1,
             Entrada::Helicoidal => 2,
-        };
+        });
     }
 
     /// Ficha ← controles. Error con el nombre del campo si algo no se entiende.
@@ -262,21 +468,21 @@ impl<'a> VentanaHerramientas<'a> {
             let _ = write!(t, "\"{}\" no es un número válido.", c.etiqueta());
             t
         };
-        let dec = |c: Control| leer_decimal(self.campos.campo((c.campo().unwrap_or(0)) as u8).texto().trim()).ok_or_else(|| mal(c));
-        let ent = |c: Control| self.campos.campo((c.campo().unwrap_or(0)) as u8).texto().trim().parse::<u32>().map_err(|_| mal(c));
-        let tipo_punta = match self.punta.indice {
+        let dec = |c: Control| leer_decimal(self.linea(c.campo().unwrap_or(0) as u8).texto().trim()).ok_or_else(|| mal(c));
+        let ent = |c: Control| self.linea(c.campo().unwrap_or(0) as u8).texto().trim().parse::<u32>().map_err(|_| mal(c));
+        let tipo_punta = match self.indice(Control::Punta) {
             0 => TipoPunta::Plana,
             1 => TipoPunta::Esferica { radio: dec(Control::PuntaRadio)? },
             _ => TipoPunta::Pasante { angulo: dec(Control::PuntaAngulo)?, longitud: dec(Control::PuntaLargo)? },
         };
         let herramienta = Herramienta {
-            nombre: Nombre::nuevo(self.campos.campo(1).texto().trim()),
-            tipo: TIPOS.get(self.tipo.indice).map_or(TipoHerramienta::Fresa, |(t, _)| *t),
+            nombre: Nombre::nuevo(self.linea(1).texto().trim()),
+            tipo: TIPOS.get(self.indice(Control::Tipo)).map_or(TipoHerramienta::Fresa, |(t, _)| *t),
             diametro: dec(Control::Diametro)?,
             longitud_corte: dec(Control::Largo)?,
             tipo_punta,
-            corte_lateral: if self.lateral.indice == 0 { CorteLateral::Si } else { CorteLateral::No },
-            entrada: [Entrada::Directa, Entrada::Rampa, Entrada::Helicoidal][self.entrada.indice.min(2)],
+            corte_lateral: if self.indice(Control::Lateral) == 0 { CorteLateral::Si } else { CorteLateral::No },
+            entrada: [Entrada::Directa, Entrada::Rampa, Entrada::Helicoidal][self.indice(Control::Entrada).min(2)],
         };
         Ok(Ficha {
             numero_t: ent(Control::Numero)?,
@@ -308,34 +514,36 @@ impl<'a> VentanaHerramientas<'a> {
         }
     }
 
-    /// Controles visibles (la punta muestra sus medidas según el tipo).
+    /// ¿Se ve el control? (La punta muestra sus medidas según el tipo.)
+    #[cfg(test)]
     fn visible(&self, c: Control) -> bool {
-        match c {
-            Control::PuntaRadio => self.punta.indice == 1,
-            Control::PuntaAngulo | Control::PuntaLargo => self.punta.indice == 2,
-            _ => true,
+        self.d.tensor(c.fila()).is_some_and(|t| t.visible())
+    }
+
+    /// ¿Hay una lista desplegable abierta? (Escape la cierra a ella, no a la ventana.)
+    fn lista_abierta(&self) -> bool {
+        CONTROLES.into_iter().any(|c| c.campo().is_none() && self.d.tensor(c.fila()).is_some_and(|t| t.bits(rustgraph_logica::tensor::c0::ESTADO) & rustgraph_logica::tensor::estado::ABIERTO != 0))
+    }
+
+    /// La lista sabe cuántas hay y cuál va elegida.
+    fn sincronizar_lista(&mut self) {
+        let n = self.biblioteca.len();
+        let _ = self.d.poner_cuantos(fila::LISTA, n, (n > 0).then_some(self.elegida.min(n - 1)));
+    }
+
+    /// Lo que dice el renglón de abajo sin error.
+    fn ayuda(&self) -> TextoFijo<120> {
+        let mut t: TextoFijo<120> = TextoFijo::vacio();
+        match self.biblioteca.ficha_activa().map(|f| f.numero_t) {
+            Some(n) => {
+                let _ = write!(t, "Herramienta activa: T{n}. Tab pasa al campo siguiente; Esc cancela.");
+            }
+            None => t.agregar("Sin herramienta activa: elegí una y tocá \"Usar\"."),
         }
+        t
     }
 
-    fn mover_foco(&mut self, d: isize) {
-        let visibles: [Option<Control>; 17] = core::array::from_fn(|i| Some(CONTROLES[i]).filter(|c| self.visible(*c)));
-        let lista = visibles.iter().flatten();
-        let n = lista.clone().count() as isize;
-        let i = self.foco.and_then(|f| lista.clone().position(|c| *c == f)).map_or(if d > 0 { -1 } else { n }, |i| i as isize);
-        let j = i + d;
-        self.foco = if j < 0 || j >= n { None } else { lista.clone().nth(j as usize).copied() };
-        self.marcar_foco();
-    }
-
-    fn marcar_foco(&mut self) {
-        self.campos.enfocar(self.foco.and_then(|f| f.campo()).map(|i| i as u8));
-        self.tipo.foco = self.foco == Some(Control::Tipo);
-        self.punta.foco = self.foco == Some(Control::Punta);
-        self.lateral.foco = self.foco == Some(Control::Lateral);
-        self.entrada.foco = self.foco == Some(Control::Entrada);
-    }
-
-    // ── Geometría ────────────────────────────────────────────────────
+    // ── Geometría (la de siempre) ────────────────────────────────────
 
     fn rect_boton(&self, b: Boton) -> Rect {
         let a = self.area;
@@ -356,7 +564,7 @@ impl<'a> VentanaHerramientas<'a> {
         Rect::new(a.x + 12, a.y + 56, (ANCHO_LISTA - 12) as u32, (a.h as i32 - 56 - 108).max(0) as u32)
     }
 
-    /// Rect del control (etiqueta a la izquierda, control a la derecha), en dos columnas.
+    /// Rect del control (su nombre a la izquierda, el control a la derecha), en dos columnas.
     fn rect_control(&self, c: Control) -> Rect {
         let a = self.area;
         let x0 = a.x + ANCHO_LISTA + 24;
@@ -384,118 +592,111 @@ impl<'a> VentanaHerramientas<'a> {
         Rect::new(x, a.y + 60 + fila * ALTO_FILA, (ancho_col - etiqueta) as u32, 32)
     }
 
-    fn boton_en(&self, p: Point2D) -> Option<Boton> {
-        [Boton::Guardar, Boton::Cancelar, Boton::Nueva, Boton::Duplicar, Boton::Borrar, Boton::Usar].into_iter().find(|&b| self.rect_boton(b).contains(p))
+    /// Pone cada cosa en su lugar dentro de `area` (solo si cambió; sin lugar, queda donde
+    /// estaba).
+    fn ubicar(&mut self, area: Rect) {
+        if area.w == 0 || area.h == 0 || area == self.area {
+            return;
+        }
+        self.area = area;
+        let mut lugares = [(fila::FONDO, area); N];
+        let w = ancho_texto_con("Biblioteca de herramientas", &Fuente::NEGRITA) as i32;
+        lugares[1] = (fila::TITULO, Rect::new(area.x + (area.w as i32 - w) / 2, area.y + 14, w as u32, Fuente::NEGRITA.alto));
+        for (k, b) in Boton::TODOS.into_iter().enumerate() {
+            lugares[2 + k] = (b.fila(), self.rect_boton(b));
+        }
+        lugares[8] = (fila::LISTA, self.rect_lista());
+        for (k, c) in CONTROLES.into_iter().enumerate() {
+            let r = self.rect_control(c);
+            lugares[9 + k] = (c.fila(), r);
+            lugares[26 + k] = (c.fila_nombre(), Rect::new(r.x - 150, r.y + 7, 145, Fuente::PEQUENA.alto));
+        }
+        let abajo = Rect::new(area.x + ANCHO_LISTA + 24, area.bottom() as i32 - 40, (area.w as i32 - ANCHO_LISTA - 36).max(0) as u32, Fuente::NORMAL.alto);
+        lugares[43] = (fila::AYUDA, abajo);
+        lugares[44] = (fila::ERROR, abajo);
+        for (e, r) in lugares {
+            // Cada uno va suelto: siempre entra (la lista de una desplegable, si no cabe hasta
+            // el pie, queda donde estaba).
+            let _ = self.d.poner_lugar(e, lugar(r));
+        }
+    }
+
+    /// Lo que se ve de cada pieza al mover el puntero: su estado (encima, hundida, abierta…), el
+    /// renglón marcado y si está a la vista (para pedir dibujar solo si cambió algo).
+    fn foto(&self) -> [(u128, i64, bool); N] {
+        use rustgraph_logica::tensor::c0;
+        core::array::from_fn(|e| self.d.tensor(e as u8).map_or((0, 0, false), |t| (t.bits(c0::ESTADO) as u128, t.entero(c0::MARCADO), t.visible())))
     }
 
     // ── Eventos ──────────────────────────────────────────────────────
 
     /// Devuelve `(redibujar, respuesta)`. Es modal: recibe todos los eventos.
     pub fn procesar(&mut self, ev: &Evento, area: Rect) -> (bool, Option<RespuestaHerramientas>) {
-        self.area = area;
+        self.ubicar(area);
         match *ev {
-            Evento::MouseMove(p) => {
-                let h = self.boton_en(p);
-                let c = h != self.hover;
-                self.hover = h;
-                (c, None)
-            }
-            Evento::MouseClick(p) => {
-                if let Some(b) = self.boton_en(p) {
-                    return (true, self.boton(b));
-                }
-                let lista = self.rect_lista();
-                if lista.contains(p) {
-                    let i = self.primera + ((p.y - lista.y) / ALTO_FILA_LISTA) as usize;
-                    if i < self.biblioteca.len() {
-                        self.elegida = i;
-                        self.cargar_controles();
-                    }
-                    self.foco = None;
-                    self.marcar_foco();
-                    return (true, None);
-                }
-                // Controles.
-                let tocado = CONTROLES.into_iter().find(|&c| self.visible(c) && self.rect_control(c).contains(p));
-                self.foco = tocado;
-                self.marcar_foco();
-                if let Some(c) = tocado {
-                    let r = self.rect_control(c);
-                    if self.selector(c).is_some_and(|s| s.procesar(ev, r)) {
-                        self.aplicar();
-                    }
-                }
-                (true, None)
-            }
-            Evento::Rueda(d) => {
-                let vis = (self.rect_lista().h as i32 / ALTO_FILA_LISTA).max(1) as usize;
-                let max = self.biblioteca.len().saturating_sub(vis);
-                self.primera = (self.primera as i64 - d as i64).clamp(0, max as i64) as usize;
-                (true, None)
-            }
             Evento::TeclaLiberada(k) => {
                 self.teclado.registrar(k, false);
-                (false, None)
+                return (false, None);
             }
             Evento::TeclaPresionada(k) => {
                 if self.teclado.registrar(k, true) {
                     return (false, None);
                 }
-                match k {
-                    codigo::ESC => return (true, Some(RespuestaHerramientas::Cancelar)),
-                    codigo::TAB => {
-                        self.mover_foco(if self.teclado.mayus { -1 } else { 1 });
-                        return (true, None);
-                    }
-                    codigo::ENTER | codigo::KP_ENTER => {
-                        self.mover_foco(1);
-                        return (true, None);
-                    }
-                    _ => {}
+                if k == codigo::ESC && !self.lista_abierta() {
+                    return (true, Some(RespuestaHerramientas::Cancelar));
                 }
                 if self.teclado.ctrl && self.teclado.letra(k) == Some('s') {
                     return (true, self.boton(Boton::Guardar));
                 }
-                match self.foco {
-                    None => {
-                        let n = self.biblioteca.len();
-                        if n > 0 && (k == codigo::ARRIBA || k == codigo::ABAJO) {
-                            self.elegida = if k == codigo::ABAJO { (self.elegida + 1).min(n - 1) } else { self.elegida.saturating_sub(1) };
+            }
+            Evento::MouseMove(p) | Evento::MouseClick(p) | Evento::MouseSuelto(p) => self.puntero = p,
+            _ => {}
+        }
+        self.sincronizar_lista();
+        let antes = self.foto();
+        let s = self.d.vuelta(&rustgraph_logica::Entrada::de_evento(ev, self.puntero).con_teclado(self.teclado), self.condiciones());
+        let (mut respuesta, mut aplicar, mut siguiente) = (None, false, false);
+        let mut corrio = [0u16; 8];
+        let n = s.funciones().len().min(corrio.len());
+        corrio[..n].copy_from_slice(&s.funciones()[..n]);
+        for &f in &corrio[..n] {
+            match FUNCIONES.get(f as usize).copied() {
+                Some("cancelar") => respuesta = self.boton(Boton::Cancelar),
+                Some("guardar") => respuesta = self.boton(Boton::Guardar),
+                Some("nueva") => respuesta = self.boton(Boton::Nueva),
+                Some("duplicar") => respuesta = self.boton(Boton::Duplicar),
+                Some("borrar") => respuesta = self.boton(Boton::Borrar),
+                Some("usar") => respuesta = self.boton(Boton::Usar),
+                Some("elegir") => {
+                    if let Some(k) = self.d.elegido(fila::LISTA).filter(|&k| k < self.biblioteca.len()) {
+                        if k != self.elegida {
+                            self.elegida = k;
                             self.cargar_controles();
-                            return (true, None);
                         }
-                        (false, None)
-                    }
-                    Some(c) => {
-                        let cambio = match c.campo() {
-                            Some(i) => {
-                                let t = self.teclado;
-                                self.campos.tecla(i as u8, k, &t)
-                            }
-                            None => {
-                                let r = self.rect_control(c);
-                                self.selector(c).is_some_and(|s| s.procesar(ev, r))
-                            }
-                        };
-                        if cambio {
-                            self.aplicar();
-                        }
-                        (true, None)
                     }
                 }
+                Some("cambio") => aplicar = true,
+                Some("siguiente") => siguiente = true,
+                _ => {}
             }
-            _ => (false, None),
         }
-    }
-
-    fn selector(&mut self, c: Control) -> Option<&mut Selector> {
-        match c {
-            Control::Tipo => Some(&mut self.tipo),
-            Control::Punta => Some(&mut self.punta),
-            Control::Lateral => Some(&mut self.lateral),
-            Control::Entrada => Some(&mut self.entrada),
-            _ => None,
+        // Lo escrito en un campo se valida al instante.
+        for c in CONTROLES {
+            if c.campo().is_some() && self.d.tomar_cambios(c.fila()) != 0 {
+                aplicar = true;
+            }
         }
+        if aplicar {
+            self.aplicar();
+        }
+        if siguiente {
+            // Enter en un campo: al siguiente, como Tab.
+            self.d.vuelta(&rustgraph_logica::Entrada::en(self.puntero.x as i64, self.puntero.y as i64, Suceso::Tecla(codigo::TAB)), self.condiciones());
+        }
+        self.sincronizar_lista();
+        self.refrescar();
+        let movio = matches!(ev, Evento::MouseMove(_));
+        (!movio || antes != self.foto() || respuesta.is_some(), respuesta)
     }
 
     fn boton(&mut self, b: Boton) -> Option<RespuestaHerramientas> {
@@ -524,8 +725,7 @@ impl<'a> VentanaHerramientas<'a> {
                 if self.biblioteca.agregar(f).is_ok() {
                     self.elegida = self.biblioteca.posicion(t).unwrap_or(0);
                     self.cargar_controles();
-                    self.foco = Some(Control::Nombre);
-                    self.marcar_foco();
+                    self.enfocar(Some(Control::Nombre));
                 } else {
                     self.error = TextoFijo::de("La biblioteca está llena.");
                 }
@@ -549,103 +749,22 @@ impl<'a> VentanaHerramientas<'a> {
     // ── Dibujo ───────────────────────────────────────────────────────
 
     pub fn dibujar(&mut self, s: &Surface, p: &Paleta, area: Rect) {
-        self.area = area;
-        let caja = Estilo::vacio()
-            .con(Capa::Sombra { dx: 0, dy: 6, blur: 24, spread: 0, color: Rgb::new(0, 0, 0), alpha: if p.oscura { 170 } else { 90 } }, NORMAL)
-            .con(Capa::Relleno(Pintura::Solido(p.fondo)), NORMAL)
-            .con(Capa::Borde { grosor: 1, pintura: Pintura::Solido(p.borde()), lado: Lado::Dentro }, NORMAL);
-        s.pintar_estilo(area, 12, &caja, NORMAL);
-        let s = &s.con_recorte(area);
-        let titulo = "Biblioteca de herramientas";
-        let w = ancho_texto_con(titulo, &Fuente::NEGRITA) as i32;
-        dibujar_texto_con(s, area.x + (area.w as i32 - w) / 2, area.y + 14, titulo, &Fuente::NEGRITA, p.texto);
+        self.ubicar(area);
+        self.sincronizar_lista();
+        self.refrescar();
+        let ayuda = self.ayuda();
+        let filas = Filas::de(&self.biblioteca);
+        let textos = [ayuda.como_str(), self.error.como_str()];
+        rustgraph_interfaz::capas::dibujar_widgets_con(s, p, &self.d, &textos, &filas);
+        // La raya bajo el título.
         s.fill_rect(Rect::new(area.x, area.y + 47, area.w, 1), p.borde());
+        // Encima: la lista abierta de una desplegable.
+        rustgraph_interfaz::capas::dibujar_listas(s, p, &self.d, &textos);
+    }
 
-        let boton = |b: Boton, t: &str, sugerido: bool, habilitado: bool| {
-            let r = self.rect_boton(b);
-            let fondo = match (sugerido, self.hover == Some(b) && habilitado) {
-                (true, true) => p.acento_hover(),
-                (true, false) => p.acento,
-                (false, true) => p.control_hover(),
-                (false, false) => p.control(),
-            };
-            s.fill_rounded_rect(r, 8, fondo);
-            let tw = ancho_texto_con(t, &Fuente::NORMAL) as i32;
-            let color = if !habilitado { p.texto_tenue } else if sugerido { p.sobre_acento } else { p.texto };
-            dibujar_texto_con(s, r.x + (r.w as i32 - tw) / 2, r.y + 7, t, &Fuente::NORMAL, color);
-        };
-        let hay = !self.biblioteca.esta_vacia();
-        boton(Boton::Cancelar, "Cancelar", false, true);
-        boton(Boton::Guardar, "Guardar", true, self.error.esta_vacio());
-        boton(Boton::Nueva, "Nueva", false, true);
-        boton(Boton::Duplicar, "Duplicar", false, hay);
-        boton(Boton::Borrar, "Borrar", false, hay);
-        boton(Boton::Usar, "Usar", false, hay);
-
-        // Lista.
-        let lista = self.rect_lista();
-        s.fill_rounded_rect(lista, 8, p.vista);
-        if self.foco.is_none() {
-            s.stroke_rounded_rect(lista, 8, 2, mezclar(p.acento, p.vista, 200));
-        }
-        let sl = s.con_recorte(lista);
-        let vis = (lista.h as i32 / ALTO_FILA_LISTA).max(1) as usize;
-        if self.elegida < self.primera {
-            self.primera = self.elegida;
-        } else if self.elegida >= self.primera + vis {
-            self.primera = self.elegida + 1 - vis;
-        }
-        for fila in 0..vis {
-            let i = self.primera + fila;
-            let Some(f) = self.biblioteca.en(i) else { break };
-            let y = lista.y + fila as i32 * ALTO_FILA_LISTA;
-            let r = Rect::new(lista.x + 4, y + 2, lista.w - 8, (ALTO_FILA_LISTA - 4) as u32);
-            if i == self.elegida {
-                sl.fill_rounded_rect(r, 6, mezclar(p.acento, p.vista, 90));
-            }
-            let mut t: TextoFijo<64> = TextoFijo::vacio();
-            let _ = write!(t, "T{}", f.numero_t);
-            dibujar_texto_con(&sl, r.x + 8, y + 8, t.como_str(), &Fuente::NEGRITA, p.texto);
-            dibujar_texto_con(&sl, r.x + 52, y + 8, f.herramienta.nombre.como_str(), &Fuente::NORMAL, p.texto);
-            if self.biblioteca.activa == Some(f.numero_t) {
-                Icono::Marca.dibujar(&sl, r.right() as i32 - 26, y + 8, 18, p.acento);
-            }
-        }
-
-        // Formulario.
-        for c in CONTROLES {
-            if !self.visible(c) {
-                continue;
-            }
-            let r = self.rect_control(c);
-            dibujar_texto_con(s, r.x - 150, r.y + 7, c.etiqueta(), &Fuente::PEQUENA, p.texto_tenue);
-            match c.campo() {
-                Some(i) => self.campos.dibujar_en(s, p, i as u8, r, ""),
-                None => match c {
-                    Control::Tipo => self.tipo.dibujar(s, p, r),
-                    Control::Punta => self.punta.dibujar(s, p, r),
-                    Control::Lateral => self.lateral.dibujar(s, p, r),
-                    _ => self.entrada.dibujar(s, p, r),
-                },
-            }
-        }
-        // Estado: error o ayuda.
-        let y = area.bottom() as i32 - 40;
-        let x = area.x + ANCHO_LISTA + 24;
-        if self.error.esta_vacio() {
-            let activa = self.biblioteca.ficha_activa().map(|f| f.numero_t);
-            let mut t: TextoFijo<120> = TextoFijo::vacio();
-            match activa {
-                Some(n) => {
-                    let _ = write!(t, "Herramienta activa: T{n}. Tab pasa al campo siguiente; Esc cancela.");
-                }
-                None => t.agregar("Sin herramienta activa: elegí una y tocá \"Usar\"."),
-            }
-            dibujar_texto_con(s, x, y, t.como_str(), &Fuente::PEQUENA, p.texto_tenue);
-        } else {
-            Icono::Advertencia.dibujar(s, x, y - 2, 18, p.destructivo);
-            dibujar_texto_con(s, x + 24, y, self.error.como_str(), &Fuente::PEQUENA, p.destructivo);
-        }
+    /// El director (para las pruebas).
+    pub fn director(&self) -> &Director<'static, &'a mut [TensorWidget], N, O> {
+        &self.d
     }
 }
 
@@ -653,26 +772,40 @@ impl<'a> VentanaHerramientas<'a> {
 mod tests {
     use super::*;
     use componentes::teclado::Distribucion;
+    extern crate std;
 
     const AREA: Rect = Rect::new(40, 40, 960, 600);
 
     fn ventana() -> VentanaHerramientas<'static> {
-        extern crate std;
         let tensores = std::vec::Vec::leak(std::vec![TensorWidget::nuevo(); CAMPOS]);
         let mut v = VentanaHerramientas::nueva(Teclado::nuevo(Distribucion::Latinoamerica), tensores);
         v.abrir(&Biblioteca::de_fabrica());
-        v.area = AREA;
+        v.ubicar(AREA);
         v
     }
 
-    fn escribir(v: &mut VentanaHerramientas, c: Control, texto_teclas: &[u32]) {
-        v.foco = Some(c);
-        v.marcar_foco();
-        v.campos.poner((c.campo().unwrap()) as u8, "");
-        for &k in texto_teclas {
-            v.procesar(&Evento::TeclaPresionada(k), AREA);
-            v.procesar(&Evento::TeclaLiberada(k), AREA);
+    fn tecla(v: &mut VentanaHerramientas, k: u32) {
+        v.procesar(&Evento::TeclaPresionada(k), AREA);
+        v.procesar(&Evento::TeclaLiberada(k), AREA);
+    }
+
+    fn escribir(v: &mut VentanaHerramientas, c: Control, teclas: &[u32]) {
+        v.enfocar(Some(c));
+        v.poner_texto(c.campo().unwrap() as u8, "");
+        for &k in teclas {
+            tecla(v, k);
         }
+    }
+
+    fn apretar(v: &mut VentanaHerramientas, b: Boton) -> Option<RespuestaHerramientas> {
+        let p = v.rect_boton(b).centro();
+        clic(v, p)
+    }
+
+    fn clic(v: &mut VentanaHerramientas, p: Point2D) -> Option<RespuestaHerramientas> {
+        v.procesar(&Evento::MouseMove(p), AREA);
+        let a = v.procesar(&Evento::MouseClick(p), AREA).1;
+        v.procesar(&Evento::MouseSuelto(p), AREA).1.or(a)
     }
 
     #[test]
@@ -683,67 +816,81 @@ mod tests {
         escribir(&mut v, Control::Diametro, &[9, 51, 6]);
         assert_eq!(v.ficha().unwrap().herramienta.diametro, Q64::de_fraccion(17, 2));
         assert_eq!(v.error(), "");
-        // Diámetro inválido: la ficha queda como estaba y se avisa.
+        // Diámetro inválido: la ficha queda como estaba y se avisa; «Guardar» se apaga.
         escribir(&mut v, Control::Diametro, &[11]); // "0"
         assert_eq!(v.ficha().unwrap().herramienta.diametro, Q64::de_fraccion(17, 2));
         assert!(v.error().contains("diámetro"), "{}", v.error());
         assert_eq!(v.boton(Boton::Guardar), None, "no guarda con errores");
+        assert_eq!(apretar(&mut v, Boton::Guardar), None, "apagado no se toca");
         escribir(&mut v, Control::Diametro, &[8]); // "7"
         assert_eq!(v.error(), "");
-        assert_eq!(v.boton(Boton::Guardar), Some(RespuestaHerramientas::Guardar));
+        assert_eq!(apretar(&mut v, Boton::Guardar), Some(RespuestaHerramientas::Guardar));
     }
 
     #[test]
     fn punta_cambia_los_campos_visibles() {
         let mut v = ventana();
         assert!(!v.visible(Control::PuntaRadio));
-        v.foco = Some(Control::Punta);
-        v.marcar_foco();
-        v.procesar(&Evento::TeclaPresionada(codigo::DERECHA), AREA); // Esférica
+        v.enfocar(Some(Control::Punta));
+        tecla(&mut v, codigo::ABAJO); // Esférica
         assert!(v.visible(Control::PuntaRadio) && !v.visible(Control::PuntaAngulo));
         assert!(matches!(v.ficha().unwrap().herramienta.tipo_punta, TipoPunta::Esferica { .. }));
-        // Tab salta los campos ocultos.
-        v.foco = Some(Control::Punta);
-        v.mover_foco(1);
-        assert_eq!(v.foco, Some(Control::PuntaRadio));
-        v.mover_foco(1);
-        assert_eq!(v.foco, Some(Control::Lateral));
+        // Tab salta los campos ocultos; Enter en un campo pasa al siguiente.
+        v.enfocar(Some(Control::Punta));
+        tecla(&mut v, codigo::TAB);
+        assert_eq!(v.foco(), Some(Control::PuntaRadio));
+        tecla(&mut v, codigo::ENTER);
+        assert_eq!(v.foco(), Some(Control::Lateral));
     }
 
     #[test]
     fn nueva_duplicar_borrar_y_usar() {
         let mut v = ventana();
         let n = v.biblioteca.len();
-        v.boton(Boton::Duplicar);
+        apretar(&mut v, Boton::Duplicar);
         assert_eq!(v.biblioteca.len(), n + 1);
         let f = v.ficha().unwrap();
         assert_eq!(f.numero_t, 6);
         assert_eq!(f.herramienta.nombre.como_str(), "Fresa plana 6 copia");
-        assert_eq!(v.foco, Some(Control::Nombre), "listo para escribir el nombre");
-        v.boton(Boton::Usar);
+        assert_eq!(v.foco(), Some(Control::Nombre), "listo para escribir el nombre");
+        apretar(&mut v, Boton::Usar);
         assert_eq!(v.biblioteca.activa, Some(6));
-        v.boton(Boton::Borrar);
+        apretar(&mut v, Boton::Borrar);
         assert_eq!(v.biblioteca.len(), n);
         assert_eq!(v.biblioteca.activa, None);
-        v.boton(Boton::Nueva);
+        apretar(&mut v, Boton::Nueva);
         assert_eq!(v.ficha().unwrap().herramienta.nombre.como_str(), "Nueva herramienta");
         // Cambiar el número T a uno ocupado: avisa.
         escribir(&mut v, Control::Numero, &[3]); // "2"
         assert!(v.error().contains("T2"), "{}", v.error());
+        // Sin herramientas, Duplicar, Borrar y Usar no hacen nada.
+        let mut w = ventana();
+        w.abrir(&Biblioteca::vacia());
+        apretar(&mut w, Boton::Duplicar);
+        assert!(w.biblioteca.esta_vacia());
     }
 
     #[test]
     fn clic_en_la_lista_y_dibujo() {
         let mut v = ventana();
         let l = v.rect_lista();
-        v.procesar(&Evento::MouseClick(Point2D::new(l.x + 40, l.y + 3 * ALTO_FILA_LISTA + 10)), AREA);
+        let alto = rustgraph_logica::lista::ALTO_FILA as i32;
+        clic(&mut v, Point2D::new(l.x + 40, l.y + 3 * alto + 10));
         assert_eq!(v.ficha().unwrap().numero_t, 4);
-        assert_eq!(v.campos.campo(1).texto(), "Broca 5");
-        extern crate std;
+        assert_eq!(v.linea(1).texto(), "Broca 5");
+        // Con la lista elegida, las flechas recorren.
+        tecla(&mut v, codigo::ARRIBA);
+        assert_eq!(v.ficha().unwrap().numero_t, 3);
         let (w, h) = (1100u32, 700u32);
         let mut px = std::vec![0u32; (w * h) as usize];
+        // SAFETY: el buffer mide w × h y vive mientras se usa la vista.
         let s = unsafe { Surface::new(px.as_mut_ptr(), w, h, w, 16, 8, 0) };
-        v.dibujar(&s, &Paleta::oscura(), AREA);
+        for pa in [Paleta::oscura(), Paleta::clara()] {
+            v.dibujar(&s, &pa, AREA);
+        }
+        // El puntero quieto en el fondo no pide dibujar.
+        v.procesar(&Evento::MouseMove(Point2D::new(AREA.x + 500, AREA.bottom() as i32 - 60)), AREA);
+        assert!(!v.procesar(&Evento::MouseMove(Point2D::new(AREA.x + 501, AREA.bottom() as i32 - 60)), AREA).0);
         assert_eq!(v.procesar(&Evento::TeclaPresionada(codigo::ESC), AREA).1, Some(RespuestaHerramientas::Cancelar));
     }
 }
