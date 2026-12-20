@@ -15,6 +15,7 @@ pub mod avisos;
 pub mod barra;
 pub mod barras;
 pub mod cinta;
+pub mod reproduccion;
 pub mod config;
 pub mod contextual;
 pub mod dialogo_operacion;
@@ -51,6 +52,7 @@ use componentes::editor::Editor;
 use componentes::herramientas::Divisor;
 use componentes::menu::{ItemMenu, Menu, ALTO_BARRA};
 use componentes::reproduccion::{AccionReproduccion, Reproduccion, ALTO_REPRODUCCION};
+use reproduccion::BarraReproduccion;
 use componentes::teclado::{codigo, Teclado};
 use componentes::vista::{linea_de_error, Camara, VistaTrayectoria};
 use kernel::{self as k, Errno, Ruta};
@@ -323,9 +325,9 @@ pub struct Memoria<'a> {
     pub campos: &'a mut [rustgraph_logica::TensorWidget],
 }
 
-/// Cuántos tensores del catálogo (unos 4 KB cada uno) llevan la cinta, las barras chicas y los
-/// campos de texto de los diálogos.
-pub const CAMPOS: usize = cinta::TENSORES + barras::TENSORES + propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS + dialogo_operacion::CAMPOS;
+/// Cuántos tensores del catálogo (unos 4 KB cada uno) llevan la cinta, las barras chicas, la
+/// reproducción y los campos de texto de los diálogos.
+pub const CAMPOS: usize = cinta::TENSORES + barras::TENSORES + reproduccion::TENSORES + propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS + dialogo_operacion::CAMPOS;
 
 /// Corta los primeros `n` tensores de `resto` (lo que queda sigue en `resto`).
 fn tomar<'a>(resto: &mut &'a mut [rustgraph_logica::TensorWidget], n: usize) -> &'a mut [rustgraph_logica::TensorWidget] {
@@ -438,6 +440,8 @@ pub struct App<'a> {
     /// La cámara de antes del último cambio de vista del programa (Alt+P).
     camara_previa: Option<Camara>,
     pub reproduccion: Reproduccion,
+    /// La barra de la reproducción (del catálogo); el reloj es `reproduccion`.
+    pub barra_reproduccion: BarraReproduccion<'a>,
     /// El material que va cortando el programa.
     pub sim: material::SimMaterial<'a>,
     /// Programa: ver el material (o el recorrido en líneas).
@@ -618,6 +622,7 @@ impl<'a> App<'a> {
             vista,
             camara_previa: None,
             reproduccion: Reproduccion::nueva(),
+            barra_reproduccion: BarraReproduccion::nueva(tomar(&mut campos, reproduccion::TENSORES)),
             sim: material::SimMaterial::nueva(m.material, m.material_color),
             ver_material: true,
             bloque_del_proceso: false,
@@ -3347,7 +3352,8 @@ impl<'a> App<'a> {
         if self.divisor.arrastrando() {
             return;
         }
-        let (c, a) = self.reproduccion.procesar(ev, self.area_reproduccion());
+        let area = self.area_reproduccion();
+        let (c, a) = self.barra_reproduccion.procesar(ev, area, &mut self.reproduccion);
         self.sucio |= c;
         if let Some(a) = a {
             if a == AccionReproduccion::Paso {
@@ -3482,7 +3488,8 @@ impl<'a> App<'a> {
                 self.editor.resaltar_linea(self.vista.estado().map(|e| e.linea));
             }
             self.editor.dibujar(s, &p, area_editor, ahora_ns);
-            self.reproduccion.dibujar(s, &p, self.area_reproduccion());
+            let area = self.area_reproduccion();
+            self.barra_reproduccion.dibujar(s, &p, area, &self.reproduccion);
         }
         self.dibujar_pestanas(s, &p);
         self.dibujar_estado(s, &p);

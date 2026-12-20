@@ -101,6 +101,16 @@ impl Reproduccion {
         self.reproduciendo = false;
     }
 
+    /// Una velocidad más lenta (en la más lenta, queda).
+    pub fn mas_lento(&mut self) {
+        self.velocidad = self.velocidad.saturating_sub(1);
+    }
+
+    /// Una velocidad más rápida (en la más rápida, queda).
+    pub fn mas_rapido(&mut self) {
+        self.velocidad = (self.velocidad + 1).min(VELOCIDADES.len() - 1);
+    }
+
     /// Avanza el reloj `dt_ns` de tiempo real. Devuelve `true` si cambió.
     /// Al llegar al final se pausa solo.
     pub fn avanzar(&mut self, dt_ns: u64) -> bool {
@@ -192,11 +202,11 @@ impl Reproduccion {
                         Some(AccionReproduccion::Paso)
                     }
                     Some(Control::Menos) => {
-                        self.velocidad = self.velocidad.saturating_sub(1);
+                        self.mas_lento();
                         None
                     }
                     Some(Control::Mas) => {
-                        self.velocidad = (self.velocidad + 1).min(VELOCIDADES.len() - 1);
+                        self.mas_rapido();
                         None
                     }
                     None => return (false, None),
@@ -265,7 +275,8 @@ impl Reproduccion {
     }
 }
 
-fn escribir_vel(x: u8, num: u32, den: u32, b: &mut [u8; 8]) -> usize {
+/// La velocidad «x2» o «x1/4» en `b` (`x` es la letra de adelante). Devuelve el largo.
+pub fn escribir_vel(x: u8, num: u32, den: u32, b: &mut [u8; 8]) -> usize {
     b[0] = x;
     let mut n = 1;
     let mut d = [0u8; 4];
