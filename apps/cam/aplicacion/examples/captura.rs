@@ -604,6 +604,14 @@ fn main() {
     app.evento(&Evento::TeclaPresionada(108));
     app.dibujar(&s, 0);
     guardar("6_capas.png", &s);
+    // 6b. La lista de las herramientas del taller, abierta (las opciones las da la ventana).
+    app.evento(&Evento::MouseMove(Point2D::new(913, 545)));
+    app.evento(&Evento::MouseClick(Point2D::new(913, 545)));
+    app.evento(&Evento::MouseSuelto(Point2D::new(913, 545)));
+    app.evento(&Evento::MouseMove(Point2D::new(800, 640)));
+    app.dibujar(&s, 0);
+    guardar("6b_capas_herramienta.png", &s);
+    app.evento(&Evento::TeclaPresionada(1)); // Esc: cierra la lista
     // 7. El cubo: la maya y su código W.
     app.evento(&Evento::TeclaPresionada(1)); // Esc: cierra las capas
     app.ejecutar(id::CUBO);
