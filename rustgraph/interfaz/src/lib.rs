@@ -17,6 +17,7 @@ pub mod aviso;
 /// Campo de texto de una línea (UTF-8, con teclas muertas).
 pub mod campo;
 /// El dibujo de los widgets de la lógica, leído de su tensor.
+pub mod barra_menus;
 pub mod capas;
 pub mod dialogo;
 pub mod distribucion;

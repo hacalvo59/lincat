@@ -1,122 +1,44 @@
-//! La barra de menús del IDE: widgets del catálogo (`barra` y un `titulo` por menú), declarados
-//! en [`BARRA`] a partir de la misma lista de menús que usa el lanzador de órdenes
-//! ([`crate::MENUS`]): cada menú es un título y cada ítem una orden, con su atajo y su raya.
-//! Así lo que se ve en la barra y lo que ofrece el lanzador no pueden ser distintos.
-//!
-//! La función de cada orden lleva el nombre de su texto; [`ORDEN`] dice qué orden del IDE es.
-//! Las de git dependen del proyecto: lo dice la tabla con sus condiciones ([`condicion_de`]).
+//! La barra de menús del IDE: la pieza común de RustGraph (`rustgraph_interfaz::barra_menus`),
+//! armada en tiempo de compilación con la misma lista de menús que usa el lanzador de órdenes
+//! ([`crate::MENUS`]). Las órdenes de git dependen del proyecto: lo dice la tabla [`SI`].
 
 use crate::{id, MENUS};
 use bus::Evento;
-use motor::q64::Q64;
 use motor::{Point2D, Rect};
 use rustgraph_aspecto::Paleta;
-use rustgraph_catalogo::widget;
-use rustgraph_interfaz::menu::ALTO_BARRA;
-use rustgraph_logica::tensor::{c0, estado};
-use rustgraph_logica::{declarar, Aplicacion, Director, Entrada, Lugar, Opcion, Relaciones, Suceso, TensorWidget};
+use rustgraph_interfaz::barra_menus::{cuantas_ordenes, filas_de, funciones_de, ordenes_de, relaciones_de, cada_texto_una_orden, BarraDeMenus};
+use rustgraph_logica::Relaciones;
 use rustgraph_render::Surface;
 use rustgraph_teclado::Teclado;
 
-/// La barra y un título por menú.
-const FILAS: usize = 1 + MENUS.len();
-/// Todas las órdenes de todos los menús.
-const ORDENES: usize = {
-    let (mut n, mut i) = (0, 0);
-    while i < MENUS.len() {
-        n += MENUS[i].items.len();
-        i += 1;
-    }
-    n
-};
-/// Donde se declara: la pantalla de siempre; al cargar pasa al ancho de verdad.
-const PANTALLA: [Q64; 4] = [Q64(0), Q64(0), Q64(1280 << 64), Q64(800 << 64)];
-
+const _: () = assert!(cada_texto_una_orden(MENUS), "cada texto del IDE lleva a una sola orden");
+const FILAS: usize = filas_de(MENUS);
+const ORDENES: usize = cuantas_ordenes(MENUS);
 /// Las condiciones de la app (bit n = la condición n).
 const CONDICIONES: [&str; 3] = ["puede_iniciar", "hay_proyecto", "hay_repo"];
-
-/// La condición que habilita la orden `orden` ("" = siempre).
-pub const fn condicion_de(orden: u16) -> &'static str {
-    match orden {
-        id::GIT_INICIAR => "puede_iniciar",
-        id::GIT_ACTUALIZAR => "hay_proyecto",
-        id::GIT_CONFIRMAR | id::GIT_SUBIR | id::GIT_BAJAR => "hay_repo",
-        _ => "",
-    }
-}
+/// Las órdenes que dependen de una condición.
+const SI: [(u16, &str); 5] = [
+    (id::GIT_INICIAR, "puede_iniciar"),
+    (id::GIT_ACTUALIZAR, "hay_proyecto"),
+    (id::GIT_CONFIRMAR, "hay_repo"),
+    (id::GIT_SUBIR, "hay_repo"),
+    (id::GIT_BAJAR, "hay_repo"),
+];
 
 /// La barra del IDE.
-pub static BARRA: Relaciones<FILAS, ORDENES> = {
-    let mut r = Relaciones::nueva();
-    declarar(r.agregar(widget::BARRA, "", Lugar::En([PANTALLA[0], PANTALLA[1], PANTALLA[2], Q64((ALTO_BARRA as i128) << 64)]), ""));
-    let dentro = Lugar::Dentro { de: 0, ancho: Q64::CERO, alto: Q64::CERO };
-    let mut i = 0;
-    while i < MENUS.len() {
-        declarar(r.agregar(widget::TITULO, MENUS[i].titulo, dentro, ""));
-        let mut k = 0;
-        while k < MENUS[i].items.len() {
-            let it = &MENUS[i].items[k];
-            let o = Opcion::nueva(it.texto, it.texto).atajo(it.atajo).si(condicion_de(it.id));
-            declarar(r.opcion(if it.separador { o.raya() } else { o }));
-            k += 1;
-        }
-        i += 1;
-    }
-    r
-};
+pub static BARRA: Relaciones<FILAS, ORDENES> = relaciones_de(MENUS, &SI);
+const FUNCIONES: [&str; ORDENES] = funciones_de(MENUS);
+const ORDEN: [u16; ORDENES] = ordenes_de(MENUS);
 
-/// El nombre de la función de cada orden (su texto), en el orden de la tabla.
-const FUNCIONES: [&str; ORDENES] = {
-    let mut f = [""; ORDENES];
-    let (mut n, mut i) = (0, 0);
-    while i < MENUS.len() {
-        let mut k = 0;
-        while k < MENUS[i].items.len() {
-            f[n] = MENUS[i].items[k].texto;
-            n += 1;
-            k += 1;
-        }
-        i += 1;
-    }
-    f
-};
-
-/// La orden del IDE de cada función.
-const ORDEN: [u16; ORDENES] = {
-    let mut o = [0; ORDENES];
-    let (mut n, mut i) = (0, 0);
-    while i < MENUS.len() {
-        let mut k = 0;
-        while k < MENUS[i].items.len() {
-            o[n] = MENUS[i].items[k].id;
-            n += 1;
-            k += 1;
-        }
-        i += 1;
-    }
-    o
-};
-
-/// La barra de menús del IDE y lo que vale de cada condición.
-pub struct BarraIde {
-    d: Director<'static, [TensorWidget; FILAS], FILAS, ORDENES>,
-    condiciones: u128,
-}
+/// La barra de menús del IDE.
+pub struct BarraIde(BarraDeMenus<FILAS, ORDENES>);
 
 impl BarraIde {
-    /// Carga la tabla con la barra en `lugar`, en una pantalla de `alto` (hasta donde pueden
-    /// bajar las listas). Si no carga es una falla del programa (la tabla es fija y la prueban
-    /// las pruebas): lo dice y para.
+    /// Carga la tabla con la barra en `lugar`, en una pantalla de `alto`. Si no carga es una falla
+    /// del programa (la tabla es fija y la prueban las pruebas): lo dice y para.
     pub fn nueva(lugar: Rect, alto: u32) -> BarraIde {
-        let q = |v: i64| Q64::de_entero(v);
-        let ancho = lugar.x as i64 + lugar.w as i64;
-        let app = Aplicacion { funciones: &FUNCIONES, condiciones: &CONDICIONES, textos: &[], paneles: &[], pantalla: [q(ancho), q(alto as i64)] };
-        let cargada = Director::cargar(&BARRA, &app, core::array::from_fn(|_| TensorWidget::nuevo())).and_then(|mut d| {
-            d.poner_lugar(0, [q(lugar.x as i64), q(lugar.y as i64), q(lugar.w as i64), q(lugar.h as i64)])?;
-            Ok(d)
-        });
-        match cargada {
-            Ok(d) => BarraIde { d, condiciones: 0 },
+        match BarraDeMenus::nueva(&BARRA, &FUNCIONES, &ORDEN, &CONDICIONES, &SI, lugar, alto) {
+            Ok(b) => BarraIde(b),
             Err(e) => {
                 let mut b = [0u8; rustgraph_logica::LARGO_MENSAJE];
                 let (Ok(t) | Err(t)) = e.escribir(&mut b);
@@ -128,59 +50,45 @@ impl BarraIde {
     /// Lo que vale de cada condición: se puede iniciar un repositorio, hay un proyecto abierto,
     /// el proyecto es un repositorio (y no corre otra orden de git).
     pub fn poner_condiciones(&mut self, puede_iniciar: bool, hay_proyecto: bool, hay_repo: bool) {
-        let c = puede_iniciar as u128 | (hay_proyecto as u128) << 1 | (hay_repo as u128) << 2;
-        if c != self.condiciones {
-            self.condiciones = c;
-            // Una vuelta sin suceso: el director anota en los tensores qué órdenes se pueden
-            // elegir, y el dibujo lo muestra ya.
-            self.d.vuelta(&Entrada::en(-1, -1, Suceso::Nada), c);
-        }
+        self.0.poner_condiciones(puede_iniciar as u128 | (hay_proyecto as u128) << 1 | (hay_repo as u128) << 2);
     }
 
     /// ¿Se puede elegir la orden `orden`? (Lo pregunta también el lanzador.)
     pub fn habilitado(&self, orden: u16) -> bool {
-        let si = condicion_de(orden);
-        si.is_empty() || CONDICIONES.iter().position(|&c| c == si).is_some_and(|n| self.condiciones & (1 << n) != 0)
+        self.0.habilitado(orden)
     }
 
-    /// ¿Hay un menú abierto? (Mientras tanto, la barra se queda con el ratón y el teclado.)
+    /// ¿Hay un menú abierto?
     pub fn abierto(&self) -> bool {
-        (1..FILAS as u8).any(|e| self.d.tensor(e).is_some_and(|t| t.bits(c0::ESTADO) & estado::ABIERTO != 0))
+        self.0.abierto()
     }
 
-    /// Le pasa el suceso. Con un menú abierto toma todo; si no, solo lo del ratón (las teclas son
-    /// del IDE). Dice la orden si se eligió una.
+    /// Le pasa el suceso (cerrada, las teclas son del IDE). Dice la orden si se eligió una.
     pub fn procesar(&mut self, ev: &Evento, puntero: Point2D, teclado: &Teclado) -> Option<u16> {
-        let es_tecla = matches!(ev, Evento::TeclaPresionada(_) | Evento::TeclaLiberada(_));
-        if es_tecla && !self.abierto() {
-            return None;
-        }
-        let s = self.d.vuelta(&Entrada::de_evento(ev, puntero).con_teclado(*teclado), self.condiciones);
-        s.funciones().iter().filter_map(|&f| ORDEN.get(f as usize).copied()).last()
+        self.0.procesar(ev, puntero, teclado)
+    }
+
+    /// Dibuja la barra y sus títulos (sin las listas).
+    pub fn dibujar(&self, s: &Surface, p: &Paleta) {
+        self.0.dibujar(s, p);
+    }
+
+    /// Dibuja la lista abierta, encima de lo demás.
+    pub fn dibujar_lista(&self, s: &Surface, p: &Paleta) {
+        self.0.dibujar_lista(s, p);
     }
 
     /// Para las pruebas: el centro del título `i` (0: «Archivo»).
     #[cfg(test)]
     pub(crate) fn centro_titulo(&self, i: u8) -> Point2D {
-        let r = self.d.tensor(i + 1).map(|t| t.rect(rustgraph_logica::tensor::Dir::c0(c0::LUGAR_X))).unwrap_or([Q64::CERO; 4]);
-        Point2D::new((r[0].piso() + r[2].piso() / 2) as i32, (r[1].piso() + r[3].piso() / 2) as i32)
-    }
-
-    /// Dibuja la barra y sus títulos (sin las listas).
-    pub fn dibujar(&self, s: &Surface, p: &Paleta) {
-        rustgraph_interfaz::capas::dibujar_widgets(s, p, &self.d, &[]);
-    }
-
-    /// Dibuja la lista abierta, encima de lo demás.
-    pub fn dibujar_lista(&self, s: &Surface, p: &Paleta) {
-        rustgraph_interfaz::capas::dibujar_listas(s, p, &self.d, &[]);
+        self.0.centro_titulo(i)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustgraph_interfaz::menu::BarraMenu;
+    use rustgraph_interfaz::menu::{BarraMenu, ALTO_BARRA};
     use rustgraph_teclado::{codigo, Distribucion};
     extern crate std;
 
@@ -209,10 +117,7 @@ mod tests {
         };
         let y = 20;
         // Para apuntar: el centro de cada título, leído de su tensor.
-        let x_de = |b: &BarraIde, i: u8| {
-            let r = b.d.tensor(i + 1).unwrap().rect(rustgraph_logica::tensor::Dir::c0(c0::LUGAR_X));
-            (r[0].piso() + r[2].piso() / 2) as i32
-        };
+        let x_de = |b: &BarraIde, i: u8| b.centro_titulo(i).x;
         for p in [Paleta::oscura(), Paleta::clara()] {
             for (iniciar, hay, repo) in [(false, false, false), (true, true, false), (false, true, true)] {
                 let mut vieja = BarraMenu::nueva(MENUS);
