@@ -62,8 +62,18 @@ pub mod c0 {
     /// Los renglones que llevan una raya arriba (separan grupos): bit n = el renglón n. Cada
     /// raya corre hacia abajo [`super::ALTO_RAYA`] píxeles lo que sigue.
     pub const RAYAS: u8 = 27;
-    /// Casillas 28 a 31: libres.
-    pub const LIBRE: u8 = 28;
+    /// Las órdenes del menú contextual que se ven (las que llevan `ver`): bit n = la opción n
+    /// de su fila. Los renglones son las que se ven, juntas: el renglón k es la k-ésima de este
+    /// número (lo pone el director con las condiciones de la app). Desde la versión 16.
+    pub const VISIBLES: u8 = 28;
+    /// Lo que ocupa arriba de los renglones el título del menú contextual, en píxeles (0 = sin
+    /// título). Desde la versión 16.
+    pub const ARRIBA: u8 = 29;
+    /// Lo que ocupa a la izquierda de cada texto el dibujo de la orden, en píxeles (0 = sin
+    /// dibujos). Desde la versión 16.
+    pub const IZQUIERDA: u8 = 30;
+    /// Casilla 31: libre.
+    pub const LIBRE: u8 = 31;
 }
 
 /// Las casillas de las matrices 1 a 6 (las capas de apariencia).

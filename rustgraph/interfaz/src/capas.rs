@@ -39,7 +39,7 @@ where
         Some(widget::GRILLA) => dibujar_fondo_con(s, d, e, RADIO_BOTON, &estilo_panel(p)),
         Some(widget::DESPLAZABLE) => dibujar_desplazable_con(s, p, d, e, &estilo_panel(p)),
         Some(widget::VENTANA) => dibujar_ventana_con(s, p, d, e, &estilo_ventana(p)),
-        Some(widget::CONTEXTUAL) => dibujar_contextual(s, p, d, e, textos),
+        Some(widget::CONTEXTUAL) => dibujar_contextual(s, p, d, e, textos, &SinRenglones),
         Some(widget::BARRA) => dibujar_barra(s, p, d, e),
         Some(widget::TITULO) => dibujar_titulo_partes(s, p, d, e, textos, true, true),
         Some(widget::HERRAMIENTAS) => dibujar_herramientas(s, p, d, e),
@@ -73,6 +73,10 @@ pub trait Renglones {
     /// módulo, que es de la app (`editor.dibujar(s, p, r, ahora)`). Se llama en su turno, en el
     /// orden de la tabla, así lo que va encima (un menú, un diálogo) la tapa.
     fn dibujar_vista(&self, _e: u8, _s: &Surface, _p: &Paleta, _r: Rect) {}
+    /// El dibujo de la opción `k` (en el orden de la tabla) del menú contextual `e` que lleva
+    /// dibujos (`con_iconos`), con el centro en (`cx`, `cy`) y `lado` píxeles: la base en el
+    /// color `base` y lo que resalta en `acento` (los dos cambian bajo el puntero).
+    fn dibujar_icono(&self, _e: u8, _k: usize, _s: &Surface, _cx: i32, _cy: i32, _lado: u32, _base: Rgb, _acento: Rgb) {}
 }
 
 /// Sin renglones de la app.
@@ -222,7 +226,7 @@ where
         },
         Pase::Contextuales => {
             if w == Some(widget::CONTEXTUAL) {
-                dibujar_contextual(s, p, d, e, textos);
+                dibujar_contextual(s, p, d, e, textos, renglones);
             }
         }
         // Los globos, encima de lo que explican (y debajo de un diálogo abierto).
@@ -411,12 +415,19 @@ where
 
 /// El renglón `k` dentro de `caja`, leído del tensor: el margen, el alto de renglón y las
 /// rayas que tiene arriba (la misma cuenta que hacen sus funciones).
+/// El renglón `k` de una lista a la vista (el menú contextual: dentro de su lugar), en
+/// píxeles: donde la app lo toca en sus pruebas.
+pub fn rect_de_renglon(t: &TensorWidget, k: usize) -> Rect {
+    rect_renglon(t, rect_de(t.rect(Dir::c0(c0::LUGAR_X))), k)
+}
+
 fn rect_renglon(t: &TensorWidget, caja: Rect, k: usize) -> Rect {
     let m = t.leer(Dir::c0(c0::MARGEN)).piso() as i32;
     let alto = t.leer(Dir::c0(c0::ALTO_RENGLON)).piso() as i32;
+    let arriba = t.entero(c0::ARRIBA) as i32;
     let hasta = if k >= 127 { u128::MAX } else { (1u128 << (k + 1)) - 1 };
     let rayas = (t.bits(c0::RAYAS) & hasta).count_ones() as i32;
-    Rect::new(caja.x + m, caja.y + m + k as i32 * alto + rayas * ALTO_RAYA as i32, caja.w.saturating_sub(2 * m as u32), alto as u32)
+    Rect::new(caja.x + m, caja.y + arriba + m + k as i32 * alto + rayas * ALTO_RAYA as i32, caja.w.saturating_sub(2 * m as u32), alto as u32)
 }
 
 /// La raya fina arriba del renglón `r` si la lleva (separa dos grupos), al medio del hueco, a
@@ -778,8 +789,12 @@ pub const RADIO_CONTEXTUAL: u32 = 6;
 /// El menú contextual de la entidad `e`, si está a la vista: una sombra corrida (Sombra), el
 /// fondo (Contenido) y el contorno (Borde); las órdenes con su atajo a la derecha (las
 /// apagadas, tenues) y las rayas entre grupos (Contenido); el renglón bajo el puntero
-/// (Resaltado). `textos`: los valores de los textos de la app (los atajos que cambian).
-pub fn dibujar_contextual<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, textos: &[&str])
+/// (Resaltado). `textos`: los valores de los textos de la app (los atajos que cambian y el
+/// título). Con título (`titulo_de`), arriba va lo que dice ese texto, tenue y en negrita, con
+/// una raya fina debajo; con dibujos (`con_iconos`), a la izquierda de cada texto va el que
+/// hace la app (`renglones.dibujar_icono`, con la opción en el orden de la tabla). Los
+/// renglones son las órdenes que se ven (las que llevan `ver` y no se cumplen, no están).
+pub fn dibujar_contextual<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, textos: &[&str], renglones: &dyn Renglones)
 where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
 {
@@ -800,11 +815,27 @@ where
         let f = &Fuente::NORMAL;
         let dy = (t.leer(Dir::c0(c0::ALTO_RENGLON)).piso() as i32 - f.alto as i32) / 2;
         let relleno = medida::RELLENO_CONTEXTUAL as i32;
+        let izquierda = t.entero(c0::IZQUIERDA) as i32;
+        let arriba = t.entero(c0::ARRIBA) as i32;
+        if let Some(titulo) = d.titulo(e, textos).filter(|_| arriba > 0) {
+            // El título (lo elegido), tenue y en negrita, con una raya fina debajo.
+            let sc = s.con_recorte(Rect::new(caja.x, caja.y, caja.w, arriba as u32));
+            dibujar_texto_con(&sc, caja.x + relleno, caja.y + (arriba - Fuente::NEGRITA.alto as i32) / 2 + 2, titulo, &Fuente::NEGRITA, p.texto_tenue);
+            s.fill_rect(Rect::new(caja.x + 8, caja.y + arriba + 1, caja.w.saturating_sub(16), 1), p.borde());
+        }
         for k in 0..t.entero(c0::RENGLONES).max(0) as usize {
             let Some(g) = d.renglon(e, k, textos) else { break };
             let r = rect_renglon(t, caja, k);
             raya_de(s, p, t, caja, r, k, 8);
-            dibujar_texto_con(s, r.x + relleno, r.y + dy, g.texto, f, if g.habilitado { p.texto } else { p.texto_tenue });
+            if izquierda > 0 {
+                // Apagada, tenue entera; si no, la base del color del texto y lo que resalta del
+                // acento (el resaltado bajo el puntero es un vidrio encima: se ve igual).
+                let (base, acento) = if g.habilitado { (p.texto, p.acento) } else { (p.texto_tenue, p.texto_tenue) };
+                if let Some(o) = d.opcion_de(e, k) {
+                    renglones.dibujar_icono(e, o, s, r.x + relleno + 8, r.y + r.h as i32 / 2, 16, base, acento);
+                }
+            }
+            dibujar_texto_con(s, r.x + relleno + izquierda, r.y + dy, g.texto, f, if g.habilitado { p.texto } else { p.texto_tenue });
             let wa = ancho_texto_con(g.atajo, f) as i32;
             dibujar_texto_con(s, r.x + r.w as i32 - relleno - wa, r.y + dy, g.atajo, f, p.texto_tenue);
         }
@@ -1703,6 +1734,158 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// El menú contextual con órdenes que se esconden (versión 16): se ven las que tienen
+    /// sentido (las de `ver`), juntas, cada raya con su orden y ninguna arriba de todo; el clic y las flechas eligen la que se ve (su función es la de
+    /// la tabla) y el menú mide lo que miden. Lleva título (un texto de la app, que lo agranda si
+    /// es largo) y el lugar de los dibujos, que hace la app con el número de la opción. De dos
+    /// menús en la misma zona aparece el que tiene su condición; si se apaga a la vista, se
+    /// esconde. Fuera del contextual, el título, los dibujos y `ver` no se aceptan.
+    #[test]
+    fn el_contextual_esconde_ordenes_y_lleva_titulo_y_dibujos() {
+        use rustgraph_logica::director::medida;
+        use rustgraph_logica::{ErrorRelacion, Suceso};
+        use rustgraph_teclado::codigo;
+        let q = Q64::de_entero;
+        let zona = Lugar::En([q(0), q(0), q(400), q(300)]);
+        let mut r: Relaciones<2, 6> = Relaciones::nueva();
+        r.agregar(widget::CONTEXTUAL, "Croquis", zona, "").unwrap();
+        r.si("en_croquis").unwrap();
+        r.titulo_de("elegido").unwrap();
+        r.con_iconos().unwrap();
+        r.opcion(Opcion::nueva("Línea", "linea").ver("hay_linea")).unwrap();
+        r.opcion(Opcion::nueva("Cortar adentro", "cortar").ver("hay_contorno").raya()).unwrap();
+        r.opcion(Opcion::nueva("Cortar alrededor", "rodear").ver("hay_contorno")).unwrap();
+        r.opcion(Opcion::nueva("Borrar", "borrar").raya()).unwrap();
+        r.agregar(widget::CONTEXTUAL, "Vista", zona, "").unwrap();
+        r.si("en_vista").unwrap();
+        r.opcion(Opcion::nueva("Isométrica", "iso")).unwrap();
+        r.opcion(Opcion::nueva("Encuadrar", "encuadrar").raya()).unwrap();
+        const CROQUIS: u128 = 1;
+        const CONTORNO: u128 = 2;
+        const VISTA: u128 = 4;
+        const LINEA: u128 = 8;
+        let app = Aplicacion {
+            funciones: &["linea", "cortar", "rodear", "borrar", "iso", "encuadrar"],
+            condiciones: &["en_croquis", "hay_contorno", "en_vista", "hay_linea"],
+            textos: &["elegido"],
+            paneles: &[],
+            pantalla: [q(400), q(300)],
+        };
+        let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo(), TensorWidget::nuevo()]).unwrap();
+        d.poner_textos(&["Croquis"]).unwrap();
+        let t = |d: &Director<[TensorWidget; 2], 2, 6>, e: u8| d.tensor(e).unwrap().clone();
+        let alto = |n: i64, rayas: i64| n * medida::ALTO_CONTEXTUAL + rayas * 9 + 2 * medida::MARGEN_CONTEXTUAL + medida::TITULO_CONTEXTUAL;
+        let clic_en = |d: &mut Director<[TensorWidget; 2], 2, 6>, k: usize, cond: u128| {
+            let tt = d.tensor(0).unwrap().clone();
+            let rr = rect_renglon(&tt, rect_de(tt.rect(Dir::c0(c0::LUGAR_X))), k);
+            d.vuelta(&Entrada::en(rr.x as i64 + 30, rr.y as i64 + 10, Suceso::Clic), cond).funciones().to_vec()
+        };
+        // Todo a la vista: cuatro órdenes, dos rayas, el título arriba y el lugar de los dibujos.
+        let todo = CROQUIS | CONTORNO | LINEA;
+        let s = d.vuelta(&Entrada::en(100, 100, Suceso::ClicDerecho), todo);
+        assert!(s.tomado && t(&d, 0).visible() && !t(&d, 1).visible(), "aparece el que tiene su condición");
+        assert_eq!(t(&d, 0).entero(c0::RENGLONES), 4);
+        assert_eq!(t(&d, 0).bits(c0::RAYAS), 0b1010);
+        assert_eq!(t(&d, 0).entero(c0::ARRIBA), medida::TITULO_CONTEXTUAL);
+        assert_eq!(t(&d, 0).entero(c0::IZQUIERDA), medida::ICONO_CONTEXTUAL);
+        assert_eq!(t(&d, 0).rect(Dir::c0(c0::LUGAR_X))[3].piso(), alto(4, 2));
+        assert_eq!(clic_en(&mut d, 3, todo), std::vec![3], "«Borrar»");
+        // Sin contorno: «Línea» y «Borrar», con la raya de «Borrar»; el menú se achica.
+        let solo = CROQUIS | LINEA;
+        d.vuelta(&Entrada::en(100, 100, Suceso::ClicDerecho), solo);
+        assert_eq!(t(&d, 0).entero(c0::RENGLONES), 2);
+        assert_eq!(t(&d, 0).bits(c0::RAYAS), 0b10);
+        assert_eq!(t(&d, 0).rect(Dir::c0(c0::LUGAR_X))[3].piso(), alto(2, 1));
+        assert_eq!((d.opcion_de(0, 0), d.opcion_de(0, 1), d.opcion_de(0, 2)), (Some(0), Some(3), None));
+        assert_eq!(clic_en(&mut d, 1, solo), std::vec![3], "el segundo que se ve es «Borrar»");
+        // Las flechas y Enter: abajo, abajo da la vuelta a «Línea».
+        d.vuelta(&Entrada::en(100, 100, Suceso::ClicDerecho), solo);
+        for _ in 0..3 {
+            d.vuelta(&Entrada::en(100, 100, Suceso::Tecla(codigo::ABAJO)), solo);
+        }
+        assert_eq!(t(&d, 0).entero(c0::MARCADO), 0);
+        assert_eq!(d.vuelta(&Entrada::en(100, 100, Suceso::Tecla(codigo::ENTER)), solo).funciones(), &[0]);
+        // Sin «Línea»: arriba de todo no va raya (la de «Cortar adentro» se va).
+        let sin_linea = CROQUIS | CONTORNO;
+        d.vuelta(&Entrada::en(100, 100, Suceso::ClicDerecho), sin_linea);
+        assert_eq!(t(&d, 0).entero(c0::RENGLONES), 3);
+        assert_eq!(t(&d, 0).bits(c0::RAYAS), 0b100);
+        assert_eq!(clic_en(&mut d, 0, sin_linea), std::vec![1], "«Cortar adentro»");
+        // Un título largo lo agranda.
+        let ancho = t(&d, 0).rect(Dir::c0(c0::LUGAR_X))[2].piso();
+        let largo = "Croquis en la cara de arriba del bloque";
+        d.poner_textos(&[largo]).unwrap();
+        let w = t(&d, 0).rect(Dir::c0(c0::LUGAR_X))[2].piso();
+        assert!(w > ancho && w >= ancho_texto_con(largo, &Fuente::NEGRITA) as i64 + 24, "{w}");
+        // En la vista aparece el otro; y el del croquis, si se apaga a la vista, se esconde.
+        d.vuelta(&Entrada::en(100, 100, Suceso::ClicDerecho), todo);
+        assert!(t(&d, 0).visible());
+        d.vuelta(&Entrada::en(100, 100, Suceso::Nada), VISTA);
+        assert!(!t(&d, 0).visible(), "apagado, se esconde");
+        d.vuelta(&Entrada::en(100, 100, Suceso::ClicDerecho), VISTA);
+        assert!(t(&d, 1).visible() && !t(&d, 0).visible());
+        assert_eq!(t(&d, 1).entero(c0::ARRIBA), 0, "sin título");
+        assert_eq!(t(&d, 1).entero(c0::IZQUIERDA), 0, "sin dibujos");
+        assert_eq!(d.titulo(1, &["x"]), None);
+        d.vuelta(&Entrada::en(0, 0, Suceso::Tecla(codigo::ESC)), VISTA);
+        // El dibujo: la app hace el de cada opción que se ve (con su número en la tabla); el
+        // título es el texto de la app.
+        struct Dibujos(core::cell::RefCell<std::vec::Vec<usize>>);
+        impl Renglones for Dibujos {
+            fn texto(&self, _e: u8, _k: usize) -> &str {
+                ""
+            }
+            fn dibujar_icono(&self, _e: u8, k: usize, s: &Surface, cx: i32, cy: i32, _lado: u32, _base: Rgb, acento: Rgb) {
+                self.0.borrow_mut().push(k);
+                s.fill_rect(Rect::new(cx - 4, cy - 4, 8, 8), acento);
+            }
+        }
+        let pintar = |d: &Director<[TensorWidget; 2], 2, 6>, textos: &[&str], dib: &Dibujos| {
+            let mut px = std::vec![0u32; 400 * 300];
+            // SAFETY: el buffer mide 400 × 300 y vive mientras se usa la vista.
+            let s = unsafe { Surface::new(px.as_mut_ptr(), 400, 300, 400, 16, 8, 0) };
+            dibujar_todos_con(&s, &Paleta::oscura(), d, textos, dib);
+            px
+        };
+        d.vuelta(&Entrada::en(100, 100, Suceso::ClicDerecho), solo);
+        let dib = Dibujos(core::cell::RefCell::new(std::vec::Vec::new()));
+        let a = pintar(&d, &["Croquis"], &dib);
+        assert_eq!(*dib.0.borrow(), std::vec![0, 3], "los dibujos de «Línea» y «Borrar»");
+        let b = pintar(&d, &["Pieza"], &dib);
+        assert!(a != b, "el título es el texto de la app");
+        // Fuera del contextual no van.
+        let mut r: Relaciones<2, 2> = Relaciones::nueva();
+        r.agregar(widget::CAJA, "", zona, "").unwrap();
+        assert_eq!(r.titulo_de("x"), Err(ErrorRelacion::SoloContextual));
+        assert_eq!(r.con_iconos(), Err(ErrorRelacion::SoloContextual));
+        assert_eq!(r.opcion(Opcion::nueva("a", "a").ver("x")), Err(ErrorRelacion::SoloContextual));
+        // Lo que se ve tiene que entrar a lo alto en su zona: si no, no aparece y la vuelta lo
+        // dice. Lo que no se esconde nunca tiene que entrar ya al cargar.
+        let chica = |alto: i64| {
+            let mut r: Relaciones<1, 6> = Relaciones::nueva();
+            r.agregar(widget::CONTEXTUAL, "Chico", Lugar::En([q(0), q(0), q(400), q(alto)]), "").unwrap();
+            r.opcion(Opcion::nueva("Siempre", "a")).unwrap();
+            for _ in 0..5 {
+                r.opcion(Opcion::nueva("A veces", "a").ver("muchas")).unwrap();
+            }
+            r
+        };
+        let app = Aplicacion { funciones: &["a"], condiciones: &["muchas"], textos: &[], paneles: &[], pantalla: [q(400), q(300)] };
+        let r = chica(120);
+        let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+        let s = d.vuelta(&Entrada::en(10, 10, Suceso::ClicDerecho), 1);
+        assert_eq!(s.no_entra, Some(0), "seis no entran en 120");
+        assert!(!d.tensor(0).unwrap().visible());
+        let s = d.vuelta(&Entrada::en(10, 10, Suceso::ClicDerecho), 0);
+        assert_eq!(s.no_entra, None);
+        assert!(d.tensor(0).unwrap().visible(), "una sola entra");
+        let s = d.vuelta(&Entrada::en(10, 10, Suceso::Nada), 1);
+        assert_eq!(s.no_entra, None, "sin el clic derecho no se lo llamó");
+        let r = chica(20);
+        let err = Director::cargar(&r, &app, [TensorWidget::nuevo()]).err().expect("la que no se esconde no entra");
+        assert_eq!(err.tipo, rustgraph_logica::TipoError::NoEntra);
     }
 
     /// El menú contextual aparece con el clic derecho y toma ese clic; se elige con el clic

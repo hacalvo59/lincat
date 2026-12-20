@@ -118,14 +118,15 @@ fn rayas_hasta(t: &TensorWidget, n: i64) -> i64 {
     (t.bits(c0::RAYAS) & hasta).count_ones() as i64
 }
 
-/// El rectángulo del renglón `n`: dentro de su base, con el margen, corrido por las rayas que
-/// tiene arriba.
+/// El rectángulo del renglón `n`: dentro de su base, debajo del título (si lleva), con el
+/// margen, corrido por las rayas que tiene arriba.
 fn rect_renglon(t: &TensorWidget, n: i64) -> [Q64; 4] {
     let [x, y, w, _] = base_renglones(t);
     let m = t.leer(Dir::c0(c0::MARGEN));
     let alto = t.leer(Dir::c0(c0::ALTO_RENGLON));
+    let arriba = Q64::de_entero(t.entero(c0::ARRIBA));
     let rayas = Q64::de_entero(ALTO_RAYA * rayas_hasta(t, n));
-    [x + m, y + m + Q64(alto.0 * n as i128) + rayas, w - m - m, alto]
+    [x + m, y + arriba + m + Q64(alto.0 * n as i128) + rayas, w - m - m, alto]
 }
 
 /// El renglón bajo (x, y), o [`NINGUNO`]. Una división entera de los crudos: exacta.
@@ -405,8 +406,16 @@ fn tocar_en_zona(t: &mut TensorWidget, e: &Entrada) {
 /// `APARECER_EN_EL_PUNTERO`: un clic derecho en la zona que lo llama (y no sobre él mismo, si
 /// ya está a la vista) lo muestra con la esquina de arriba a la izquierda en el puntero, sin
 /// salirse de esa zona: si no entra a la derecha se corre a la izquierda, y si no entra abajo,
-/// se abre hacia arriba. Toma el clic.
+/// se abre hacia arriba. Toma el clic. Apagado (sin su condición) o sin ninguna orden que se
+/// vea, no aparece; y si estaba a la vista cuando se apagó, se esconde (otro menú de la misma
+/// zona es el que sirve ahora).
 fn aparecer_en_el_puntero(t: &mut TensorWidget, e: &Entrada) {
+    if esta(t, estado::APAGADO) || t.entero(c0::RENGLONES) <= 0 {
+        if t.visible() {
+            esconder(t);
+        }
+        return;
+    }
     let zona = t.rect(Dir::c0(c0::LLAMADA_X));
     if e.suceso != Suceso::ClicDerecho || !dentro(e.x, e.y, zona) || (t.visible() && esta(t, estado::ENCIMA)) {
         return;

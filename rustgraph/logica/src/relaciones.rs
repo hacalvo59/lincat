@@ -13,6 +13,7 @@
 //! castellano y con cómo arreglarlo.
 
 use crate::widgets::{def, Contenedor, DefWidget, Valor};
+use rustgraph_catalogo::widget;
 use motor::q64::Q64;
 
 /// Filas a lo sumo: la entidad tiene 7 bits en la cabecera del bus.
@@ -74,6 +75,12 @@ pub struct Relacion {
     /// Adónde lleva cada aviso que no es «tocado» ni «cambiado» (el índice es el aviso menos
     /// 2: cerrar, movido, menú…; "" si a ninguna). Desde la versión 7.
     pub al: [&'static str; AVISOS_AL],
+    /// El menú contextual lleva arriba un título: el valor de este texto de la app ("" = sin
+    /// título; `r.titulo_de("lo_elegido")`). Desde la versión 16.
+    pub titulo_de: &'static str,
+    /// El menú contextual deja a la izquierda de cada orden el lugar de su dibujo, que hace la
+    /// app (`r.con_iconos()`). Desde la versión 16.
+    pub iconos: bool,
 }
 
 /// Los avisos que pueden llevar a una función propia: del 2 (`cerrar`) en adelante.
@@ -96,6 +103,10 @@ pub struct Opcion {
     pub en_lugar: EnLugar,
     /// Lleva una raya arriba: separa un grupo de renglones del anterior.
     pub raya: bool,
+    /// La condición de la app sin la cual no se ve ("" = siempre se ve). Solo en el menú
+    /// contextual: los renglones que se ven se juntan; la raya de una escondida no se ve, y
+    /// arriba de todo no va ninguna. Desde la versión 16.
+    pub ver: &'static str,
 }
 
 /// La opción que va en lugar de otra ("" en `texto` = ninguna).
@@ -113,7 +124,7 @@ impl EnLugar {
 impl Opcion {
     /// Una opción con su texto y adónde lleva; lo demás, nada.
     pub const fn nueva(texto: &'static str, destino: &'static str) -> Opcion {
-        Opcion { texto, atajo: "", atajo_de: "", si: "", destino, en_lugar: EnLugar::NINGUNA, raya: false }
+        Opcion { texto, atajo: "", atajo_de: "", si: "", destino, en_lugar: EnLugar::NINGUNA, raya: false, ver: "" }
     }
 
     pub const fn atajo(mut self, atajo: &'static str) -> Opcion {
@@ -128,6 +139,13 @@ impl Opcion {
 
     pub const fn si(mut self, condicion: &'static str) -> Opcion {
         self.si = condicion;
+        self
+    }
+
+    /// Se ve solo mientras se cumpla esa condición (en el menú contextual): las órdenes que
+    /// tienen sentido para lo elegido.
+    pub const fn ver(mut self, condicion: &'static str) -> Opcion {
+        self.ver = condicion;
         self
     }
 
@@ -196,6 +214,8 @@ pub enum ErrorRelacion {
     IconoDesconocido(u8),
     /// Ese aviso no existe o no lleva función propia (los propios van del 2 en adelante).
     AvisoDesconocido(u8),
+    /// El título, los dibujos o las órdenes que se esconden son del menú contextual.
+    SoloContextual,
 }
 
 impl ErrorRelacion {
@@ -225,6 +245,7 @@ impl ErrorRelacion {
             ErrorRelacion::SinWidgetArriba => "el ícono, la condición (si) o el alternado no tienen un widget arriba; escribí el widget primero",
             ErrorRelacion::IconoDesconocido(_) => "no hay ningún ícono con ese número; usá uno de rustgraph_catalogo::icono",
             ErrorRelacion::AvisoDesconocido(_) => "ese aviso no lleva función propia; usá uno de rustgraph_catalogo::aviso del 2 en adelante (tocado y cambiado van al destino de la fila)",
+            ErrorRelacion::SoloContextual => "el título (titulo_de), los dibujos (con_iconos) y las órdenes que se esconden (ver) son del menú contextual; en otro widget, sacalos",
             ErrorRelacion::ValorFueraDeRango => "el valor queda fuera del rango; da un valor entre el mínimo y el máximo (el rango primero; en la desplegable, después de sus opciones)",
         }
     }
@@ -315,7 +336,7 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
             Some(DefWidget { valor: Valor::Fijo { min, max } | Valor::Libre { min, max }, .. }) => (Q64::de_entero(min), Q64::de_entero(max)),
             _ => (Q64::CERO, Q64::CERO),
         };
-        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max, filas: 1, columnas: 1, icono: 0, si: "", activo_si: "", un_clic: false, al: [""; AVISOS_AL] });
+        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max, filas: 1, columnas: 1, icono: 0, si: "", activo_si: "", un_clic: false, al: [""; AVISOS_AL], titulo_de: "", iconos: false });
         self.n += 1;
         Ok((self.n - 1) as u8)
     }
@@ -343,6 +364,9 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
         }
         if !o.en_lugar.texto.is_empty() && o.en_lugar.si.is_empty() {
             return Err(ErrorRelacion::SinCondicionEnLugar);
+        }
+        if !o.ver.is_empty() && fila.widget != widget::CONTEXTUAL {
+            return Err(ErrorRelacion::SoloContextual);
         }
         self.opciones[self.n_opciones] = Some(o);
         self.n_opciones += 1;
@@ -428,6 +452,36 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
     /// En el último widget declarado (el árbol), un clic alcanza para abrir: la carpeta se
     /// abre o se cierra y el archivo avisa «abrir», sin doble clic (como en los exploradores
     /// de proyectos): `declarar(r.un_clic())`.
+    /// El último widget declarado (un menú contextual) lleva arriba un título: el valor del
+    /// texto de la app con ese nombre (lo que está elegido): `declarar(r.titulo_de("elegido"))`.
+    pub const fn titulo_de(&mut self, texto_de_la_app: &'static str) -> Result<(), ErrorRelacion> {
+        let mut f = match self.ultima() {
+            Ok(f) => f,
+            Err(e) => return Err(e),
+        };
+        if f.widget != widget::CONTEXTUAL {
+            return Err(ErrorRelacion::SoloContextual);
+        }
+        f.titulo_de = texto_de_la_app;
+        self.filas[self.n - 1] = Some(f);
+        Ok(())
+    }
+
+    /// El último widget declarado (un menú contextual) deja a la izquierda de cada orden el
+    /// lugar de su dibujo; lo hace la app al dibujar (`Renglones::dibujar_icono`).
+    pub const fn con_iconos(&mut self) -> Result<(), ErrorRelacion> {
+        let mut f = match self.ultima() {
+            Ok(f) => f,
+            Err(e) => return Err(e),
+        };
+        if f.widget != widget::CONTEXTUAL {
+            return Err(ErrorRelacion::SoloContextual);
+        }
+        f.iconos = true;
+        self.filas[self.n - 1] = Some(f);
+        Ok(())
+    }
+
     pub const fn un_clic(&mut self) -> Result<(), ErrorRelacion> {
         let mut f = match self.ultima() {
             Ok(f) => f,

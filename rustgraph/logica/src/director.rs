@@ -77,6 +77,11 @@ pub mod medida {
     pub const MARGEN_CONTEXTUAL: i64 = 4;
     pub const RELLENO_CONTEXTUAL: i64 = 12;
     pub const EXTRA_CONTEXTUAL: i64 = 16;
+    /// El menú contextual con título: lo que ocupa el título arriba de las órdenes (con su
+    /// raya fina debajo).
+    pub const TITULO_CONTEXTUAL: i64 = 26;
+    /// El menú contextual con dibujos: lo que ocupa el dibujo a la izquierda de cada texto.
+    pub const ICONO_CONTEXTUAL: i64 = 24;
     /// La barra de menú: entre el título y su lista (lo que el título deja abajo en la barra),
     /// y el ancho mínimo de la lista.
     pub const SEPARACION_BARRA: i64 = 3;
@@ -292,11 +297,14 @@ pub struct Salida {
     /// orden.
     pub correr: [u16; MAX_ENTIDADES],
     pub n: usize,
+    /// El menú contextual que se llamó (un clic derecho en su zona, con su condición) y no
+    /// apareció porque las órdenes que se ven no entran a lo alto en su zona: la app lo dice.
+    pub no_entra: Option<u8>,
 }
 
 impl Salida {
     const fn vacia() -> Self {
-        Salida { tomado: false, correr: [NINGUNO; MAX_ENTIDADES], n: 0 }
+        Salida { tomado: false, correr: [NINGUNO; MAX_ENTIDADES], n: 0, no_entra: None }
     }
 
     /// Las funciones a correr.
@@ -307,6 +315,36 @@ impl Salida {
 
 /// No hace nada: el relleno del plan.
 fn nada(_: &mut TensorWidget, _: &Entrada) {}
+
+/// Las primeras `n` opciones (bit k = la opción k).
+const fn todas(n: usize) -> u128 {
+    if n >= 128 { u128::MAX } else { (1u128 << n) - 1 }
+}
+
+/// Junta los bits de `bits` que están en `vis`, en orden: el k-ésimo de `vis` pasa al bit k.
+const fn juntar(bits: u128, vis: u128) -> u128 {
+    let (mut r, mut v, mut k) = (0u128, vis, 0);
+    while v != 0 {
+        let b = v.trailing_zeros();
+        if bits & (1 << b) != 0 {
+            r |= 1 << k;
+        }
+        v &= v - 1;
+        k += 1;
+    }
+    r
+}
+
+/// El número del `k`-ésimo bit encendido de `vis` (contando desde 0), si hay tantos.
+const fn nesima(vis: u128, k: u32) -> Option<u32> {
+    let mut v = vis;
+    let mut i = 0;
+    while i < k && v != 0 {
+        v &= v - 1;
+        i += 1;
+    }
+    if v == 0 { None } else { Some(v.trailing_zeros()) }
+}
 
 /// ¿Es un diálogo (el de siempre o el que pide un texto)?
 const fn es_dialogo(w: u8) -> bool {
@@ -347,10 +385,20 @@ pub struct Director<'a, S, const R: usize, const O: usize> {
     op_alt_si: [u16; O],
     op_alt_destino: [u16; O],
     op_atajo_de: [u16; O],
+    /// Por opción: la condición sin la cual no se ve (en el menú contextual).
+    op_ver: [u16; O],
+    /// Por entidad: el texto de la app que es su título (el menú contextual), y si alguna de
+    /// sus opciones se esconde.
+    titulo_de: [u16; R],
+    con_ver: [bool; R],
+    /// Los menús contextuales cuyas órdenes a la vista no entran a lo alto en su zona (bit e).
+    no_entra: u128,
     /// El ancho de cada texto de la app (lo que hace falta para colocar).
     ancho_texto: [i64; MAX_TEXTOS],
     /// Lo mismo, en la fuente normal (los atajos del menú contextual).
     ancho_texto_normal: [i64; MAX_TEXTOS],
+    /// Lo mismo, en negrita (el título del menú contextual).
+    ancho_texto_negrita: [i64; MAX_TEXTOS],
     paneles: [(&'static str, [Q64; 4]); MAX_PANELES],
     n_paneles: usize,
     pantalla: [Q64; 2],
@@ -406,8 +454,13 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             op_alt_si: [NINGUNO; O],
             op_alt_destino: [NINGUNO; O],
             op_atajo_de: [NINGUNO; O],
+            op_ver: [NINGUNO; O],
+            titulo_de: [NINGUNO; R],
+            con_ver: [false; R],
+            no_entra: 0,
             ancho_texto: [0; MAX_TEXTOS],
             ancho_texto_normal: [0; MAX_TEXTOS],
+            ancho_texto_negrita: [0; MAX_TEXTOS],
             paneles: [("", [Q64::CERO; 4]); MAX_PANELES],
             n_paneles: app.paneles.len(),
             pantalla: app.pantalla,
@@ -542,6 +595,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         self.destino[e as usize] = buscar_nombre(fila.destino, app.funciones, TipoError::SinDestino, e)?;
         self.si_de[e as usize] = buscar_nombre(fila.si, app.condiciones, TipoError::SinCondicion, e)?;
         self.activo_de[e as usize] = buscar_nombre(fila.activo_si, app.condiciones, TipoError::SinCondicion, e)?;
+        self.titulo_de[e as usize] = buscar_nombre(fila.titulo_de, app.textos, TipoError::SinTexto, e)?;
         for (k, d) in fila.al.iter().enumerate() {
             self.al_de[e as usize][k] = buscar_nombre(d, app.funciones, TipoError::SinDestino, e)?;
         }
@@ -552,6 +606,8 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             self.op_alt_si[j] = buscar_nombre(o.en_lugar.si, app.condiciones, TipoError::SinCondicion, e)?;
             self.op_alt_destino[j] = buscar_nombre(o.en_lugar.destino, app.funciones, TipoError::SinDestino, e)?;
             self.op_atajo_de[j] = buscar_nombre(o.atajo_de, app.textos, TipoError::SinTexto, e)?;
+            self.op_ver[j] = buscar_nombre(o.ver, app.condiciones, TipoError::SinCondicion, e)?;
+            self.con_ver[e as usize] |= self.op_ver[j] != NINGUNO;
         }
         if let Lugar::BordeDerecho(p) = fila.lugar {
             let nombres = self.nombres_paneles();
@@ -581,6 +637,8 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             }
         }
         t.poner_bits(c0::RAYAS, rayas);
+        // Hasta la primera vuelta, se ven todas.
+        t.poner_bits(c0::VISIBLES, todas(fila.opciones as usize));
         if fila.widget == widget::LISTA {
             // Sin filas: ninguna elegida, ningún clic antes.
             t.poner_entero(c0::ELEGIDO, tensor::NINGUNO);
@@ -850,37 +908,135 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
     }
 
     /// El menú contextual: `zona` es donde lo llama el clic derecho. Su tamaño sale de sus
-    /// opciones (el texto más ancho, el atajo más ancho, los rellenos; las órdenes y las rayas a
-    /// lo alto) y tiene que entrar en la zona. Escondido, espera en la esquina de la zona; a la
-    /// vista, queda donde está (sin salirse).
+    /// opciones (el texto más ancho, el atajo más ancho, los rellenos, el lugar de los dibujos y
+    /// el título; las órdenes y las rayas a lo alto) y tiene que entrar en la zona. Con órdenes
+    /// que se esconden mide las que se ven ahora (`VISIBLES`): a lo ancho tienen que entrar
+    /// todas, y a lo alto las que no se esconden; si las que se ven no entran a lo alto, no
+    /// aparece (y la vuelta lo dice en `Salida::no_entra`). Escondido, espera en la esquina de la
+    /// zona; a la vista, queda donde está (sin salirse).
     fn colocar_contextual(&mut self, e: u8, fila: &Relacion, zona: [Q64; 4]) -> Result<(), ErrorCarga> {
         let q = Q64::de_entero;
-        let (mut texto, mut atajo, mut cuantas) = (0, 0, 0);
+        let [zx, zy, zw, zh] = zona.map(|v| v.piso());
+        let con_ver = self.con_ver[e as usize];
+        let siempre = if con_ver { self.siempre_visibles(fila) } else { todas(fila.opciones as usize) };
+        let (ancho, _, _, _) = self.medir_contextual(e, fila, todas(fila.opciones as usize));
+        let (_, alto, cuantas, rayas) = self.medir_contextual(e, fila, siempre);
+        if alto > zh {
+            let arriba = alto - cuantas * medida::ALTO_CONTEXTUAL - ALTO_RAYA * rayas.count_ones() as i64;
+            let entran = ((zh - arriba).max(0) / medida::ALTO_CONTEXTUAL) as usize;
+            return Err(ErrorCarga { nombre: fila.etiqueta, tiene: cuantas as usize, entran, ..ErrorCarga::nuevo(TipoError::NoEntra, e) });
+        }
+        if ancho > zw {
+            return Err(ErrorCarga { nombre: fila.etiqueta, ..ErrorCarga::nuevo(TipoError::MuyAncha, e) });
+        }
+        let visibles = self.tensores.as_ref()[e as usize].bits(c0::VISIBLES);
+        let (ancho, alto, cuantas, rayas) = self.medir_contextual(e, fila, visibles);
+        let cabe = alto <= zh;
+        if cabe {
+            self.no_entra &= !(1 << e);
+        } else {
+            self.no_entra |= 1 << e;
+        }
+        let arriba = if self.titulo_de[e as usize] == NINGUNO { 0 } else { medida::TITULO_CONTEXTUAL };
+        let izquierda = if fila.iconos { medida::ICONO_CONTEXTUAL } else { 0 };
+        let t = &mut self.tensores.as_mut()[e as usize];
+        if con_ver {
+            // Sus renglones son las que se ven, juntas (ninguno si no entran).
+            t.poner_entero(c0::RENGLONES, if cabe { cuantas } else { 0 });
+            t.poner_bits(c0::RAYAS, rayas);
+        }
+        let alto = alto.min(zh);
+        let [x, y, _, _] = t.rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso());
+        let (x, y) = if t.visible() { (x.min(zx + zw - ancho).max(zx), y.min(zy + zh - alto).max(zy)) } else { (zx, zy) };
+        t.poner_rect(Dir::c0(c0::LLAMADA_X), zona);
+        t.poner_rect(Dir::c0(c0::LUGAR_X), [q(x), q(y), q(ancho), q(alto)]);
+        t.poner_entero(c0::ARRIBA, arriba);
+        t.poner_entero(c0::IZQUIERDA, izquierda);
+        Ok(())
+    }
+
+    /// Las opciones del menú contextual `e` que no se esconden nunca (sin `ver`).
+    fn siempre_visibles(&self, fila: &Relacion) -> u128 {
+        let mut m = 0;
+        for k in 0..fila.opciones as usize {
+            if self.op_ver[fila.primera as usize + k] == NINGUNO {
+                m |= 1 << k;
+            }
+        }
+        m
+    }
+
+    /// El ancho y el alto del menú contextual `e` con las opciones de `mascara` a la vista (bit
+    /// k = su opción k), cuántas son y sus rayas (bit n = el renglón n que se ve). Cada raya va
+    /// con su orden: la de una escondida no se ve; con órdenes que se esconden, arriba de todo
+    /// no va ninguna (sin esconder, como siempre).
+    fn medir_contextual(&self, e: u8, fila: &Relacion, mascara: u128) -> (i64, i64, i64, u128) {
+        let (mut texto, mut atajo, mut cuantas, mut rayas) = (0, 0, 0, 0u128);
         for (k, o) in self.rel.opciones_de(e).enumerate() {
+            if mascara & (1 << k) == 0 {
+                continue;
+            }
             texto = texto.max(ancho_texto_con(o.texto, &Fuente::NORMAL) as i64).max(ancho_texto_con(o.en_lugar.texto, &Fuente::NORMAL) as i64);
             let a = match self.op_atajo_de[fila.primera as usize + k] {
                 NINGUNO => ancho_texto_con(o.atajo, &Fuente::NORMAL) as i64,
                 i => self.ancho_texto_normal[i as usize],
             };
             atajo = atajo.max(a);
+            if o.raya && (cuantas > 0 || !self.con_ver[e as usize]) {
+                rayas |= 1 << cuantas;
+            }
             cuantas += 1;
         }
-        let ancho = texto + atajo + 3 * medida::RELLENO_CONTEXTUAL + medida::EXTRA_CONTEXTUAL;
-        let alto = cuantas * medida::ALTO_CONTEXTUAL + ALTO_RAYA * self.rayas(e) + 2 * medida::MARGEN_CONTEXTUAL;
-        let [zx, zy, zw, zh] = zona.map(|v| v.piso());
-        if alto > zh {
-            let entran = ((zh - 2 * medida::MARGEN_CONTEXTUAL).max(0) / medida::ALTO_CONTEXTUAL) as usize;
-            return Err(ErrorCarga { nombre: fila.etiqueta, tiene: cuantas as usize, entran, ..ErrorCarga::nuevo(TipoError::NoEntra, e) });
+        let izquierda = if fila.iconos { medida::ICONO_CONTEXTUAL } else { 0 };
+        let mut ancho = texto + atajo + izquierda + 3 * medida::RELLENO_CONTEXTUAL + medida::EXTRA_CONTEXTUAL;
+        let mut alto = cuantas * medida::ALTO_CONTEXTUAL + ALTO_RAYA * rayas.count_ones() as i64 + 2 * medida::MARGEN_CONTEXTUAL;
+        if let Some(&w) = self.ancho_texto_negrita.get(self.titulo_de[e as usize] as usize) {
+            ancho = ancho.max(w + 2 * medida::RELLENO_CONTEXTUAL);
+            alto += medida::TITULO_CONTEXTUAL;
         }
-        if ancho > zw {
-            return Err(ErrorCarga { nombre: fila.etiqueta, ..ErrorCarga::nuevo(TipoError::MuyAncha, e) });
+        (ancho, alto, cuantas, rayas)
+    }
+
+    /// Las órdenes del menú contextual `e` que se ven con estas condiciones: si cambiaron, sus
+    /// renglones pasan a ser esas y el menú se mide de nuevo. Lo marcado se olvida.
+    fn ver_contextual(&mut self, e: u8, condiciones: u128) {
+        let Some(fila) = self.rel.fila(e).copied() else { return };
+        let cumple = |c: u16| c == NINGUNO || condiciones & (1 << c) != 0;
+        let mut vis = 0u128;
+        for k in 0..fila.opciones as usize {
+            if cumple(self.op_ver[fila.primera as usize + k]) {
+                vis |= 1 << k;
+            }
         }
         let t = &mut self.tensores.as_mut()[e as usize];
-        let [x, y, _, _] = t.rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso());
-        let (x, y) = if t.visible() { (x.min(zx + zw - ancho).max(zx), y.min(zy + zh - alto).max(zy)) } else { (zx, zy) };
-        t.poner_rect(Dir::c0(c0::LLAMADA_X), zona);
-        t.poner_rect(Dir::c0(c0::LUGAR_X), [q(x), q(y), q(ancho), q(alto)]);
-        Ok(())
+        if t.bits(c0::VISIBLES) == vis {
+            return;
+        }
+        t.poner_bits(c0::VISIBLES, vis);
+        t.poner_entero(c0::MARCADO, tensor::NINGUNO);
+        let zona = t.rect(Dir::c0(c0::LLAMADA_X));
+        // Ya entró al cargar con las que no se esconden: esto no falla.
+        let _ = self.colocar_contextual(e, &fila, zona);
+    }
+
+    /// La opción (en el orden de la tabla) que muestra el renglón `k` de `e`: la misma, salvo
+    /// en el menú contextual con órdenes que se esconden (la k-ésima que se ve).
+    pub fn opcion_de(&self, e: u8, k: usize) -> Option<usize> {
+        let fila = self.rel.fila(e)?;
+        if !self.con_ver[e as usize] {
+            return (k < fila.opciones as usize).then_some(k);
+        }
+        let vis = self.tensor(e)?.bits(c0::VISIBLES);
+        u32::try_from(k).ok().and_then(|k| nesima(vis, k)).map(|k| k as usize)
+    }
+
+    /// El título del menú contextual `e`: el valor de su texto de la app (en `textos`, los
+    /// valores en el orden de `Aplicacion::textos`). `None` si no lleva título.
+    pub fn titulo<'t>(&self, e: u8, textos: &[&'t str]) -> Option<&'t str> {
+        match self.titulo_de.get(e as usize).copied() {
+            Some(NINGUNO) | None => None,
+            Some(i) => Some(textos.get(i as usize).copied().unwrap_or("")),
+        }
     }
 
     /// Un panel cambió de lugar o de tamaño: se vuelven a colocar sus cajas. Si ya no entran,
@@ -936,9 +1092,11 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         for (i, v) in valores.iter().take(MAX_TEXTOS).enumerate() {
             let a = ancho_texto_con(v, &Fuente::PEQUENA) as i64;
             let b = ancho_texto_con(v, &Fuente::NORMAL) as i64;
-            cambio |= self.ancho_texto[i] != a || self.ancho_texto_normal[i] != b;
+            let c = ancho_texto_con(v, &Fuente::NEGRITA) as i64;
+            cambio |= self.ancho_texto[i] != a || self.ancho_texto_normal[i] != b || self.ancho_texto_negrita[i] != c;
             self.ancho_texto[i] = a;
             self.ancho_texto_normal[i] = b;
+            self.ancho_texto_negrita[i] = c;
         }
         if cambio {
             self.colocar_todos()?;
@@ -1245,9 +1403,10 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
     /// está habilitada). `textos`: los valores de los textos de la app.
     pub fn renglon<'t>(&self, e: u8, k: usize, textos: &[&'t str]) -> Option<Renglon<'t>> {
         let fila = self.rel.fila(e)?;
-        let o = self.rel.opciones_de(e).nth(k)?;
+        let ko = self.opcion_de(e, k)?;
+        let o = self.rel.opciones_de(e).nth(ko)?;
         let t = self.tensor(e)?;
-        let j = fila.primera as usize + k;
+        let j = fila.primera as usize + ko;
         let alterna = t.bits(c0::ALTERNAS) & (1 << k) != 0;
         let texto = if alterna { o.en_lugar.texto } else { o.texto };
         let atajo = match self.op_atajo_de[j] {
@@ -1285,6 +1444,15 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         let mut tomo_el_clic = None;
         for e in captor.into_iter().chain((0..self.n).rev().filter(|&e| Some(e) != captor)) {
             let fila = *self.rel.fila(e as u8).expect("la fila existe");
+            if self.con_ver[e] {
+                self.ver_contextual(e as u8, condiciones);
+                // Llamado y sin lugar para lo que se ve: no aparece, y la app lo sabe.
+                let z = self.tensores.as_ref()[e].rect(Dir::c0(c0::LLAMADA_X));
+                let en_zona = e_vuelta.x >= z[0] && e_vuelta.x < z[0] + z[2] && e_vuelta.y >= z[1] && e_vuelta.y < z[1] + z[3];
+                if self.no_entra & (1 << e) != 0 && e_vuelta.suceso == Suceso::ClicDerecho && en_zona && (self.si_de[e] == NINGUNO || condiciones & (1 << self.si_de[e]) != 0) {
+                    s.no_entra = Some(e as u8);
+                }
+            }
             let t = &mut self.tensores.as_mut()[e];
             // El aviso dura una vuelta.
             t.poner_bits(c0::AVISO, 0);
@@ -1300,8 +1468,9 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                     hab |= 1 << k;
                 }
             }
-            t.poner_bits(c0::HABILITADOS, hab);
-            t.poner_bits(c0::ALTERNAS, alt);
+            let vis = if self.con_ver[e] { t.bits(c0::VISIBLES) } else { todas(fila.opciones as usize) };
+            t.poner_bits(c0::HABILITADOS, juntar(hab, vis));
+            t.poner_bits(c0::ALTERNAS, juntar(alt, vis));
             if tapado {
                 // El puntero está sobre otro, que lo tapa: este no lo tiene encima.
                 t.con_bits(c0::ESTADO, estado::ENCIMA, false);
@@ -1336,7 +1505,9 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             let av = t.bits(c0::AVISO);
             if av & ((1 << aviso::TOCADO) | (1 << aviso::CAMBIADO)) != 0 {
                 let destino = if av & (1 << aviso::TOCADO) != 0 && fila.opciones > 0 {
+                    // El renglón elegido es la k-ésima opción que se ve.
                     let k = t.entero(c0::ELEGIDO);
+                    let k = if k >= 0 && k < 128 { nesima(vis, k as u32).map_or(-1, |k| k as i64) } else { -1 };
                     if k >= 0 && k < fila.opciones as i64 {
                         let j = fila.primera as usize + k as usize;
                         if alt & (1 << k) != 0 { self.op_alt_destino[j] } else { self.op_destino[j] }
