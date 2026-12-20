@@ -270,7 +270,7 @@ pub struct App {
     dialogos: dialogos::Dialogos,
     pendiente: Pendiente,
     archivos: &'static mut DialogoArchivo<'static>,
-    elegir: elegir_carpeta::ElegirCarpeta,
+    elegir: rustgraph_interfaz::vista_archivos::VistaArchivos,
     pedido_carpeta: PedidoCarpeta,
     /// El formulario «Nuevo proyecto».
     form: nuevo::FormNuevo,
@@ -526,7 +526,7 @@ impl App {
             dialogos: dialogos::Dialogos::nuevo(),
             pendiente: Pendiente::Nada,
             archivos,
-            elegir: elegir_carpeta::ElegirCarpeta::nuevo(),
+            elegir: rustgraph_interfaz::vista_archivos::VistaArchivos::nuevo(),
             pedido_carpeta: PedidoCarpeta::Abrir,
             form: nuevo::FormNuevo::nuevo(),
             menu: contextual::MenuExplorador::nuevo(),
@@ -2328,7 +2328,7 @@ impl App {
         }
         // 1. Lo modal: el diálogo de archivos y los diálogos.
         if self.elegir.abierto() {
-            if let Some(r) = self.elegir.procesar(self.archivos, ev, self.raton, &self.teclado) {
+            if let (_, Some(r)) = self.elegir.procesar(self.archivos, ev, self.raton, &self.teclado) {
                 if r == RespuestaDialogo::Aceptar {
                     let elegida = Ruta::de(self.archivos.ruta_elegida()).ok();
                     match (self.pedido_carpeta, elegida) {
@@ -3036,7 +3036,6 @@ pub mod contextual;
 pub mod conversacion;
 pub mod dialogos;
 pub mod explorador;
-pub mod elegir_carpeta;
 pub mod form_git;
 pub mod git;
 pub mod ia;

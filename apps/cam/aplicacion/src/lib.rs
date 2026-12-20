@@ -43,6 +43,7 @@ use cam_biblioteca::biblioteca::Biblioteca;
 use cam_biblioteca::contorno::{Contorno, Elemento};
 use cam_biblioteca::dxf::{self, ItemDxf};
 use componentes::dialogo::{DialogoArchivo, ModoDialogo, RespuestaDialogo};
+use rustgraph_interfaz::vista_archivos::VistaArchivos;
 use componentes::editor::Editor;
 use componentes::herramientas::Divisor;
 use componentes::menu::{ItemMenu, Menu, ALTO_BARRA};
@@ -440,6 +441,8 @@ pub struct App<'a> {
     /// El bloque de la vista lo puso el proceso (si no, se supone del recorrido).
     bloque_del_proceso: bool,
     dialogo: DialogoArchivo<'a>,
+    /// El diálogo de archivos del catálogo: el tensor (abierto, dónde); su contenido es `dialogo`.
+    vista_archivos: VistaArchivos,
     /// Herramientas del taller y la activa.
     pub biblioteca: Biblioteca,
     ventana_herramientas: VentanaHerramientas<'a>,
@@ -616,6 +619,7 @@ impl<'a> App<'a> {
             ver_material: true,
             bloque_del_proceso: false,
             dialogo,
+            vista_archivos: VistaArchivos::nuevo(),
             biblioteca: Biblioteca::de_fabrica(),
             ventana_herramientas: VentanaHerramientas::nueva(Teclado::nuevo(config.teclado), tomar(&mut campos, herramientas::CAMPOS)),
             ventana_operacion: dialogo_operacion::VentanaOperacion::nueva(Teclado::nuevo(config.teclado), gestor::GrupoMaquina::nuevo(gestor::TipoMaquina::Fresadora, Proceso::default().setup), tomar(&mut campos, dialogo_operacion::CAMPOS)),
@@ -2478,6 +2482,11 @@ impl<'a> App<'a> {
             copia = TextoFijo::de("pieza.croquis");
         }
         self.dialogo.fijar_nombre(copia.como_str());
+        let lugar = self.area_dialogo();
+        if !self.vista_archivos.abrir(lugar) {
+            self.mensaje("Archivos", "El diálogo de archivos no entra en la pantalla: no se abrió.", true);
+            return;
+        }
         self.modal = Modal::Dialogo(p);
         self.sucio = true;
     }
@@ -3097,7 +3106,7 @@ impl<'a> App<'a> {
         // Modal: se queda con todo (pero los modificadores llegan igual al editor).
         match self.modal {
             Modal::Dialogo(p) => {
-                let (c, r) = self.dialogo.procesar(ev, self.area_dialogo());
+                let (c, r) = self.vista_archivos.procesar(&mut self.dialogo, ev, self.raton, &self.teclado);
                 self.sucio |= c;
                 if let Some(r) = r {
                     self.respuesta_dialogo(p, r);
@@ -3494,10 +3503,7 @@ impl<'a> App<'a> {
         self.menu.dibujar_lista(s, &p);
         self.contextual.dibujar(s, &p);
         match self.modal {
-            Modal::Dialogo(_) => {
-                let a = self.area_dialogo();
-                self.dialogo.dibujar(s, &p, a);
-            }
+            Modal::Dialogo(_) => self.vista_archivos.dibujar(&mut self.dialogo, s, &p),
             Modal::Pregunta(_) | Modal::Mensaje { .. } => self.dibujar_modal(s, &p),
             Modal::Herramientas => {
                 let a = self.area_herramientas_ventana();

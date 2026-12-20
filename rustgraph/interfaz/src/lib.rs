@@ -19,6 +19,7 @@ pub mod campo;
 /// El dibujo de los widgets de la lógica, leído de su tensor.
 pub mod barra_menus;
 pub mod capas;
+pub mod vista_archivos;
 pub mod dialogo;
 pub mod distribucion;
 pub mod herramientas;

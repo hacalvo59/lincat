@@ -5730,3 +5730,21 @@ fn sketch_en_la_tapa_de_la_pieza_recortada_se_hace_desde_la_cara() {
     assert!((z + 5.0).abs() < 0.05, "el agujero de 5: {z}");
 }
 
+
+#[test]
+fn el_dialogo_de_archivos_es_del_catalogo_y_tapa_todo() {
+    let mut a = app(Config::default());
+    a.ejecutar(id::ABRIR);
+    assert!(matches!(a.modal, Modal::Dialogo(Proposito::Abrir)));
+    assert!(a.vista_archivos.abierto(), "el tensor dice que está abierto");
+    // Abierto, todo es suyo: un clic arriba (en la barra de menús) no abre ningún menú.
+    let barra = a.menu.centro_titulo(0);
+    a.evento(&Evento::MouseClick(barra));
+    assert!(!a.menu.abierto() && a.vista_archivos.abierto());
+    // Escape: Cancelar; se cierra y el CAM vuelve a ver.
+    tecla(&mut a, codigo::ESC);
+    assert_eq!(a.modal, Modal::Ninguno);
+    assert!(!a.vista_archivos.abierto());
+    a.evento(&Evento::MouseClick(barra));
+    assert!(a.menu.abierto(), "cerrado, la barra vuelve a ver el clic");
+}
