@@ -21,7 +21,7 @@ use rustgraph_aspecto::{Icono, Paleta};
 use rustgraph_editor::{lenguaje, Editor};
 use rustgraph_interfaz::menu::{ItemMenu, Menu, ALTO_BARRA};
 use rustgraph_interfaz::{AccionLanzador, Lanzador};
-use rustgraph_interfaz::{AccionArbol, AccionPestana, Arbol, Distribucion, Marca, ModoDialogo, NodoArbol, Pestanas, Respuesta, RespuestaDialogo, ALTO_PESTANAS};
+use rustgraph_interfaz::{AccionArbol, AccionPestana, Arbol, Distribucion, Marca, ModoDialogo, NodoArbol, Respuesta, RespuestaDialogo, ALTO_PESTANAS};
 use rustgraph_render::{Rgb, Surface};
 use rustgraph_teclado::{codigo, Teclado};
 use rustgraph_terminal::{medida_para, Celda, Terminal};
@@ -259,7 +259,7 @@ pub struct App {
     editores: &'static mut [Editor<'static>],
     /// La ruta de cada ranura de editor (None = libre).
     rutas: [Option<Ruta>; MAX_ARCHIVOS],
-    pestanas: Pestanas,
+    pestanas: pestanas::PestanasIde,
     terminal: Terminal<'static>,
     lectura: &'static mut [u8],
     /// La carpeta del proyecto abierto.
@@ -516,7 +516,7 @@ impl App {
             },
             editores,
             rutas: [const { None }; MAX_ARCHIVOS],
-            pestanas: Pestanas::nuevas(),
+            pestanas: pestanas::PestanasIde::nuevas(),
             terminal,
             lectura: m.lectura,
             proyecto: None,
@@ -2601,9 +2601,9 @@ impl App {
         if a_todos || destino == Some(EDITOR) {
             if let Some(r) = r_editor {
                 let (pest, ed) = Self::partes_editor(r);
-                match self.pestanas.procesar(ev, pest) {
-                    (_, Some(AccionPestana::Elegir(_))) => self.foco = Foco::Editor,
-                    (_, Some(AccionPestana::Cerrar(i))) => self.cerrar_pestana(i),
+                match self.pestanas.procesar(ev, pest, self.raton, &self.teclado) {
+                    Some(AccionPestana::Elegir(_)) => self.foco = Foco::Editor,
+                    Some(AccionPestana::Cerrar(i)) => self.cerrar_pestana(i),
                     _ => {
                         if let Some(rn) = self.ranura_activa() {
                             let e = &mut self.editores[rn];
@@ -3042,6 +3042,7 @@ pub mod nuevo;
 pub mod operaciones;
 pub mod panel_ia;
 pub mod panel_buscar;
+pub mod pestanas;
 pub mod recorrer;
 pub mod ubicacion;
 pub mod usuario;
