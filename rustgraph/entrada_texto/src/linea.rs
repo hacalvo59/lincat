@@ -116,9 +116,12 @@ impl CampoLinea {
     }
 
     /// Las partes, para guardarlas afuera (en el tensor de la palabra `linea`); el foco no va:
-    /// es del estado del widget.
+    /// es del estado del widget. Solo lo escrito: lo que el campo tenga después (lo borrado)
+    /// sale en cero, así dos campos con el mismo texto dan las mismas partes.
     pub fn partes(&self) -> PartesLinea {
-        PartesLinea { texto: self.b, largo: self.n, cursor: self.cur, muerta: self.muerta, oculto: self.oculto, con_barra: self.con_barra }
+        let mut texto = [0u8; CAP_CAMPO];
+        texto[..self.n].copy_from_slice(&self.b[..self.n]);
+        PartesLinea { texto, largo: self.n, cursor: self.cur, muerta: self.muerta, oculto: self.oculto, con_barra: self.con_barra }
     }
 
     /// El campo con esas partes (y sin el foco). `None` si no son de un campo: un largo de más,

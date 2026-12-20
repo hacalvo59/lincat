@@ -2,13 +2,18 @@
 //! librería) y, si la ubicación es un workspace de Cargo, agregarlo a sus miembros.
 //!
 //! El formulario solo junta los datos; crear la carpeta y los archivos lo hace la app
-//! ([`crate::App`]), y escribir en el workspace, [`agregar_miembro`].
+//! ([`crate::App`]), y escribir en el workspace, [`agregar_miembro`]. El nombre es un campo del
+//! catálogo ([`CAMPOS`]): lo lleva el director y lo escrito vive en su tensor.
 
 use bus::Evento;
 use kernel::{self as k, Ruta};
 use motor::{Point2D, Rect};
 use rustgraph_aspecto::{Icono, Paleta};
+use motor::q64::Q64;
+use rustgraph_catalogo::{aviso, widget};
 use rustgraph_interfaz::campo::{CampoLinea, ALTO_CAMPO};
+use rustgraph_interfaz::Lineas;
+use rustgraph_logica::{declarar, Lugar, Relaciones};
 use rustgraph_render::Surface;
 use rustgraph_teclado::{codigo, Teclado};
 use rustgraph_texto::{ancho_texto_con, dibujar_texto_con, Fuente};
@@ -21,6 +26,19 @@ pub enum AccionNuevo {
     Crear,
     Cancelar,
 }
+
+/// El nombre del proyecto, declarado (su lugar lo da el formulario). Enter crea.
+pub static CAMPOS: Relaciones<1, 0> = {
+    let mut r = Relaciones::nueva();
+    let q = Q64::de_entero;
+    declarar(r.agregar(widget::LINEA, "mi_proyecto", Lugar::En([q(0), q(0), q(60), q(ALTO_CAMPO as i64)]), ""));
+    declarar(r.al(aviso::ACEPTAR, "aceptar"));
+    r
+};
+const NOMBRE: u8 = 0;
+
+/// El nombre más largo que se acepta.
+pub const MAX_NOMBRE: usize = 64;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Parte {
@@ -36,7 +54,8 @@ enum Parte {
 pub struct FormNuevo {
     pub abierta: bool,
     pub ubicacion: Ruta,
-    pub nombre: CampoLinea,
+    /// El nombre: lo lleva el director.
+    campos: Lineas<1>,
     pub libreria: bool,
     /// `None`: la ubicación no es un workspace; `Some(si)`: lo es, y si se agrega a sus miembros.
     pub workspace: Option<bool>,
@@ -47,8 +66,8 @@ pub struct FormNuevo {
 }
 
 impl FormNuevo {
-    pub const fn nuevo() -> Self {
-        FormNuevo { abierta: false, ubicacion: Ruta::vacia(), nombre: CampoLinea::nuevo(), libreria: false, workspace: None, error: "", raton: Point2D::new(0, 0), area: Rect::new(0, 0, 0, 0) }
+    pub fn nuevo() -> Self {
+        FormNuevo { abierta: false, ubicacion: Ruta::vacia(), campos: Lineas::cargar(&CAMPOS), libreria: false, workspace: None, error: "", raton: Point2D::new(0, 0), area: Rect::new(0, 0, 0, 0) }
     }
 
     /// Abre el formulario en la ubicación `ubicacion`.
@@ -56,8 +75,8 @@ impl FormNuevo {
         self.abierta = true;
         self.error = "";
         self.libreria = false;
-        self.nombre.fijar("mi_proyecto");
-        self.nombre.foco = true;
+        self.campos.poner(NOMBRE, "mi_proyecto");
+        self.campos.enfocar(Some(NOMBRE));
         self.fijar_ubicacion(ubicacion);
     }
 
@@ -69,11 +88,27 @@ impl FormNuevo {
         self.workspace = es_workspace(&self.ubicacion).then_some(true);
     }
 
-    /// El nombre, si es válido (letras, números, _ o -; sin empezar con número; hasta 64).
-    pub fn nombre_valido(&self) -> Option<&str> {
-        let n = self.nombre.texto().trim();
-        let ok = !n.is_empty() && n.len() <= 64 && n.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') && !n.as_bytes()[0].is_ascii_digit();
-        ok.then_some(n)
+    /// Lo escrito en el nombre.
+    pub fn nombre(&self) -> CampoLinea {
+        self.campos.campo(NOMBRE)
+    }
+
+    /// Pone el nombre (`false` si pasa de 255 bytes: no cambia nada).
+    pub fn poner_nombre(&mut self, texto: &str) -> bool {
+        self.campos.poner(NOMBRE, texto)
+    }
+
+    /// El nombre, si es válido (letras, números, _ o -; sin empezar con número; hasta 64):
+    /// sus bytes y cuántos son.
+    pub fn nombre_valido(&self) -> Option<([u8; MAX_NOMBRE], usize)> {
+        let c = self.nombre();
+        let n = c.texto().trim();
+        let ok = !n.is_empty() && n.len() <= MAX_NOMBRE && n.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') && !n.as_bytes()[0].is_ascii_digit();
+        ok.then(|| {
+            let mut b = [0u8; MAX_NOMBRE];
+            b[..n.len()].copy_from_slice(n.as_bytes());
+            (b, n.len())
+        })
     }
 
     // ── Geometría ────────────────────────────────────────────────────
@@ -109,17 +144,36 @@ impl FormNuevo {
     /// Un evento con el formulario abierto (es modal). `teclado` es el de la app.
     pub fn procesar(&mut self, ev: &Evento, pantalla: Rect, teclado: &Teclado) -> Option<AccionNuevo> {
         self.area = Self::rect_en(pantalla);
+        self.campos.colocar(NOMBRE, self.rect(Parte::Nombre));
+        if let Evento::MouseMove(p) | Evento::MouseClick(p) = *ev {
+            self.raton = p;
+        }
+        // Un clic fuera del nombre le saca el foco; Esc no es suyo; lo demás, primero el campo
+        // (Enter crea).
+        if let Evento::MouseClick(p) = *ev {
+            if !self.rect(Parte::Nombre).contains(p) {
+                self.campos.enfocar(None);
+            }
+        }
+        if !matches!(ev, Evento::TeclaPresionada(codigo::ESC)) {
+            let en = self.campos.evento(ev, self.raton, teclado);
+            if en.aceptado.is_some() {
+                return self.crear();
+            }
+            if en.tomado {
+                self.error = "";
+                return None;
+            }
+        }
         match *ev {
             Evento::MouseMove(p) => {
                 self.raton = p;
                 None
             }
             Evento::MouseClick(p) => {
-                self.raton = p;
-                self.nombre.foco = false;
                 match self.parte_en(p) {
                     Some(Parte::Elegir) => return Some(AccionNuevo::Elegir),
-                    Some(Parte::Nombre) => self.nombre.foco = true,
+                    Some(Parte::Nombre) => self.campos.enfocar(Some(NOMBRE)),
                     Some(Parte::Binario) => self.libreria = false,
                     Some(Parte::Libreria) => self.libreria = true,
                     Some(Parte::Workspace) => self.workspace = self.workspace.map(|si| !si),
@@ -133,16 +187,11 @@ impl FormNuevo {
                 codigo::ESC => Some(AccionNuevo::Cancelar),
                 codigo::ENTER | codigo::KP_ENTER => self.crear(),
                 codigo::TAB => {
-                    self.nombre.foco = !self.nombre.foco;
+                    let foco = if self.campos.foco().is_some() { None } else { Some(NOMBRE) };
+                    self.campos.enfocar(foco);
                     None
                 }
-                _ => {
-                    if self.nombre.foco {
-                        self.nombre.tecla(t, teclado);
-                        self.error = "";
-                    }
-                    None
-                }
+                _ => None,
             },
             _ => None,
         }
@@ -160,6 +209,7 @@ impl FormNuevo {
 
     pub fn dibujar(&mut self, s: &Surface, p: &Paleta, pantalla: Rect) {
         self.area = Self::rect_en(pantalla);
+        self.campos.colocar(NOMBRE, self.rect(Parte::Nombre));
         let a = self.area;
         s.fill_rounded_rect(a, 12, p.vista);
         s.stroke_rounded_rect(a, 12, 1, p.borde());
@@ -182,7 +232,7 @@ impl FormNuevo {
 
         // Nombre.
         etiqueta(a.y + 144, "NOMBRE DEL PROYECTO");
-        self.nombre.dibujar(s, p, self.rect(Parte::Nombre), "mi_proyecto");
+        self.campos.dibujar(s, p, NOMBRE);
 
         // Tipo.
         etiqueta(a.y + 220, "TIPO");
@@ -312,4 +362,40 @@ pub fn agregar_miembro(carpeta: &Ruta, nombre: &str) -> k::Res<()> {
     k::close(fd)?;
     r?;
     k::renombrar(aparte.con_cero(), ruta.con_cero())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustgraph_teclado::Distribucion;
+
+    #[test]
+    fn el_nombre_se_escribe_y_enter_crea_si_vale() {
+        let mut f = FormNuevo::nuevo();
+        let t = Teclado::nuevo(Distribucion::Us);
+        let pantalla = Rect::new(0, 0, 1280, 760);
+        f.abrir(b"/tmp");
+        assert_eq!(f.nombre().texto(), "mi_proyecto");
+        let tecla = |f: &mut FormNuevo, k: u32| f.procesar(&Evento::TeclaPresionada(k), pantalla, &t);
+        // Retroceso borra; «2» lo deja bien.
+        tecla(&mut f, codigo::RETROCESO);
+        assert_eq!(f.nombre().texto(), "mi_proyect");
+        assert_eq!(tecla(&mut f, codigo::ENTER), Some(AccionNuevo::Crear));
+        assert_eq!(&f.nombre_valido().map(|(b, n)| b[..n].to_vec()).unwrap()[..], b"mi_proyect");
+        // Con un punto no vale: Enter dice el error y escribir lo borra.
+        tecla(&mut f, 52);
+        assert_eq!(tecla(&mut f, codigo::ENTER), None);
+        assert!(!f.error.is_empty());
+        tecla(&mut f, codigo::RETROCESO);
+        assert!(f.error.is_empty());
+        // Tab le saca el foco: la tecla ya no escribe; otro Tab se lo devuelve.
+        tecla(&mut f, codigo::TAB);
+        tecla(&mut f, 30);
+        assert_eq!(f.nombre().texto(), "mi_proyect");
+        tecla(&mut f, codigo::TAB);
+        tecla(&mut f, 30);
+        assert_eq!(f.nombre().texto(), "mi_proyecta");
+        // Esc cancela.
+        assert_eq!(tecla(&mut f, codigo::ESC), Some(AccionNuevo::Cancelar));
+    }
 }

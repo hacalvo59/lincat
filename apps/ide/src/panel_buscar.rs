@@ -3,14 +3,19 @@
 //! archivo y debajo sus líneas, con lo encontrado marcado. Un clic en una línea la abre.
 //!
 //! El panel solo guarda lo escrito, las opciones y desde dónde se ve la lista; los resultados
-//! los tiene [`Busqueda`]. Lo que pide (buscar, abrir, reemplazar todo) lo hace la app.
+//! los tiene [`Busqueda`]. Lo que pide (buscar, abrir, reemplazar todo) lo hace la app. Los dos
+//! campos son del catálogo ([`CAMPOS`]): los lleva el director y lo escrito vive en sus tensores.
 
 use crate::busqueda::Busqueda;
 use bus::Evento;
 use motor::{Point2D, Rect};
 use rustgraph_aspecto::{mezclar, Paleta};
 use rustgraph_editor::OpcionesBusqueda;
+use motor::q64::Q64;
+use rustgraph_catalogo::{aviso, widget};
 use rustgraph_interfaz::campo::{CampoLinea, ALTO_CAMPO};
+use rustgraph_interfaz::Lineas;
+use rustgraph_logica::{declarar, Lugar, Relaciones};
 use rustgraph_render::Surface;
 use rustgraph_teclado::{codigo, Teclado};
 use rustgraph_texto::{ancho_texto_con, dibujar_texto_con, Fuente};
@@ -31,6 +36,20 @@ pub enum AccionBuscar {
     ReemplazarTodo,
 }
 
+/// Los dos campos, declarados: «Buscar» y «Reemplazar» (su lugar lo da el panel). Enter en
+/// cualquiera de los dos busca.
+pub static CAMPOS: Relaciones<2, 0> = {
+    let mut r = Relaciones::nueva();
+    let q = Q64::de_entero;
+    declarar(r.agregar(widget::LINEA, "Buscar", Lugar::En([q(0), q(0), q(60), q(ALTO_CAMPO as i64)]), ""));
+    declarar(r.al(aviso::ACEPTAR, "aceptar"));
+    declarar(r.agregar(widget::LINEA, "Reemplazar", Lugar::En([q(0), q(0), q(60), q(ALTO_CAMPO as i64)]), ""));
+    declarar(r.al(aviso::ACEPTAR, "aceptar"));
+    r
+};
+const BUSCAR: u8 = 0;
+const REEMPLAZAR: u8 = 1;
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Parte {
     Buscar,
@@ -42,8 +61,8 @@ enum Parte {
 }
 
 pub struct PanelBuscar {
-    pub buscar: CampoLinea,
-    pub reemplazar: CampoLinea,
+    /// «Buscar» y «Reemplazar»: los lleva el director.
+    campos: Lineas<2>,
     pub mayusculas: bool,
     pub palabra: bool,
     /// Qué tiene el teclado (Buscar, Reemplazar o la lista).
@@ -61,12 +80,14 @@ impl Default for PanelBuscar {
 }
 
 impl PanelBuscar {
-    pub const fn nuevo() -> Self {
-        let mut buscar = CampoLinea::nuevo();
-        buscar.con_barra = true;
-        let mut reemplazar = CampoLinea::nuevo();
-        reemplazar.con_barra = true;
-        PanelBuscar { buscar, reemplazar, mayusculas: false, palabra: false, foco: Parte::Buscar, desde: 0, elegida: None, raton: Point2D::new(i32::MIN, i32::MIN) }
+    pub fn nuevo() -> Self {
+        let mut campos = Lineas::cargar(&CAMPOS);
+        // Los dos aceptan la «/» (las rutas); vacíos, siempre entran.
+        let mut c = CampoLinea::nuevo();
+        c.con_barra = true;
+        campos.poner_campo(BUSCAR, &c);
+        campos.poner_campo(REEMPLAZAR, &c);
+        PanelBuscar { campos, mayusculas: false, palabra: false, foco: Parte::Buscar, desde: 0, elegida: None, raton: Point2D::new(i32::MIN, i32::MIN) }
     }
 
     /// Las opciones elegidas.
@@ -74,12 +95,39 @@ impl PanelBuscar {
         OpcionesBusqueda { mayusculas: self.mayusculas, palabra: self.palabra, atras: false }
     }
 
-    /// El teclado al campo «Buscar», con `texto` si no está vacío (lo elegido en el editor).
+    /// Lo escrito en «Buscar».
+    pub fn buscar(&self) -> CampoLinea {
+        self.campos.campo(BUSCAR)
+    }
+
+    /// Lo escrito en «Reemplazar».
+    pub fn reemplazar(&self) -> CampoLinea {
+        self.campos.campo(REEMPLAZAR)
+    }
+
+    /// Pone el texto de «Reemplazar» (`false` si pasa de 255 bytes: no cambia nada).
+    pub fn poner_reemplazar(&mut self, texto: &str) -> bool {
+        self.campos.poner(REEMPLAZAR, texto)
+    }
+
+    /// El teclado al campo «Buscar», con `texto` si no está vacío (lo elegido en el editor; si
+    /// pasa de 255 bytes queda lo que había).
     pub fn enfocar(&mut self, texto: &str) {
         if !texto.is_empty() && !texto.contains('\n') {
-            self.buscar.fijar(texto);
+            self.campos.poner(BUSCAR, texto);
         }
         self.foco = Parte::Buscar;
+    }
+
+    /// Los campos en su lugar y con el foco que les toca (`con_foco`: el panel tiene el teclado).
+    fn acomodar(&mut self, area: Rect, con_foco: bool) {
+        self.campos.colocar(BUSCAR, Self::rect(area, Parte::Buscar));
+        self.campos.colocar(REEMPLAZAR, Self::rect(area, Parte::Reemplazar));
+        self.campos.enfocar(match (con_foco, self.foco) {
+            (true, Parte::Buscar) => Some(BUSCAR),
+            (true, Parte::Reemplazar) => Some(REEMPLAZAR),
+            _ => None,
+        });
     }
 
     /// Después de buscar: la lista desde arriba.
@@ -123,6 +171,26 @@ impl PanelBuscar {
 
     /// Un evento sobre el panel (`area`). `n` = cuántas filas de resultados hay.
     pub fn procesar(&mut self, ev: &Evento, area: Rect, teclado: &Teclado, n: usize) -> Option<AccionBuscar> {
+        // Primero los campos (las teclas de la lista no son de ellos).
+        let de_la_lista = self.foco == Parte::Lista && matches!(ev, Evento::TeclaPresionada(_));
+        if !de_la_lista {
+            self.acomodar(area, true);
+            if let Evento::MouseMove(p) | Evento::MouseClick(p) = *ev {
+                self.raton = p;
+            }
+            let en = self.campos.evento(ev, self.raton, teclado);
+            match en.foco {
+                Some(BUSCAR) => self.foco = Parte::Buscar,
+                Some(REEMPLAZAR) => self.foco = Parte::Reemplazar,
+                _ => {}
+            }
+            if en.aceptado.is_some() {
+                return Some(AccionBuscar::Buscar);
+            }
+            if en.tomado {
+                return None;
+            }
+        }
         match *ev {
             Evento::MouseMove(p) => {
                 self.raton = p;
@@ -195,11 +263,7 @@ impl PanelBuscar {
                         self.elegida = Some(self.elegida.unwrap_or(0));
                         None
                     }
-                    _ => {
-                        let c = if self.foco == Parte::Reemplazar { &mut self.reemplazar } else { &mut self.buscar };
-                        c.tecla(t, teclado);
-                        None
-                    }
+                    _ => None,
                 }
             }
             _ => None,
@@ -211,10 +275,9 @@ impl PanelBuscar {
     pub fn dibujar(&mut self, s: &Surface, p: &Paleta, area: Rect, b: &Busqueda, buscado: bool, con_foco: bool) {
         let s = &s.con_recorte(area);
         s.fill_rect(area, p.cabecera_inactiva);
-        self.buscar.foco = con_foco && self.foco == Parte::Buscar;
-        self.reemplazar.foco = con_foco && self.foco == Parte::Reemplazar;
-        self.buscar.dibujar(s, p, Self::rect(area, Parte::Buscar), "Buscar");
-        self.reemplazar.dibujar(s, p, Self::rect(area, Parte::Reemplazar), "Reemplazar");
+        self.acomodar(area, con_foco);
+        self.campos.dibujar(s, p, BUSCAR);
+        self.campos.dibujar(s, p, REEMPLAZAR);
         // Los botones: «Aa» (mayúsculas), «ab» con barra (palabra entera) y «Todo».
         for (parte, texto, activo) in [(Parte::Mayusculas, "Aa", self.mayusculas), (Parte::Palabra, "|ab|", self.palabra), (Parte::Todo, "Todo", false)] {
             let r = Self::rect(area, parte);
@@ -232,7 +295,7 @@ impl PanelBuscar {
         let lista = Self::rect(area, Parte::Lista);
         let mut t = [0u8; 120];
         let mut w = crate::Escritor { b: &mut t, n: 0 };
-        let _ = if self.buscar.bytes().is_empty() {
+        let _ = if self.buscar().bytes().is_empty() {
             core::fmt::Write::write_str(&mut w, "Escribí qué buscar y Enter")
         } else if !buscado {
             core::fmt::Write::write_str(&mut w, "Enter para buscar")
@@ -303,12 +366,21 @@ mod tests {
         for k in [19, 23, 34] {
             assert_eq!(pb.procesar(&Evento::TeclaPresionada(k), area, &t, 0), None); // «rig»
         }
-        assert_eq!(pb.buscar.texto(), "rig");
+        assert_eq!(pb.buscar().texto(), "rig");
         assert_eq!(pb.procesar(&Evento::TeclaPresionada(codigo::ENTER), area, &t, 0), Some(AccionBuscar::Buscar));
         // Tab va a «Reemplazar».
         pb.procesar(&Evento::TeclaPresionada(codigo::TAB), area, &t, 0);
         pb.procesar(&Evento::TeclaPresionada(30), area, &t, 0);
-        assert_eq!(pb.reemplazar.texto(), "a");
+        assert_eq!(pb.reemplazar().texto(), "a");
+        // Un clic en «Buscar» le devuelve el teclado; con acento (latinoamericano).
+        let b = PanelBuscar::rect(area, Parte::Buscar);
+        pb.procesar(&Evento::MouseClick(Point2D::new(b.x + 5, b.y + 5)), area, &t, 0);
+        let lat = Teclado::nuevo(Distribucion::Latinoamerica);
+        for k in [26, 30] {
+            pb.procesar(&Evento::TeclaPresionada(k), area, &lat, 0);
+        }
+        assert_eq!(pb.buscar().texto(), "rigá");
+        assert_eq!(pb.reemplazar().texto(), "a");
         // Las opciones vuelven a buscar.
         let c = PanelBuscar::rect(area, Parte::Mayusculas).inset(2);
         assert_eq!(pb.procesar(&Evento::MouseClick(Point2D::new(c.x, c.y)), area, &t, 0), Some(AccionBuscar::Buscar));

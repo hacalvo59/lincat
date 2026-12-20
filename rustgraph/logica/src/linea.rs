@@ -57,11 +57,13 @@ pub fn linea(t: &TensorWidget) -> CampoLinea {
     c
 }
 
-/// Guarda el campo en el tensor (menos el foco, que es del estado).
+/// Guarda el campo en el tensor (menos el foco, que es del estado). Solo los bytes del texto:
+/// lo que el campo tenga después (lo borrado, una clave vieja) queda en cero en el tensor.
 pub(crate) fn guardar(t: &mut TensorWidget, c: &CampoLinea) {
     let p = c.partes();
     let mut bytes = [0u8; 256];
-    bytes[..CAP_CAMPO].copy_from_slice(&p.texto);
+    let largo = p.largo.min(CAP_CAMPO);
+    bytes[..largo].copy_from_slice(&p.texto[..largo]);
     for (k, trozo) in bytes.chunks(16).enumerate() {
         let mut b = [0u8; 16];
         b.copy_from_slice(trozo);

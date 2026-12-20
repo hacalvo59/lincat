@@ -619,7 +619,13 @@ fn run() -> i32 {
                 let nt = tt.len().min(texto.len());
                 texto[..nt].copy_from_slice(&tt[..nt]);
                 texto[texto.len() - 1] = 0;
-                let lanzado = lanzar_tarea(t.orden(), &ruta[..n], &texto, app.clave_tarea(), entorno_hijos, true);
+                let mut clave = [0u8; 256];
+                let nc = app.clave_tarea(&mut clave);
+                let lanzado = lanzar_tarea(t.orden(), &ruta[..n], &texto, &clave[..nc], entorno_hijos, true);
+                for b in clave.iter_mut() {
+                    // SAFETY: escritura volátil a un byte propio (que el compilador no la saque).
+                    unsafe { core::ptr::write_volatile(b, 0) };
+                }
                 app.olvidar_clave();
                 match lanzado {
                     Some(h) => tarea = Some((t, h)),

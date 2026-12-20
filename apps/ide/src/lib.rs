@@ -716,10 +716,11 @@ impl App {
         &self.texto_tarea[..=n]
     }
 
-    /// La clave del remoto para la tarea (vacía si no hay). `main` la usa al lanzar y enseguida
-    /// llama a [`olvidar_clave`](Self::olvidar_clave).
-    pub fn clave_tarea(&self) -> &[u8] {
-        self.form_git.clave.bytes()
+    /// Copia la clave del remoto para la tarea en `b` (vacía si no hay) y devuelve cuántos bytes
+    /// son. `main` la usa al lanzar, la borra de `b` y enseguida llama a
+    /// [`olvidar_clave`](Self::olvidar_clave).
+    pub fn clave_tarea(&self, b: &mut [u8]) -> usize {
+        self.form_git.clave_en(b)
     }
 
     /// Borra la clave de la memoria.
@@ -2075,7 +2076,7 @@ impl App {
             panel_buscar::AccionBuscar::ReemplazarTodo => {
                 // Lo que se reemplaza es lo que se ve: si cambió lo escrito, se busca otra vez.
                 let b = &self.busqueda;
-                if b.patron() != self.panel_buscar.buscar.bytes() || b.op != self.panel_buscar.opciones() {
+                if b.patron() != self.panel_buscar.buscar().bytes() || b.op != self.panel_buscar.opciones() {
                     self.buscar_en_proyecto();
                 }
                 let b = &self.busqueda;
@@ -2093,7 +2094,7 @@ impl App {
                         s_(b.coincidencias),
                         b.archivos,
                         s_(b.archivos),
-                        self.panel_buscar.reemplazar.texto()
+                        self.panel_buscar.reemplazar().texto()
                     ),
                 );
                 let n = w.n;
@@ -2110,7 +2111,7 @@ impl App {
         let Some(raiz) = self.proyecto.as_ref() else { return };
         let (git, editores, rutas) = (&self.git, &*self.editores, &self.rutas);
         let abierto = |r: &[u8]| -> Option<&[u8]> { (0..editores.len()).find(|&i| rutas[i].as_ref().is_some_and(|x| x.como_bytes() == r)).map(|i| editores[i].texto()) };
-        self.busqueda.buscar(raiz.como_bytes(), self.panel_buscar.buscar.bytes(), self.panel_buscar.opciones(), self.lectura, &mut |rel| es_ignorado(git, rel), &abierto);
+        self.busqueda.buscar(raiz.como_bytes(), self.panel_buscar.buscar().bytes(), self.panel_buscar.opciones(), self.lectura, &mut |rel| es_ignorado(git, rel), &abierto);
         self.panel_buscar.nuevos_resultados();
     }
 
@@ -2143,7 +2144,8 @@ impl App {
     fn reemplazar_en_proyecto(&mut self) {
         let Some(raiz) = self.proyecto.clone() else { return };
         let mut nuevo = [0u8; rustgraph_interfaz::campo::CAP_CAMPO];
-        let t = self.panel_buscar.reemplazar.bytes();
+        let reemplazo = self.panel_buscar.reemplazar();
+        let t = reemplazo.bytes();
         nuevo[..t.len()].copy_from_slice(t);
         let nuevo = &nuevo[..t.len()];
         let mut patron = [0u8; busqueda::MAX_PATRON];
@@ -2362,7 +2364,8 @@ impl App {
                     form_git::ModoGit::Subir => git::Tarea::Subir,
                     form_git::ModoGit::Bajar => git::Tarea::Bajar,
                 };
-                let m = self.form_git.mensaje.texto().trim().as_bytes();
+                let mensaje = self.form_git.mensaje();
+                let m = mensaje.texto().trim().as_bytes();
                 let n = m.len().min(self.texto_tarea.len() - 1);
                 self.texto_tarea[..n].copy_from_slice(&m[..n]);
                 self.texto_tarea[n] = 0;
@@ -2383,10 +2386,7 @@ impl App {
                 Some(nuevo::AccionNuevo::Cancelar) => self.form.abierta = false,
                 Some(nuevo::AccionNuevo::Crear) => {
                     let padre = self.form.ubicacion.clone();
-                    let mut nombre = [0u8; 64];
-                    let t = self.form.nombre_valido().unwrap_or("");
-                    let n = t.len().min(64);
-                    nombre[..n].copy_from_slice(&t.as_bytes()[..n]);
+                    let (nombre, n) = self.form.nombre_valido().unwrap_or(([0; nuevo::MAX_NOMBRE], 0));
                     let (lib, ws) = (self.form.libreria, self.form.workspace == Some(true));
                     if self.crear_proyecto(&padre, texto_de(&nombre[..n]), lib, ws) {
                         self.form.abierta = false;
@@ -2881,7 +2881,7 @@ impl App {
                     }
                     if self.lateral == Lateral::Buscar {
                         let b = &self.busqueda;
-                        let buscado = b.patron() == self.panel_buscar.buscar.bytes() && b.op == self.panel_buscar.opciones() && !b.patron().is_empty();
+                        let buscado = b.patron() == self.panel_buscar.buscar().bytes() && b.op == self.panel_buscar.opciones() && !b.patron().is_empty();
                         self.panel_buscar.dibujar(s, p, Self::area_arbol(r), b, buscado, foco == Foco::Explorador);
                     } else {
                         self.arbol.foco = foco == Foco::Explorador;

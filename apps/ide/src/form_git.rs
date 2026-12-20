@@ -3,12 +3,19 @@
 //!
 //! La clave se ve como puntos y no se guarda: la toma `main` para lanzar la orden y enseguida se
 //! borra de la memoria ([`FormGit::olvidar_clave`]). Lo mismo al cancelar.
+//!
+//! Los dos campos (el mensaje y la clave) son del catálogo ([`CAMPOS`]): los lleva el director y
+//! lo escrito vive en sus tensores (borrado, queda en cero).
 
 use crate::Escritor;
 use bus::Evento;
 use motor::{Point2D, Rect};
 use rustgraph_aspecto::{Icono, Paleta};
+use motor::q64::Q64;
+use rustgraph_catalogo::{aviso, widget};
 use rustgraph_interfaz::campo::{CampoLinea, ALTO_CAMPO};
+use rustgraph_interfaz::Lineas;
+use rustgraph_logica::{declarar, Lugar, Relaciones};
 use rustgraph_render::Surface;
 use rustgraph_teclado::{codigo, Teclado};
 use rustgraph_texto::{ancho_texto_con, dibujar_texto_con, Fuente};
@@ -28,6 +35,20 @@ pub enum AccionGit {
     Cancelar,
 }
 
+/// El mensaje del commit y la clave del remoto, declarados (se ve uno por vez; su lugar lo da el
+/// formulario). Enter acepta.
+pub static CAMPOS: Relaciones<2, 0> = {
+    let mut r = Relaciones::nueva();
+    let q = Q64::de_entero;
+    declarar(r.agregar(widget::LINEA, "por ejemplo: arreglo del menú", Lugar::En([q(0), q(0), q(60), q(ALTO_CAMPO as i64)]), ""));
+    declarar(r.al(aviso::ACEPTAR, "aceptar"));
+    declarar(r.agregar(widget::LINEA, "vacía: sin clave", Lugar::En([q(0), q(0), q(60), q(ALTO_CAMPO as i64)]), ""));
+    declarar(r.al(aviso::ACEPTAR, "aceptar"));
+    r
+};
+const MENSAJE: u8 = 0;
+const CLAVE: u8 = 1;
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Parte {
     Campo,
@@ -39,12 +60,10 @@ enum Parte {
 pub struct FormGit {
     pub abierta: bool,
     pub modo: ModoGit,
-    /// El mensaje del commit.
-    pub mensaje: CampoLinea,
+    /// El mensaje del commit y la clave del remoto (puntos; no se guarda): los lleva el director.
+    campos: Lineas<2>,
     /// Agregar todos los cambios antes de confirmar.
     pub todo: bool,
-    /// La clave del remoto (puntos; no se guarda).
-    pub clave: CampoLinea,
     /// Cuántos archivos con cambios hay (para mostrarlo al confirmar).
     pub cambios: usize,
     pub error: &'static str,
@@ -59,20 +78,21 @@ impl Default for FormGit {
 }
 
 impl FormGit {
-    pub const fn nuevo() -> Self {
-        let mut mensaje = CampoLinea::nuevo();
-        mensaje.con_barra = true;
-        let mut clave = CampoLinea::nuevo();
-        clave.oculto = true;
-        clave.con_barra = true;
-        FormGit { abierta: false, modo: ModoGit::Confirmar, mensaje, todo: true, clave, cambios: 0, error: "", raton: Point2D::new(0, 0), area: Rect::new(0, 0, 0, 0) }
+    pub fn nuevo() -> Self {
+        let mut campos = Lineas::cargar(&CAMPOS);
+        let mut c = CampoLinea::nuevo();
+        c.con_barra = true;
+        campos.poner_campo(MENSAJE, &c);
+        c.oculto = true;
+        campos.poner_campo(CLAVE, &c);
+        FormGit { abierta: false, modo: ModoGit::Confirmar, campos, todo: true, cambios: 0, error: "", raton: Point2D::new(0, 0), area: Rect::new(0, 0, 0, 0) }
     }
 
     /// Abre para confirmar (el mensaje queda vacío y con el foco).
     pub fn abrir_confirmar(&mut self, cambios: usize) {
         self.abrir(ModoGit::Confirmar);
         self.cambios = cambios;
-        self.mensaje.fijar("");
+        self.campos.poner(MENSAJE, "");
         self.todo = true;
     }
 
@@ -82,20 +102,46 @@ impl FormGit {
         self.modo = modo;
         self.error = "";
         self.olvidar_clave();
-        self.campo_mut().foco = true;
+        self.campos.enfocar(Some(self.campo()));
     }
 
-    /// Borra la clave de la memoria.
+    /// Borra la clave de la memoria (queda en cero en su tensor).
     pub fn olvidar_clave(&mut self) {
-        self.clave.borrar_todo();
+        self.campos.borrar(CLAVE);
     }
 
-    fn campo_mut(&mut self) -> &mut CampoLinea {
-        if self.modo == ModoGit::Confirmar { &mut self.mensaje } else { &mut self.clave }
+    /// El campo que se ve: el mensaje al confirmar, la clave al subir o bajar.
+    fn campo(&self) -> u8 {
+        if self.modo == ModoGit::Confirmar { MENSAJE } else { CLAVE }
     }
 
-    fn campo(&self) -> &CampoLinea {
-        if self.modo == ModoGit::Confirmar { &self.mensaje } else { &self.clave }
+    /// El mensaje del commit.
+    pub fn mensaje(&self) -> CampoLinea {
+        self.campos.campo(MENSAJE)
+    }
+
+    /// Pone el mensaje del commit (`false` si pasa de 255 bytes: no cambia nada).
+    pub fn poner_mensaje(&mut self, texto: &str) -> bool {
+        self.campos.poner(MENSAJE, texto)
+    }
+
+    /// Pone la clave (`false` si pasa de 255 bytes: no cambia nada).
+    pub fn poner_clave(&mut self, texto: &str) -> bool {
+        self.campos.poner(CLAVE, texto)
+    }
+
+    /// Copia la clave en `b` y devuelve cuántos bytes son (quien la usa la borra después).
+    pub fn clave_en(&self, b: &mut [u8]) -> usize {
+        self.campos.texto_en(CLAVE, b)
+    }
+
+    /// El campo que se ve, en su lugar (el otro, fuera de la vista).
+    fn acomodar(&mut self) {
+        let r = self.rect(Parte::Campo);
+        let fuera = Rect::new(-10_000, -10_000, r.w, r.h);
+        let (visto, oculto) = if self.modo == ModoGit::Confirmar { (MENSAJE, CLAVE) } else { (CLAVE, MENSAJE) };
+        self.campos.colocar(visto, r);
+        self.campos.colocar(oculto, fuera);
     }
 
     pub fn rect_en(pantalla: Rect) -> Rect {
@@ -121,6 +167,22 @@ impl FormGit {
     /// Un evento con el formulario abierto (es modal). `teclado` es el de la app.
     pub fn procesar(&mut self, ev: &Evento, pantalla: Rect, teclado: &Teclado) -> Option<AccionGit> {
         self.area = Self::rect_en(pantalla);
+        self.acomodar();
+        if let Evento::MouseMove(p) | Evento::MouseClick(p) = *ev {
+            self.raton = p;
+        }
+        // Esc no es del campo; lo demás, primero el campo (Enter acepta).
+        if !matches!(ev, Evento::TeclaPresionada(codigo::ESC)) {
+            let en = self.campos.evento(ev, self.raton, teclado);
+            if en.aceptado.is_some() {
+                return self.aceptar();
+            }
+            if en.tomado {
+                // Escribió: el aviso de error ya no vale.
+                self.error = "";
+                return None;
+            }
+        }
         match *ev {
             Evento::MouseMove(p) => {
                 self.raton = p;
@@ -129,7 +191,7 @@ impl FormGit {
             Evento::MouseClick(p) => {
                 self.raton = p;
                 match self.parte_en(p) {
-                    Some(Parte::Campo) => self.campo_mut().foco = true,
+                    Some(Parte::Campo) => self.campos.enfocar(Some(self.campo())),
                     Some(Parte::Todo) => self.todo = !self.todo,
                     Some(Parte::Cancelar) => return self.cancelar(),
                     Some(Parte::Aceptar) => return self.aceptar(),
@@ -140,11 +202,7 @@ impl FormGit {
             Evento::TeclaPresionada(t) => match t {
                 codigo::ESC => self.cancelar(),
                 codigo::ENTER | codigo::KP_ENTER => self.aceptar(),
-                _ => {
-                    self.campo_mut().tecla(t, teclado);
-                    self.error = "";
-                    None
-                }
+                _ => None,
             },
             _ => None,
         }
@@ -157,7 +215,7 @@ impl FormGit {
     }
 
     fn aceptar(&mut self) -> Option<AccionGit> {
-        if self.modo == ModoGit::Confirmar && self.mensaje.texto().trim().is_empty() {
+        if self.modo == ModoGit::Confirmar && self.mensaje().texto().trim().is_empty() {
             self.error = "Escribí qué cambió (el mensaje del commit)";
             return None;
         }
@@ -189,8 +247,8 @@ impl FormGit {
         dibujar_texto_con(s, a.x + 24, a.y + 72, core::str::from_utf8(&b[..n]).unwrap_or(""), &Fuente::NORMAL, p.texto_tenue);
         let etiqueta = if self.modo == ModoGit::Confirmar { "MENSAJE (QUÉ CAMBIÓ)" } else { "CLAVE DEL REMOTO (SI LA PIDE; NO SE GUARDA)" };
         dibujar_texto_con(s, a.x + 24, a.y + 114, etiqueta, &Fuente::PEQUENA, p.texto_tenue);
-        let marcador = if self.modo == ModoGit::Confirmar { "por ejemplo: arreglo del menú" } else { "vacía: sin clave" };
-        self.campo().dibujar(s, p, self.rect(Parte::Campo), marcador);
+        self.acomodar();
+        self.campos.dibujar(s, p, self.campo());
         let encima = |x: Parte| self.rect(x).contains(self.raton);
         if self.modo == ModoGit::Confirmar {
             let r = self.rect(Parte::Todo);

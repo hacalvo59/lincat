@@ -183,7 +183,7 @@ fn el_formulario_junta_ubicacion_nombre_tipo_y_workspace() {
     a.form.fijar_ubicacion(ws.0.as_bytes());
     assert_eq!(a.form.workspace, Some(true), "la ubicación es un workspace: se ofrece agregarlo");
     // Escribir el nombre (el campo tiene el foco), elegir librería y crear.
-    a.form.nombre.fijar("");
+    assert!(a.form.poner_nombre(""));
     for k in [46, 30, 49] {
         tecla(&mut a, k); // «can»
     }
@@ -501,7 +501,9 @@ fn correr_tarea(a: &mut App) -> bool {
     let carpeta = String::from_utf8(a.proyecto().unwrap().to_vec()).unwrap();
     let orden = std::str::from_utf8(&t.orden()[..t.orden().len() - 1]).unwrap();
     let texto = String::from_utf8(a.texto_tarea()[..a.texto_tarea().len() - 1].to_vec()).unwrap();
-    let clave = String::from_utf8(a.clave_tarea().to_vec()).unwrap();
+    let mut b = [0u8; 256];
+    let n = a.clave_tarea(&mut b);
+    let clave = String::from_utf8(b[..n].to_vec()).unwrap();
     let r = std::process::Command::new("/bin/sh")
         .args(["-c", orden, "ide-git", &carpeta, &texto])
         .env("IDE_CLAVE", clave)
@@ -598,7 +600,7 @@ fn confirmar_subir_y_bajar_desde_el_menu() {
     tecla(&mut a, codigo::ENTER);
     assert!(a.form_git.abierta && !a.form_git.error.is_empty(), "sin mensaje no confirma");
     // El mensaje con barra y acento (teclas muertas incluidas).
-    a.form_git.mensaje.fijar("arreglo del menú / git");
+    assert!(a.form_git.poner_mensaje("arreglo del menú / git"));
     let mut px = vec![0u32; 1280 * 760];
     // SAFETY: el buffer mide 1280 × 760 y vive mientras se use la vista.
     let s = unsafe { Surface::new(px.as_mut_ptr(), 1280, 760, 1280, 16, 8, 0) };
@@ -613,12 +615,12 @@ fn confirmar_subir_y_bajar_desde_el_menu() {
     // Subir (la primera vez, con -u origin HEAD); con una clave que después no queda.
     a.ejecutar(id::GIT_SUBIR);
     assert!(a.form_git.abierta);
-    a.form_git.clave.fijar("secreta");
+    assert!(a.form_git.poner_clave("secreta"));
     a.frame(&s, 0);
     tecla(&mut a, codigo::ENTER);
     assert!(correr_tarea(&mut a));
     assert!(!a.aviso_error, "{} {:?}", a.aviso, String::from_utf8_lossy(a.salida_tarea()));
-    assert!(a.clave_tarea().is_empty(), "la clave no queda");
+    assert!(a.clave_tarea(&mut [0u8; 256]) == 0, "la clave no queda");
     assert_eq!(sh(&remoto, "git log -1 --format=%s principal").trim(), "arreglo del menú / git");
     assert!(correr_git(&mut a, 4));
     assert_eq!((a.git.adelante, a.git.atras), (0, 0));
@@ -633,7 +635,7 @@ fn confirmar_subir_y_bajar_desde_el_menu() {
     assert!(a.arbol.hijo_llamado(0, b"NUEVO.txt").is_some(), "el explorador lo muestra");
     // Una falla se explica: confirmar sin cambios y sin agregar.
     a.form_git.abrir_confirmar(1);
-    a.form_git.mensaje.fijar("nada");
+    assert!(a.form_git.poner_mensaje("nada"));
     a.form_git.todo = false;
     tecla(&mut a, codigo::ENTER);
     assert!(correr_tarea(&mut a));
@@ -641,9 +643,9 @@ fn confirmar_subir_y_bajar_desde_el_menu() {
     a.frame(&s, 0);
     // Escape cancela y borra la clave.
     a.ejecutar(id::GIT_SUBIR);
-    a.form_git.clave.fijar("otra");
+    assert!(a.form_git.poner_clave("otra"));
     tecla(&mut a, codigo::ESC);
-    assert!(!a.form_git.abierta && a.clave_tarea().is_empty() && a.tarea.is_none());
+    assert!(!a.form_git.abierta && a.clave_tarea(&mut [0u8; 256]) == 0 && a.tarea.is_none());
     let _ = std::fs::remove_dir_all(&remoto);
     let _ = std::fs::remove_dir_all(&otra);
 }
@@ -800,7 +802,7 @@ fn buscar_y_reemplazar_en_todo_el_proyecto() {
     a.quitar_ranura(r);
     // Con palabra entera, «piezas» no cuenta; reemplazar todo pregunta antes.
     a.panel_buscar.palabra = true;
-    a.panel_buscar.reemplazar.fijar("parte");
+    assert!(a.panel_buscar.poner_reemplazar("parte"));
     a.accion_buscar(panel_buscar::AccionBuscar::ReemplazarTodo);
     assert_eq!(a.busqueda.coincidencias, 6);
     assert_eq!(a.pendiente, Pendiente::ReemplazarProyecto);
