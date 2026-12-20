@@ -13,3 +13,8 @@ motor = { path = "../../modulos/motor" }
 rustgraph-render = { path = "../../rustgraph/render" }
 bus = { path = "../../bus/bus" }
 rustgraph-aspecto = { path = "../../rustgraph/aspecto" }
+rustgraph-logica = { path = "../../rustgraph/logica" }
+rustgraph-interfaz = { path = "../../rustgraph/interfaz" }
+
+[dev-dependencies]
+rustgraph-catalogo = { path = "../../rustgraph/catalogo" }

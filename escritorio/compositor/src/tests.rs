@@ -511,3 +511,120 @@ fn un_id_fuera_de_la_tabla_no_pisa_al_ultimo() {
     let (antes, _) = c.tomar_danio(&ultimo);
     assert_eq!(antes, c.area(&ultimo), "lo guardado del último sigue siendo suyo");
 }
+
+/// ¿Iguales, con a lo sumo `tol` de diferencia por canal?
+fn casi(a: u32, b: u32, tol: u32) -> bool {
+    (0..3).all(|k| ((a >> (8 * k)) & 0xFF).abs_diff((b >> (8 * k)) & 0xFF) <= tol)
+}
+
+/// Unos widgets del catálogo: un botón, una casilla marcada, un campo con texto y un
+/// deslizador, en (x, y).
+fn del_catalogo_en(x: i64, y: i64) -> rustgraph_logica::Relaciones<4, 0> {
+    use rustgraph_catalogo::widget;
+    use rustgraph_logica::Lugar;
+    let q = Q64::de_entero;
+    let mut r = rustgraph_logica::Relaciones::nueva();
+    r.agregar(widget::BOTON, "Correr", Lugar::En([q(x), q(y), q(110), q(36)]), "").unwrap();
+    r.agregar(widget::CASILLA, "Refrigerante", Lugar::En([q(x), q(y + 46), q(160), q(24)]), "").unwrap();
+    r.valor(Q64::UNO).unwrap();
+    r.agregar(widget::LINEA, "Buscar", Lugar::En([q(x + 130), q(y), q(150), q(34)]), "").unwrap();
+    r.agregar(widget::DESLIZADOR, "Avance", Lugar::En([q(x + 130), q(y + 46), q(150), q(40)]), "").unwrap();
+    r
+}
+
+fn app_catalogo() -> rustgraph_logica::Aplicacion<'static> {
+    rustgraph_logica::Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [Q64::de_entero(W as i64), Q64::de_entero(H as i64)] }
+}
+
+/// Un widget del catálogo en el compositor, sin transformar, da los mismos píxeles que su
+/// dibujo directo sobre la misma ventana.
+#[test]
+fn del_catalogo_sin_transformar_queda_igual_que_dibujado_directo() {
+    use rustgraph_interfaz::capas::{dibujar_todos, SinRenglones};
+    use rustgraph_logica::{Director, TensorWidget};
+    let r = del_catalogo_en(20, 30);
+    let mut d = Director::cargar(&r, &app_catalogo(), core::array::from_fn::<_, 4, _>(|_| TensorWidget::nuevo())).unwrap();
+    d.poner_texto(2, "cajón").unwrap();
+    let mut c = compositor(W, H, 512);
+    pintar_ventana(&mut c);
+    let ws: Vec<DelCatalogo<_, 4, 0>> = (0..4).map(|e| DelCatalogo { director: &d, e, textos: &[], renglones: &SinRenglones }).collect();
+    for w in &ws {
+        c.rasterizar_todo(w, &paleta()).unwrap();
+    }
+    let mut salida = vec![0u32; px_ventana(W, H)];
+    c.componer(&vista(&mut salida, W, H), Rect::new(0, 0, W, H), ws.iter());
+    let mut esperado = c.ventana.to_vec();
+    dibujar_todos(&vista(&mut esperado, W, H), &paleta(), &d, &[]);
+    // En los bordes suavizados (un píxel a medias), sacar la opacidad del dibujo sobre negro y
+    // sobre blanco redondea: a lo sumo 1 por canal. Lo demás, igual.
+    assert!(salida != c.ventana.to_vec(), "se ve algo");
+    for i in 0..(W * H) as usize {
+        assert!(casi(salida[i], esperado[i], 1), "({}, {}): {:06x} contra {:06x}", i as u32 % W, i as u32 / W, salida[i] & 0xFF_FFFF, esperado[i] & 0xFF_FFFF);
+    }
+}
+
+/// Girado y agrandado por su capa 0: se ve girado (donde lo toca el ratón), sin volver a
+/// dibujar su capa; el dibujo directo no lo dibuja (es del compositor) y uno solo corrido lo
+/// dibuja corrido, igual que declarado en el lugar nuevo.
+#[test]
+fn del_catalogo_girado_lo_pone_el_compositor_sin_redibujar() {
+    use motor::q64::{Cuaternion, Vector3};
+    use rustgraph_interfaz::capas::{dibujar_todos, SinRenglones};
+    use rustgraph_logica::{Director, Entrada, Suceso, TensorWidget};
+    let r = del_catalogo_en(20, 30);
+    let mut d = Director::cargar(&r, &app_catalogo(), core::array::from_fn::<_, 4, _>(|_| TensorWidget::nuevo())).unwrap();
+    let mut c = compositor(W, H, 512);
+    pintar_ventana(&mut c);
+    fn boton<'a>(d: &'a Director<'a, [TensorWidget; 4], 4, 0>) -> DelCatalogo<'a, [TensorWidget; 4], 4, 0> {
+        DelCatalogo { director: d, e: 0, textos: &[], renglones: &SinRenglones }
+    }
+    c.rasterizar_todo(&boton(&d), &paleta()).unwrap();
+    let dibujadas = c.capas_dibujadas;
+    let ventana = c.ventana.to_vec();
+    // El botón (20..130, 30..66, centro en 75, 48) girado 90°: de 57 a 93 a lo ancho y de -7 a
+    // 103 a lo alto.
+    let giro = Cuaternion::desde_eje_angulo(Vector3::new(Q64::CERO, Q64::CERO, Q64::UNO), Q64::PI_2);
+    assert!(d.transformar(0, (Q64::CERO, Q64::CERO), giro, Q64::UNO));
+    let mut salida = vec![0u32; px_ventana(W, H)];
+    c.componer(&vista(&mut salida, W, H), Rect::new(0, 0, W, H), [boton(&d)].into_iter());
+    assert_eq!(c.capas_dibujadas, dibujadas, "girarlo no lo vuelve a dibujar");
+    let px = |b: &[u32], x: u32, y: u32| b[(y * W + x) as usize] & 0xFF_FFFF;
+    // Cada píxel de adentro del botón girado es el del botón sin girar que le toca: girar 90°
+    // alrededor de (75, 48) lleva el punto (lx, ly) a (75 + 48 − 1 − ly, lx − 75 + 48).
+    let mut sin_girar = ventana.clone();
+    rustgraph_interfaz::capas::dibujar(&vista(&mut sin_girar, W, H), &paleta(), &{
+        let mut d0 = Director::cargar(&r, &app_catalogo(), core::array::from_fn::<_, 4, _>(|_| TensorWidget::nuevo())).unwrap();
+        d0.vuelta(&Entrada::en(0, 0, Suceso::Nada), 0);
+        d0
+    }, 0, &[]);
+    for ly in 34..62u32 {
+        for lx in 27..126u32 {
+            let (x, y) = (75 + 48 - 1 - ly, lx + 48 - 75);
+            assert!(casi(salida[(y * W + x) as usize], sin_girar[(ly * W + lx) as usize], 2), "({lx}, {ly}) → ({x}, {y})");
+        }
+    }
+    assert_eq!(px(&salida, 25, 48), px(&ventana, 25, 48), "a la izquierda ya no está");
+    // Donde se ve (arriba, donde no hay otro), el ratón lo toca.
+    d.vuelta(&Entrada::en(75, 10, Suceso::Movio), 0);
+    assert_ne!(d.tensor(0).unwrap().bits(rustgraph_logica::tensor::c0::ESTADO) & rustgraph_logica::tensor::estado::ENCIMA, 0);
+    // El dibujo directo no dibuja lo girado.
+    let mut directo = ventana.clone();
+    dibujar_todos(&vista(&mut directo, W, H), &paleta(), &d, &[]);
+    assert_eq!(px(&directo, 75, 10), px(&ventana, 75, 10));
+    // Solo corrido (40, 100): el dibujo directo lo dibuja corrido, igual que declarado ahí.
+    assert!(d.transformar(0, (Q64::de_entero(40), Q64::de_entero(100)), Cuaternion::IDENTIDAD, Q64::UNO));
+    // El puntero se va (estaba encima del girado).
+    d.vuelta(&Entrada::en(0, 0, Suceso::Movio), 0);
+    let mut corrido = ventana.clone();
+    dibujar_todos(&vista(&mut corrido, W, H), &paleta(), &d, &[]);
+    let r2 = del_catalogo_en(60, 130);
+    let mut d2 = Director::cargar(&r2, &app_catalogo(), core::array::from_fn::<_, 4, _>(|_| TensorWidget::nuevo())).unwrap();
+    d2.vuelta(&Entrada::en(0, 0, Suceso::Nada), 0);
+    let mut alla = ventana.clone();
+    let s = vista(&mut alla, W, H);
+    rustgraph_interfaz::capas::dibujar(&s, &paleta(), &d2, 0, &[]);
+    for e in 1..4 {
+        rustgraph_interfaz::capas::dibujar(&vista(&mut alla, W, H), &paleta(), &d, e, &[]);
+    }
+    assert!(corrido == alla, "corrido = declarado en el lugar nuevo");
+}

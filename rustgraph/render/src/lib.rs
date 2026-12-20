@@ -53,6 +53,10 @@ pub struct Surface {
     /// Recorte activo, en las MISMAS coordenadas que la vista (el origen no se
     /// mueve). Toda primitiva pinta solo dentro de él. Por defecto, la vista entera.
     clip: Rect,
+    /// El corrimiento del origen (ver `trasladada`): lo que se dibuja en (x, y) cae en el
+    /// píxel (x − ox, y − oy) de la memoria. Cero en una vista recién hecha.
+    ox: i32,
+    oy: i32,
 }
 
 // SAFETY: la Surface es solo una vista; quien reparte teselas disjuntas entre hilos
@@ -89,7 +93,7 @@ impl Surface {
         g_off: u32,
         b_off: u32,
     ) -> Self {
-        Self { ptr, width, height, stride_px, r_off, g_off, b_off, clip: Rect::new(0, 0, width, height) }
+        Self { ptr, width, height, stride_px, r_off, g_off, b_off, clip: Rect::new(0, 0, width, height), ox: 0, oy: 0 }
     }
 
     /// Otra superficie (otro buffer) con el MISMO formato de color que esta:
@@ -98,7 +102,16 @@ impl Surface {
     /// # Safety
     /// Las mismas condiciones que `new` para `ptr`, `width`, `height` y `stride_px`.
     pub const unsafe fn mismo_formato(&self, ptr: *mut u32, width: u32, height: u32, stride_px: u32) -> Surface {
-        Surface { ptr, width, height, stride_px, r_off: self.r_off, g_off: self.g_off, b_off: self.b_off, clip: Rect::new(0, 0, width, height) }
+        Surface { ptr, width, height, stride_px, r_off: self.r_off, g_off: self.g_off, b_off: self.b_off, clip: Rect::new(0, 0, width, height), ox: 0, oy: 0 }
+    }
+
+    /// La misma memoria, con el origen corrido: lo que se dibuja en (x, y) cae donde esta vista
+    /// dibujaría (x + dx, y + dy). Para dibujar en su propia capa algo que sabe dónde va en la
+    /// pantalla (un widget del catálogo, con su lugar): la capa empieza en su esquina. El
+    /// recorte se corre con el origen; no se pinta nada fuera de la memoria.
+    pub const fn trasladada(&self, dx: i32, dy: i32) -> Surface {
+        let clip = Rect::new(self.clip.x - dx, self.clip.y - dy, self.clip.w, self.clip.h);
+        Surface { clip, ox: self.ox - dx, oy: self.oy - dy, ..*self }
     }
 
     pub const fn width(&self) -> u32 {
@@ -163,8 +176,15 @@ impl Surface {
         ((c.r as u32) << self.r_off) | ((c.g as u32) << self.g_off) | ((c.b as u32) << self.b_off)
     }
 
+    /// Una fila, en las coordenadas de lo que se dibuja (con el origen corrido).
     #[inline]
     fn row(&self, y: u32, x: u32, len: u32) -> &mut [u32] {
+        self.fila_de_memoria((y as i32 - self.oy) as u32, (x as i32 - self.ox) as u32, len)
+    }
+
+    /// Una fila, en las coordenadas de la memoria (sin el corrimiento).
+    #[inline]
+    fn fila_de_memoria(&self, y: u32, x: u32, len: u32) -> &mut [u32] {
         debug_assert!(y < self.height && x as u64 + len as u64 <= self.width as u64);
         // SAFETY: invariante de `new` + comprobaciones de los llamantes (siempre recortado).
         unsafe {
@@ -176,9 +196,10 @@ impl Surface {
     /// Vista de la región `r` (recortada a los límites). `None` si queda vacía.
     pub fn sub(&self, r: Rect) -> Option<Surface> {
         let r = r.intersect(&self.bounds())?;
-        // SAFETY: r está dentro de los límites, el offset cae dentro del buffer.
-        let ptr = unsafe { self.ptr.add(r.y as usize * self.stride_px as usize + r.x as usize) };
-        Some(Surface { ptr, width: r.w, height: r.h, clip: Rect::new(0, 0, r.w, r.h), ..*self })
+        let (x, y) = (r.x - self.ox, r.y - self.oy);
+        // SAFETY: r está dentro del recorte, que está dentro de la memoria: el offset cae adentro.
+        let ptr = unsafe { self.ptr.add(y as usize * self.stride_px as usize + x as usize) };
+        Some(Surface { ptr, width: r.w, height: r.h, clip: Rect::new(0, 0, r.w, r.h), ox: 0, oy: 0, ..*self })
     }
 
     /// Pinta toda la zona pintable (respeta el recorte).
@@ -189,8 +210,9 @@ impl Surface {
     pub fn fill_rect(&self, r: Rect, c: Rgb) {
         let Some(r) = r.intersect(&self.bounds()) else { return };
         let px = self.pack(c);
-        for y in r.y as u32..(r.y as u32 + r.h) {
-            self.row(y, r.x as u32, r.w).fill(px);
+        // Con signo: con el origen corrido, lo recortado puede empezar en negativo.
+        for y in r.y..r.y + r.h as i32 {
+            self.row(y as u32, r.x as u32, r.w).fill(px);
         }
     }
 
@@ -390,15 +412,15 @@ impl Surface {
     /// Degradado vertical (arriba `c1`, abajo `c2`), solo enteros.
     pub fn fill_gradient_rect_v(&self, r: Rect, c1: Rgb, c2: Rgb) {
         let Some(r) = r.intersect(&self.bounds()) else { return };
-        for y in r.y as u32..(r.y as u32 + r.h) {
-            let t = if r.h == 0 { 0 } else { ((y as i32 - r.y) as u64 * 256 / r.h as u64) as u32 };
+        for y in r.y..r.y + r.h as i32 {
+            let t = if r.h == 0 { 0 } else { ((y - r.y) as u64 * 256 / r.h as u64) as u32 };
             let inv = 256u32.saturating_sub(t);
             let rr = ((c1.r as u32 * inv + c2.r as u32 * t) / 256) as u8;
             let gg = ((c1.g as u32 * inv + c2.g as u32 * t) / 256) as u8;
             let bb = ((c1.b as u32 * inv + c2.b as u32 * t) / 256) as u8;
             let px = self.pack(Rgb::new(rr, gg, bb));
-            for x in r.x as u32..(r.x as u32 + r.w) {
-                self.row(y, x, 1)[0] = px;
+            for x in r.x..r.x + r.w as i32 {
+                self.row(y as u32, x as u32, 1)[0] = px;
             }
         }
     }
@@ -551,8 +573,8 @@ impl Surface {
         let off_y = (vis.y as i64 - dy as i64) as u32;
         let mut copied = false;
         for j in 0..vis.h {
-            let d = self.row(vis.y as u32 + j, vis.x as u32, vis.w);
-            let s = src.row(off_y + j, off_x, vis.w);
+            let d = self.row((vis.y + j as i32) as u32, vis.x as u32, vis.w);
+            let s = src.fila_de_memoria(off_y + j, off_x, vis.w);
             d.copy_from_slice(s);
             copied = true;
         }
@@ -567,7 +589,7 @@ impl Surface {
         }
         if self.width == src.width && self.height == src.height {
             for y in 0..self.height {
-                self.row(y, 0, self.width).copy_from_slice(src.row(y, 0, src.width));
+                self.fila_de_memoria(y, 0, self.width).copy_from_slice(src.fila_de_memoria(y, 0, src.width));
             }
             return;
         }
@@ -578,8 +600,8 @@ impl Surface {
         let (qx, rx) = (sw / dw, sw % dw);
         let (mut sy, mut remy) = (0u32, 0u32);
         for y in 0..dh {
-            let d = self.row(y, 0, dw);
-            let s = src.row(sy, 0, sw);
+            let d = self.fila_de_memoria(y, 0, dw);
+            let s = src.fila_de_memoria(sy, 0, sw);
             let (mut sx, mut remx) = (0u32, 0u32);
             for px in d.iter_mut() {
                 *px = s[sx as usize];
@@ -617,7 +639,7 @@ impl Surface {
         if !self.dentro(x, y) {
             return;
         }
-        let idx = y as usize * self.stride_px as usize + x as usize;
+        let idx = (y - self.oy) as usize * self.stride_px as usize + (x - self.ox) as usize;
         // SAFETY: el buffer tiene al menos `stride_px * height` u32 y el punto está
         // dentro de los límites recién comprobados.
         unsafe {
@@ -1048,6 +1070,73 @@ mod tests {
 
     fn surf(buf: &mut Vec<u32>, w: u32, h: u32) -> Surface {
         unsafe { Surface::new(buf.as_mut_ptr(), w, h, w, 16, 8, 0) }
+    }
+
+    /// Lo dibujado en una capa chica con el origen corrido da los mismos píxeles que la misma
+    /// zona dibujada en la pantalla entera (también con un recorte y una sub-vista encima).
+    #[test]
+    fn la_capa_con_el_origen_corrido_es_la_zona_de_la_pantalla() {
+        let escena = |s: &Surface| {
+            s.fill_rect(Rect::new(30, 20, 90, 50), Rgb::new(200, 100, 50));
+            s.fill_rounded_rect(Rect::new(40, 30, 70, 40), 8, Rgb::new(10, 160, 90));
+            s.stroke_rounded_rect(Rect::new(35, 25, 80, 45), 6, 2, Rgb::new(250, 250, 250));
+            s.fill_circle(100, 60, 12, Rgb::new(90, 30, 200));
+            s.draw_line(20, 90, 140, 15, Rgb::new(255, 255, 0));
+            s.velar(Rect::new(50, 40, 60, 20), Rgb::new(0, 0, 0), 120);
+            s.blend_pixel(70, 50, Rgb::new(255, 0, 0), 77);
+            // Lo que empieza afuera, en coordenadas negativas.
+            s.fill_rect(Rect::new(-10, -10, 40, 30), Rgb::new(40, 40, 200));
+            s.fill_rounded_rect(Rect::new(-6, 2, 30, 20), 5, Rgb::new(120, 20, 20));
+            s.fill_circle(0, 0, 9, Rgb::new(220, 220, 220));
+            s.velar(Rect::new(-4, -4, 20, 20), Rgb::new(0, 0, 0), 90);
+            s.draw_line(-20, 5, 30, -8, Rgb::new(0, 255, 255));
+        };
+        let (w, h) = (160u32, 100u32);
+        let mut pantalla = vec![0u32; (w * h) as usize];
+        escena(&surf(&mut pantalla, w, h));
+        // La capa: la zona (32, 18, 96, 64) de la pantalla, en su propia memoria.
+        let z = Rect::new(32, 18, 96, 64);
+        let mut capa = vec![0u32; (z.w * z.h) as usize];
+        escena(&surf(&mut capa, z.w, z.h).trasladada(-z.x, -z.y));
+        for y in 0..z.h {
+            for x in 0..z.w {
+                let p = pantalla[((z.y as u32 + y) * w + z.x as u32 + x) as usize];
+                assert_eq!(capa[(y * z.w + x) as usize], p, "({x}, {y})");
+            }
+        }
+        // Con un recorte y una sub-vista sobre la capa corrida: solo adentro, igual.
+        let mut otra = vec![0u32; (z.w * z.h) as usize];
+        let corrida = surf(&mut otra, z.w, z.h).trasladada(-z.x, -z.y);
+        escena(&corrida.con_recorte(Rect::new(60, 30, 40, 30)));
+        let sub = corrida.sub(Rect::new(100, 50, 20, 20)).unwrap();
+        sub.fill_rect(Rect::new(0, 0, 4, 4), Rgb::new(1, 2, 3));
+        for y in 0..z.h {
+            for x in 0..z.w {
+                let (ax, ay) = (z.x + x as i32, z.y + y as i32);
+                let v = otra[(y * z.w + x) as usize];
+                if (100..104).contains(&ax) && (50..54).contains(&ay) {
+                    assert_eq!(v, surf(&mut vec![0], 1, 1).pack(Rgb::new(1, 2, 3)));
+                } else if (60..100).contains(&ax) && (30..60).contains(&ay) {
+                    assert_eq!(v, pantalla[(ay as u32 * w + ax as u32) as usize]);
+                } else {
+                    assert_eq!(v, 0, "afuera del recorte no se pinta: ({ax}, {ay})");
+                }
+            }
+        }
+        // Lo que cae fuera de la memoria no se pinta ni rompe nada.
+        let mut chica = vec![0u32; 16];
+        surf(&mut chica, 4, 4).trasladada(-1000, 1000).fill_rect(Rect::new(0, 0, 3000, 3000), Rgb::new(9, 9, 9));
+        surf(&mut chica, 4, 4).trasladada(-2, -2).fill_rect(Rect::new(0, 0, 3, 3), Rgb::new(9, 9, 9));
+        assert_eq!(chica.iter().filter(|&&v| v != 0).count(), 1, "solo el píxel (2, 2) → (0, 0)");
+        // Corrida al revés (el recorte queda en coordenadas negativas): la escena entera, igual
+        // que en la pantalla corrida 7 a la derecha y 5 abajo.
+        let mut corrida = vec![0u32; (w * h) as usize];
+        escena(&surf(&mut corrida, w, h).trasladada(7, 5));
+        for y in 5..h {
+            for x in 7..w {
+                assert_eq!(corrida[(y * w + x) as usize], pantalla[((y - 5) * w + x - 7) as usize], "({x}, {y})");
+            }
+        }
     }
 
     #[test]

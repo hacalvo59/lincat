@@ -102,12 +102,72 @@ where
 }
 
 /// Lo mismo que [`dibujar_todos`], con los renglones de la app (los títulos de las pestañas).
+///
+/// Un widget corrido (`Director::transformar` con solo un corrimiento) se dibuja corrido, en el
+/// mismo pase. Uno girado o agrandado no se dibuja acá: lo gira y lo estira el compositor, con
+/// su capa (`compositor::DelCatalogo`), sin volver a dibujarlo.
 pub fn dibujar_todos_con<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, textos: &[&str], renglones: &dyn Renglones)
 where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
 {
-    for e in 0..d.len() as u8 {
-        match (d.widget(e), d.tensor(e)) {
+    for pase in Pase::TODOS {
+        for e in 0..d.len() as u8 {
+            if let Some(sv) = vista_de(s, d, e) {
+                dibujar_pase(&sv, p, d, e, textos, renglones, pase);
+            }
+        }
+    }
+}
+
+/// El widget `e` entero (su lista, su ayuda, su globo o su diálogo incluidos), sin su
+/// transformación: lo que va en su capa del compositor.
+pub fn dibujar_uno_con<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, textos: &[&str], renglones: &dyn Renglones)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    for pase in Pase::TODOS {
+        dibujar_pase(s, p, d, e, textos, renglones, pase);
+    }
+}
+
+/// La vista donde se dibuja el widget `e` en el pase directo: corrida si tiene un corrimiento;
+/// `None` si gira o se agranda (eso es del compositor).
+fn vista_de<S, const R: usize, const O: usize>(s: &Surface, d: &Director<S, R, O>, e: u8) -> Option<Surface>
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    use rustgraph_logica::transformacion as tf;
+    let t = d.tensor(e)?;
+    if tf::gira_o_escala(t) {
+        return None;
+    }
+    let (dx, dy) = tf::corrimiento(t);
+    Some(if dx == Q64::CERO && dy == Q64::CERO { *s } else { s.trasladada(dx.redondear() as i32, dy.redondear() as i32) })
+}
+
+/// Los pases del dibujo, de abajo arriba: lo de cada widget; las listas abiertas y la ayuda;
+/// los menús contextuales; los globos; los diálogos.
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Pase {
+    Widgets,
+    Listas,
+    Contextuales,
+    Globos,
+    Dialogos,
+}
+
+impl Pase {
+    const TODOS: [Pase; 5] = [Pase::Widgets, Pase::Listas, Pase::Contextuales, Pase::Globos, Pase::Dialogos];
+}
+
+/// Lo del widget `e` que va en el pase `pase`.
+fn dibujar_pase<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, textos: &[&str], renglones: &dyn Renglones, pase: Pase)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    let (w, t) = (d.widget(e), d.tensor(e));
+    match pase {
+        Pase::Widgets => match (w, t) {
             (Some(widget::PESTANAS), _) => dibujar_pestanas(s, p, d, e, renglones),
             (Some(widget::LISTA), _) => dibujar_lista_app(s, p, d, e, renglones),
             (Some(widget::ARBOL), _) => dibujar_arbol(s, p, d, e, renglones),
@@ -116,37 +176,33 @@ where
                     renglones.dibujar_vista(e, s, p, r);
                 }
             }
-            // La desplegable y el menú, sin su lista (va al final).
+            // La desplegable y el menú, sin su lista (va después).
             (Some(widget::DESPLEGABLE), Some(t)) => dibujar_desplegable_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), true, false),
             (Some(widget::MENU), Some(t)) => dibujar_menu_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), true, false),
             (Some(widget::CONTEXTUAL), _) => {}
             (Some(widget::TITULO), _) => dibujar_titulo_partes(s, p, d, e, textos, true, false),
             _ => dibujar(s, p, d, e, textos),
-        }
-    }
-    for e in 0..d.len() as u8 {
-        match (d.widget(e), d.tensor(e)) {
+        },
+        Pase::Listas => match (w, t) {
             (Some(widget::DESPLEGABLE), Some(t)) => dibujar_desplegable_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), false, true),
             (Some(widget::MENU), Some(t)) => dibujar_menu_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), false, true),
             (Some(widget::TITULO), _) => dibujar_titulo_partes(s, p, d, e, textos, false, true),
             (Some(widget::HERRAMIENTA), _) => dibujar_ayuda(s, p, d, e),
             _ => {}
+        },
+        Pase::Contextuales => {
+            if w == Some(widget::CONTEXTUAL) {
+                dibujar_contextual(s, p, d, e, textos);
+            }
         }
-    }
-    for e in 0..d.len() as u8 {
-        if d.widget(e) == Some(widget::CONTEXTUAL) {
-            dibujar_contextual(s, p, d, e, textos);
+        // Los globos, encima de lo que explican (y debajo de un diálogo abierto).
+        Pase::Globos => {
+            if w == Some(widget::GLOBO) {
+                dibujar_globo(s, p, d, e);
+            }
         }
-    }
-    // Los globos, encima de lo que explican (y debajo de un diálogo abierto).
-    for e in 0..d.len() as u8 {
-        if d.widget(e) == Some(widget::GLOBO) {
-            dibujar_globo(s, p, d, e);
-        }
-    }
-    // Los diálogos, encima de todo (oscurecen lo de atrás).
-    for e in 0..d.len() as u8 {
-        match (d.widget(e), d.tensor(e)) {
+        // Los diálogos, encima de todo (oscurecen lo de atrás).
+        Pase::Dialogos => match (w, t) {
             (Some(widget::DIALOGO | widget::PEDIR), _) => dibujar_dialogo(s, p, d, e, textos, renglones),
             (Some(widget::ARCHIVOS), Some(t)) => {
                 if let Some(r) = lugar_visible(t).filter(|_| t.encendida(capa::CONTENIDO)) {
@@ -154,7 +210,7 @@ where
                 }
             }
             _ => {}
-        }
+        },
     }
 }
 

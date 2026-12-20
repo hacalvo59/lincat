@@ -1131,6 +1131,19 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         (self.widget(e) == Some(widget::DIVISOR)).then(|| crate::divisor::partes(self.tensor(e).expect("la entidad existe")))
     }
 
+    /// Mueve, gira o agranda la entidad `e`: cuánto se corre su centro (en píxeles), el giro
+    /// (un cuaternión; en la pantalla, alrededor del eje que sale de ella) y la escala. Cambia
+    /// solo su capa 0: el dibujo no se repite (lo gira y lo estira el compositor) y lo de
+    /// alrededor no se entera. El ratón la toca donde se la ve. `false` si no existe o si la
+    /// escala no es mayor que cero.
+    pub fn transformar(&mut self, e: u8, corrimiento: (Q64, Q64), giro: motor::q64::Cuaternion, escala: Q64) -> bool {
+        if (e as usize) >= self.n || escala <= Q64::CERO {
+            return false;
+        }
+        crate::transformacion::poner(&mut self.tensores.as_mut()[e as usize], corrimiento, giro.normalizado(), escala);
+        true
+    }
+
     /// ¿Tiene el foco la entidad `e`? (La app se lo dice al contenido de una vista:
     /// `editor.poner_foco(d.tiene_foco(e))`.)
     pub fn tiene_foco(&self, e: u8) -> bool {
@@ -1262,8 +1275,16 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             }
             t.poner_bits(c0::ESTADO, est);
             let i = self.nodo_de[e] as usize;
+            // Girado, agrandado o corrido: el puntero se lleva al widget sin transformar (se lo
+            // toca donde se lo ve).
+            let e_suya = if crate::transformacion::transformado(t) {
+                let (x, y) = crate::transformacion::al_widget(t, e_vuelta.x, e_vuelta.y);
+                Entrada { x, y, ..e_vuelta }
+            } else {
+                e_vuelta
+            };
             for g in &self.plan[i][..self.largo[i] as usize] {
-                g(t, &e_vuelta);
+                g(t, &e_suya);
             }
             // Tocado: la opción elegida lleva a la suya (la caja, el menú); si no tiene opciones,
             // a la de la fila (el botón). Cambiado (la casilla, el deslizador, la desplegable):
@@ -1920,5 +1941,37 @@ mod tests {
         d.vuelta(&Entrada::en(300, 120, Suceso::Clic), 0);
         let s = d.vuelta(&Entrada::en(300, 120, Suceso::Suelto), 0);
         assert_eq!(s.funciones(), &[0]);
+    }
+
+    #[test]
+    fn girado_o_agrandado_se_toca_donde_se_ve() {
+        use motor::q64::{Cuaternion, Vector3};
+        let mut r: Relaciones<4, 0> = Relaciones::nueva();
+        r.agregar(widget::BOTON, "Correr", Lugar::En([q(100), q(100), q(100), q(40)]), "preguntar").unwrap();
+        let mut ts = tensores();
+        let mut d = Director::cargar(&r, &app(), &mut ts).unwrap();
+        let encima = |d: &mut Director<&mut [TensorWidget; 4], 4, 0>, x, y| {
+            d.vuelta(&Entrada::en(x, y, Suceso::Movio), 0);
+            d.tensor(0).unwrap().bits(c0::ESTADO) & estado::ENCIMA != 0
+        };
+        assert!(encima(&mut d, 110, 120) && !encima(&mut d, 150, 80));
+        // Girado 90° alrededor de su centro (150, 120): ahora va de 130 a 170 y de 70 a 170.
+        let giro = Cuaternion::desde_eje_angulo(Vector3::new(Q64::CERO, Q64::CERO, Q64::UNO), Q64::PI_2);
+        assert!(d.transformar(0, (Q64::CERO, Q64::CERO), giro, Q64::UNO));
+        assert!(encima(&mut d, 150, 80), "arriba, donde se lo ve girado");
+        assert!(!encima(&mut d, 110, 120), "a la izquierda ya no está");
+        // El clic donde se lo ve lo toca.
+        d.vuelta(&Entrada::en(150, 160, Suceso::Clic), 0);
+        let s = d.vuelta(&Entrada::en(150, 160, Suceso::Suelto), 0);
+        assert_eq!(s.funciones(), &[0]);
+        // Al doble y corrido 200 a la derecha: de 250 a 450 y de 80 a 160.
+        assert!(d.transformar(0, (q(200), Q64::CERO), Cuaternion::IDENTIDAD, q(2)));
+        assert!(encima(&mut d, 260, 85) && encima(&mut d, 440, 155) && !encima(&mut d, 150, 120));
+        // Sin escala no se puede; una entidad que no existe, tampoco.
+        assert!(!d.transformar(0, (Q64::CERO, Q64::CERO), Cuaternion::IDENTIDAD, Q64::CERO));
+        assert!(!d.transformar(9, (Q64::CERO, Q64::CERO), Cuaternion::IDENTIDAD, Q64::UNO));
+        // De vuelta como era.
+        assert!(d.transformar(0, (Q64::CERO, Q64::CERO), Cuaternion::IDENTIDAD, Q64::UNO));
+        assert!(encima(&mut d, 110, 120) && !crate::transformacion::transformado(d.tensor(0).unwrap()));
     }
 }

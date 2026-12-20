@@ -85,6 +85,9 @@ dependencies = [
  "escritorio",
  "motor",
  "rustgraph-aspecto",
+ "rustgraph-catalogo",
+ "rustgraph-interfaz",
+ "rustgraph-logica",
  "rustgraph-render",
 ]
 

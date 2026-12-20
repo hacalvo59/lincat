@@ -218,6 +218,8 @@ impl TensorWidget {
         t.dato[0][c0::MARCADO as usize] = Q64(NINGUNO as i128);
         t.dato[0][c0::ELEGIDO as usize] = Q64(NINGUNO as i128);
         t.dato[0][c0::ESCALA as usize] = Q64::UNO;
+        // Sin giro: el cuaternión identidad (w = 1).
+        t.dato[0][c0::GIRO as usize] = Q64::UNO;
         t
     }
 

@@ -28,6 +28,9 @@ use motor::q64::Q64;
 use motor::Rect;
 use rustgraph_render::Surface;
 
+mod catalogo;
+pub use catalogo::DelCatalogo;
+
 /// Píxeles de cada bloque de la reserva (64 × 64).
 pub const PX_BLOQUE: usize = 64 * 64;
 /// Tope de bloques que se administran (16 MB de capas).
@@ -149,6 +152,11 @@ pub trait Widget {
     /// base (`r` ya mide el tamaño base por la densidad). Más densidad = dibujar todo más
     /// grande (el texto, los radios, la sombra), no estirar.
     fn rasterizar(&self, id_matriz: u8, s: &Surface, r: Rect, densidad: Q64, p: &Paleta);
+    /// ¿Se dibuja siempre a densidad 1? (Un widget del catálogo: su dibujo no sabe agrandar; al
+    /// verse más grande, su capa se estira con bilineal.)
+    fn densidad_fija(&self) -> bool {
+        false
+    }
 }
 
 /// Una referencia a un widget también es un widget (para pasar `&cuadro` o un valor armado en
@@ -171,6 +179,9 @@ impl<T: Widget + ?Sized> Widget for &T {
     }
     fn rasterizar(&self, m: u8, s: &Surface, r: Rect, densidad: Q64, p: &Paleta) {
         (**self).rasterizar(m, s, r, densidad, p)
+    }
+    fn densidad_fija(&self) -> bool {
+        (**self).densidad_fija()
     }
 }
 
@@ -570,7 +581,7 @@ impl<'a> Compositor<'a> {
                 if let Some(af) = w.afin() {
                     let esc = af.escala();
                     let o = oid as usize;
-                    if hay_que_redibujar(esc, self.densidad[o]) {
+                    if !w.densidad_fija() && hay_que_redibujar(esc, self.densidad[o]) {
                         self.densidad[o] = densidad_para(esc);
                         for (mm, c) in self.capas[o].iter().enumerate() {
                             if c.is_some() {
