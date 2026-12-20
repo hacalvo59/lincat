@@ -178,7 +178,12 @@ fn tabla(s: &Surface, p: &Paleta, x: i32, mut y: i32, d: &D, f: &Ficha) {
             }
             "Capa 0 · Transformación y control".to_string()
         } else {
-            if c == capa::RESERVA && matches!(d.widget(f.ent), Some(widget::CAMPO | widget::PEDIR)) {
+            if c == capa::RESERVA && d.widget(f.ent) == Some(widget::LINEA) {
+                let l = d.linea(f.ent).unwrap();
+                lineas.push("no se dibuja: guarda el texto en UTF-8, 16 bytes por casilla".to_string());
+                lineas.push(format!("TEXTO (casillas 1-16) = «{}»", l.texto()));
+                lineas.push(format!("LARGO (casilla 17) = {} bytes ({} letras)", l.texto().len(), l.texto().chars().count()));
+            } else if c == capa::RESERVA && matches!(d.widget(f.ent), Some(widget::CAMPO | widget::PEDIR)) {
                 let campo = d.campo(f.ent).unwrap();
                 lineas.push("no se dibuja: guarda el texto, 16 bytes por casilla".to_string());
                 lineas.push(format!("TEXTO (casillas 1-16) = «{}»", campo.texto()));
@@ -205,6 +210,10 @@ fn tabla(s: &Surface, p: &Paleta, x: i32, mut y: i32, d: &D, f: &Ficha) {
                     lineas.push(format!("CURSOR (26) = {} · ANCLA (27) = {} · MODO (31) = {}", t.entero_cn(cn::CURSOR), t.entero_cn(cn::ANCLA), t.entero_cn(cn::MODO)));
                     lineas.push(format!("DESP (28) = {} · DESPV (29) = {} · ANCHO_UTIL (30) = {}", t.entero_cn(cn::DESP), t.entero_cn(cn::DESPV), t.entero_cn(cn::ANCHO_UTIL)));
                     lineas.push(format!("ULTIMO_NS (21) = {} (el momento de la vuelta: el parpadeo) · APRETADA (11) = {}", t.entero_cn(cn::ULTIMO_NS), t.entero_cn(cn::APRETADA)));
+                }
+                if d.widget(f.ent) == Some(widget::LINEA) {
+                    let m = t.entero_cn(cn::MODO);
+                    lineas.push(format!("CURSOR (26) = {} (en bytes) · MODO (31) = {m} (bit 0 oculto, bit 1 con barra; del 8, la tecla muerta)", t.entero_cn(cn::CURSOR)));
                 }
                 if d.widget(f.ent) == Some(widget::DIVISOR) {
                     let [a, b, c] = d.partir_divisor(f.ent).unwrap();
@@ -307,7 +316,9 @@ pub fn vueltas(dir: &str, p: &Paleta, sufijo: &str, f: &Ficha) {
         // como haría la app, el evento de cada vuelta que avisa «entrada».
         reiniciar_contenido(d.widget(f.ent));
         for (k, (_, (px, py), su)) in f.vueltas[..=i].iter().enumerate() {
-            let s = d.vuelta(&Entrada::en(x + px, y + py, *su).en_momento(k as u64 * paso_ns), 0);
+            // La línea escribe con el teclado de la entrada: el latinoamericano (la ñ, ´ + o = ó).
+            let teclado = rustgraph_teclado::Teclado::nuevo(if d.widget(f.ent) == Some(widget::LINEA) { rustgraph_teclado::Distribucion::Latinoamerica } else { rustgraph_teclado::Distribucion::Us });
+            let s = d.vuelta(&Entrada::en(x + px, y + py, *su).en_momento(k as u64 * paso_ns).con_teclado(teclado), 0);
             for &fun in s.funciones() {
                 pasar_al_contenido(&mut d, f.ent, f.funciones[fun as usize], &evento_de(*su, x + px, y + py));
             }
@@ -1711,6 +1722,85 @@ pub fn campo_casos() -> Vec<Caso> {
     ]
 }
 
+// ── El campo de una línea ───────────────────────────────────────────────────
+
+const ORDENES_LINEA: &[&str] = &["buscar", "aceptar"];
+
+/// El campo de una línea (entidad 0) en (x, y), de `w` × 34, con el campo `c` (texto, modo).
+fn linea_con(x: i64, y: i64, w: i64, c: &rustgraph_entrada_texto::linea::CampoLinea) -> D {
+    use rustgraph_catalogo::aviso;
+    let mut d = armar_con(ORDENES_LINEA, &[], |r| {
+        r.agregar(widget::LINEA, "Buscar una pieza", en(x, y, w, 34), "buscar").unwrap();
+        r.al(aviso::ACEPTAR, "aceptar").unwrap();
+    });
+    d.poner_linea(0, c).unwrap();
+    d
+}
+
+fn linea_texto(t: &str) -> rustgraph_entrada_texto::linea::CampoLinea {
+    let mut c = rustgraph_entrada_texto::linea::CampoLinea::nuevo();
+    assert!(c.fijar(t));
+    c
+}
+
+fn armar_linea(x: i64, y: i64) -> D {
+    linea_con(x, y, 300, &linea_texto("cajón"))
+}
+
+pub const LINEA: Ficha = Ficha {
+    archivo: "linea",
+    ent: 0,
+    renglones: &SinRenglones,
+    nombre: "El campo de una línea",
+    funciones: ORDENES_LINEA,
+    armar: armar_linea,
+    tam: (330, 100),
+    en: (10, 13),
+    pinta: ["", "la caja con su anillo, el texto (o sus puntos), el cursor y lo que se ve vacío (su etiqueta)", "", "", "", "", ""],
+    preparar: |d, x, y| {
+        vuelta(d, x + 250, y + 17, Suceso::Clic);
+    },
+    marcas: &[((-40, -50), (0, 0), 0), ((40, 80), (40, 17), 1), ((150, 80), (62, 20), 1)],
+    vueltas: &[
+        ("cargado: poner_texto(«cajón»)", (-12, -12), Suceso::Nada),
+        ("clic: el foco", (250, 17), Suceso::Clic),
+        ("espacio: «cambiado»", (250, 17), Suceso::Tecla(57)),
+        ("la ñ (teclado latinoamericano)", (250, 17), Suceso::Tecla(39)),
+        ("la tecla muerta ´: espera", (250, 17), Suceso::Tecla(26)),
+        ("o: ´ + o = ó; «cambiado»", (250, 17), Suceso::Tecla(24)),
+        ("Enter: «aceptar»", (250, 17), Suceso::Tecla(codigo::ENTER)),
+        ("clic afuera: pierde el foco", (320, 90), Suceso::Clic),
+    ],
+};
+
+pub fn linea_casos() -> Vec<Caso> {
+    let (x, y) = LINEA.en;
+    let con = move |w: i64, c: rustgraph_entrada_texto::linea::CampoLinea, foco: bool| {
+        let mut d = linea_con(x, y, w, &c);
+        if foco {
+            vuelta(&mut d, x + 20, y + 17, Suceso::Clic);
+        }
+        d
+    };
+    vec![
+        caso("vacío y sin foco: lo que se ve vacío", move |s, p| dibujar_todos(s, p, &con(300, linea_texto(""), false), &[])),
+        caso("con el foco: anillo y cursor", move |s, p| dibujar_todos(s, p, &con(300, linea_texto("cajón de herrajes"), true), &[])),
+        caso("acentos y eñes: «año, pestaña, ñandú»", move |s, p| dibujar_todos(s, p, &con(300, linea_texto("año, pestaña, ñandú"), true), &[])),
+        caso("c.oculto = true: una clave", move |s, p| {
+            let mut c = linea_texto("contraseña");
+            c.oculto = true;
+            dibujar_todos(s, p, &con(300, c, true), &[]);
+        }),
+        caso("texto largo: se corre", move |s, p| dibujar_todos(s, p, &con(160, linea_texto("un nombre de archivo bastante largo.nc"), true), &[])),
+        caso("ojo CONTENIDO apagado", move |s, p| {
+            let mut d = con(300, linea_texto("cajón"), true);
+            assert!(d.encender(0, capa::CONTENIDO, false));
+            dibujar_todos(s, p, &d, &[]);
+        }),
+        caso("p.acento verde (el anillo)", move |s, p| dibujar_todos(s, &verde(p), &con(300, linea_texto("cajón"), true), &[])),
+    ]
+}
+
 // ── El diálogo que pide un texto ────────────────────────────────────────────
 
 const ORDENES_PEDIR: &[&str] = &["renombrar", "cancelar", "cambio", "cerrar_archivo"];
@@ -2334,4 +2424,5 @@ pub fn todas_las_fichas(dir: &str, p: &Paleta, sufijo: &str) {
     todas(dir, p, sufijo, &GLOBO, &globo_casos());
     todas(dir, p, sufijo, &VISTA, &vista_casos());
     todas(dir, p, sufijo, &ARCHIVOS, &archivos_casos());
+    todas(dir, p, sufijo, &LINEA, &linea_casos());
 }

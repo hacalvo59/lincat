@@ -5,6 +5,7 @@
 use bus::Evento;
 use motor::q64::Q64;
 use motor::Point2D;
+use rustgraph_teclado::{Distribucion, Teclado};
 
 /// Qué pasó en la vuelta.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -47,6 +48,10 @@ pub struct Entrada {
     pub ns: u64,
     /// La tecla de mayúsculas está apretada (Mayús + Tab va para atrás; desde la versión 10).
     pub mayus: bool,
+    /// El teclado de la app: su distribución y sus Mayús, Ctrl, Alt y AltGr (con él escribe el
+    /// campo de una línea: acentos, eñes, teclas muertas; desde la versión 15). Sin decirlo,
+    /// el de EE. UU. sin nada apretado.
+    pub teclado: Teclado,
 }
 
 /// Dos clics en la misma fila con esto o menos de diferencia son un doble clic.
@@ -55,7 +60,7 @@ pub const DOBLE_CLIC_NS: u64 = 450_000_000;
 impl Entrada {
     /// El puntero en (`x`, `y`) píxeles enteros.
     pub const fn en(x: i64, y: i64, suceso: Suceso) -> Entrada {
-        Entrada { x: Q64::de_entero(x), y: Q64::de_entero(y), suceso, ns: 0, mayus: false }
+        Entrada { x: Q64::de_entero(x), y: Q64::de_entero(y), suceso, ns: 0, mayus: false, teclado: Teclado::nuevo(Distribucion::Us) }
     }
 
     /// La misma entrada, en el momento `ns` (nanosegundos).
@@ -67,6 +72,12 @@ impl Entrada {
     /// teclado).
     pub const fn con_mayus(self, mayus: bool) -> Entrada {
         Entrada { mayus, ..self }
+    }
+
+    /// La misma entrada, con el teclado de la app (su distribución y lo que tiene apretado;
+    /// también su Mayús).
+    pub const fn con_teclado(self, teclado: Teclado) -> Entrada {
+        Entrada { teclado, mayus: teclado.mayus, ..self }
     }
 
     /// La entrada de un evento del bus. `puntero`: dónde estaba el ratón (para los sucesos

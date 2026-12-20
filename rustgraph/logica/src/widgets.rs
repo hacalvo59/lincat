@@ -73,7 +73,7 @@ const fn bit(n: u8) -> u8 {
 }
 
 /// Los widgets, en el orden del catálogo.
-pub const WIDGETS: [DefWidget; 28] = [
+pub const WIDGETS: [DefWidget; 29] = [
     DefWidget {
         numero: widget::CAJA,
         logica: logica::CAJA,
@@ -441,6 +441,19 @@ pub const WIDGETS: [DefWidget; 28] = [
         enfocable: false,
         valor: Valor::Sin,
         tamano: [720, 480],
+        contenedor: Contenedor::No,
+    },
+    // El campo de una línea: su texto (UTF-8) en la Reserva, el cursor y el modo en el
+    // Contenido; su etiqueta es lo que se ve con el campo vacío.
+    DefWidget {
+        numero: widget::LINEA,
+        logica: logica::LINEA,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: true,
+        valor: Valor::Sin,
+        tamano: [240, 34],
         contenedor: Contenedor::No,
     },
 ];

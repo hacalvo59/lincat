@@ -47,6 +47,7 @@ where
         Some(widget::SEPARADOR) => dibujar_separador(s, p, d, e),
         Some(widget::DIALOGO | widget::PEDIR) => {}
         Some(widget::CAMPO) => dibujar_campo(s, p, d, e),
+        Some(widget::LINEA) => dibujar_linea(s, p, d, e),
         Some(widget::PROGRESO) => dibujar_progreso(s, p, d, e),
         Some(widget::DIVISOR) => dibujar_divisor(s, p, d, e),
         Some(widget::GLOBO | widget::VISTA | widget::ARCHIVOS) => {}
@@ -226,6 +227,21 @@ where
     }
     let mut c = rustgraph_logica::campo::campo(t);
     c.dibujar(s, p, r, t.entero_cn(cn::ULTIMO_NS).max(0) as u64, d.etiqueta(e).unwrap_or(""));
+}
+
+/// El campo de una línea de la entidad `e`, leído del tensor: el `CampoLinea` de siempre armado
+/// con lo que guarda (el texto con acentos y eñes, el cursor, el modo; el foco, del estado), con
+/// su etiqueta como lo que se ve vacío. Todo en el Contenido.
+pub fn dibujar_linea<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    let Some(t) = d.tensor(e) else { return };
+    let Some(r) = lugar_visible(t) else { return };
+    if !t.encendida(capa::CONTENIDO) {
+        return;
+    }
+    rustgraph_logica::linea::linea(t).dibujar(s, p, r, d.etiqueta(e).unwrap_or(""));
 }
 
 // ── El diálogo ──────────────────────────────────────────────────────────────
@@ -3203,6 +3219,120 @@ mod tests {
         let app2 = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(600), q(400)] };
         let err = Director::cargar(&r2, &app2, [TensorWidget::nuevo()]).err().expect("sin botones");
         assert!(err.escribir(&mut b).unwrap().starts_with("el diálogo «Mudo» no tiene botones"));
+    }
+
+    /// El campo de una línea leído del tensor da los mismos píxeles, deja el mismo texto y toma
+    /// las mismas teclas que el CampoLinea de siempre manejado a mano, con el teclado
+    /// latinoamericano (acentos, eñes, teclas muertas, Mayús y AltGr); avisa «cambiado» al
+    /// cambiar el texto y «aceptar» con Enter.
+    #[test]
+    fn el_campo_de_una_linea_del_tensor_es_el_de_siempre() {
+        use motor::Point2D;
+        use rustgraph_entrada_texto::linea::CampoLinea;
+        use rustgraph_logica::Suceso;
+        use rustgraph_teclado::{codigo, Distribucion, Teclado};
+        let q = Q64::de_entero;
+        let (ancho, alto) = (360u32, 80u32);
+        #[derive(Copy, Clone)]
+        enum Paso { Clic(i32, i32), Tecla(u32), Mayus(u32), AltGr(u32) }
+        use Paso::*;
+        let clic = Clic(60, 27);
+        let con = |teclas: &[Paso]| [&[clic][..], teclas].concat();
+        // c a m i ´ o n
+        let camion = [Tecla(46), Tecla(30), Tecla(50), Tecla(23), Tecla(26), Tecla(24), Tecla(49)];
+        // (nombre, ancho, oculto, con barra, distribución, texto de entrada, pasos)
+        let casos: std::vec::Vec<(&str, u32, bool, bool, Distribucion, &str, std::vec::Vec<Paso>)> = std::vec![
+            ("vacío: el marcador", 240, false, false, Distribucion::Latinoamerica, "", std::vec![]),
+            ("un clic: el foco", 240, false, false, Distribucion::Latinoamerica, "", std::vec![clic]),
+            ("«camión» con la tecla muerta", 240, false, false, Distribucion::Latinoamerica, "", con(&camion)),
+            ("la tecla muerta espera", 240, false, false, Distribucion::Latinoamerica, "", con(&[Tecla(46), Tecla(26)])),
+            ("´ + b: los dos", 240, false, false, Distribucion::Latinoamerica, "", con(&[Tecla(26), Tecla(48)])),
+            ("la eñe y Mayús", 240, false, false, Distribucion::Latinoamerica, "", con(&[Mayus(25), Tecla(23), Tecla(39), Tecla(18)])),
+            ("AltGr: la arroba", 240, false, false, Distribucion::Latinoamerica, "", con(&[Tecla(23), Tecla(49), Tecla(32), Tecla(24), AltGr(16)])),
+            ("retroceso sobre la ñ", 240, false, false, Distribucion::Latinoamerica, "año", con(&[Tecla(codigo::IZQUIERDA), Tecla(codigo::RETROCESO)])),
+            ("inicio y suprimir", 240, false, false, Distribucion::Latinoamerica, "ñandú", con(&[Tecla(codigo::INICIO), Tecla(codigo::SUPRIMIR), Tecla(codigo::DERECHA)])),
+            ("la «/» no va", 240, false, false, Distribucion::Us, "a", con(&[Tecla(53), Tecla(48)])),
+            ("con barra, la «/» va", 240, false, true, Distribucion::Us, "a", con(&[Tecla(53), Tecla(48)])),
+            ("oculto: puntos", 240, true, false, Distribucion::Latinoamerica, "", con(&camion)),
+            ("texto largo: se corre", 160, false, false, Distribucion::Latinoamerica, "un nombre de archivo bastante largo", con(&[Tecla(codigo::FIN)])),
+            ("Enter: «aceptar»", 240, false, false, Distribucion::Latinoamerica, "pieza", con(&[Tecla(codigo::ENTER)])),
+            ("una tecla que no hace nada no es suya", 240, false, false, Distribucion::Latinoamerica, "pieza", con(&[Tecla(codigo::F5)])),
+            ("clic afuera: sin foco", 240, false, false, Distribucion::Latinoamerica, "", con(&[Tecla(30), Clic(300, 70), Tecla(30)])),
+        ];
+        for p in [Paleta::oscura(), Paleta::clara()] {
+            for (nombre, w, oculto, barra, dist, inicial, pasos) in &casos {
+                let mut r: Relaciones<1, 0> = Relaciones::nueva();
+                r.agregar(widget::LINEA, "Buscar", Lugar::En([q(10), q(10), q(*w as i64), q(34)]), "cambio").unwrap();
+                r.al(rustgraph_catalogo::aviso::ACEPTAR, "aceptar").unwrap();
+                let app = Aplicacion { funciones: &["cambio", "aceptar"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(ancho as i64), q(alto as i64)] };
+                let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+                let rect = Rect::new(10, 10, *w, 34);
+                let mut v = CampoLinea::nuevo();
+                v.oculto = *oculto;
+                v.con_barra = *barra;
+                assert!(v.fijar(inicial));
+                d.poner_linea(0, &v).unwrap();
+                for &paso in pasos.iter() {
+                    let antes = std::string::String::from(v.texto());
+                    let mut teclado = Teclado::nuevo(*dist);
+                    // El de siempre, a mano.
+                    let (entrada, suya) = match paso {
+                        Clic(x, y) => {
+                            v.foco = rect.contains(Point2D::new(x, y));
+                            (Entrada::en(x as i64, y as i64, Suceso::Clic), v.foco)
+                        }
+                        Tecla(k) | Mayus(k) | AltGr(k) => {
+                            teclado.mayus = matches!(paso, Mayus(_));
+                            teclado.altgr = matches!(paso, AltGr(_));
+                            let suya = v.foco && (k == codigo::ENTER || {
+                                let p0 = v.partes();
+                                v.tecla(k, &teclado) || v.partes() != p0
+                            });
+                            (Entrada::en(60, 27, Suceso::Tecla(k)).con_teclado(teclado), suya)
+                        }
+                    };
+                    let aceptar = v.foco && matches!(paso, Tecla(codigo::ENTER));
+                    let s = d.vuelta(&entrada, 0);
+                    assert_eq!(s.tomado, suya, "{nombre}: si la tecla es suya");
+                    let cambio = v.texto() != antes;
+                    let esperadas: std::vec::Vec<u16> = [cambio.then_some(0), aceptar.then_some(1)].into_iter().flatten().collect();
+                    assert_eq!(s.funciones(), &esperadas[..], "{nombre}");
+                    let guardado = d.linea(0).unwrap();
+                    assert_eq!((guardado.partes(), guardado.foco), (v.partes(), v.foco), "{nombre}: lo guardado");
+                }
+                let pintar = |f: &dyn Fn(&Surface)| {
+                    let mut px = std::vec![0u32; (ancho * alto) as usize];
+                    // SAFETY: el buffer mide ancho × alto y vive mientras se usa la vista.
+                    let s = unsafe { Surface::new(px.as_mut_ptr(), ancho, alto, ancho, 16, 8, 0) };
+                    s.fill_rect(Rect::new(0, 0, ancho, alto), p.fondo);
+                    f(&s);
+                    px
+                };
+                let a = pintar(&|s| dibujar_todos(s, &p, &d, &[]));
+                let b = pintar(&|s| v.dibujar(s, &p, rect, "Buscar"));
+                assert!(a == b, "{nombre}");
+            }
+        }
+        // Lo que no entra, el texto de siempre y lo que no es un campo de una línea; Tab pasa el
+        // foco (no escribe).
+        let mut r: Relaciones<3, 0> = Relaciones::nueva();
+        r.agregar(widget::LINEA, "Nombre", Lugar::En([q(0), q(0), q(200), q(34)]), "").unwrap();
+        r.agregar(widget::LINEA, "Clave", Lugar::En([q(0), q(40), q(200), q(34)]), "").unwrap();
+        r.agregar(widget::ETIQUETA, "x", Lugar::En([q(0), q(80), q(50), q(20)]), "").unwrap();
+        let app = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(300), q(120)] };
+        let mut d = Director::cargar(&r, &app, core::array::from_fn::<_, 3, _>(|_| TensorWidget::nuevo())).unwrap();
+        d.poner_texto(0, "señal").unwrap();
+        assert_eq!(d.linea(0).unwrap().texto(), "señal");
+        let largo = "ñ".repeat(128);
+        let e = d.poner_texto(0, &largo).unwrap_err();
+        assert_eq!((e.tipo, e.tiene, e.entran), (rustgraph_logica::TipoError::TextoDeMas, 256, 255));
+        assert_eq!(d.linea(0).unwrap().texto(), "señal", "si no entra, no cambia");
+        assert_eq!(d.poner_linea(2, &CampoLinea::nuevo()).unwrap_err().tipo, rustgraph_logica::TipoError::NoLlevaRenglones);
+        assert!(d.linea(2).is_none());
+        d.vuelta(&Entrada::en(10, 10, Suceso::Clic), 0);
+        let s = d.vuelta(&Entrada::en(10, 10, Suceso::Tecla(codigo::TAB)), 0);
+        assert!(s.tomado && d.tiene_foco(1) && !d.tiene_foco(0));
+        assert_eq!(d.linea(0).unwrap().texto(), "señal");
     }
 
     /// El campo leído del tensor da los mismos píxeles, y deja el mismo texto, que el Campo de

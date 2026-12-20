@@ -24,7 +24,7 @@
 
 /// La versión de todos los catálogos juntos. Sube cuando se agrega un número; nunca se cambia
 /// lo que un número ya significa.
-pub const VERSION: u16 = 14;
+pub const VERSION: u16 = 15;
 
 /// Los catálogos.
 pub mod cat {
@@ -279,9 +279,13 @@ pub mod funcion {
     /// El diálogo de archivos: abierto, todo suceso es suyo y de su contenido (avisa
     /// «entrada»); lo de abajo no ve nada (desde la versión 14).
     pub const PASAR_TODO_A_SU_CONTENIDO: u8 = 59;
+    /// El campo de una línea: con el foco, la tecla escribe con la distribución del teclado de
+    /// la entrada (acentos, eñes, teclas muertas: ´ + a = á), borra o mueve el cursor; si
+    /// cambió el texto avisa «cambiado», y Enter avisa «aceptar» (desde la versión 15).
+    pub const ESCRIBIR_EN_LA_LINEA: u8 = 60;
 }
 
-pub const FUNCIONES: [Entrada; 59] = [
+pub const FUNCIONES: [Entrada; 60] = [
     entrada(funcion::ENCIMA, "puntero encima"),
     entrada(funcion::CERCA, "puntero cerca"),
     entrada(funcion::TOMAR, "tomar el suceso"),
@@ -341,6 +345,7 @@ pub const FUNCIONES: [Entrada; 59] = [
     entrada(funcion::MOSTRAR_AL_QUEDARSE_QUIETO, "mostrar al quedarse quieto"),
     entrada(funcion::PASAR_A_SU_CONTENIDO, "pasar a su contenido"),
     entrada(funcion::PASAR_TODO_A_SU_CONTENIDO, "pasar todo a su contenido"),
+    entrada(funcion::ESCRIBIR_EN_LA_LINEA, "escribir en la línea"),
 ];
 
 /// Los bits del aviso de un widget: el número es el bit (se suman con OR sin perder nada).
@@ -467,9 +472,12 @@ pub mod widget {
     /// está abierta tapa todo; su contenido es el módulo que lee las carpetas (desde la
     /// versión 14).
     pub const ARCHIVOS: u8 = 28;
+    /// Un renglón donde se escribe con acentos y eñes (un nombre de archivo, una búsqueda,
+    /// una clave): hasta 255 bytes de UTF-8 en el tensor (desde la versión 15).
+    pub const LINEA: u8 = 29;
 }
 
-pub const WIDGETS: [Entrada; 28] = [
+pub const WIDGETS: [Entrada; 29] = [
     entrada(widget::CAJA, "caja"),
     entrada(widget::BOTON, "boton"),
     entrada(widget::ETIQUETA, "etiqueta"),
@@ -498,6 +506,7 @@ pub const WIDGETS: [Entrada; 28] = [
     entrada(widget::GLOBO, "globo"),
     entrada(widget::VISTA, "vista"),
     entrada(widget::ARCHIVOS, "archivos"),
+    entrada(widget::LINEA, "linea"),
 ];
 
 /// Los íconos: el número va en la casilla `ICONO` de la capa Contenido de un widget, y el
@@ -646,9 +655,12 @@ pub mod logica {
     pub const VISTA: u8 = 21;
     /// El del diálogo de archivos: abierto, todo es de su contenido (desde la versión 14).
     pub const ARCHIVOS: u8 = 22;
+    /// El del campo de una línea: se enfoca con el clic o Tab y se escribe con la
+    /// distribución del teclado (desde la versión 15).
+    pub const LINEA: u8 = 23;
 }
 
-pub const LOGICA: [Entrada; 22] = [
+pub const LOGICA: [Entrada; 23] = [
     entrada(logica::CAJA, "caja"),
     entrada(logica::BOTON, "boton"),
     entrada(logica::ETIQUETA, "etiqueta"),
@@ -671,6 +683,7 @@ pub const LOGICA: [Entrada; 22] = [
     entrada(logica::GLOBO, "globo"),
     entrada(logica::VISTA, "vista"),
     entrada(logica::ARCHIVOS, "archivos"),
+    entrada(logica::LINEA, "linea"),
 ];
 
 /// Las filas de un catálogo (`None` si el catálogo no existe).

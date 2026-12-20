@@ -81,6 +81,8 @@ const ANCHO_CURSOR: u32 = 2;
 
 /// Códigos de tecla evdev que entiende el campo (los mismos que publica
 /// `Evento::TeclaPresionada`; ver `input`).
+pub mod linea;
+
 pub mod tecla {
     pub const RETROCESO: u32 = 14;
     pub const ENTER: u32 = 28;

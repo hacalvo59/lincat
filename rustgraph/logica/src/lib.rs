@@ -24,6 +24,7 @@ pub mod dialogo;
 pub mod divisor;
 pub mod globo;
 pub mod vista;
+pub mod linea;
 pub mod pedir;
 pub mod director;
 pub mod entrada;

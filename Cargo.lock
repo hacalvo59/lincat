@@ -266,6 +266,7 @@ dependencies = [
  "motor",
  "rustgraph-aspecto",
  "rustgraph-render",
+ "rustgraph-teclado",
  "rustgraph-texto",
 ]
 

@@ -244,7 +244,7 @@ impl ErrorCarga {
             TipoError::MuyAncha => write!(w, "la lista de «{n}» no entra a lo ancho en su lugar (el panel de la caja, la zona del menú contextual); acortá los textos de sus opciones"),
             TipoError::FaltanTensores => write!(w, "hay {t} widgets y diste lugar para {e}; da más lugar (bytes_memoria)"),
             TipoError::DemasiadosRenglones => write!(w, "diste {t} renglones a «{n}» y lleva {e}; cerrá algunos (pestañas, carpetas) antes de abrir otro"),
-            TipoError::NoLlevaRenglones => write!(w, "el widget de la fila {} no lleva renglones de la app (los llevan las pestañas, con poner_renglones, la lista, con poner_cuantos, el árbol, con poner_filas, el diálogo, con abrir_dialogo, el que pide un texto, con pedir_texto, y el campo, con poner_texto)", self.entidad),
+            TipoError::NoLlevaRenglones => write!(w, "el widget de la fila {} no lleva renglones de la app (los llevan las pestañas, con poner_renglones, la lista, con poner_cuantos, el árbol, con poner_filas, el diálogo, con abrir_dialogo, el que pide un texto, con pedir_texto, el campo, con poner_texto, y el de una línea, con poner_texto o poner_linea)", self.entidad),
             TipoError::NivelDeMas => write!(w, "una fila de «{n}» está {t} carpetas adentro y el árbol llega hasta {e}"),
             TipoError::TextoDeMas => write!(w, "el texto de «{n}» ocupa {t} y entran {e}; acortalo"),
             TipoError::CaracterNoVa => write!(w, "el campo «{n}» solo lleva ASCII imprimible (y saltos si es de varios renglones): el byte {t} no va"),
@@ -606,6 +606,10 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             // Vacío, sin nada apretado.
             crate::campo::guardar(t, &rustgraph_entrada_texto::Campo::nuevo());
             t.poner_entero_cn(cn::APRETADA, 0);
+        }
+        if fila.widget == widget::LINEA {
+            // Vacío.
+            crate::linea::guardar(t, &rustgraph_entrada_texto::linea::CampoLinea::nuevo());
         }
         if fila.widget == widget::GLOBO {
             // Sin puntero: nada quieto todavía.
@@ -1064,6 +1068,16 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
     /// no es un campo, si el texto pasa de 256 bytes o si lleva un byte que no va (no es ASCII
     /// imprimible, o un salto en un campo de un renglón), y no cambia nada.
     pub fn poner_texto(&mut self, e: u8, texto: &str) -> Result<(), ErrorCarga> {
+        if self.widget(e) == Some(widget::LINEA) {
+            // Con acentos y eñes: si no entra, no cambia nada.
+            let mut c = self.linea(e).expect("es un campo de una línea");
+            if texto.len() > crate::linea::MAX_TEXTO {
+                let nombre = self.rel.fila(e).map_or("", |f| f.etiqueta);
+                return Err(ErrorCarga { nombre, tiene: texto.len(), entran: crate::linea::MAX_TEXTO, ..ErrorCarga::nuevo(TipoError::TextoDeMas, e) });
+            }
+            assert!(c.fijar(texto), "entra: se revisó el largo");
+            return self.poner_linea(e, &c);
+        }
         if self.widget(e) != Some(widget::CAMPO) {
             return Err(ErrorCarga::nuevo(TipoError::NoLlevaRenglones, e));
         }
@@ -1084,6 +1098,21 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         c.ajustar(crate::campo::lugar(t));
         crate::campo::guardar(t, &c);
         Ok(())
+    }
+
+    /// Pone el campo de una línea `e` entero (el texto, el cursor, si se ve oculto, si acepta la
+    /// «/»). El foco no: es del estado.
+    pub fn poner_linea(&mut self, e: u8, c: &rustgraph_entrada_texto::linea::CampoLinea) -> Result<(), ErrorCarga> {
+        if self.widget(e) != Some(widget::LINEA) {
+            return Err(ErrorCarga::nuevo(TipoError::NoLlevaRenglones, e));
+        }
+        crate::linea::guardar(&mut self.tensores.as_mut()[e as usize], c);
+        Ok(())
+    }
+
+    /// El campo de una línea `e`, leído del tensor (su texto: `.texto()`). `None` si no es uno.
+    pub fn linea(&self, e: u8) -> Option<rustgraph_entrada_texto::linea::CampoLinea> {
+        (self.widget(e) == Some(widget::LINEA)).then(|| crate::linea::linea(self.tensor(e).expect("la entidad existe")))
     }
 
     /// El campo `e`, leído del tensor (su texto: `.texto()`); también el de un diálogo que pide
