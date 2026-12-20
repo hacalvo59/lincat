@@ -305,6 +305,7 @@ dependencies = [
  "bus",
  "motor",
  "rustgraph-catalogo",
+ "rustgraph-entrada-texto",
  "rustgraph-teclado",
  "rustgraph-texto",
 ]

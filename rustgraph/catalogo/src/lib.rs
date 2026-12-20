@@ -24,7 +24,7 @@
 
 /// La versión de todos los catálogos juntos. Sube cuando se agrega un número; nunca se cambia
 /// lo que un número ya significa.
-pub const VERSION: u16 = 10;
+pub const VERSION: u16 = 11;
 
 /// Los catálogos.
 pub mod cat {
@@ -247,9 +247,19 @@ pub mod funcion {
     /// Escape avisan «cerrar» y se esconde; Tab y las flechas de los costados marcan otro botón
     /// (desde la versión 10).
     pub const ELEGIR_BOTON: u8 = 49;
+    /// Con el foco, cada tecla escribe, borra o mueve el cursor (Mayús extiende la selección);
+    /// si cambió el texto avisa «cambiado», y Enter en un campo de una línea avisa «aceptar»
+    /// (desde la versión 11).
+    pub const ESCRIBIR: u8 = 50;
+    /// Un clic deja el cursor donde cae; arrastrar con el botón apretado selecciona (desde la
+    /// versión 11).
+    pub const SELECCIONAR_CON_EL_RATON: u8 = 51;
+    /// Acomoda la vista para que el cursor se vea y guarda el momento (para el parpadeo; desde
+    /// la versión 11).
+    pub const AJUSTAR_LA_VISTA: u8 = 52;
 }
 
-pub const FUNCIONES: [Entrada; 49] = [
+pub const FUNCIONES: [Entrada; 52] = [
     entrada(funcion::ENCIMA, "puntero encima"),
     entrada(funcion::CERCA, "puntero cerca"),
     entrada(funcion::TOMAR, "tomar el suceso"),
@@ -299,6 +309,9 @@ pub const FUNCIONES: [Entrada; 49] = [
     entrada(funcion::TOMAR_TODO, "tomar todo"),
     entrada(funcion::MARCAR_BOTON, "marcar el botón"),
     entrada(funcion::ELEGIR_BOTON, "elegir el botón"),
+    entrada(funcion::ESCRIBIR, "escribir"),
+    entrada(funcion::SELECCIONAR_CON_EL_RATON, "seleccionar con el ratón"),
+    entrada(funcion::AJUSTAR_LA_VISTA, "ajustar la vista"),
 ];
 
 /// Los bits del aviso de un widget: el número es el bit (se suman con OR sin perder nada).
@@ -324,11 +337,13 @@ pub mod aviso {
     /// Soltaron un renglón arrastrado fuera del widget (un nodo del árbol; desde la versión 9).
     /// Cuál, en `DE`; dónde, en `PUNTERO_X` y `PUNTERO_Y`.
     pub const AFUERA: u8 = 7;
+    /// Pidieron aceptar lo escrito (Enter en un campo de un renglón; desde la versión 11).
+    pub const ACEPTAR: u8 = 8;
     /// Cuántos hay.
-    pub const N: u8 = 8;
+    pub const N: u8 = 9;
 }
 
-pub const AVISOS: [Entrada; 8] = [
+pub const AVISOS: [Entrada; 9] = [
     entrada(aviso::TOCADO, "tocado"),
     entrada(aviso::CAMBIADO, "cambiado"),
     entrada(aviso::CERRAR, "cerrar"),
@@ -337,6 +352,7 @@ pub const AVISOS: [Entrada; 8] = [
     entrada(aviso::ABRIR, "abrir"),
     entrada(aviso::ALTERNAR, "alternar"),
     entrada(aviso::AFUERA, "afuera"),
+    entrada(aviso::ACEPTAR, "aceptar"),
 ];
 
 /// Los widgets: cada palabra del dialecto. Lo que cada uno enciende y qué nodo usa está en
@@ -395,9 +411,12 @@ pub mod widget {
     /// Una caja en el medio que pide atención (un mensaje, una pregunta): su texto lo da la
     /// app al abrirla y sus botones son sus opciones (desde la versión 10).
     pub const DIALOGO: u8 = 21;
+    /// Un renglón donde se escribe (un nombre, una medida, una clave), o varios: su texto vive
+    /// en el tensor (desde la versión 11).
+    pub const CAMPO: u8 = 22;
 }
 
-pub const WIDGETS: [Entrada; 21] = [
+pub const WIDGETS: [Entrada; 22] = [
     entrada(widget::CAJA, "caja"),
     entrada(widget::BOTON, "boton"),
     entrada(widget::ETIQUETA, "etiqueta"),
@@ -419,6 +438,7 @@ pub const WIDGETS: [Entrada; 21] = [
     entrada(widget::LISTA, "lista"),
     entrada(widget::ARBOL, "arbol"),
     entrada(widget::DIALOGO, "dialogo"),
+    entrada(widget::CAMPO, "campo"),
 ];
 
 /// Los íconos: el número va en la casilla `ICONO` de la capa Contenido de un widget, y el
@@ -549,9 +569,12 @@ pub mod logica {
     /// El del diálogo: mientras está abierto todo es suyo; se elige un botón con el clic,
     /// Enter, Tab o las flechas; Escape o la «×» lo cierran (desde la versión 10).
     pub const DIALOGO: u8 = 16;
+    /// El del campo de texto: se enfoca con el clic o Tab, se escribe, se selecciona con el
+    /// ratón o con Mayús (desde la versión 11).
+    pub const CAMPO: u8 = 17;
 }
 
-pub const LOGICA: [Entrada; 16] = [
+pub const LOGICA: [Entrada; 17] = [
     entrada(logica::CAJA, "caja"),
     entrada(logica::BOTON, "boton"),
     entrada(logica::ETIQUETA, "etiqueta"),
@@ -568,6 +591,7 @@ pub const LOGICA: [Entrada; 16] = [
     entrada(logica::LISTA, "lista"),
     entrada(logica::ARBOL, "arbol"),
     entrada(logica::DIALOGO, "dialogo"),
+    entrada(logica::CAMPO, "campo"),
 ];
 
 /// Las filas de un catálogo (`None` si el catálogo no existe).

@@ -70,7 +70,7 @@ const fn bit(n: u8) -> u8 {
 }
 
 /// Los widgets, en el orden del catálogo.
-pub const WIDGETS: [DefWidget; 21] = [
+pub const WIDGETS: [DefWidget; 22] = [
     DefWidget {
         numero: widget::CAJA,
         logica: logica::CAJA,
@@ -347,6 +347,20 @@ pub const WIDGETS: [DefWidget; 21] = [
         enfocable: false,
         valor: Valor::Sin,
         tamano: [crate::dialogo::ANCHO, 200],
+        contenedor: Contenedor::No,
+    },
+    // El campo de texto: la caja con su anillo de foco, el texto, la selección, el cursor y el
+    // marcador (su etiqueta) van juntos en el Contenido (el campo de siempre los pinta en dos
+    // pases por píxel). El texto va en la Reserva, que no se dibuja.
+    DefWidget {
+        numero: widget::CAMPO,
+        logica: logica::CAMPO,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: true,
+        valor: Valor::Sin,
+        tamano: [240, 34],
         contenedor: Contenedor::No,
     },
 ];

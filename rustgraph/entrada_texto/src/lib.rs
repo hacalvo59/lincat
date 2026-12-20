@@ -125,7 +125,58 @@ pub struct Campo {
     disp: i32,
 }
 
+/// Todo lo que guarda un campo, a la vista: para llevarlo a otro lado (el tensor de un widget)
+/// y traerlo de vuelta igual ([`Campo::partes`], [`Campo::de_partes`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct PartesCampo {
+    pub texto: [u8; CAP_MAX],
+    pub largo: usize,
+    pub cursor: usize,
+    pub ancla: usize,
+    pub contrasena: bool,
+    pub multilinea: bool,
+    pub foco: bool,
+    pub desp: i32,
+    pub despv: i32,
+    pub ancho_util: i32,
+}
+
 impl Campo {
+    /// Lo que guarda, a la vista (después del largo, ceros: lo que quedó de antes no cuenta).
+    pub fn partes(&self) -> PartesCampo {
+        let mut texto = [0u8; CAP_MAX];
+        texto[..self.n].copy_from_slice(&self.b[..self.n]);
+        PartesCampo { texto, largo: self.n, cursor: self.cur, ancla: self.anc, contrasena: self.pass, multilinea: self.multi, foco: self.foco, desp: self.desp, despv: self.despv, ancho_util: self.disp }
+    }
+
+    /// Un campo con esas partes. Lo que no respeta lo que guarda un campo (un largo de más, un
+    /// cursor fuera del texto, un byte que no es ASCII imprimible) da `None`.
+    pub fn de_partes(p: &PartesCampo) -> Option<Self> {
+        if p.largo > CAP_MAX || p.cursor > p.largo || p.ancla > p.largo || (p.contrasena && p.multilinea) {
+            return None;
+        }
+        cabe(str_de(&p.texto[..p.largo]), p.multilinea).ok()?;
+        let mut b = [0u8; CAP_MAX];
+        b[..p.largo].copy_from_slice(&p.texto[..p.largo]);
+        Some(Self { b, n: p.largo, cur: p.cursor, anc: p.ancla, pass: p.contrasena, multi: p.multilinea, foco: p.foco, desp: p.desp, despv: p.despv, disp: p.ancho_util })
+    }
+
+    /// Acomoda la vista a la caja `r` (la misma de [`Campo::dibujar`]): guarda el ancho útil y
+    /// corre el texto para que el cursor se vea. Es lo que hace `dibujar` antes de pintar; quien
+    /// guarda el campo en otro lado lo llama en su vuelta, y el dibujo ya no cambia nada.
+    pub fn ajustar(&mut self, r: Rect) {
+        if r.is_empty() || r.w < 5 || r.h < 5 {
+            return;
+        }
+        let caja = Rect::new(r.x + 2, r.y + 2, r.w - 4, r.h - 4);
+        self.disp = (caja.w as i32 - 2 * PAD).max(0);
+        if self.multi {
+            self.asegurar_scroll_vertical(caja);
+        } else {
+            self.asegurar_scroll(r);
+        }
+    }
+
     /// Campo vacío, sin foco, normal.
     pub const fn nuevo() -> Self {
         Self {
@@ -742,15 +793,9 @@ impl Campo {
             return;
         }
         let caja = Rect::new(r.x + 2, r.y + 2, r.w - 4, r.h - 4);
-        // Ancho útil de texto: lo guardan ARRIBA/ABAJO e INICIO/FIN para
-        // envolver igual que la última caja dibujada.
-        let disp = (caja.w as i32 - 2 * PAD).max(0);
-        self.disp = disp;
-        if self.multi {
-            self.asegurar_scroll_vertical(caja);
-        } else {
-            self.asegurar_scroll(r);
-        }
+        // Ancho útil de texto (lo guardan ARRIBA/ABAJO e INICIO/FIN para envolver igual que la
+        // última caja dibujada) y el texto corrido para que el cursor se vea.
+        self.ajustar(r);
 
         // Colores: con foco el borde es acento (2 px), sin foco un borde fino.
         let (c_ext, c_int) = if self.foco { (p.acento, p.acento) } else { (p.borde(), p.vista) };

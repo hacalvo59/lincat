@@ -46,6 +46,7 @@ where
         Some(widget::HERRAMIENTA) => dibujar_herramienta(s, p, d, e),
         Some(widget::SEPARADOR) => dibujar_separador(s, p, d, e),
         Some(widget::DIALOGO) => {}
+        Some(widget::CAMPO) => dibujar_campo(s, p, d, e),
         _ => {}
     }
 }
@@ -130,6 +131,26 @@ where
             dibujar_dialogo(s, p, d, e, textos, renglones);
         }
     }
+}
+
+// ── El campo de texto ───────────────────────────────────────────────────────
+
+/// El campo de texto de la entidad `e`: el campo de siempre, armado con lo que guarda el tensor
+/// (el texto, el cursor, la selección, lo corrido, el modo y el foco), lo pinta entero en el
+/// Contenido (la caja con su anillo, el texto, la selección, el cursor y, vacío y sin foco, su
+/// etiqueta como marcador). El cursor parpadea según el momento de la última vuelta. No escribe
+/// nada: la vista ya la acomodó la vuelta.
+pub fn dibujar_campo<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    let Some(t) = d.tensor(e) else { return };
+    let Some(r) = lugar_visible(t) else { return };
+    if !t.encendida(capa::CONTENIDO) {
+        return;
+    }
+    let mut c = rustgraph_logica::campo::campo(t);
+    c.dibujar(s, p, r, t.entero_cn(cn::ULTIMO_NS).max(0) as u64, d.etiqueta(e).unwrap_or(""));
 }
 
 // ── El diálogo ──────────────────────────────────────────────────────────────
@@ -2515,9 +2536,9 @@ mod tests {
         // Lo que no entra, y lo que no es un diálogo.
         let mut b = [0u8; 256];
         let err = d.abrir_dialogo(3, &"palabra ".repeat(100)).unwrap_err();
-        assert!(err.escribir(&mut b).unwrap().starts_with("el texto del diálogo «Aviso» ocupa 800 y entran 512"));
+        assert!(err.escribir(&mut b).unwrap().starts_with("el texto de «Aviso» ocupa 800 y entran 512"));
         let err = d.abrir_dialogo(3, &"a\n".repeat(11)).unwrap_err();
-        assert!(err.escribir(&mut b).unwrap().starts_with("el texto del diálogo «Aviso» ocupa 12 y entran 10"));
+        assert!(err.escribir(&mut b).unwrap().starts_with("el texto de «Aviso» ocupa 12 y entran 10"));
         assert!(d.abrir_dialogo(0, "x").is_err() && !d.dialogo_abierto(3));
         // Sin botones no carga.
         let mut r2: Relaciones<1, 0> = Relaciones::nueva();
@@ -2525,6 +2546,140 @@ mod tests {
         let app2 = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(600), q(400)] };
         let err = Director::cargar(&r2, &app2, [TensorWidget::nuevo()]).err().expect("sin botones");
         assert!(err.escribir(&mut b).unwrap().starts_with("el diálogo «Mudo» no tiene botones"));
+    }
+
+    /// El campo leído del tensor da los mismos píxeles, y deja el mismo texto, que el Campo de
+    /// siempre manejado a mano (el foco con el clic, el clic y el arrastre, las teclas), paso a
+    /// paso; y avisa «cambiado» al cambiar el texto y «aceptar» con Enter.
+    #[test]
+    fn el_campo_del_tensor_es_el_de_siempre() {
+        use motor::Point2D;
+        use rustgraph_entrada_texto::Campo;
+        use rustgraph_logica::Suceso;
+        use rustgraph_teclado::codigo;
+        let q = Q64::de_entero;
+        let (ancho, alto) = (360u32, 140u32);
+        #[derive(Copy, Clone)]
+        enum Paso { Clic(i32, i32), Mover(i32, i32), Suelto(i32, i32), Tecla(u32), Mayus(u32), Momento(u64) }
+        use Paso::*;
+        // Las teclas de «hola mundo» (evdev).
+        const HOLA: &[Paso] = &[Tecla(35), Tecla(24), Tecla(38), Tecla(30), Tecla(57), Tecla(50), Tecla(22), Tecla(49), Tecla(32), Tecla(24)];
+        let hola_y = |mas: &[Paso]| [&[Clic(60, 27)][..], HOLA, mas].concat();
+        // (nombre, lugar, contraseña, varios renglones, texto de entrada, pasos)
+        let casos: std::vec::Vec<(&str, [i32; 4], bool, bool, &str, std::vec::Vec<Paso>)> = std::vec![
+            ("vacío: el marcador", [10, 10, 240, 34], false, false, "", std::vec![]),
+            ("un clic: el foco y el cursor", [10, 10, 240, 34], false, false, "", std::vec![Clic(60, 27)]),
+            ("el cursor apagado (otro momento)", [10, 10, 240, 34], false, false, "", std::vec![Clic(60, 27), Momento(600_000_000)]),
+            ("escribir «hola mundo»", [10, 10, 240, 34], false, false, "", hola_y(&[])),
+            ("Mayús + Inicio: selecciona", [10, 10, 240, 34], false, false, "", hola_y(&[Mayus(codigo::INICIO)])),
+            ("seleccionar y escribir encima", [10, 10, 240, 34], false, false, "", hola_y(&[Mayus(codigo::IZQUIERDA), Mayus(codigo::IZQUIERDA), Tecla(45)])),
+            ("retroceso y suprimir", [10, 10, 240, 34], false, false, "", hola_y(&[Tecla(codigo::RETROCESO), Tecla(codigo::INICIO), Tecla(codigo::SUPRIMIR)])),
+            ("arrastrar con el ratón", [10, 10, 240, 34], false, false, "una medida de 25 mm", std::vec![Clic(30, 27), Mover(120, 27), Suelto(120, 27)]),
+            ("mover sin apretar no selecciona", [10, 10, 240, 34], false, false, "una medida de 25 mm", std::vec![Clic(30, 27), Suelto(30, 27), Mover(120, 27)]),
+            ("texto largo: se corre", [10, 10, 160, 34], false, false, "un texto bastante largo que no entra", std::vec![Clic(150, 27), Tecla(codigo::FIN)]),
+            ("Enter: «aceptar»", [10, 10, 240, 34], false, false, "", hola_y(&[Tecla(codigo::ENTER)])),
+            ("clic afuera: sin foco", [10, 10, 240, 34], false, false, "", hola_y(&[Clic(300, 120)])),
+            ("contraseña", [10, 10, 240, 34], true, false, "", hola_y(&[Mayus(codigo::IZQUIERDA)])),
+            ("varios renglones", [10, 10, 240, 100], false, true, "", hola_y(&[Tecla(codigo::ENTER), Tecla(35), Tecla(24), Tecla(codigo::ARRIBA)])),
+            ("varios renglones que se envuelven", [10, 10, 160, 60], false, true, "las palabras que no entran bajan al renglon siguiente", std::vec![Clic(40, 30), Tecla(codigo::ABAJO), Tecla(codigo::ABAJO)]),
+        ];
+        for p in [Paleta::oscura(), Paleta::clara()] {
+            for (nombre, l, pass, multi, inicial, pasos) in &casos {
+                let mut r: Relaciones<1, 0> = Relaciones::nueva();
+                r.agregar(widget::CAMPO, "Nombre de la pieza", Lugar::En([q(l[0] as i64), q(l[1] as i64), q(l[2] as i64), q(l[3] as i64)]), "cambio").unwrap();
+                r.al(rustgraph_catalogo::aviso::ACEPTAR, "aceptar").unwrap();
+                let app = Aplicacion { funciones: &["cambio", "aceptar"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(ancho as i64), q(alto as i64)] };
+                let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+                let rect = Rect::new(l[0], l[1], l[2] as u32, l[3] as u32);
+                let mut v = Campo::nuevo();
+                assert!(v.poner_contrasena(*pass) || !*pass);
+                assert!(v.poner_multilinea(*multi) || !*multi);
+                v.con_texto(inicial).unwrap();
+                v.ajustar(rect); // como si ya se hubiera dibujado una vez
+                d.poner_campo(0, &v).unwrap();
+                let (mut ahora, mut apretado, mut puntero) = (0u64, false, (0i64, 0i64));
+                for &paso in pasos.iter() {
+                    let (cambio_antes, tocado_antes) = (v.texto().len(), false);
+                    let _ = cambio_antes;
+                    let mut tocado_viejo = tocado_antes;
+                    let texto_antes = std::string::String::from(v.texto());
+                    // El de siempre, a mano.
+                    let entrada = match paso {
+                        Clic(x, y) => {
+                            let pt = Point2D::new(x, y);
+                            let _ = v.poner_foco(rect.contains(pt));
+                            if rect.contains(pt) {
+                                v.clic(pt, rect);
+                                apretado = true;
+                            }
+                            puntero = (x as i64, y as i64);
+                            Entrada::en(x as i64, y as i64, Suceso::Clic)
+                        }
+                        Mover(x, y) => {
+                            if apretado {
+                                v.arrastrar_a(Point2D::new(x, y), rect);
+                            }
+                            puntero = (x as i64, y as i64);
+                            Entrada::en(x as i64, y as i64, Suceso::Movio)
+                        }
+                        Suelto(x, y) => {
+                            apretado = false;
+                            Entrada::en(x as i64, y as i64, Suceso::Suelto)
+                        }
+                        Tecla(k) | Mayus(k) => {
+                            let mayus = matches!(paso, Mayus(_));
+                            if v.tiene_foco() {
+                                if k == codigo::ENTER && !v.es_multilinea() {
+                                    tocado_viejo = true;
+                                } else {
+                                    v.procesar_tecla(k, mayus);
+                                }
+                            }
+                            Entrada::en(puntero.0, puntero.1, Suceso::Tecla(k)).con_mayus(mayus)
+                        }
+                        Momento(ns) => {
+                            ahora = ns;
+                            Entrada::en(puntero.0, puntero.1, Suceso::Nada)
+                        }
+                    };
+                    v.ajustar(rect);
+                    let s = d.vuelta(&entrada.en_momento(ahora), 0);
+                    let t = d.tensor(0).unwrap();
+                    let av = t.bits(c0::AVISO);
+                    assert_eq!(av & (1 << rustgraph_catalogo::aviso::CAMBIADO) != 0, v.texto() != texto_antes, "{nombre}: «cambiado»");
+                    assert_eq!(av & (1 << rustgraph_catalogo::aviso::ACEPTAR) != 0, tocado_viejo, "{nombre}: «aceptar»");
+                    let esperadas: std::vec::Vec<u16> = [(v.texto() != texto_antes).then_some(0), tocado_viejo.then_some(1)].into_iter().flatten().collect();
+                    assert_eq!(s.funciones(), &esperadas[..], "{nombre}");
+                    assert_eq!(d.campo(0).unwrap().partes(), v.partes(), "{nombre}: lo guardado");
+                }
+                let pintar = |f: &dyn Fn(&Surface)| {
+                    let mut px = std::vec![0u32; (ancho * alto) as usize];
+                    // SAFETY: el buffer mide ancho × alto y vive mientras se usa la vista.
+                    let s = unsafe { Surface::new(px.as_mut_ptr(), ancho, alto, ancho, 16, 8, 0) };
+                    s.fill_rect(Rect::new(0, 0, ancho, alto), p.fondo);
+                    f(&s);
+                    px
+                };
+                let a = pintar(&|s| dibujar_todos(s, &p, &d, &[]));
+                let v = core::cell::RefCell::new(v);
+                let b = pintar(&|s| v.borrow_mut().dibujar(s, &p, rect, ahora, "Nombre de la pieza"));
+                assert!(a == b, "{nombre}");
+            }
+        }
+        // Lo que no entra, lo que no va y lo que no es un campo.
+        let mut r: Relaciones<2, 0> = Relaciones::nueva();
+        r.agregar(widget::CAMPO, "Clave", Lugar::En([q(0), q(0), q(200), q(34)]), "").unwrap();
+        r.agregar(widget::ETIQUETA, "x", Lugar::En([q(0), q(40), q(50), q(20)]), "").unwrap();
+        let app = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(300), q(100)] };
+        let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo(), TensorWidget::nuevo()]).unwrap();
+        let mut b = [0u8; 256];
+        let err = d.poner_texto(0, &"x".repeat(300)).unwrap_err();
+        assert!(err.escribir(&mut b).unwrap().starts_with("el texto de «Clave» ocupa 300 y entran 256"));
+        let err = d.poner_texto(0, "mañana").unwrap_err();
+        assert!(err.escribir(&mut b).unwrap().starts_with("el campo «Clave» solo lleva ASCII imprimible"));
+        assert!(d.poner_texto(1, "x").is_err() && d.campo(1).is_none());
+        d.poner_texto(0, "pieza.nc").unwrap();
+        assert_eq!(d.campo(0).unwrap().texto(), "pieza.nc");
     }
 
     /// Un menú contextual que no entra en su zona lo dice al cargar.

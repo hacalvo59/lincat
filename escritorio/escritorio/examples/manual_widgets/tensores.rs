@@ -178,7 +178,12 @@ fn tabla(s: &Surface, p: &Paleta, x: i32, mut y: i32, d: &D, f: &Ficha) {
             }
             "Capa 0 · Transformación y control".to_string()
         } else {
-            if c == capa::RESERVA && d.widget(f.ent) == Some(widget::ARBOL) {
+            if c == capa::RESERVA && d.widget(f.ent) == Some(widget::CAMPO) {
+                let campo = d.campo(f.ent).unwrap();
+                lineas.push("no se dibuja: guarda el texto, 16 bytes por casilla".to_string());
+                lineas.push(format!("TEXTO (casillas 1-16) = «{}»", campo.texto()));
+                lineas.push(format!("LARGO (casilla 17) = {}", campo.texto().len()));
+            } else if c == capa::RESERVA && d.widget(f.ent) == Some(widget::ARBOL) {
                 use rustgraph_logica::arbol as ar;
                 lineas.push("no se dibuja: guarda las filas que se ven, un byte cada una".to_string());
                 let filas: Vec<String> = (0..rustgraph_logica::lista::cuantas(t)).map(|k| format!("{:08b}", ar::fila(t, k).byte())).collect();
@@ -195,6 +200,11 @@ fn tabla(s: &Surface, p: &Paleta, x: i32, mut y: i32, d: &D, f: &Ficha) {
                     lineas.push(format!("DESDE (9) = {} · PEDIDO (13) = {}", t.entero_cn(cn::DESDE), t.entero_cn(cn::PEDIDO)));
                     lineas.push(format!("ULTIMO (20) = {} · ULTIMO_NS (21) = {} (el último clic, para el doble)", t.entero_cn(cn::ULTIMO), t.entero_cn(cn::ULTIMO_NS)));
                     lineas.push(format!("PUNTERO (22, 23) = {} {} (dónde quedó el puntero)", t.entero_cn(cn::PUNTERO_X), t.entero_cn(cn::PUNTERO_Y)));
+                }
+                if d.widget(f.ent) == Some(widget::CAMPO) {
+                    lineas.push(format!("CURSOR (26) = {} · ANCLA (27) = {} · MODO (31) = {}", t.entero_cn(cn::CURSOR), t.entero_cn(cn::ANCLA), t.entero_cn(cn::MODO)));
+                    lineas.push(format!("DESP (28) = {} · DESPV (29) = {} · ANCHO_UTIL (30) = {}", t.entero_cn(cn::DESP), t.entero_cn(cn::DESPV), t.entero_cn(cn::ANCHO_UTIL)));
+                    lineas.push(format!("ULTIMO_NS (21) = {} (el momento de la vuelta: el parpadeo) · APRETADA (11) = {}", t.entero_cn(cn::ULTIMO_NS), t.entero_cn(cn::APRETADA)));
                 }
                 if d.widget(f.ent) == Some(widget::DIALOGO) {
                     lineas.push(format!("LINEAS (25) = {} (los renglones del texto, contados al abrir)", t.entero_cn(cn::LINEAS)));
@@ -1586,6 +1596,93 @@ pub fn dialogo_casos() -> Vec<Caso> {
     ]
 }
 
+// ── El campo de texto ───────────────────────────────────────────────────────
+
+const ORDENES_CAMPO: &[&str] = &["cambio", "aceptar"];
+
+/// El campo (entidad 0) en (x, y), de `w` × `h`, con el campo `c` (texto, modo).
+fn campo_con(x: i64, y: i64, w: i64, h: i64, c: &rustgraph_entrada_texto::Campo) -> D {
+    use rustgraph_catalogo::aviso;
+    let mut d = armar_con(ORDENES_CAMPO, &[], |r| {
+        r.agregar(widget::CAMPO, "Nombre de la pieza", en(x, y, w, h), "cambio").unwrap();
+        r.al(aviso::ACEPTAR, "aceptar").unwrap();
+    });
+    d.poner_campo(0, c).unwrap();
+    d
+}
+
+fn con_texto(t: &str) -> rustgraph_entrada_texto::Campo {
+    let mut c = rustgraph_entrada_texto::Campo::nuevo();
+    c.con_texto(t).unwrap();
+    c
+}
+
+fn armar_campo(x: i64, y: i64) -> D {
+    campo_con(x, y, 300, 34, &con_texto("tapa lateral"))
+}
+
+pub const CAMPO: Ficha = Ficha {
+    archivo: "campo",
+    ent: 0,
+    renglones: &SinRenglones,
+    nombre: "El campo de texto",
+    funciones: ORDENES_CAMPO,
+    armar: armar_campo,
+    tam: (330, 100),
+    en: (10, 13),
+    pinta: ["", "la caja con su anillo, el texto, la selección, el cursor y el marcador (su etiqueta)", "", "", "", "", ""],
+    preparar: |d, x, y| {
+        vuelta(d, x + 250, y + 17, Suceso::Clic);
+        vuelta(d, x + 250, y + 17, Suceso::Suelto);
+    },
+    marcas: &[((-40, -50), (0, 0), 0), ((40, 80), (40, 17), 1), ((150, 80), (101, 17), 1), ((260, 80), (299, 20), 1)],
+    vueltas: &[
+        ("cargado: poner_texto", (-12, -12), Suceso::Nada),
+        ("clic al final: el foco y el cursor", (250, 17), Suceso::Clic),
+        ("soltar", (250, 17), Suceso::Suelto),
+        ("retroceso: «cambiado»", (250, 17), Suceso::Tecla(codigo::RETROCESO)),
+        ("la tecla S: «cambiado»", (250, 17), Suceso::Tecla(31)),
+        ("Enter: «aceptar»", (250, 17), Suceso::Tecla(codigo::ENTER)),
+        ("clic al principio", (16, 17), Suceso::Clic),
+        ("arrastrar: selecciona", (60, 17), Suceso::Movio),
+    ],
+};
+
+pub fn campo_casos() -> Vec<Caso> {
+    let (x, y) = CAMPO.en;
+    let con = move |w: i64, h: i64, c: rustgraph_entrada_texto::Campo, pasos: &'static [(i64, i64, Suceso)]| {
+        let mut d = campo_con(x, y, w, h, &c);
+        for &(px, py, su) in pasos {
+            vuelta(&mut d, x + px, y + py, su);
+        }
+        d
+    };
+    const FOCO: &[(i64, i64, Suceso)] = &[(250, 17, Suceso::Clic), (250, 17, Suceso::Suelto)];
+    const ELEGIR: &[(i64, i64, Suceso)] = &[(16, 17, Suceso::Clic), (60, 17, Suceso::Movio), (60, 17, Suceso::Suelto)];
+    vec![
+        caso("vacío y sin foco: el marcador", move |s, p| dibujar_todos(s, p, &con(300, 34, con_texto(""), &[]), &[])),
+        caso("un clic: el foco y el cursor", move |s, p| dibujar_todos(s, p, &con(300, 34, con_texto("tapa lateral"), FOCO), &[])),
+        caso("arrastrar: la selección", move |s, p| dibujar_todos(s, p, &con(300, 34, con_texto("tapa lateral"), ELEGIR), &[])),
+        caso("Campo::poner_contrasena(true)", move |s, p| {
+            let mut c = con_texto("secreto");
+            let _ = c.poner_contrasena(true);
+            dibujar_todos(s, p, &con(300, 34, c, FOCO), &[]);
+        }),
+        caso("Campo::poner_multilinea(true)", move |s, p| {
+            let mut c = con_texto("una nota larga que se parte en renglones al llegar al borde");
+            let _ = c.poner_multilinea(true);
+            dibujar_todos(s, p, &con(300, 74, c, FOCO), &[]);
+        }),
+        caso("texto largo: se corre", move |s, p| dibujar_todos(s, p, &con(160, 34, con_texto("un texto que no entra en el campo"), FOCO), &[])),
+        caso("en otro momento: el cursor apagado", move |s, p| {
+            let mut d = con(300, 34, con_texto("tapa lateral"), FOCO);
+            d.vuelta(&Entrada::en(0, 0, Suceso::Nada).en_momento(600_000_000), 0);
+            dibujar_todos(s, p, &d, &[]);
+        }),
+        caso("p.acento verde (anillo y selección)", move |s, p| dibujar_todos(s, &verde(p), &con(300, 34, con_texto("tapa lateral"), ELEGIR), &[])),
+    ]
+}
+
 /// Todas las fichas.
 pub fn todas_las_fichas(dir: &str, p: &Paleta, sufijo: &str) {
     todas(dir, p, sufijo, &ETIQUETA, &etiqueta_casos());
@@ -1604,4 +1701,5 @@ pub fn todas_las_fichas(dir: &str, p: &Paleta, sufijo: &str) {
     todas(dir, p, sufijo, &LISTA, &lista_casos());
     todas(dir, p, sufijo, &ARBOL, &arbol_casos());
     todas(dir, p, sufijo, &DIALOGO, &dialogo_casos());
+    todas(dir, p, sufijo, &CAMPO, &campo_casos());
 }

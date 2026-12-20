@@ -166,6 +166,8 @@ pub enum TipoError {
     TextoDeMas,
     /// Un diálogo sin botones (sus opciones).
     SinBotones,
+    /// Un texto para un campo con un byte que no va (no es ASCII imprimible).
+    CaracterNoVa,
     /// Las relaciones se declararon para una versión de los catálogos más nueva que la de este
     /// RustGraph (usan números que acá todavía no existen).
     OtraVersion,
@@ -242,9 +244,10 @@ impl ErrorCarga {
             TipoError::MuyAncha => write!(w, "la lista de «{n}» no entra a lo ancho en su lugar (el panel de la caja, la zona del menú contextual); acortá los textos de sus opciones"),
             TipoError::FaltanTensores => write!(w, "hay {t} widgets y diste lugar para {e}; da más lugar (bytes_memoria)"),
             TipoError::DemasiadosRenglones => write!(w, "diste {t} renglones a «{n}» y lleva {e}; cerrá algunos (pestañas, carpetas) antes de abrir otro"),
-            TipoError::NoLlevaRenglones => write!(w, "el widget de la fila {} no lleva renglones de la app (los llevan las pestañas, con poner_renglones, la lista, con poner_cuantos, el árbol, con poner_filas, y el diálogo, con abrir_dialogo)", self.entidad),
+            TipoError::NoLlevaRenglones => write!(w, "el widget de la fila {} no lleva renglones de la app (los llevan las pestañas, con poner_renglones, la lista, con poner_cuantos, el árbol, con poner_filas, el diálogo, con abrir_dialogo, y el campo, con poner_texto)", self.entidad),
             TipoError::NivelDeMas => write!(w, "una fila de «{n}» está {t} carpetas adentro y el árbol llega hasta {e}"),
-            TipoError::TextoDeMas => write!(w, "el texto del diálogo «{n}» ocupa {t} y entran {e} (512 bytes en 10 renglones de 52 letras); acortalo"),
+            TipoError::TextoDeMas => write!(w, "el texto de «{n}» ocupa {t} y entran {e}; acortalo"),
+            TipoError::CaracterNoVa => write!(w, "el campo «{n}» solo lleva ASCII imprimible (y saltos si es de varios renglones): el byte {t} no va"),
             TipoError::SinBotones => write!(w, "el diálogo «{n}» no tiene botones; escribí sus opciones debajo (de una a tres)"),
             TipoError::OtraVersion => write!(w, "las relaciones son de la versión {t} de los catálogos y este RustGraph tiene la {e}; actualizá RustGraph"),
         }
@@ -493,6 +496,11 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             pestanas::poner(t, cn::DE, tensor::NINGUNO);
             t.poner_entero_cn(cn::PUNTERO_X, tensor::SIN_PUNTERO);
             t.poner_entero_cn(cn::PUNTERO_Y, tensor::SIN_PUNTERO);
+        }
+        if fila.widget == widget::CAMPO {
+            // Vacío, sin nada apretado.
+            crate::campo::guardar(t, &rustgraph_entrada_texto::Campo::nuevo());
+            t.poner_entero_cn(cn::APRETADA, 0);
         }
         if fila.widget == widget::DIALOGO {
             // Sin botones no se puede contestar.
@@ -892,6 +900,39 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         }
         dl::abrir(&mut self.tensores.as_mut()[e as usize], lineas as i64);
         Ok(())
+    }
+
+    /// Pone el texto del campo `e` (el cursor queda al final, sin selección). Dice si el widget
+    /// no es un campo, si el texto pasa de 256 bytes o si lleva un byte que no va (no es ASCII
+    /// imprimible, o un salto en un campo de un renglón), y no cambia nada.
+    pub fn poner_texto(&mut self, e: u8, texto: &str) -> Result<(), ErrorCarga> {
+        let mut c = self.campo(e).ok_or(ErrorCarga::nuevo(TipoError::NoLlevaRenglones, e))?;
+        let nombre = self.rel.fila(e).map_or("", |f| f.etiqueta);
+        match c.con_texto(texto) {
+            Ok(_) => {}
+            Err(rustgraph_entrada_texto::NoCabe::Largo { tiene }) => return Err(ErrorCarga { nombre, tiene, entran: crate::campo::MAX_TEXTO, ..ErrorCarga::nuevo(TipoError::TextoDeMas, e) }),
+            Err(rustgraph_entrada_texto::NoCabe::Caracter { posicion }) => return Err(ErrorCarga { nombre, tiene: posicion, ..ErrorCarga::nuevo(TipoError::CaracterNoVa, e) }),
+        }
+        self.poner_campo(e, &c)
+    }
+
+    /// Pone el campo `e` entero (el texto, el cursor, la selección, el modo: con
+    /// `Campo::poner_contrasena`, `Campo::poner_multilinea`). El foco no: es del estado.
+    pub fn poner_campo(&mut self, e: u8, c: &rustgraph_entrada_texto::Campo) -> Result<(), ErrorCarga> {
+        if self.widget(e) != Some(widget::CAMPO) {
+            return Err(ErrorCarga::nuevo(TipoError::NoLlevaRenglones, e));
+        }
+        let t = &mut self.tensores.as_mut()[e as usize];
+        crate::campo::guardar(t, c);
+        let mut c = crate::campo::campo(t);
+        c.ajustar(crate::campo::lugar(t));
+        crate::campo::guardar(t, &c);
+        Ok(())
+    }
+
+    /// El campo `e`, leído del tensor (su texto: `.texto()`). `None` si no es un campo.
+    pub fn campo(&self, e: u8) -> Option<rustgraph_entrada_texto::Campo> {
+        (self.widget(e) == Some(widget::CAMPO)).then(|| crate::campo::campo(self.tensor(e).expect("la entidad existe")))
     }
 
     /// ¿Está abierto el diálogo `e`?

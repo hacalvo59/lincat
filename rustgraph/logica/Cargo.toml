@@ -10,3 +10,4 @@ motor = { path = "../../modulos/motor" }
 rustgraph-catalogo = { path = "../catalogo" }
 rustgraph-teclado = { path = "../teclado" }
 rustgraph-texto = { path = "../texto" }
+rustgraph-entrada-texto = { path = "../entrada_texto" }

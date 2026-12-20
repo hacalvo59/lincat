@@ -113,6 +113,16 @@ pub mod cn {
     /// En la capa Contenido del diálogo (desde la versión 10): cuántos renglones ocupa su texto
     /// (lo cuenta `abrir_dialogo`). La caja va en `ZONA`.
     pub const LINEAS: u8 = 25;
+    /// En la capa Contenido del campo (desde la versión 11): el cursor y el ancla de la
+    /// selección (en bytes), cuánto se corrió el texto a lo ancho y a lo alto, el ancho útil
+    /// y el modo (bit 0: contraseña; bit 1: varios renglones). El texto va en la capa Reserva
+    /// (casillas 1 a 16; su largo, en la 17) y el momento de la última vuelta en `ULTIMO_NS`.
+    pub const CURSOR: u8 = 26;
+    pub const ANCLA: u8 = 27;
+    pub const DESP: u8 = 28;
+    pub const DESPV: u8 = 29;
+    pub const ANCHO_UTIL: u8 = 30;
+    pub const MODO: u8 = 31;
 }
 
 /// Un puntero que todavía no se movió (lejos de todo).
