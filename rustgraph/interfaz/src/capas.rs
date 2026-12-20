@@ -4136,6 +4136,34 @@ mod tests {
     }
 
     #[test]
+    fn la_lista_abierta_recibe_el_clic_antes_que_lo_de_abajo() {
+        // La lista de la desplegable abierta tapa un botón declarado después: el clic es de la
+        // lista (va encima de todo), no del botón.
+        use rustgraph_logica::Suceso;
+        let q = Q64::de_entero;
+        let mut r: Relaciones<2, 3> = Relaciones::nueva();
+        r.agregar(widget::DESPLEGABLE, "Madera", Lugar::En([q(0), q(0), q(150), q(30)]), "madera").unwrap();
+        for o in ["Pino", "Roble", "Cedro"] {
+            r.opcion(Opcion::nueva(o, "")).unwrap();
+        }
+        r.agregar(widget::BOTON, "Borrar", Lugar::En([q(0), q(40), q(150), q(100)]), "borrar").unwrap();
+        let app = Aplicacion { funciones: &["madera", "borrar"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(400), q(300)] };
+        let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo(), TensorWidget::nuevo()]).unwrap();
+        d.vuelta(&Entrada::en(10, 10, Suceso::Clic), 0);
+        let [x, y, _, _] = d.tensor(0).unwrap().rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X)).map(|v| v.piso());
+        let (x, y) = (x + 20, y + medida::MARGEN + medida::ALTO_OPCION + 10);
+        assert!(y > 40 && y < 140, "el renglón «Roble» está sobre el botón");
+        d.vuelta(&Entrada::en(x, y, Suceso::Movio), 0);
+        let s = d.vuelta(&Entrada::en(x, y, Suceso::Clic), 0);
+        d.vuelta(&Entrada::en(x, y, Suceso::Suelto), 0);
+        assert_eq!((s.funciones(), d.valor(0)), (&[0u16][..], Some(q(1))), "eligió «Roble» y no tocó «Borrar»");
+        // Cerrada, el mismo clic es del botón.
+        d.vuelta(&Entrada::en(x, y, Suceso::Clic), 0);
+        let s = d.vuelta(&Entrada::en(x, y, Suceso::Suelto), 0);
+        assert_eq!(s.funciones(), &[1]);
+    }
+
+    #[test]
     fn la_desplegable_y_el_menu_eligen() {
         use rustgraph_logica::Suceso;
         use rustgraph_teclado::codigo;

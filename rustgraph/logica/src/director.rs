@@ -1186,6 +1186,13 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         Ok(())
     }
 
+    /// La pantalla cambió de tamaño (o la app quiere que lo suyo no pase de un lugar: una
+    /// ventana que es la pantalla de su tabla). Lo que se coloque desde ahora (`poner_lugar`,
+    /// `poner_cuantos`) se mide con esta: las listas llegan hasta su pie. Lo ya colocado queda.
+    pub fn poner_pantalla(&mut self, pantalla: [Q64; 2]) {
+        self.pantalla = pantalla;
+    }
+
     /// Un widget de lugar fijo (`Lugar::En`) pasa a `r`: la app acomoda sus widgets a la pantalla
     /// o a un panel que cambió de tamaño. Se vuelven a colocar todos (lo de adentro sigue a lo de
     /// afuera). Si el widget no es de lugar fijo, o algo ya no entra, lo dice y queda todo como
@@ -1592,7 +1599,13 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         // clic va antes que todos al moverse y al soltar (un clic nuevo empieza de cero).
         let captor = if matches!(e_vuelta.suceso, Suceso::Movio | Suceso::Suelto) && (self.captura as usize) < self.n { Some(self.captura as usize) } else { None };
         let mut tomo_el_clic = None;
-        for e in captor.into_iter().chain((0..self.n).rev().filter(|&e| Some(e) != captor)) {
+        // Después, los que tienen su lista abierta: va encima de todo (se dibuja al final), así
+        // que el ratón le llega antes que a lo de abajo, aunque esté declarado más arriba.
+        let abierta: u128 = (0..self.n).filter(|&e| self.tensores.as_ref()[e].bits(c0::ESTADO) & estado::ABIERTO != 0).fold(0, |b, e| b | 1 << e);
+        let otro = move |e: usize| Some(e) != captor;
+        let primero = (0..self.n).rev().filter(move |&e| otro(e) && abierta & (1 << e) != 0);
+        let despues = (0..self.n).rev().filter(move |&e| otro(e) && abierta & (1 << e) == 0);
+        for e in captor.into_iter().chain(primero).chain(despues) {
             let fila = *self.rel.fila(e as u8).expect("la fila existe");
             if self.con_ver[e] {
                 self.ver_contextual(e as u8, condiciones);
