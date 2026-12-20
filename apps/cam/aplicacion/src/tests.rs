@@ -17,37 +17,55 @@ const W: u32 = 1280;
 const H: u32 = 800;
 const S: u64 = 1_000_000_000;
 
+std::thread_local! {
+    /// Las reservas de la prueba que corre en este hilo: se devuelven cuando termina (cada
+    /// prueba corre en su hilo). Sin esto cada prueba dejaba su app entera reservada y, con
+    /// doscientas, la máquina se quedaba sin memoria.
+    static RESERVAS: core::cell::RefCell<Vec<std::boxed::Box<dyn core::any::Any>>> = const { core::cell::RefCell::new(Vec::new()) };
+}
+
+/// Como `Vec::leak`, pero la memoria se devuelve al terminar la prueba (cuando termina su
+/// hilo, después de soltar la app que la usa).
+fn reserva<T: 'static>(mut v: Vec<T>) -> &'static mut [T] {
+    let (p, n) = (v.as_mut_ptr(), v.len());
+    // Mover el Vec no mueve lo que guarda: el puntero sigue valiendo.
+    RESERVAS.with(|r| r.borrow_mut().push(std::boxed::Box::new(v)));
+    // SAFETY: lo guardado vive hasta que termina el hilo de la prueba, y la app que lo usa se
+    // suelta antes (vive dentro de la función de la prueba).
+    unsafe { core::slice::from_raw_parts_mut(p, n) }
+}
+
 /// Memoria de prueba (vive todo el test).
 fn memoria() -> Memoria<'static> {
     let vacio = Elemento { figura: Figura::Linea { a: motor::q64::Punto2::ORIGEN, b: motor::q64::Punto2::ORIGEN }, capa: Nombre::VACIO, entidad: 0 };
     Memoria {
-        editor: Vec::leak(vec![0u8; 4 << 20]),
-        capa: Vec::leak(vec![0u32; (W * H) as usize]),
-        dxf_texto: Vec::leak(vec![0u8; 1 << 20]),
-        dxf_elementos: Vec::leak(vec![vacio; 10_000]),
-        dxf_contornos: Vec::leak(vec![Contorno { ini: 0, n: 0, cerrado: false, profundidad: 0 }; 1000]),
-        dxf_puntos: Vec::leak(vec![cam_biblioteca::proceso::PuntoCapa { p: motor::q64::Punto2::ORIGEN, capa: Nombre::VACIO }; 1000]),
-        diseno: Vec::leak(vec![0u8; crate::diseno::bytes_memoria()]),
-        diseno_color: Vec::leak(vec![0u32; (W * H) as usize]),
-        diseno_caras: Vec::leak(vec![0u32; (W * H) as usize]),
-        ensamble: Vec::leak(vec![0u8; crate::ensamble::bytes_memoria()]),
-        ensamble_color: Vec::leak(vec![0u32; (W * H) as usize]),
-        ensamble_caras: Vec::leak(vec![0u32; (W * H) as usize]),
-        pieza_aux: Vec::leak(Vec::new()),
+        editor: reserva(vec![0u8; 4 << 20]),
+        capa: reserva(vec![0u32; (W * H) as usize]),
+        dxf_texto: reserva(vec![0u8; 1 << 20]),
+        dxf_elementos: reserva(vec![vacio; 10_000]),
+        dxf_contornos: reserva(vec![Contorno { ini: 0, n: 0, cerrado: false, profundidad: 0 }; 1000]),
+        dxf_puntos: reserva(vec![cam_biblioteca::proceso::PuntoCapa { p: motor::q64::Punto2::ORIGEN, capa: Nombre::VACIO }; 1000]),
+        diseno: reserva(vec![0u8; crate::diseno::bytes_memoria()]),
+        diseno_color: reserva(vec![0u32; (W * H) as usize]),
+        diseno_caras: reserva(vec![0u32; (W * H) as usize]),
+        ensamble: reserva(vec![0u8; crate::ensamble::bytes_memoria()]),
+        ensamble_color: reserva(vec![0u32; (W * H) as usize]),
+        ensamble_caras: reserva(vec![0u32; (W * H) as usize]),
+        pieza_aux: reserva(Vec::new()),
         material: q64_en_cero(3 << 17),
-        material_color: Vec::leak(vec![0u32; (W * H) as usize]),
-        cubos: Vec::leak(vec![0u8; cam_biblioteca::capas::bytes_memoria()]),
-        texto_w: Vec::leak(vec![0u8; 1 << 20]),
-        archivos_nombres: Vec::leak(vec![0u8; componentes::dialogo::BANCO_NOMBRES]),
-        archivos_entradas: Vec::leak(vec![Default::default(); componentes::dialogo::MAX_ENTRADAS]),
-        campos: Vec::leak(vec![rustgraph_logica::TensorWidget::nuevo(); crate::CAMPOS]),
+        material_color: reserva(vec![0u32; (W * H) as usize]),
+        cubos: reserva(vec![0u8; cam_biblioteca::capas::bytes_memoria()]),
+        texto_w: reserva(vec![0u8; 1 << 20]),
+        archivos_nombres: reserva(vec![0u8; componentes::dialogo::BANCO_NOMBRES]),
+        archivos_entradas: reserva(vec![Default::default(); componentes::dialogo::MAX_ENTRADAS]),
+        campos: reserva(vec![rustgraph_logica::TensorWidget::nuevo(); crate::CAMPOS]),
     }
 }
 
 /// `n` Q64 en cero sin recorrerlos (la memoria en cero no ocupa páginas hasta que se usa;
 /// un `vec![Q64::CERO; n]` las tocaba todas). Todo en cero es un Q64 válido.
 fn q64_en_cero(n: usize) -> &'static mut [Q64] {
-    let bytes = Vec::leak(vec![0u128; n]);
+    let bytes = reserva(vec![0u128; n]);
     // SAFETY: `Q64` es un `i128` (repr transparente o un campo): mismo tamaño y alineación; cero es válido.
     unsafe { core::slice::from_raw_parts_mut(bytes.as_mut_ptr() as *mut Q64, n) }
 }
@@ -329,7 +347,7 @@ fn aviso_de_configuracion_al_arrancar() {
 #[test]
 fn dibuja_todas_las_pantallas() {
     // Logo sintético 40×20 con transparencia.
-    let logo_px: &'static [u32] = Vec::leak((0..800u32).map(|i| if i % 40 < 20 { 0xFF2060C0 } else { 0x00000000 }).collect());
+    let logo_px: &'static [u32] = reserva((0..800u32).map(|i| if i % 40 < 20 { 0xFF2060C0 } else { 0x00000000 }).collect());
     let mut a = std::boxed::Box::new(App::nueva(W, H, Config::default(), memoria(), Some(Logo { pixeles: logo_px, ancho: 40, alto: 20 }), 0));
     let mut p = Pantalla_::nueva();
     a.dibujar(&p.s(), 0);
@@ -2168,7 +2186,7 @@ fn flags_de_cambio_y_apariencia_de_los_cuerpos() {
 /// App con memoria para leer piezas, en el heap (los tests tienen poca pila).
 fn app_con_piezas() -> std::boxed::Box<App<'static>> {
     let mut m = memoria();
-    m.pieza_aux = Vec::leak(vec![0u8; crate::diseno::bytes_memoria()]);
+    m.pieza_aux = reserva(vec![0u8; crate::diseno::bytes_memoria()]);
     let mut a = std::boxed::Box::new(App::nueva(W, H, Config::default(), m, None, 0));
     a.evento(&Evento::TeclaPresionada(codigo::ESPACIO));
     a.evento(&Evento::TeclaLiberada(codigo::ESPACIO));
