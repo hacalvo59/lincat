@@ -2770,8 +2770,11 @@ mod tests {
             }
             // Lo que no entra lo dice y no abre; abrir_dialogo lo abre vacío.
             let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
-            let err = d.pedir_texto(0, texto, "ma\u{f1}ana.nc").unwrap_err();
+            let err = d.pedir_texto(0, texto, "ma\u{7}ana.nc").unwrap_err();
             assert_eq!(err.tipo, rustgraph_logica::TipoError::CaracterNoVa);
+            let mut d2 = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+            assert!(d2.pedir_texto(0, texto, "ma\u{f1}ana.nc").is_ok(), "con eñe entra");
+            assert_eq!(d2.campo(0).unwrap().texto(), "ma\u{f1}ana.nc");
             let err = d.pedir_texto(0, texto, &"a".repeat(300)).unwrap_err();
             assert_eq!(err.tipo, rustgraph_logica::TipoError::TextoDeMas);
             let err = d.pedir_texto(0, &"palabra ".repeat(100), "x").unwrap_err();
@@ -3518,8 +3521,10 @@ mod tests {
         let mut b = [0u8; 256];
         let err = d.poner_texto(0, &"x".repeat(300)).unwrap_err();
         assert!(err.escribir(&mut b).unwrap().starts_with("el texto de «Clave» ocupa 300 y entran 256"));
-        let err = d.poner_texto(0, "mañana").unwrap_err();
-        assert!(err.escribir(&mut b).unwrap().starts_with("el campo «Clave» solo lleva ASCII imprimible"));
+        let err = d.poner_texto(0, "ma\tñana").unwrap_err();
+        assert!(err.escribir(&mut b).unwrap().starts_with("el campo «Clave» no lleva letras de control"));
+        d.poner_texto(0, "mañana").unwrap();
+        assert_eq!(d.campo(0).unwrap().texto(), "mañana", "con eñe entra");
         assert!(d.poner_texto(1, "x").is_err() && d.campo(1).is_none());
         d.poner_texto(0, "pieza.nc").unwrap();
         assert_eq!(d.campo(0).unwrap().texto(), "pieza.nc");

@@ -166,7 +166,7 @@ pub enum TipoError {
     TextoDeMas,
     /// Un diálogo sin botones (sus opciones).
     SinBotones,
-    /// Un texto para un campo con un byte que no va (no es ASCII imprimible).
+    /// Un texto para un campo con una letra que no va (de control, o un salto en uno de un renglón).
     CaracterNoVa,
     /// Las relaciones se declararon para una versión de los catálogos más nueva que la de este
     /// RustGraph (usan números que acá todavía no existen).
@@ -250,7 +250,7 @@ impl ErrorCarga {
             TipoError::NoLlevaRenglones => write!(w, "el widget de la fila {} no lleva renglones de la app (los llevan las pestañas, con poner_renglones, la lista, con poner_cuantos, el árbol, con poner_filas, el diálogo, con abrir_dialogo, el que pide un texto, con pedir_texto, el campo, con poner_texto, y el de una línea, con poner_texto o poner_linea)", self.entidad),
             TipoError::NivelDeMas => write!(w, "una fila de «{n}» está {t} carpetas adentro y el árbol llega hasta {e}"),
             TipoError::TextoDeMas => write!(w, "el texto de «{n}» ocupa {t} y entran {e}; acortalo"),
-            TipoError::CaracterNoVa => write!(w, "el campo «{n}» solo lleva ASCII imprimible (y saltos si es de varios renglones): el byte {t} no va"),
+            TipoError::CaracterNoVa => write!(w, "el campo «{n}» no lleva letras de control (los saltos, solo si es de varios renglones): la del byte {t} no va"),
             TipoError::SinBotones => write!(w, "el diálogo «{n}» no tiene botones; escribí sus opciones debajo (de una a tres)"),
             TipoError::OtraVersion => write!(w, "las relaciones son de la versión {t} de los catálogos y este RustGraph tiene la {e}; actualizá RustGraph"),
             TipoError::NoEsFijo => write!(w, "«{n}» no va en un lugar fijo (Lugar::En): lo coloca el director, no la app"),
@@ -1097,8 +1097,8 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
     }
 
     /// Pone el texto del campo `e` (el cursor queda al final, sin selección). Dice si el widget
-    /// no es un campo, si el texto pasa de 256 bytes o si lleva un byte que no va (no es ASCII
-    /// imprimible, o un salto en un campo de un renglón), y no cambia nada.
+    /// no es un campo, si el texto pasa de 256 bytes o si lleva una letra que no va (de control,
+    /// o un salto en un campo de un renglón; el UTF-8 sí va), y no cambia nada.
     pub fn poner_texto(&mut self, e: u8, texto: &str) -> Result<(), ErrorCarga> {
         if self.widget(e) == Some(widget::LINEA) {
             // Con acentos y eñes: si no entra, no cambia nada.
@@ -1980,6 +1980,38 @@ mod tests {
         d.vuelta(&Entrada::en(300, 120, Suceso::Clic), 0);
         let s = d.vuelta(&Entrada::en(300, 120, Suceso::Suelto), 0);
         assert_eq!(s.funciones(), &[0]);
+    }
+
+    #[test]
+    fn el_campo_y_el_que_pide_escriben_con_acentos() {
+        use rustgraph_teclado::{Distribucion, Teclado};
+        let mut r: Relaciones<4, 2> = Relaciones::nueva();
+        r.agregar(widget::CAMPO, "Nombre", Lugar::En([q(0), q(0), q(300), q(34)]), "").unwrap();
+        r.agregar(widget::PEDIR, "Renombrar", Lugar::En([q(0), q(0), q(800), q(600)]), "").unwrap();
+        r.opcion(Opcion::nueva("Aceptar", "preguntar")).unwrap();
+        r.opcion(Opcion::nueva("Cancelar", "")).unwrap();
+        let mut ts = tensores();
+        let mut d = Director::cargar(&r, &app(), &mut ts).unwrap();
+        let lat = Teclado::nuevo(Distribucion::Latinoamerica);
+        let tecla = |d: &mut Director<&mut [TensorWidget; 4], 4, 2>, k: u32| d.vuelta(&Entrada::en(5, 5, Suceso::Tecla(k)).con_teclado(lat), 0);
+        // El campo: tecla muerta + a, y la ñ.
+        assert!(d.enfocar(0));
+        for k in [26, 30, 39] {
+            assert!(tecla(&mut d, k).tomado);
+        }
+        assert_eq!(d.campo(0).unwrap().texto(), "áñ");
+        // La muerta que espera queda guardada en el tensor entre vueltas.
+        tecla(&mut d, 26);
+        tecla(&mut d, 24);
+        assert_eq!(d.campo(0).unwrap().texto(), "áñó");
+        // El diálogo que pide un texto: con eñe; lo escrito reemplaza lo elegido.
+        d.pedir_texto(1, "El nombre nuevo:", "piñón.rs").unwrap();
+        assert_eq!(d.campo(1).unwrap().texto(), "piñón.rs");
+        for k in [26, 18] {
+            tecla(&mut d, k);
+        }
+        assert_eq!(d.campo(1).unwrap().texto(), "é");
+        assert_eq!(tecla(&mut d, codigo::ENTER).funciones(), &[0]);
     }
 
     #[test]

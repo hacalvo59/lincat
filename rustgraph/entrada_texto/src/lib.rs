@@ -1,10 +1,11 @@
 //! rustgraph-entrada-texto: campo de texto editable de una línea.
 //!
 //! Estado fijo (sin alloc, sin recursión): un buffer de [`CAP_MAX`] bytes de
-//! ASCII imprimible, cursor y anclaje de selección en índices de byte (que por
-//! la invariante ASCII son también índices de carácter), desplazamiento
-//! horizontal en píxeles (scroll) y modo contraseña. Lee teclas crudas de
-//! evdev (`procesar_tecla`) y dibuja una caja con relleno, borde y brillo de foco sobre una
+//! UTF-8 (cualquier letra menos las de control), cursor y anclaje de selección
+//! en índices de byte, siempre en el límite de una letra (moverse, borrar y
+//! elegir van de a letras enteras), desplazamiento horizontal en píxeles
+//! (scroll) y modo contraseña. Lee teclas crudas de evdev con el teclado de la
+//! app (`procesar_tecla_con`: la distribución, acentos y teclas muertas) y dibuja una caja con relleno, borde y brillo de foco sobre una
 //! `Surface` con la paleta de `rustgraph-aspecto`.
 //!
 //! El foco lo decide el contenedor con `poner_foco`; la tecla MAYÚS la reporta
@@ -21,8 +22,7 @@ use motor::{Point2D, Rect};
 use rustgraph_render::{cobertura16, sdf16_round_rect, Surface};
 use rustgraph_texto::{alto_texto, ancho_texto, dibujar_texto};
 
-/// Capacidad fija del texto, en bytes ASCII (más saltos de línea en modo
-/// multilínea).
+/// Capacidad fija del texto, en bytes de UTF-8 (una «ñ» o una «á» ocupan dos).
 pub const CAP_MAX: usize = 256;
 
 /// Por qué un texto no entra en el campo ([`Campo::con_texto`]).
@@ -30,8 +30,8 @@ pub const CAP_MAX: usize = 256;
 pub enum NoCabe {
     /// Tiene más de [`CAP_MAX`] bytes.
     Largo { tiene: usize },
-    /// El byte de esa posición no es ASCII imprimible (o es un salto en un
-    /// campo de una línea).
+    /// La letra que empieza en esa posición (en bytes) es de control (o es un
+    /// salto en un campo de una línea).
     Caracter { posicion: usize },
 }
 
@@ -41,8 +41,8 @@ pub fn cabe(s: &str, multilinea: bool) -> Result<(), NoCabe> {
     if s.len() > CAP_MAX {
         return Err(NoCabe::Largo { tiene: s.len() });
     }
-    for (i, &c) in s.as_bytes().iter().enumerate() {
-        if !((32..=126).contains(&c) || (multilinea && c == b'\n')) {
+    for (i, c) in s.char_indices() {
+        if c.is_control() && !(multilinea && c == '\n') {
             return Err(NoCabe::Caracter { posicion: i });
         }
     }
@@ -54,7 +54,7 @@ impl NoCabe {
     pub const fn mensaje(&self) -> &'static str {
         match self {
             NoCabe::Largo { .. } => "el texto pasa los 256 bytes del campo: acortarlo",
-            NoCabe::Caracter { .. } => "el campo solo lleva ASCII imprimible (y saltos si es multilínea)",
+            NoCabe::Caracter { .. } => "el campo no lleva letras de control (los saltos, solo si es multilínea)",
         }
     }
 }
@@ -68,7 +68,7 @@ pub const ALTO_LINEA: i32 = (alto_texto() + 2) as i32;
 /// redibujar y la lógica queda pura y determinista.
 pub const PARPADEO_NS: u64 = 530_000_000;
 
-/// Slice de bytes ASCII como `&str` (la invariante del campo lo garantiza).
+/// Slice de bytes como `&str` (cortado en límites de letra, siempre es UTF-8).
 fn str_de(b: &[u8]) -> &str {
     from_utf8(b).unwrap_or("")
 }
@@ -98,8 +98,8 @@ pub mod tecla {
 
 /// Campo de texto editable de una línea.
 ///
-/// Invariante: solo guarda bytes ASCII imprimibles (32..=126), así que el
-/// cursor y el anclaje sirven como índice de byte y de carácter a la vez.
+/// Invariante: guarda UTF-8 sin letras de control (salvo `\n` en multilínea), y
+/// el cursor y el anclaje están siempre en el límite de una letra.
 #[derive(Copy, Clone, Debug)]
 pub struct Campo {
     b: [u8; CAP_MAX],
@@ -125,6 +125,8 @@ pub struct Campo {
     /// ABAJO e INICIO/FIN para decidir los cortes de línea visibles. 0 = sin
     /// dibujar todavía (las líneas visibles son las lógicas, sin envolver).
     disp: i32,
+    /// La tecla muerta que espera su letra (´ + a = á).
+    muerta: Option<char>,
 }
 
 /// Todo lo que guarda un campo, a la vista: para llevarlo a otro lado (el tensor de un widget)
@@ -141,6 +143,8 @@ pub struct PartesCampo {
     pub desp: i32,
     pub despv: i32,
     pub ancho_util: i32,
+    /// La tecla muerta que espera su letra.
+    pub muerta: Option<char>,
 }
 
 impl Campo {
@@ -148,19 +152,24 @@ impl Campo {
     pub fn partes(&self) -> PartesCampo {
         let mut texto = [0u8; CAP_MAX];
         texto[..self.n].copy_from_slice(&self.b[..self.n]);
-        PartesCampo { texto, largo: self.n, cursor: self.cur, ancla: self.anc, contrasena: self.pass, multilinea: self.multi, foco: self.foco, desp: self.desp, despv: self.despv, ancho_util: self.disp }
+        PartesCampo { texto, largo: self.n, cursor: self.cur, ancla: self.anc, contrasena: self.pass, multilinea: self.multi, foco: self.foco, desp: self.desp, despv: self.despv, ancho_util: self.disp, muerta: self.muerta }
     }
 
     /// Un campo con esas partes. Lo que no respeta lo que guarda un campo (un largo de más, un
-    /// cursor fuera del texto, un byte que no es ASCII imprimible) da `None`.
+    /// cursor fuera del texto o a mitad de una letra, un texto que no es UTF-8 o con una letra
+    /// de control) da `None`.
     pub fn de_partes(p: &PartesCampo) -> Option<Self> {
         if p.largo > CAP_MAX || p.cursor > p.largo || p.ancla > p.largo || (p.contrasena && p.multilinea) {
             return None;
         }
-        cabe(str_de(&p.texto[..p.largo]), p.multilinea).ok()?;
+        let texto = from_utf8(&p.texto[..p.largo]).ok()?;
+        cabe(texto, p.multilinea).ok()?;
+        if !texto.is_char_boundary(p.cursor) || !texto.is_char_boundary(p.ancla) {
+            return None;
+        }
         let mut b = [0u8; CAP_MAX];
         b[..p.largo].copy_from_slice(&p.texto[..p.largo]);
-        Some(Self { b, n: p.largo, cur: p.cursor, anc: p.ancla, pass: p.contrasena, multi: p.multilinea, foco: p.foco, desp: p.desp, despv: p.despv, disp: p.ancho_util })
+        Some(Self { b, n: p.largo, cur: p.cursor, anc: p.ancla, pass: p.contrasena, multi: p.multilinea, foco: p.foco, desp: p.desp, despv: p.despv, disp: p.ancho_util, muerta: p.muerta })
     }
 
     /// Acomoda la vista a la caja `r` (la misma de [`Campo::dibujar`]): guarda el ancho útil y
@@ -192,11 +201,55 @@ impl Campo {
             desp: 0,
             despv: 0,
             disp: 0,
+            muerta: None,
         }
     }
 
+    // ── Límites de letra ─────────────────────────────────────────────────────
+
+    /// ¿Empieza una letra en `i` (o es el final)? Un byte de continuación de UTF-8
+    /// es `10xxxxxx`.
+    fn es_limite(&self, i: usize) -> bool {
+        i >= self.n || self.b[i] & 0xC0 != 0x80
+    }
+
+    /// El comienzo de la letra anterior a `i`.
+    fn anterior(&self, i: usize) -> usize {
+        let mut j = i.min(self.n).saturating_sub(1);
+        while j > 0 && !self.es_limite(j) {
+            j -= 1;
+        }
+        j
+    }
+
+    /// El comienzo de la letra siguiente a `i` (o el final).
+    fn siguiente(&self, i: usize) -> usize {
+        if i >= self.n {
+            return self.n;
+        }
+        let mut j = i + 1;
+        while !self.es_limite(j) {
+            j += 1;
+        }
+        j
+    }
+
+    /// `i`, llevado al comienzo de la letra donde cae.
+    fn piso(&self, i: usize) -> usize {
+        let mut j = i.min(self.n);
+        while !self.es_limite(j) {
+            j -= 1;
+        }
+        j
+    }
+
+    /// Cuántas letras hay en `[a, b)`.
+    fn letras(&self, a: usize, b: usize) -> usize {
+        self.b[a..b].iter().filter(|&&c| c & 0xC0 != 0x80).count()
+    }
+
     /// Reemplaza todo el texto; el cursor y el anclaje van al final.
-    /// Entran los bytes ASCII imprimibles (y `\n` en modo multilínea), hasta
+    /// Entra cualquier texto UTF-8 sin letras de control (`\n` sí, en modo multilínea), hasta
     /// [`CAP_MAX`]. Si algo no entra lo dice ([`NoCabe`]) y no cambia nada:
     /// nunca recorta callado. `Ok` dice si el texto cambió.
     pub fn con_texto(&mut self, s: &str) -> Result<bool, NoCabe> {
@@ -214,6 +267,7 @@ impl Campo {
     /// Borra todo. La selección y el cursor vuelven al inicio.
     pub fn vaciar(&mut self) -> bool {
         let habia = self.n > 0;
+        self.muerta = None;
         self.n = 0;
         self.cur = 0;
         self.anc = 0;
@@ -331,9 +385,19 @@ impl Campo {
         true
     }
 
-    /// Inserta un carácter si es ASCII imprimible. Reemplaza la selección.
+    /// Inserta un carácter si es ASCII imprimible (para cualquier letra, [`Campo::letra`]).
+    /// Reemplaza la selección.
     pub fn caracter(&mut self, c: u8) -> bool {
         if !(32..=126).contains(&c) {
+            return false;
+        }
+        self.insertar(c as char)
+    }
+
+    /// Inserta una letra cualquiera (con acento, eñe…) si no es de control.
+    /// Reemplaza la selección. `false` si es de control o no entra.
+    pub fn letra(&mut self, c: char) -> bool {
+        if c.is_control() {
             return false;
         }
         self.insertar(c)
@@ -344,19 +408,21 @@ impl Campo {
         if !self.multi {
             return false;
         }
-        self.insertar(b'\n')
+        self.insertar('\n')
     }
 
-    /// Inserta un byte (imprimible o salto) en el cursor.
-    fn insertar(&mut self, c: u8) -> bool {
+    /// Inserta una letra (imprimible o salto) en el cursor.
+    fn insertar(&mut self, c: char) -> bool {
         self.borrar_seleccion();
-        if self.n >= CAP_MAX {
+        let mut u = [0u8; 4];
+        let u = c.encode_utf8(&mut u).as_bytes();
+        if self.n + u.len() > CAP_MAX {
             return false;
         }
-        self.b.copy_within(self.cur..self.n, self.cur + 1);
-        self.b[self.cur] = c;
-        self.n += 1;
-        self.cur += 1;
+        self.b.copy_within(self.cur..self.n, self.cur + u.len());
+        self.b[self.cur..self.cur + u.len()].copy_from_slice(u);
+        self.n += u.len();
+        self.cur += u.len();
         // Toda inserción colapsa la selección en el cursor (también al
         // escribir el primer carácter de un campo recién vaciado).
         self.anc = self.cur;
@@ -371,9 +437,10 @@ impl Campo {
         if self.cur == 0 {
             return false;
         }
-        self.b.copy_within(self.cur..self.n, self.cur - 1);
-        self.n -= 1;
-        self.cur -= 1;
+        let a = self.anterior(self.cur);
+        self.b.copy_within(self.cur..self.n, a);
+        self.n -= self.cur - a;
+        self.cur = a;
         self.anc = self.cur;
         true
     }
@@ -386,8 +453,9 @@ impl Campo {
         if self.cur == self.n {
             return false;
         }
-        self.b.copy_within(self.cur + 1..self.n, self.cur);
-        self.n -= 1;
+        let b = self.siguiente(self.cur);
+        self.b.copy_within(b..self.n, self.cur);
+        self.n -= b - self.cur;
         self.anc = self.cur;
         true
     }
@@ -405,10 +473,13 @@ impl Campo {
         true
     }
 
-    /// Mueve el cursor `d` caracteres (−1 izquierda, +1 derecha). Con
+    /// Mueve el cursor `d` letras (−1 izquierda, +1 derecha). Con
     /// `extender` (MAYÚS) la selección crece desde su anclaje.
     pub fn mover(&mut self, d: isize, extender: bool) -> bool {
-        let nueva = (self.cur as isize + d).clamp(0, self.n as isize) as usize;
+        let mut nueva = self.cur;
+        for _ in 0..d.unsigned_abs() {
+            nueva = if d < 0 { self.anterior(nueva) } else { self.siguiente(nueva) };
+        }
         if nueva == self.cur && nueva == self.anc {
             return false;
         }
@@ -421,7 +492,7 @@ impl Campo {
 
     /// Salta a una posición absoluta (`INICIO` es 0, `FIN` es el largo).
     pub fn ir_a(&mut self, pos: usize, extender: bool) -> bool {
-        let pos = pos.min(self.n);
+        let pos = self.piso(pos);
         if pos == self.cur && pos == self.anc {
             return false;
         }
@@ -466,6 +537,25 @@ impl Campo {
         }
     }
 
+    /// Lo mismo que [`procesar_tecla`](Self::procesar_tecla), con el teclado de la app: su
+    /// distribución (acentos, eñes, AltGr) y las teclas muertas (´ + a = á; la muerta espera
+    /// guardada en el campo). Mayús es la del teclado. `true` si hizo algo: escribió, borró,
+    /// movió el cursor o dejó una tecla muerta esperando.
+    pub fn procesar_tecla_con(&mut self, k: u32, t: &rustgraph_teclado::Teclado) -> bool {
+        let mayus = t.mayus;
+        let edicion = matches!(k, tecla::RETROCESO | tecla::SUPRIMIR | tecla::IZQUIERDA | tecla::DERECHA | tecla::INICIO | tecla::FIN)
+            || (self.multi && matches!(k, tecla::ARRIBA | tecla::ABAJO | tecla::ENTER));
+        if edicion {
+            return self.procesar_tecla(k, mayus);
+        }
+        let antes = self.muerta;
+        let mut cambio = false;
+        for c in rustgraph_teclado::componer(&mut self.muerta, t, k) {
+            cambio |= self.letra(c);
+        }
+        cambio || self.muerta != antes
+    }
+
     // ── Mouse: clic y arrastre de la selección ───────────────────────────────
 
     /// Índice de byte más cercano al punto `p` (pantalla) sobre la caja
@@ -494,19 +584,7 @@ impl Campo {
             if (k as i32) < fila { return; }
             visto = true;
             let mut x = x0 - self.desp;
-            let mut mejor_i = a;
-            let mut mejor_d = i32::MAX;
-            for i in a..=b {
-                let dx = (x - p.x).abs();
-                if dx < mejor_d {
-                    mejor_d = dx;
-                    mejor_i = i;
-                }
-                if i < b {
-                    x += self.ancho_de(i, i + 1);
-                }
-            }
-            res = mejor_i;
+            res = self.mas_cerca(a, b, &mut x, p.x);
         });
         res
     }
@@ -568,6 +646,28 @@ impl Campo {
 
     // ── Líneas visibles (ajuste de línea del modo multilínea) ───────────────
 
+    /// De los límites de letra de `[a, b]`, el más cerca de `objetivo` (en x): `x` es la x de
+    /// `a` y avanza letra por letra.
+    fn mas_cerca(&self, a: usize, b: usize, x: &mut i32, objetivo: i32) -> usize {
+        let mut mejor_i = a;
+        let mut mejor_d = i32::MAX;
+        let mut i = a;
+        loop {
+            let dx = (*x - objetivo).abs();
+            if dx < mejor_d {
+                mejor_d = dx;
+                mejor_i = i;
+            }
+            if i >= b {
+                break;
+            }
+            let j = self.siguiente(i).min(b);
+            *x += self.ancho_de(i, j);
+            i = j;
+        }
+        mejor_i
+    }
+
     /// Ancho en px del rango de bytes `[a, b)`.
     fn ancho_de(&self, a: usize, b: usize) -> i32 {
         ancho_texto(str_de(&self.b[a..b])) as i32
@@ -621,7 +721,8 @@ impl Campo {
                         // La palabra sola no cabe: se rompe por caracteres.
                         let mut m = j;
                         while m < p {
-                            let wm = self.ancho_de(m, m + 1);
+                            let sig = self.siguiente(m).min(p);
+                            let wm = self.ancho_de(m, sig);
                             if x > 0 && x + wm > disp {
                                 f(k, m, x, y);
                                 y += ALTO_LINEA;
@@ -629,7 +730,7 @@ impl Campo {
                                 x = 0;
                             }
                             x += wm;
-                            m += 1;
+                            m = sig;
                         }
                     } else {
                         x += w_pal;
@@ -697,20 +798,8 @@ impl Campo {
                 return;
             }
             // Escanear las posiciones a..=b: la de x más cercana gana.
-            let mut mejor_i = a;
-            let mut mejor_d = i32::MAX;
             let mut x = 0i32;
-            for i in a..=b {
-                let dx = (x - x_cur).abs();
-                if dx < mejor_d {
-                    mejor_d = dx;
-                    mejor_i = i;
-                }
-                if i < b {
-                    x += self.ancho_de(i, i + 1);
-                }
-            }
-            destino = Some(mejor_i);
+            destino = Some(self.mas_cerca(a, b, &mut x, x_cur));
         });
         match destino {
             Some(i) => self.ir_a(i, extender),
@@ -853,7 +942,7 @@ impl Campo {
         // Selección: rect del acento detrás del texto.
         if s0 < s1 {
             let (xs, xe) = if self.pass {
-                (x0 + s0 as i32 * paso, x0 + s1 as i32 * paso)
+                (x0 + self.letras(0, s0) as i32 * paso, x0 + self.letras(0, s1) as i32 * paso)
             } else {
                 (x0 + ancho_texto(str_de(&self.b[..s0])) as i32, x0 + ancho_texto(str_de(&self.b[..s1])) as i32)
             };
@@ -862,9 +951,13 @@ impl Campo {
 
         // Texto (o asteriscos).
         if self.pass {
-            for i in 0..self.n {
+            // Un asterisco por letra (no por byte).
+            let (mut i, mut k) = (0, 0i32);
+            while i < self.n {
                 let c = if i >= s0 && i < s1 { p.sobre_acento } else { p.texto };
-                dibujar_texto(&sc, x0 + i as i32 * paso, yt, "*", c);
+                dibujar_texto(&sc, x0 + k * paso, yt, "*", c);
+                i = self.siguiente(i);
+                k += 1;
             }
         } else if s0 < s1 {
             let (a, m, d) = (
@@ -888,7 +981,7 @@ impl Campo {
         // Cursor de inserción: solo con foco, sin selección y en la fase
         // visible del parpadeo.
         if self.cursor_visible(momento_ns) && s0 == s1 {
-            let xc = if self.pass { x0 + self.cur as i32 * paso } else { x0 + ancho_texto(str_de(&self.b[..self.cur])) as i32 };
+            let xc = if self.pass { x0 + self.letras(0, self.cur) as i32 * paso } else { x0 + ancho_texto(str_de(&self.b[..self.cur])) as i32 };
             sc.fill_rect(Rect::new(xc, yt - 2, ANCHO_CURSOR, alto_sel as u32), p.acento);
         }
     }
@@ -997,7 +1090,8 @@ mod tests {
         // con_texto dice lo que no entra y no cambia nada; lo que entra
         // vacía la selección y deja el cursor al final.
         let mut c = campo("abc");
-        assert_eq!(c.con_texto("espa\u{e7}a"), Err(NoCabe::Caracter { posicion: 4 }));
+        assert_eq!(c.con_texto("ab\tc"), Err(NoCabe::Caracter { posicion: 2 }), "una letra de control no va");
+        assert_eq!(c.con_texto("a\nb"), Err(NoCabe::Caracter { posicion: 1 }), "el salto, solo en multilínea");
         assert_eq!(c.texto(), "abc");
         let largo = [b'x'; CAP_MAX + 1];
         let largo = core::str::from_utf8(&largo).unwrap();
@@ -1009,6 +1103,64 @@ mod tests {
         assert!(c.ir_a(0, false));
         assert!(c.caracter(b'x'));
         assert_eq!(c.texto(), "xespaa", "el carácter se inserta en el cursor");
+    }
+
+    #[test]
+    fn utf8_de_a_letras_enteras() {
+        use rustgraph_teclado::{Distribucion, Teclado};
+        let mut c = campo("piñón");
+        assert_eq!(c.texto().len(), 7, "la ñ y la ó ocupan dos bytes");
+        // Retroceso borra la «n»; otro, la «ó» entera.
+        assert!(c.retroceso() && c.retroceso());
+        assert_eq!(c.texto(), "piñ");
+        // A la izquierda salta la «ñ» entera; Supr la borra entera.
+        assert!(c.mover(-1, false));
+        assert_eq!(c.cur, 2);
+        assert!(c.suprimir());
+        assert_eq!(c.texto(), "pi");
+        // Una letra cualquiera entra; una de control, no.
+        assert!(c.letra('ç') && c.letra('€') && !c.letra('\u{7}'));
+        assert_eq!(c.texto(), "piç€");
+        // Con Mayús se elige de a letras.
+        c.ir_a(0, false);
+        assert!(c.mover(3, true));
+        assert_eq!(c.seleccion(), (0, 4));
+        // ir_a a mitad de una letra va a su comienzo.
+        c.ir_a(5, false);
+        assert_eq!(c.cur, 4);
+        // Con el teclado latinoamericano: tecla muerta + vocal; la muerta sola hace algo.
+        let t = Teclado::nuevo(Distribucion::Latinoamerica);
+        let mut c = Campo::nuevo();
+        assert!(c.procesar_tecla_con(26, &t), "la muerta espera: hizo algo");
+        assert_eq!(c.texto(), "");
+        assert!(c.procesar_tecla_con(18, &t));
+        assert!(c.procesar_tecla_con(39, &t), "la ñ tiene su tecla");
+        assert_eq!(c.texto(), "éñ");
+        assert!(c.procesar_tecla_con(tecla::RETROCESO, &t));
+        assert_eq!(c.texto(), "é");
+        // La muerta viaja en las partes.
+        assert!(c.procesar_tecla_con(26, &t));
+        let d = Campo::de_partes(&c.partes()).unwrap();
+        assert_eq!(d.partes(), c.partes());
+        // Partes con el cursor a mitad de una letra, o que no son UTF-8, no son de un campo.
+        let mut p = campo("ñ").partes();
+        p.cursor = 1;
+        assert!(Campo::de_partes(&p).is_none());
+        let mut p = campo("ab").partes();
+        p.texto[0] = 0xFF;
+        assert!(Campo::de_partes(&p).is_none());
+        // La clave: un asterisco por letra.
+        let mut k = campo("ñu");
+        k.poner_contrasena(true);
+        k.poner_foco(true);
+        let (b1, s) = lienzo(200, 40);
+        k.dibujar(&s, &Paleta::oscura(), Rect::new(0, 0, 200, 40), 0, "");
+        let (b2, s2) = lienzo(200, 40);
+        let mut k2 = campo("nu");
+        k2.poner_contrasena(true);
+        k2.poner_foco(true);
+        k2.dibujar(&s2, &Paleta::oscura(), Rect::new(0, 0, 200, 40), 0, "");
+        assert_eq!(b1, b2, "«ñu» y «nu» se ven igual: dos asteriscos y el cursor después");
     }
 
     #[test]

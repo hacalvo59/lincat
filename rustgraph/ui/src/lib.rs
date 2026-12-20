@@ -1145,7 +1145,8 @@ mod tests {
         // Un nodo con texto largo no se crea; el árbol sigue igual.
         let mut a = ui();
         assert_eq!(a.boton(RAIZ, &largo), NINGUNO);
-        assert_eq!(a.campo(RAIZ, "espa\u{f1}a"), NINGUNO, "el campo solo lleva ASCII");
+        assert_ne!(a.campo(RAIZ, "espa\u{f1}a"), NINGUNO, "el campo lleva UTF-8");
+        assert_eq!(a.campo(RAIZ, "es\tpa"), NINGUNO, "pero no letras de control");
         let b = a.boton(RAIZ, "corto");
         assert!(!a.fijar_texto(b, &largo));
         assert_eq!(a.texto(b), "corto");
@@ -1479,7 +1480,8 @@ mod tests {
         assert!(a.necesita_dibujar());
         assert_eq!(a.texto_campo(c), "dos");
         assert_eq!(a.fijar_texto_campo(c, "dos"), Ok(false), "el mismo texto no cambia nada");
-        assert_eq!(a.fijar_texto_campo(c, "d\u{f3}s"), Err(NoCabe::Caracter { posicion: 1 }));
+        assert_eq!(a.fijar_texto_campo(c, "d\u{7}s"), Err(NoCabe::Caracter { posicion: 1 }));
+        assert_eq!(a.fijar_texto_campo(c, "d\u{f3}s"), Ok(true), "con acento sí");
         assert_eq!(a.fijar_texto_campo(NINGUNO, "x"), Ok(false), "id inválido: no es un campo");
         let b = a.boton(RAIZ, "B");
         assert_eq!(a.fijar_texto_campo(b, "x"), Ok(false), "un botón no es campo");

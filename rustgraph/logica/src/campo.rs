@@ -1,9 +1,10 @@
 //! El campo de texto: dónde guarda su texto en el tensor y sus funciones (los números 50 a 52
 //! del catálogo de Funciones).
 //!
-//! El texto vive en el tensor: hasta 256 bytes de ASCII imprimible en la capa Reserva (16 por
-//! casilla, en las casillas 1 a 16; el largo en la 17), y el cursor, el ancla de la selección,
-//! lo corrido y el modo en la capa Contenido. Escribir, borrar, mover el cursor o seleccionar lo
+//! El texto vive en el tensor: hasta 256 bytes de UTF-8 (acentos y eñes incluidos; sin letras
+//! de control) en la capa Reserva (16 por casilla, en las casillas 1 a 16; el largo en la 17), y
+//! el cursor, el ancla de la selección, lo corrido y el modo (con la tecla muerta que espera,
+//! desde el bit 8) en la capa Contenido. Se escribe con el teclado de la entrada. Escribir, borrar, mover el cursor o seleccionar lo
 //! hace el campo de siempre (`rustgraph_entrada_texto::Campo`): cada función lo arma con lo que
 //! hay en el tensor, le pasa el suceso y guarda lo que quedó. La regla de cómo se edita está en
 //! un solo lugar; el estado, en el tensor.
@@ -24,6 +25,8 @@ const CASILLA_LARGO: u8 = 1 + (CAP_MAX / 16) as u8;
 pub const CONTRASENA: i64 = 1;
 /// El modo: varios renglones (Enter salta de renglón; el texto se envuelve).
 pub const MULTILINEA: i64 = 2;
+/// Desde este bit del modo, la tecla muerta que espera su letra (0: ninguna).
+const BIT_MUERTA: u32 = 8;
 
 /// El lugar del campo, en píxeles.
 pub fn lugar(t: &TensorWidget) -> Rect {
@@ -51,6 +54,7 @@ pub fn campo(t: &TensorWidget) -> Campo {
         desp: t.entero_cn(cn::DESP) as i32,
         despv: t.entero_cn(cn::DESPV) as i32,
         ancho_util: t.entero_cn(cn::ANCHO_UTIL) as i32,
+        muerta: char::from_u32((modo >> BIT_MUERTA) as u32).filter(|&c| c != '\0'),
     };
     Campo::de_partes(&p).unwrap_or_else(|| {
         let mut c = Campo::nuevo();
@@ -70,7 +74,8 @@ pub(crate) fn guardar(t: &mut TensorWidget, c: &Campo) {
     assert!(t.escribir(Dir::nueva(capa::RESERVA, CASILLA_LARGO), Q64::de_entero(p.largo as i64)), "la casilla existe");
     t.poner_entero_cn(cn::CURSOR, p.cursor as i64);
     t.poner_entero_cn(cn::ANCLA, p.ancla as i64);
-    t.poner_entero_cn(cn::MODO, if p.contrasena { CONTRASENA } else { 0 } | if p.multilinea { MULTILINEA } else { 0 });
+    let muerta = p.muerta.map_or(0, |c| c as i64) << BIT_MUERTA;
+    t.poner_entero_cn(cn::MODO, muerta | if p.contrasena { CONTRASENA } else { 0 } | if p.multilinea { MULTILINEA } else { 0 });
     t.poner_entero_cn(cn::DESP, p.desp as i64);
     t.poner_entero_cn(cn::DESPV, p.despv as i64);
     t.poner_entero_cn(cn::ANCHO_UTIL, p.ancho_util as i64);
@@ -80,8 +85,8 @@ fn punto(e: &Entrada) -> Point2D {
     Point2D::new(e.x.piso() as i32, e.y.piso() as i32)
 }
 
-/// `ESCRIBIR`: con el foco, la tecla va al campo (escribe, borra, mueve el cursor; con Mayús
-/// extiende la selección). Si la tomó, queda tomada; si cambió el texto, avisa «cambiado».
+/// `ESCRIBIR`: con el foco, la tecla va al campo con el teclado de la entrada (escribe con
+/// acentos, eñes y teclas muertas, borra, mueve el cursor; con Mayús extiende la selección). Si la tomó, queda tomada; si cambió el texto, avisa «cambiado».
 /// Enter en un campo de una línea avisa «aceptar» (lo que haga la app: buscar, renombrar).
 pub(crate) fn escribir(t: &mut TensorWidget, e: &Entrada) {
     let Suceso::Tecla(k) = e.suceso else { return };
@@ -94,14 +99,17 @@ pub(crate) fn escribir(t: &mut TensorWidget, e: &Entrada) {
         t.con_bits(c0::ESTADO, estado::TOMADO, true);
         return;
     }
-    teclear(t, &mut c, k, e.mayus);
+    teclear(t, &mut c, k, e);
 }
 
 /// Le pasa la tecla `k` al campo `c` (leído de `t`); si la tomó, queda tomada y se guarda, y
 /// si cambió el texto avisa «cambiado». (La usa también el diálogo que pide un texto.)
-pub(crate) fn teclear(t: &mut TensorWidget, c: &mut Campo, k: u32, mayus: bool) {
+pub(crate) fn teclear(t: &mut TensorWidget, c: &mut Campo, k: u32, e: &Entrada) {
     let antes = c.partes();
-    if c.procesar_tecla(k, mayus) {
+    // El teclado de la app; la Mayús, la del teclado o la que dijo la entrada.
+    let mut teclado = e.teclado;
+    teclado.mayus |= e.mayus;
+    if c.procesar_tecla_con(k, &teclado) {
         let p = c.partes();
         if p.largo != antes.largo || p.texto[..p.largo] != antes.texto[..antes.largo] {
             t.con_bits(c0::AVISO, 1 << aviso::CAMBIADO, true);

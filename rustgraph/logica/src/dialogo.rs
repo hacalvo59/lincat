@@ -192,7 +192,7 @@ pub(crate) fn elegir(t: &mut TensorWidget, e: &Entrada, con_campo: bool) {
                 codigo::TAB => t.poner_entero(c0::ELEGIDO, if e.mayus { (m + n - 1) % n } else { (m + 1) % n }),
                 _ if con_campo => {
                     let mut c = crate::pedir::campo_de(t);
-                    crate::campo::teclear(t, &mut c, k, e.mayus);
+                    crate::campo::teclear(t, &mut c, k, e);
                 }
                 codigo::IZQUIERDA => t.poner_entero(c0::ELEGIDO, (m + 1).min(n - 1)),
                 codigo::DERECHA => t.poner_entero(c0::ELEGIDO, (m - 1).max(0)),

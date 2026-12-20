@@ -278,7 +278,7 @@ impl Dialogo {
                         self.marcado = if self.teclado.mayus { (self.marcado + n - 1) % n } else { (self.marcado + 1) % n };
                         (true, None)
                     }
-                    _ if self.tipo == TipoDialogo::Entrada => (self.campo.procesar_tecla(k, self.teclado.mayus), None),
+                    _ if self.tipo == TipoDialogo::Entrada => (self.campo.procesar_tecla_con(k, &self.teclado), None),
                     codigo::IZQUIERDA => {
                         self.marcado = (self.marcado + 1).min(self.n_botones - 1);
                         (true, None)
@@ -392,8 +392,10 @@ mod tests {
     #[test]
     fn pedir_un_texto() {
         let mut d = Dialogo::nuevo();
-        assert!(!d.entrada("Renombrar", "El nombre nuevo:", "ma\u{f1}ana.nc"), "el campo solo lleva ASCII");
+        assert!(!d.entrada("Renombrar", "El nombre nuevo:", "ma\u{7}ana.nc"), "una letra de control no va");
         assert!(!d.abierto());
+        assert!(d.entrada("Renombrar", "El nombre nuevo:", "ma\u{f1}ana.nc"), "con eñe entra");
+        assert_eq!(d.texto_escrito(), "ma\u{f1}ana.nc");
         assert!(d.entrada("Renombrar", "El nombre nuevo del archivo:", "pieza.nc"));
         assert_eq!(d.texto_escrito(), "pieza.nc");
         // Escribir reemplaza lo seleccionado.
