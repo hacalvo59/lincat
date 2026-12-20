@@ -303,8 +303,19 @@ pub fn vueltas(dir: &str, p: &Paleta, sufijo: &str, f: &Ficha) {
         let mut salida = None;
         // El globo necesita que pase el tiempo: cada vuelta, 300 ms. Los demás, en el momento 0.
         let paso_ns = if d.widget(f.ent) == Some(widget::GLOBO) { 300_000_000 } else { 0 };
+        // El contenido de una vista lo lleva su módulo: arranca de nuevo en cada celda y recibe,
+        // como haría la app, el evento de cada vuelta que avisa «entrada».
+        reiniciar_contenido(d.widget(f.ent));
         for (k, (_, (px, py), su)) in f.vueltas[..=i].iter().enumerate() {
-            salida = Some(d.vuelta(&Entrada::en(x + px, y + py, *su).en_momento(k as u64 * paso_ns), 0));
+            let s = d.vuelta(&Entrada::en(x + px, y + py, *su).en_momento(k as u64 * paso_ns), 0);
+            for &fun in s.funciones() {
+                pasar_al_contenido(&mut d, f.ent, f.funciones[fun as usize], &evento_de(*su, x + px, y + py));
+            }
+            // El foco del editor lo dice el director, haya corrido algo o no.
+            if d.widget(f.ent) == Some(widget::VISTA) {
+                EDITOR_VISTA.with(|ed| ed.borrow_mut().poner_foco(d.tiene_foco(f.ent)));
+            }
+            salida = Some(s);
         }
         let salida = salida.unwrap();
         dibujar_todos_con(s, p, &d, &[], f.renglones);
@@ -2017,12 +2028,56 @@ fn terminal_de_muestra() -> rustgraph_terminal::Terminal<'static> {
 }
 
 /// El contenido de la vista en las imágenes: un editor (la ficha es una constante: va en un
-/// hilo, de por vida). En las imágenes el contenido no cambia: lo que muestran es a quién va
-/// cada suceso.
+/// hilo, de por vida). En las vueltas recibe lo que le pasa la app.
 struct ContenidoVista;
 thread_local! {
     static EDITOR_VISTA: std::cell::RefCell<rustgraph_editor::Editor<'static>> = std::cell::RefCell::new(editor_de_muestra());
     static DIALOGO_ARCHIVOS: std::cell::RefCell<rustgraph_interfaz::archivos::DialogoArchivo<'static>> = std::cell::RefCell::new(dialogo_archivo(rustgraph_interfaz::archivos::ModoDialogo::Abrir));
+}
+
+/// El evento que da la app para un suceso de la vuelta (lo contrario de `Entrada::de_evento`).
+fn evento_de(su: Suceso, x: i64, y: i64) -> Evento {
+    let p = Point2D::new(x as i32, y as i32);
+    match su {
+        Suceso::Nada => Evento::Nulo,
+        Suceso::Movio => Evento::MouseMove(p),
+        Suceso::Clic => Evento::MouseClick(p),
+        Suceso::Suelto => Evento::MouseSuelto(p),
+        Suceso::ClicDerecho => Evento::MouseAuxClick(p),
+        Suceso::ClicMedio => Evento::MouseMedio(p),
+        Suceso::Rueda(r) => Evento::Rueda(r),
+        Suceso::Tecla(k) => Evento::TeclaPresionada(k),
+        Suceso::TeclaSuelta(k) => Evento::TeclaLiberada(k),
+    }
+}
+
+/// Deja el módulo de una vista como al principio.
+fn reiniciar_contenido(w: Option<u8>) {
+    match w {
+        Some(widget::VISTA) => EDITOR_VISTA.with(|e| *e.borrow_mut() = editor_de_muestra()),
+        Some(widget::ARCHIVOS) => DIALOGO_ARCHIVOS.with(|a| *a.borrow_mut() = dialogo_archivo(rustgraph_interfaz::archivos::ModoDialogo::Abrir)),
+        _ => {}
+    }
+}
+
+/// Lo que hace la app en la función del aviso «entrada»: le pasa el evento a su módulo (y
+/// cierra el diálogo de archivos cuando contesta).
+fn pasar_al_contenido(d: &mut D, e: u8, funcion: &str, ev: &Evento) {
+    let l = d.lugar(e).unwrap();
+    let r = Rect::new(l[0] as i32, l[1] as i32, l[2] as u32, l[3] as u32);
+    match funcion {
+        "al_editor" => EDITOR_VISTA.with(|ed| {
+            let mut ed = ed.borrow_mut();
+            ed.procesar(ev, r);
+            ed.poner_foco(d.tiene_foco(e));
+        }),
+        "al_dialogo" => {
+            if DIALOGO_ARCHIVOS.with(|a| a.borrow_mut().procesar(ev, r).1.is_some()) {
+                assert!(d.abrir_archivos(e, false));
+            }
+        }
+        _ => {}
+    }
 }
 
 impl Renglones for ContenidoVista {
@@ -2160,7 +2215,11 @@ fn dialogo_archivo(modo: rustgraph_interfaz::archivos::ModoDialogo) -> rustgraph
     };
     let mut a = DialogoArchivo::nuevo(modo, titulo, Vec::leak(vec![0u8; BANCO_NOMBRES]), Vec::leak(vec![Fila::default(); MAX_ENTRADAS]));
     a.extensiones = &["nc"];
-    let _ = a.abrir_en(carpeta_de_muestra().as_bytes());
+    let carpeta = carpeta_de_muestra();
+    assert!(a.agregar_lugar("Programas", carpeta.as_bytes()));
+    assert!(a.agregar_lugar("Puertas", format!("{carpeta}/Puertas").as_bytes()));
+    assert!(a.agregar_lugar("Raíz", b"/"));
+    let _ = a.abrir_en(carpeta.as_bytes());
     a
 }
 
@@ -2213,10 +2272,11 @@ pub const ARCHIVOS: Ficha = Ficha {
     vueltas: &[
         ("abierto con abrir_archivos", (-12, -12), Suceso::Nada),
         ("el puntero: «entrada»", (300, 150), Suceso::Movio),
-        ("clic donde está el botón de abajo: es suyo", (20, 20), Suceso::Clic),
-        ("flecha abajo: «entrada»", (20, 20), Suceso::Tecla(codigo::ABAJO)),
+        ("clic en un archivo: es suyo, lo elige", (240, 162), Suceso::Clic),
+        ("flecha abajo: «entrada», elige el siguiente", (240, 162), Suceso::Tecla(codigo::ABAJO)),
         ("Tab: suyo, no pasa el foco", (20, 20), Suceso::Tecla(codigo::TAB)),
-        ("Escape: «entrada» (la app lo cierra)", (20, 20), Suceso::Tecla(codigo::ESC)),
+        ("Escape: «entrada»; contesta Cancelar y la app lo cierra", (20, 20), Suceso::Tecla(codigo::ESC)),
+        ("cerrado: el clic es del botón de abajo", (20, 20), Suceso::Clic),
     ],
 };
 
