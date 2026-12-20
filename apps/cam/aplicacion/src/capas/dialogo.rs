@@ -404,7 +404,6 @@ impl<'a> VentanaCapas<'a> {
     }
 
     /// El control que tiene el foco (`None`: la lista u otra cosa).
-    #[cfg(test)]
     fn foco(&self) -> Option<Control> {
         CONTROLES.into_iter().find(|c| self.d.tiene_foco(c.fila()))
     }
@@ -669,6 +668,9 @@ impl<'a> VentanaCapas<'a> {
             _ => {}
         }
         let antes = self.foto();
+        // Solo el campo con el foco cambia al teclear: se mira su texto antes y después.
+        let campo = self.foco().filter(|c| c.es_campo());
+        let texto_antes = campo.map(|c| TextoFijo::<256>::de(self.linea(c).texto()));
         let s = self.d.vuelta(&rustgraph_logica::Entrada::de_evento(ev, self.puntero).con_teclado(self.teclado), self.condiciones());
         let (mut respuesta, mut siguiente) = (None, false);
         let mut corrio = [0u16; 8];
@@ -700,8 +702,8 @@ impl<'a> VentanaCapas<'a> {
             }
         }
         // Lo escrito en un campo se aplica al instante.
-        for c in CONTROLES {
-            if c.es_campo() && self.d.tomar_cambios(c.fila()) != 0 {
+        if let (Some(c), Some(t)) = (campo, texto_antes) {
+            if t.como_str() != self.linea(c).texto() {
                 self.aplicar(c);
             }
         }
@@ -921,6 +923,10 @@ mod tests {
         assert!(v.error.como_str().contains("Espesor"), "{}", v.error.como_str());
         assert_eq!(v.boton(Boton::Generar), None);
         assert_eq!(apretar(&mut v, Boton::Generar), None, "apagado no se toca");
+        // Pasar el ratón por otro campo no borra el error.
+        let p = v.rect_control(Control::Largo).centro();
+        v.procesar(&Evento::MouseMove(p), AREA);
+        assert!(v.error.como_str().contains("Espesor"), "el error sigue: {}", v.error.como_str());
         escribir(&mut v, Control::Espesor, &[3, 6]); // "25"
         assert_eq!(v.lista.lados[2], Q64::de_entero(25));
         assert_eq!(apretar(&mut v, Boton::Generar), Some(RespuestaCapas::Generar));

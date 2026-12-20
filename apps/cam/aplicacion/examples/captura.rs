@@ -556,6 +556,12 @@ fn main() {
     app.evento(&Evento::MouseMove(Point2D::new(683, 600)));
     app.dibujar(&s, 0);
     guardar("2_proceso.png", &s);
+    // El contorno exterior elegido: lleva puentes.
+    for e in [Evento::MouseMove(Point2D::new(640, 222)), Evento::MouseClick(Point2D::new(640, 222)), Evento::MouseSuelto(Point2D::new(640, 222))] {
+        app.evento(&e);
+    }
+    app.dibujar(&s, 0);
+    guardar("2b_proceso_contorno.png", &s);
 
     // 3. Generado (F9) y simulación por la mitad, con el bloque de material.
     app.evento(&Evento::TeclaPresionada(67));
