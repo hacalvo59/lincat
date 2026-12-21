@@ -284,9 +284,8 @@ impl<'a> FormNuevo<'a> {
         }
         let s = self.d.vuelta(&Entrada::de_evento(ev, self.raton).con_teclado(*teclado), self.bits());
         let tomado = s.tomado;
-        // Escribir en el nombre borra lo que estaba mal (antes de mirar si Enter lo vuelve a
-        // poner).
-        if self.d.tomar_cambios(fila::NOMBRE) != 0 {
+        // Escribir (una tecla que tomó un campo, no Enter) borra lo que estaba mal.
+        if tomado && matches!(*ev, Evento::TeclaPresionada(k) if k != codigo::ENTER && k != codigo::KP_ENTER) {
             self.error = "";
         }
         let mut pedido = None;
@@ -323,6 +322,7 @@ impl<'a> FormNuevo<'a> {
     fn crear(&mut self) -> Option<AccionNuevo> {
         if self.nombre_valido().is_none() {
             self.error = "Nombre inválido: letras, números, _ o -, sin empezar con número";
+            let _ = self.d.enfocar(fila::NOMBRE);
             return None;
         }
         Some(AccionNuevo::Crear)
