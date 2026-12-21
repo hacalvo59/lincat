@@ -70,6 +70,19 @@ pub trait Renglones {
     fn marca(&self, _e: u8, _k: usize) -> crate::arbol::Marca {
         crate::arbol::Marca::NINGUNA
     }
+    /// El árbol: la fila va resaltada como la elegida (la app lleva varias elegidas a la vez).
+    fn resaltada(&self, _e: u8, _k: usize) -> bool {
+        false
+    }
+    /// El árbol: el ícono de la fila lo dibuja la app (`dibujar_icono(e, k, …)`), no el del
+    /// catálogo.
+    fn icono_de_la_app(&self, _e: u8, _k: usize) -> bool {
+        false
+    }
+    /// El árbol: una nota corta a la derecha de la fila, tenue (lo que está oculto, bloqueado…).
+    fn nota(&self, _e: u8, _k: usize) -> &str {
+        ""
+    }
     /// El contenido de la vista `e` (el editor, la terminal), en su lugar `r`: lo dibuja su
     /// módulo, que es de la app (`editor.dibujar(s, p, r, ahora)`). Se llama en su turno, en el
     /// orden de la tabla, así lo que va encima (un menú, un diálogo) la tapa.
@@ -551,16 +564,21 @@ where
         let y = area.y + (i - desde) as i32 * alto;
         let r = Rect::new(area.x, y, area.w, alto as u32);
         let nd = ar::fila(t, i);
-        if elegida == i {
+        let de_la_app = renglones.resaltada(e, i as usize);
+        // El color de fondo de la fila (la nota se escribe sobre él).
+        let mut fondo = p.vista;
+        if elegida == i || de_la_app {
+            fondo = if foco || de_la_app { p.seleccion() } else { mezclar(p.texto, p.vista, 30) };
             if contenido {
-                s.fill_rect(r, if foco { p.seleccion() } else { mezclar(p.texto, p.vista, 30) });
+                s.fill_rect(r, fondo);
             }
         } else if arrastrando && marcada == i && nd.carpeta {
             if contenido {
                 s.stroke_rect(r, 1, p.acento);
             }
         } else if resaltado && !arrastrando && marcada == i {
-            s.fill_rect(r, mezclar(p.texto, p.vista, 14));
+            fondo = mezclar(p.texto, p.vista, 14);
+            s.fill_rect(r, fondo);
         }
         if !contenido {
             continue;
@@ -570,11 +588,23 @@ where
             let tri = if nd.abierta { Icono::TrianguloAbajo } else { Icono::TrianguloDerecha };
             tri.dibujar(s, xi, y + (alto - 16) / 2, 16, tenue);
         }
-        let propio = renglones.icono(e, i as usize);
-        let icono = propio.unwrap_or(if nd.carpeta { Icono::Carpeta } else { Icono::Documento });
-        icono.dibujar(s, xi + sangria, y + (alto - 16) / 2, 16, if nd.carpeta || propio.is_some() { p.acento } else { tenue });
+        if renglones.icono_de_la_app(e, i as usize) {
+            renglones.dibujar_icono(e, i as usize, s, xi + sangria + 8, y + alto / 2, 16, tenue, p.acento);
+        } else {
+            let propio = renglones.icono(e, i as usize);
+            let icono = propio.unwrap_or(if nd.carpeta { Icono::Carpeta } else { Icono::Documento });
+            icono.dibujar(s, xi + sangria, y + (alto - 16) / 2, 16, if nd.carpeta || propio.is_some() { p.acento } else { tenue });
+        }
         let marca = renglones.marca(e, i as usize);
         dibujar_texto_con(s, xi + sangria + 20, y + dy, renglones.texto(e, i as usize), &fuente, marca.color.unwrap_or(p.texto));
+        let nota = renglones.nota(e, i as usize);
+        if !nota.is_empty() {
+            // Encima del final del texto, si es largo: con el fondo de la fila, hasta el borde.
+            let w = ancho_texto_con(nota, &fuente) as i32;
+            let xn = area.right() as i32 - 10 - w;
+            s.fill_rect(Rect::new(xn - 4, y + 1, (area.right() as i32 - xn + 4) as u32, (alto - 2).max(0) as u32), fondo);
+            dibujar_texto_con(s, xn, y + dy, nota, &fuente, p.texto_tenue);
+        }
         if marca.letra != '\0' {
             let mut b = [0u8; 4];
             let l = marca.letra.encode_utf8(&mut b);
@@ -2567,6 +2597,66 @@ mod tests {
         let mut r: Relaciones<1, 0> = Relaciones::nueva();
         r.agregar(widget::BOTON, "Ir", Lugar::En([q(0), q(0), q(50), q(30)]), "").unwrap();
         assert_eq!(r.ayuda_de_la_app(), Err(rustgraph_logica::ErrorRelacion::SoloHerramienta));
+    }
+
+    /// El árbol con lo que da la app: varias filas resaltadas, el ícono dibujado por ella y una
+    /// nota tenue a la derecha (encima del final de un texto largo, con el fondo de la fila).
+    #[test]
+    fn el_arbol_con_resaltadas_iconos_y_notas_de_la_app() {
+        use rustgraph_logica::arbol::FilaArbol;
+        struct DeLaApp;
+        impl Renglones for DeLaApp {
+            fn texto(&self, _e: u8, k: usize) -> &str {
+                ["uno", "dos con un nombre muy largo que sigue y sigue", "tres"][k]
+            }
+            fn resaltada(&self, _e: u8, k: usize) -> bool {
+                k != 1
+            }
+            fn icono_de_la_app(&self, _e: u8, k: usize) -> bool {
+                k == 2
+            }
+            fn dibujar_icono(&self, _e: u8, _k: usize, s: &Surface, cx: i32, cy: i32, _lado: u32, _b: Rgb, _a: Rgb) {
+                s.fill_rect(Rect::new(cx - 2, cy - 2, 4, 4), Rgb::new(255, 0, 0));
+            }
+            fn nota(&self, _e: u8, k: usize) -> &str {
+                if k == 1 { "oculta" } else { "" }
+            }
+        }
+        let q = Q64::de_entero;
+        let alto_fila = rustgraph_logica::arbol::ALTO_FILA as i32;
+        let mut r: Relaciones<1, 0> = Relaciones::nueva();
+        r.agregar(widget::ARBOL, "", Lugar::En([q(0), q(0), q(200), q(3 * alto_fila as i64)]), "").unwrap();
+        let app = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(200), q(100)] };
+        let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+        d.poner_filas(0, &[FilaArbol::nueva(0, false, false); 3], None).unwrap();
+        let p = Paleta::oscura();
+        let (ancho, alto) = (200u32, 100u32);
+        let mut px = std::vec![0u32; (ancho * alto) as usize];
+        // SAFETY: el buffer mide ancho × alto y vive mientras se usa la vista.
+        let s = unsafe { Surface::new(px.as_mut_ptr(), ancho, alto, ancho, 16, 8, 0) };
+        dibujar_todos_con(&s, &p, &d, &[], &DeLaApp);
+        let en = |x: i32, y: i32| px[(y * ancho as i32 + x) as usize];
+        let color = |c: Rgb| {
+            let mut v = [0u32; 1];
+            // SAFETY: un píxel, vivo mientras se usa la vista.
+            let s1 = unsafe { Surface::new(v.as_mut_ptr(), 1, 1, 1, 16, 8, 0) };
+            s1.fill_rect(Rect::new(0, 0, 1, 1), c);
+            v[0]
+        };
+        // Las resaltadas, con el fondo de lo elegido; la del medio no.
+        assert_eq!(en(198, 2), color(p.seleccion()));
+        assert_eq!(en(198, 2 * alto_fila + 2), color(p.seleccion()));
+        assert_eq!(en(198, alto_fila + 2), color(p.vista));
+        // El ícono de la app en la tercera: 16 de sangría más 8, en el medio de la fila.
+        assert_eq!(en(rustgraph_logica::arbol::SANGRIA as i32 + 8, 2 * alto_fila + alto_fila / 2), color(Rgb::new(255, 0, 0)));
+        // La nota tapa el final del texto largo: a su izquierda, el hueco con el fondo de la fila.
+        let w = ancho_texto_con("oculta", &Fuente::NORMAL) as i32;
+        let xn = 200 - 10 - w;
+        let fila: std::vec::Vec<u32> = (xn - 4..xn).map(|x| en(x, alto_fila + alto_fila / 2)).collect();
+        assert!(fila.iter().all(|&c| c == color(p.vista)), "el hueco antes de la nota");
+        let y = alto_fila + alto_fila / 2;
+        assert!((200 - 9..200).all(|x| en(x, y) == color(p.vista)), "y después, hasta el borde: el texto largo no asoma");
+        assert!((xn..200 - 10).any(|x| (alto_fila..2 * alto_fila).any(|y| en(x, y) != color(p.vista))), "la nota se escribe");
     }
 
     /// La barra de herramientas: en fila, con 2 píxeles entre una y otra; clic y soltar encima

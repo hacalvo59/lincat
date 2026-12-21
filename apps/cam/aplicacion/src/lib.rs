@@ -327,7 +327,7 @@ pub struct Memoria<'a> {
 
 /// Cuántos tensores del catálogo (unos 4 KB cada uno) llevan la cinta, las barras chicas, la
 /// reproducción y los campos de texto de los diálogos.
-pub const CAMPOS: usize = cinta::TENSORES + barras::TENSORES + reproduccion::TENSORES + propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS + dialogo_operacion::CAMPOS + paneles::TENSORES;
+pub const CAMPOS: usize = cinta::TENSORES + barras::TENSORES + reproduccion::TENSORES + propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS + dialogo_operacion::CAMPOS + paneles::TENSORES + trayectorias::TENSORES;
 
 /// Corta los primeros `n` tensores de `resto` (lo que queda sigue en `resto`).
 fn tomar<'a>(resto: &mut &'a mut [rustgraph_logica::TensorWidget], n: usize) -> &'a mut [rustgraph_logica::TensorWidget] {
@@ -496,7 +496,7 @@ pub struct App<'a> {
     /// El grupo de máquina del trabajo (gestor de trayectorias), si ya se eligió máquina.
     pub gestor: Option<gestor::GrupoMaquina>,
     /// El panel Trayectorias (lo elegido y el desplazamiento).
-    pub panel_tray: trayectorias::PanelTrayectorias,
+    pub panel_tray: trayectorias::PanelTrayectorias<'a>,
     /// Armando el dibujo para el gestor: sin ventana Proceso ni `.proceso` suelto.
     armando_gestor: bool,
     /// Huella del trabajo con que se armó el dibujo del gestor por última vez.
@@ -661,7 +661,7 @@ impl<'a> App<'a> {
             dxf_bloque: None,
             proceso: Proceso::default(),
             gestor: None,
-            panel_tray: trayectorias::PanelTrayectorias::nuevo(),
+            panel_tray: trayectorias::PanelTrayectorias::nuevo(tomar(&mut campos, trayectorias::TENSORES)),
             armando_gestor: false,
             huella_armada: None,
             ventana_proceso: VentanaProceso::nueva(Teclado::nuevo(config.teclado), tomar(&mut campos, proceso_ui::CAMPOS)),
