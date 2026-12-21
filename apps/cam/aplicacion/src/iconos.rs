@@ -66,6 +66,8 @@ pub const CHAFLAN: Ico = Ico::de(&[l(6, 27, 6, 15), l(15, 6, 27, 6)], &[l(6, 15,
 pub const EQUIDISTANCIA: Ico = Ico::de(&[l(7, 27, 7, 7), l(7, 7, 27, 7)], &[l(14, 27, 14, 14), l(14, 14, 27, 14)]);
 pub const CONSTRUCCION: Ico = Ico::de(&[l(6, 26, 9, 23), l(13, 19, 16, 16), l(20, 12, 23, 9)], &[d(6, 26, 2), d(26, 6, 2)]);
 pub const BORRAR: Ico = Ico::de(&[l(9, 9, 23, 23), l(23, 9, 9, 23)], &[]);
+/// La agarradera de un panel: dos columnas de puntos.
+pub const AGARRE: Ico = Ico::de(&[d(12, 8, 2), d(20, 8, 2), d(12, 13, 2), d(20, 13, 2), d(12, 19, 2), d(20, 19, 2), d(12, 24, 2), d(20, 24, 2)], &[]);
 pub const MOVER: Ico = Ico::de(
     &[
         l(16, 5, 16, 27), l(5, 16, 27, 16),

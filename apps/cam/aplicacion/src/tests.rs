@@ -4009,6 +4009,12 @@ fn si_no_entran_los_paneles_hay_flechitas() {
     assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
     a.dibujar(&Pantalla_::nueva().s(), 0);
     let (izq, der) = a.paneles.flechas().expect("no entran los tres en 700 px");
+    if let Ok(dir) = std::env::var("CAPTURAS") {
+        let mut pant = Pantalla_::nueva();
+        a.evento(&Evento::MouseMove(der.centro()));
+        a.dibujar(&pant.s(), 0);
+        rustgraph_png::guardar_surface_png(&format!("{dir}/paneles_flechitas.png"), &pant.s()).ok();
+    }
     let ocultos = |a: &App| IDS.iter().filter(|&&i| a.paneles.oculto(i)).count();
     assert!(ocultos(&a) > 0);
     assert!(!a.paneles.oculto(IdPanel::Edicion), "se empieza por el primero");

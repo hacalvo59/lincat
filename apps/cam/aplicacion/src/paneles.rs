@@ -7,16 +7,27 @@
 //! parte del trabajo se esté y lo elegido, así que moverlo no toca el
 //! contenido. Sin memoria dinámica: una tabla fija de paneles con un tope de
 //! botones cada uno.
+//!
+//! Son del catálogo: cada panel es una tabla con su director (el fondo, la agarradera con el
+//! título, el aviso de vacío y sus botones con ícono y sus rayas, cada uno con su condición
+//! para verse) y la franja es otra (la barra, la marca de dónde cae lo que se arrastra y las
+//! dos flechitas). La ayuda de cada botón la da la app (cambia con lo elegido). Este módulo
+//! solo ubica: dice dónde va cada fila (la capa 0) y qué condiciones se cumplen.
 
-use crate::cinta::{caja_flotante, dibujar_ayuda_en, Comando};
+use crate::cinta::Comando;
 use crate::config::TextoFijo;
 use crate::iconos::{self as ic, Ico};
-use core::fmt::Write;
-use rustgraph_aspecto::{mezclar, Paleta};
 use bus::Evento;
+use core::fmt::Write;
+use motor::q64::Q64;
 use motor::{Point2D, Rect};
+use rustgraph_aspecto::Paleta;
+use rustgraph_catalogo::{icono, variante, widget};
+use rustgraph_interfaz::capas::{dibujar_listas_con, dibujar_widgets_con, Renglones};
+use rustgraph_logica::tensor::{c0, estado};
+use rustgraph_logica::{declarar, Aplicacion, Director, Entrada, Relaciones, Suceso, TensorWidget};
 use rustgraph_render::{Rgb, Surface};
-use rustgraph_texto::{ancho_texto_con, dibujar_texto_con, Fuente};
+use rustgraph_texto::{ancho_texto_con, Fuente};
 
 /// Alto de la franja de los paneles.
 pub const ALTO_FRANJA: u32 = 40;
@@ -108,21 +119,183 @@ struct Arrastre {
     raton: Point2D,
 }
 
-/// Lo que puede estar bajo el ratón.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum Bajo {
-    Boton(usize, usize),
-    /// Flechita: `false` la de la izquierda (anteriores), `true` la otra.
-    Flecha(bool),
+// ── Las tablas ───────────────────────────────────────────────────────
+
+const fn q(v: i64) -> Q64 {
+    Q64((v as i128) << 64)
 }
 
-pub struct Paneles {
+/// Lugar de partida de cada fila (la app la ubica después).
+const CERO: rustgraph_logica::Lugar = rustgraph_logica::Lugar::En([Q64(0), Q64(0), q(30), q(30)]);
+
+/// Las filas de un panel.
+mod fila {
+    pub const FONDO: u8 = 0;
+    pub const AGARRE: u8 = 1;
+    pub const VACIO: u8 = 2;
+    pub const BOTON: u8 = 3;
+    pub const RAYA: u8 = BOTON + super::MAX_BOTONES as u8;
+}
+
+/// Filas de cada panel: el fondo, la agarradera, el aviso de vacío, los botones y sus rayas.
+pub const NP: usize = 3 + 2 * MAX_BOTONES;
+/// Filas de la franja: la barra, dónde cae lo arrastrado y las dos flechitas.
+pub const NF: usize = 4;
+/// Los tensores que toman los paneles de la reserva de `main`.
+pub const TENSORES: usize = NF + N_PANELES * NP;
+
+/// La función de cada fila del panel: la agarradera y los botones (`b0`, `b1`…).
+static FUNCIONES_PANEL: [&str; 1 + MAX_BOTONES] = ["agarre", "b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "b10", "b11", "b12", "b13", "b14", "b15", "b16", "b17", "b18", "b19", "b20", "b21", "b22", "b23"];
+/// Las condiciones del panel: vacío; el botón k se ve (`b`k), está encendido (`a`k) y lleva raya
+/// antes (`r`k).
+static CONDICIONES_PANEL: [&str; 1 + 3 * MAX_BOTONES] = ["vacio", "b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "b10", "b11", "b12", "b13", "b14", "b15", "b16", "b17", "b18", "b19", "b20", "b21", "b22", "b23", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9", "a10", "a11", "a12", "a13", "a14", "a15", "a16", "a17", "a18", "a19", "a20", "a21", "a22", "a23", "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23"];
+const TEXTOS_PANEL: [&str; 1] = ["vacio"];
+
+const AYUDA_AGARRE: &str = "Arrastralo: a la franja lo acopla; afuera, flota";
+
+const fn tabla_panel(titulo: &'static str) -> Relaciones<NP, 0> {
+    let mut r = Relaciones::nueva();
+    declarar(r.agregar(widget::PANEL, "", CERO, ""));
+    declarar(r.agregar(widget::HERRAMIENTA, titulo, CERO, "agarre"));
+    declarar(r.variante(variante::CHICA));
+    declarar(r.ayuda(AYUDA_AGARRE));
+    declarar(r.agregar(widget::ETIQUETA, "", CERO, ""));
+    declarar(r.titulo_de("vacio"));
+    declarar(r.variante(variante::TENUE));
+    declarar(r.ver("vacio"));
+    let mut k = 0;
+    while k < MAX_BOTONES {
+        declarar(r.agregar(widget::HERRAMIENTA, "", CERO, FUNCIONES_PANEL[1 + k]));
+        declarar(r.ayuda_de_la_app());
+        declarar(r.ver(CONDICIONES_PANEL[1 + k]));
+        declarar(r.activo_si(CONDICIONES_PANEL[1 + MAX_BOTONES + k]));
+        k += 1;
+    }
+    let mut k = 0;
+    while k < MAX_BOTONES {
+        declarar(r.agregar(widget::SEPARADOR, "", CERO, ""));
+        declarar(r.ver(CONDICIONES_PANEL[1 + 2 * MAX_BOTONES + k]));
+        k += 1;
+    }
+    r
+}
+
+static TABLAS: [Relaciones<NP, 0>; N_PANELES] = [tabla_panel(TITULOS[0]), tabla_panel(TITULOS[1]), tabla_panel(TITULOS[2])];
+
+/// Las filas de la franja.
+mod franja {
+    pub const BARRA: u8 = 0;
+    pub const SOLTAR: u8 = 1;
+    pub const ANTES: u8 = 2;
+    pub const DESPUES: u8 = 3;
+}
+
+static FUNCIONES_FRANJA: [&str; 2] = ["antes", "despues"];
+static CONDICIONES_FRANJA: [&str; 4] = ["antes", "despues", "flechas", "soltar"];
+
+const fn tabla_franja() -> Relaciones<NF, 0> {
+    let mut r = Relaciones::nueva();
+    declarar(r.agregar(widget::HERRAMIENTAS, "", CERO, ""));
+    declarar(r.agregar(widget::PANEL, "", CERO, ""));
+    declarar(r.ver("soltar"));
+    declarar(r.agregar(widget::HERRAMIENTA, "", CERO, "antes"));
+    declarar(r.icono(icono::ATRAS));
+    declarar(r.si("antes"));
+    declarar(r.ver("flechas"));
+    declarar(r.ayuda_de_la_app());
+    declarar(r.agregar(widget::HERRAMIENTA, "", CERO, "despues"));
+    declarar(r.icono(icono::ADELANTE));
+    declarar(r.si("despues"));
+    declarar(r.ver("flechas"));
+    declarar(r.ayuda_de_la_app());
+    r
+}
+
+static TABLA_FRANJA: Relaciones<NF, 0> = tabla_franja();
+
+/// Carga una tabla de los paneles. Si no carga es una falla del programa (la tabla es fija y la
+/// prueban las pruebas): lo dice y para.
+fn cargar<'a, const N: usize>(tabla: &'static Relaciones<N, 0>, funciones: &'static [&'static str], condiciones: &'static [&'static str], textos: &'static [&'static str], tensores: &'a mut [TensorWidget]) -> Director<'static, &'a mut [TensorWidget], N, 0> {
+    // Los paneles flotan en cualquier lugar de la pantalla: la de la tabla es grande.
+    let app = Aplicacion { funciones, condiciones, textos, paneles: &[], pantalla: [q(1 << 14), q(1 << 14)] };
+    match Director::cargar(tabla, &app, tensores) {
+        Ok(d) => d,
+        Err(e) => {
+            let mut b = [0u8; rustgraph_logica::LARGO_MENSAJE];
+            let (Ok(t) | Err(t)) = e.escribir(&mut b);
+            panic!("un panel del CAM no se pudo cargar: {t}")
+        }
+    }
+}
+
+fn lugar(r: Rect) -> [Q64; 4] {
+    [q(r.x as i64), q(r.y as i64), q(r.w as i64), q(r.h as i64)]
+}
+
+/// Lo que se ve de cada fila: encima y hundida (para pedir dibujar solo si cambió).
+fn foto<const N: usize>(d: &Director<'static, &mut [TensorWidget], N, 0>) -> u64 {
+    let visto = estado::ENCIMA | estado::PRESIONADO;
+    (0..N as u8).fold(0u64, |h, e| {
+        let b = d.tensor(e).map_or(0, |t| (t.bits(c0::ESTADO) & visto) as u64 | (t.visible() as u64) << 8);
+        h.rotate_left(5) ^ b.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+    })
+}
+
+/// ¿Hay algo hundido en la tabla?
+fn hundido<const N: usize>(d: &Director<'static, &mut [TensorWidget], N, 0>) -> bool {
+    (0..N as u8).any(|e| d.tensor(e).is_some_and(|t| t.bits(c0::ESTADO) & estado::PRESIONADO != 0))
+}
+
+/// Lejos de todo: lo que se le da a una tabla que no tiene el puntero encima.
+const AFUERA: Entrada = Entrada::en(-(1 << 20), -(1 << 20), Suceso::Movio);
+
+/// Lo que da la app al dibujar un panel: la ayuda y el ícono de cada botón.
+struct DibujoPanel<'p>(&'p Panel);
+
+impl Renglones for DibujoPanel<'_> {
+    fn texto(&self, e: u8, _k: usize) -> &str {
+        let k = (e as usize).wrapping_sub(fila::BOTON as usize);
+        if k < self.0.n { self.0.botones[k].ayuda.como_str() } else { "" }
+    }
+    fn dibujar_icono(&self, e: u8, _k: usize, s: &Surface, cx: i32, cy: i32, lado: u32, base: Rgb, acento: Rgb) {
+        if e == fila::AGARRE {
+            ic::AGARRE.dibujar(s, cx, cy, lado, base, acento);
+            return;
+        }
+        let k = (e as usize).wrapping_sub(fila::BOTON as usize);
+        if k < self.0.n {
+            self.0.botones[k].icono.dibujar(s, cx, cy, lado, base, acento);
+        }
+    }
+}
+
+/// Lo que da la app al dibujar la franja: la ayuda de las flechitas.
+struct DibujoFranja {
+    antes: bool,
+    despues: bool,
+}
+
+impl Renglones for DibujoFranja {
+    fn texto(&self, e: u8, _k: usize) -> &str {
+        match (e, self.antes, self.despues) {
+            (franja::ANTES, true, _) => "Más paneles a la izquierda",
+            (franja::ANTES, false, _) => "No hay más paneles a la izquierda",
+            (franja::DESPUES, _, true) => "Más paneles a la derecha",
+            (franja::DESPUES, _, false) => "No hay más paneles a la derecha",
+            _ => "",
+        }
+    }
+}
+
+pub struct Paneles<'a> {
     paneles: [Panel; N_PANELES],
+    /// La tabla de cada panel.
+    d: [Director<'static, &'a mut [TensorWidget], NP, 0>; N_PANELES],
+    /// La de la franja.
+    df: Director<'static, &'a mut [TensorWidget], NF, 0>,
     franja: Rect,
     pantalla: Rect,
     arrastre: Option<Arrastre>,
-    hover: Option<Bajo>,
-    presionado: Option<Bajo>,
     /// Primer acoplado que se muestra cuando no entran todos.
     primero: usize,
     /// Las flechitas (solo si no entran todos) y si hay algo para cada lado.
@@ -133,22 +306,26 @@ pub struct Paneles {
     pub movido: bool,
 }
 
-impl Paneles {
-    pub const fn nuevos() -> Self {
+impl<'a> Paneles<'a> {
+    /// `tensores`: [`TENSORES`] de la reserva de `main`.
+    pub fn nuevos(tensores: &'a mut [TensorWidget]) -> Self {
         const P: Panel = Panel { lugar: Lugar::Acoplado(0), aplica: false, oculto: false, vacio: "", raya_pendiente: false, botones: [BOTON_VACIO; MAX_BOTONES], n: 0, rect: Rect { x: 0, y: 0, w: 0, h: 0 } };
         let mut paneles = [P; N_PANELES];
-        let mut i = 0;
-        while i < N_PANELES {
-            paneles[i].lugar = Lugar::Acoplado(i as u8);
-            i += 1;
+        for (i, p) in paneles.iter_mut().enumerate() {
+            p.lugar = Lugar::Acoplado(i as u8);
         }
+        let (tf, resto) = tensores.split_at_mut(NF);
+        let (t0, resto) = resto.split_at_mut(NP);
+        let (t1, resto) = resto.split_at_mut(NP);
+        let t2 = &mut resto[..NP];
+        let panel = |i: usize, t: &'a mut [TensorWidget]| cargar(&TABLAS[i], &FUNCIONES_PANEL, &CONDICIONES_PANEL, &TEXTOS_PANEL, t);
         Self {
             paneles,
+            d: [panel(0, t0), panel(1, t1), panel(2, t2)],
+            df: cargar(&TABLA_FRANJA, &FUNCIONES_FRANJA, &CONDICIONES_FRANJA, &[], tf),
             franja: Rect { x: 0, y: 0, w: 0, h: 0 },
             pantalla: Rect { x: 0, y: 0, w: 0, h: 0 },
             arrastre: None,
-            hover: None,
-            presionado: None,
             primero: 0,
             flechas: None,
             hay_antes: false,
@@ -341,6 +518,7 @@ impl Paneles {
             let e = self.dentro_de_pantalla(esquina, w);
             self.paneles[i].rect = Rect::new(e.x, e.y, w as u32, ALTO_PANEL as u32);
         }
+        self.poner_lugares();
     }
 
     /// La esquina de un panel de ancho `w` para que entre entero en la pantalla.
@@ -382,20 +560,6 @@ impl Paneles {
             }
         }
         hallado
-    }
-
-    fn bajo(&self, p: Point2D) -> Option<Bajo> {
-        if let Some(i) = self.panel_en(p) {
-            return (0..self.paneles[i].n).find(|&k| self.rect_boton(i, k).contains(p)).map(|k| Bajo::Boton(i, k));
-        }
-        let (izq, der) = self.flechas?;
-        if izq.contains(p) {
-            Some(Bajo::Flecha(false))
-        } else if der.contains(p) {
-            Some(Bajo::Flecha(true))
-        } else {
-            None
-        }
     }
 
     /// Los acoplados quedan numerados 0, 1, 2… sin huecos.
@@ -453,176 +617,188 @@ impl Paneles {
         self.arrastre.is_some()
     }
 
+    /// Pone cada fila de las tablas en su lugar: la franja, sus flechitas y dónde cae lo que
+    /// se arrastra; cada panel con su fondo, su agarradera, el aviso de vacío, sus botones y
+    /// sus rayas. Lo escondido se queda donde estaba.
+    fn poner_lugares(&mut self) {
+        let f = self.franja;
+        if f.h > 0 {
+            let _ = self.df.poner_lugar(franja::BARRA, lugar(f));
+            let _ = self.df.poner_lugar(franja::SOLTAR, lugar(Rect::new(f.x + 2, f.y + 2, f.w.saturating_sub(4), f.h.saturating_sub(4))));
+        }
+        if let Some((izq, der)) = self.flechas {
+            let _ = self.df.poner_lugar(franja::ANTES, lugar(izq));
+            let _ = self.df.poner_lugar(franja::DESPUES, lugar(der));
+        }
+        for i in 0..N_PANELES {
+            let r = self.paneles[i].rect;
+            if r.w == 0 {
+                continue;
+            }
+            let cabeza = Self::ancho_cabeza(i);
+            let _ = self.d[i].poner_lugar(fila::FONDO, lugar(r));
+            // La agarradera es un botón chico (el ícono y el título al lado, arriba): a la altura
+            // de un renglón, centrada. Para agarrarla vale el alto entero (`rect_agarre`).
+            let a = self.rect_agarre(i);
+            let _ = self.d[i].poner_lugar(fila::AGARRE, lugar(Rect::new(a.x, r.centro().y - 11, a.w, 22)));
+            let p = &self.paneles[i];
+            if p.n == 0 {
+                let w = ancho_texto_con(p.vacio, &Fuente::PEQUENA) + 10;
+                let _ = self.d[i].poner_textos(&[p.vacio]);
+                let _ = self.d[i].poner_lugar(fila::VACIO, lugar(Rect::new(r.x + cabeza, r.centro().y - 10, w, 20)));
+            }
+            for k in 0..p.n {
+                let b = self.rect_boton(i, k);
+                let _ = self.d[i].poner_lugar(fila::BOTON + k as u8, lugar(b));
+                if p.botones[k].raya {
+                    // La raya del catálogo va a 6 píxeles de su izquierda: en el medio del hueco.
+                    let _ = self.d[i].poner_lugar(fila::RAYA + k as u8, lugar(Rect::new(b.x - SEPARACION / 2 - 7, b.y, SEPARACION as u32, LADO as u32)));
+                }
+            }
+        }
+    }
+
+    /// Las condiciones de la tabla del panel `i`.
+    fn condiciones(&self, i: usize) -> u128 {
+        let p = &self.paneles[i];
+        let mut c = (p.n == 0) as u128;
+        for (k, b) in p.botones[..p.n].iter().enumerate() {
+            c |= 1 << (1 + k);
+            c |= ((b.clase != Clase::Normal) as u128) << (1 + MAX_BOTONES + k);
+            c |= (b.raya as u128) << (1 + 2 * MAX_BOTONES + k);
+        }
+        c
+    }
+
+    /// Las condiciones de la franja.
+    fn condiciones_franja(&self) -> u128 {
+        let soltar = self.arrastre.is_some_and(|a| self.franja.contains(a.raton));
+        self.hay_antes as u128 | (self.hay_despues as u128) << 1 | (self.flechas.is_some() as u128) << 2 | (soltar as u128) << 3
+    }
+
+    fn foto_todo(&self) -> u64 {
+        self.d.iter().fold(foto(&self.df), |h, d| h.rotate_left(9) ^ foto(d))
+    }
+
     // ── Eventos ──────────────────────────────────────────────────────
 
     /// `(redibujar, comando, usado)`. Un clic en un panel (aunque no en un
     /// botón) es del panel; el movimiento solo se lo queda si se arrastra.
     pub fn procesar(&mut self, ev: &Evento) -> (bool, Option<Comando>, bool) {
-        match *ev {
-            Evento::MouseMove(p) => {
-                if let Some(a) = self.arrastre.as_mut() {
-                    a.raton = p;
+        let p = match *ev {
+            Evento::MouseMove(p) | Evento::MouseClick(p) | Evento::MouseSuelto(p) => p,
+            _ => return (false, None, false),
+        };
+        if let Some(a) = self.arrastre {
+            match *ev {
+                Evento::MouseMove(_) => {
+                    self.arrastre = Some(Arrastre { raton: p, ..a });
                     self.ubicar(self.franja, self.pantalla);
-                    return (true, None, true);
                 }
-                let h = self.bajo(p);
-                let cambio = h != self.hover;
-                self.hover = h;
-                (cambio, None, false)
-            }
-            Evento::MouseClick(p) => {
-                if let Some(i) = self.panel_en(p) {
-                    if self.rect_agarre(i).contains(p) {
-                        let r = self.paneles[i].rect;
-                        self.arrastre = Some(Arrastre { i, dx: p.x - r.x, dy: p.y - r.y, raton: p });
-                        self.hover = None;
-                        return (true, None, true);
-                    }
-                    self.presionado = self.bajo(p);
-                    return (self.presionado.is_some(), None, true);
-                }
-                match self.bajo(p) {
-                    Some(f @ Bajo::Flecha(_)) => {
-                        self.presionado = Some(f);
-                        (true, None, true)
-                    }
-                    _ => (false, None, false),
-                }
-            }
-            Evento::MouseSuelto(p) => {
-                if let Some(a) = self.arrastre.take() {
+                Evento::MouseSuelto(_) => {
+                    self.arrastre = None;
                     self.soltar(a, p);
                     self.ubicar(self.franja, self.pantalla);
-                    return (true, None, true);
                 }
-                let Some(antes) = self.presionado.take() else { return (false, None, false) };
-                if self.bajo(p) != Some(antes) {
-                    return (true, None, true);
-                }
-                match antes {
-                    Bajo::Boton(i, k) => (true, Some(self.paneles[i].botones[k].cmd), true),
-                    Bajo::Flecha(siguientes) => {
-                        if siguientes && self.hay_despues {
-                            self.primero += 1;
-                        } else if !siguientes && self.hay_antes {
-                            self.primero -= 1;
-                        }
-                        self.ubicar(self.franja, self.pantalla);
-                        (true, None, true)
-                    }
+                _ => {}
+            }
+            let c = self.condiciones_franja();
+            self.df.vuelta(&AFUERA, c);
+            return (true, None, true);
+        }
+        let encima = self.panel_en(p);
+        // Agarrar de la agarradera empieza a arrastrar (el botón de la agarradera no se hunde).
+        if let (Evento::MouseClick(_), Some(i)) = (ev, encima) {
+            if self.rect_agarre(i).contains(p) {
+                let r = self.paneles[i].rect;
+                self.arrastre = Some(Arrastre { i, dx: p.x - r.x, dy: p.y - r.y, raton: p });
+                let c = self.condiciones(i);
+                self.d[i].vuelta(&AFUERA, c);
+                return (true, None, true);
+            }
+        }
+        let antes = self.foto_todo();
+        let habia_hundido = hundido(&self.df) || self.d.iter().any(hundido);
+        let real = Entrada::de_evento(ev, p);
+        let mut cmd = None;
+        // Cada panel ve el puntero solo si es el de más arriba bajo él; los demás, afuera (el
+        // soltar le llega a todos: el que tenía algo hundido lo suelta).
+        for i in 0..N_PANELES {
+            let e = if encima == Some(i) || matches!(ev, Evento::MouseSuelto(_)) { real } else { AFUERA };
+            let c = if self.visible_i(i) { self.condiciones(i) } else { 0 };
+            let s = self.d[i].vuelta(&e, c);
+            if let Some(&f) = s.funciones().last() {
+                let k = (f as usize).wrapping_sub(1);
+                if k < self.paneles[i].n {
+                    cmd = Some(self.paneles[i].botones[k].cmd);
                 }
             }
-            _ => (false, None, false),
         }
+        let e = if encima.is_none() && self.franja.h > 0 { real } else { AFUERA };
+        let c = self.condiciones_franja();
+        let s = self.df.vuelta(&e, c);
+        let mut corrio = false;
+        for &f in s.funciones() {
+            match FUNCIONES_FRANJA.get(f as usize) {
+                Some(&"antes") if self.hay_antes => self.primero -= 1,
+                Some(&"despues") if self.hay_despues => self.primero += 1,
+                _ => continue,
+            }
+            corrio = true;
+        }
+        if corrio {
+            self.ubicar(self.franja, self.pantalla);
+        }
+        let en_flechas = self.flechas.is_some_and(|(i, d)| i.contains(p) || d.contains(p));
+        let usado = match *ev {
+            Evento::MouseClick(_) => encima.is_some() || en_flechas,
+            Evento::MouseSuelto(_) => habia_hundido,
+            _ => false,
+        };
+        (antes != self.foto_todo() || cmd.is_some() || corrio, cmd, usado)
     }
 
     // ── Dibujo ───────────────────────────────────────────────────────
+
+    fn dibujar_panel(&self, s: &Surface, p: &Paleta, i: usize) {
+        dibujar_widgets_con(s, p, &self.d[i], &[self.paneles[i].vacio], &DibujoPanel(&self.paneles[i]));
+    }
 
     /// La franja, sus flechitas y los paneles acoplados.
     pub fn dibujar_franja(&self, s: &Surface, p: &Paleta) {
         if self.franja.h == 0 {
             return;
         }
-        s.fill_rect(self.franja, p.fondo);
-        s.fill_rect(Rect::new(self.franja.x, self.franja.bottom() as i32 - 1, self.franja.w, 1), p.borde());
+        dibujar_widgets_con(s, p, &self.df, &[], &DibujoFranja { antes: self.hay_antes, despues: self.hay_despues });
         for i in 0..N_PANELES {
             if matches!(self.paneles[i].lugar, Lugar::Acoplado(_)) && !self.arrastre.is_some_and(|a| a.i == i) && self.visible_i(i) {
                 self.dibujar_panel(s, p, i);
-            }
-        }
-        if let Some((izq, der)) = self.flechas {
-            for (r, siguientes, hay) in [(izq, false, self.hay_antes), (der, true, self.hay_despues)] {
-                if hay && self.presionado == Some(Bajo::Flecha(siguientes)) {
-                    s.fill_rounded_rect(r, 5, p.control_presionado());
-                } else if hay && self.hover == Some(Bajo::Flecha(siguientes)) {
-                    s.fill_rounded_rect(r, 5, p.control_hover());
-                }
-                // Encendida si hay paneles escondidos de ese lado; apagada si no.
-                let color = if hay { p.acento } else { mezclar(p.texto, p.fondo, 60) };
-                triangulo(s, r.centro(), siguientes, color);
             }
         }
     }
 
     /// Los flotantes y el que se arrastra (encima de la vista).
     pub fn dibujar_flotantes(&self, s: &Surface, p: &Paleta) {
-        if let Some(a) = self.arrastre {
-            // Dónde caería si se suelta acá.
-            if self.franja.contains(a.raton) {
-                s.stroke_rounded_rect(self.franja, 6, 2, p.acento);
-            }
-        }
         for i in 0..N_PANELES {
             let arrastrado = self.arrastre.is_some_and(|a| a.i == i);
             if (matches!(self.paneles[i].lugar, Lugar::Flotante(_)) || arrastrado) && self.visible_i(i) {
-                caja_flotante(s, self.paneles[i].rect, 8, p);
                 self.dibujar_panel(s, p, i);
             }
         }
     }
 
-    fn dibujar_panel(&self, s: &Surface, p: &Paleta, i: usize) {
-        let panel = &self.paneles[i];
-        let r = panel.rect;
-        if matches!(panel.lugar, Lugar::Acoplado(_)) && !self.arrastre.is_some_and(|a| a.i == i) {
-            s.fill_rounded_rect(r, 6, p.cabecera);
-            s.stroke_rounded_rect(r, 6, 1, p.borde());
-        }
-        // Agarradera: dos columnas de puntos.
-        let tenue = mezclar(p.texto, p.fondo, 110);
-        for f in 0..4 {
-            for c in 0..2 {
-                s.fill_rect(Rect::new(r.x + 4 + c * 4, r.centro().y - 7 + f * 4, 2, 2), tenue);
-            }
-        }
-        let sv = s.con_recorte(r);
-        dibujar_texto_con(&sv, r.x + AGARRE + 6, r.centro().y - 8, TITULOS[i], &Fuente::PEQUENA, p.texto_tenue);
-        if panel.n == 0 {
-            dibujar_texto_con(&sv, r.x + Self::ancho_cabeza(i), r.centro().y - 8, panel.vacio, &Fuente::PEQUENA, mezclar(p.texto, p.fondo, 130));
-            return;
-        }
-        for (k, b) in panel.botones[..panel.n].iter().enumerate() {
-            let rb = self.rect_boton(i, k);
-            if b.raya {
-                sv.fill_rect(Rect::new(rb.x - SEPARACION / 2 - 1, rb.y + 4, 1, rb.h.saturating_sub(8)), p.borde());
-            }
-            let sobre = self.hover == Some(Bajo::Boton(i, k));
-            let fondo = if self.presionado == Some(Bajo::Boton(i, k)) {
-                Some(p.control_presionado())
-            } else if sobre && b.clase == Clase::Puesta {
-                Some(mezclar(p.destructivo, p.fondo, 110))
-            } else if sobre {
-                Some(p.control_hover())
-            } else if b.clase != Clase::Normal {
-                Some(mezclar(p.acento, p.fondo, if b.clase == Clase::Encendido { 90 } else { 70 }))
-            } else {
-                None
-            };
-            if let Some(f) = fondo {
-                sv.fill_rounded_rect(rb, 6, f);
-            }
-            b.icono.dibujar(&sv, rb.centro().x, rb.centro().y, (LADO - 10) as u32, p.texto, p.acento);
-        }
-    }
-
     /// Ayuda del botón o la flechita bajo el ratón (al final: queda encima de todo).
     pub fn dibujar_ayuda(&self, s: &Surface, p: &Paleta) {
-        if self.presionado.is_some() || self.arrastre.is_some() {
+        if self.arrastre.is_some() {
             return;
         }
-        match self.hover {
-            Some(Bajo::Boton(i, k)) if self.visible_i(i) && k < self.paneles[i].n => {
-                dibujar_ayuda_en(s, p, self.rect_boton(i, k), self.paneles[i].botones[k].ayuda.como_str());
+        if self.franja.h > 0 {
+            dibujar_listas_con(s, p, &self.df, &[], &DibujoFranja { antes: self.hay_antes, despues: self.hay_despues });
+        }
+        for i in 0..N_PANELES {
+            if self.visible_i(i) {
+                dibujar_listas_con(s, p, &self.d[i], &[self.paneles[i].vacio], &DibujoPanel(&self.paneles[i]));
             }
-            Some(Bajo::Flecha(siguientes)) => {
-                let (r, texto) = match (self.flechas, siguientes) {
-                    (Some((_, d)), true) => (d, if self.hay_despues { "Más paneles a la derecha" } else { "No hay más paneles a la derecha" }),
-                    (Some((i, _)), false) => (i, if self.hay_antes { "Más paneles a la izquierda" } else { "No hay más paneles a la izquierda" }),
-                    (None, _) => return,
-                };
-                dibujar_ayuda_en(s, p, r, texto);
-            }
-            _ => {}
         }
     }
 
@@ -661,14 +837,5 @@ impl Paneles {
             };
             salida(l.como_bytes());
         }
-    }
-}
-
-/// Flechita rellena de 5 px apuntando a la izquierda o a la derecha.
-fn triangulo(s: &Surface, c: Point2D, derecha: bool, color: Rgb) {
-    for k in 0..5 {
-        let x = if derecha { c.x - 2 + k } else { c.x + 2 - k };
-        let alto = (5 - k) * 2 - 1;
-        s.fill_rect(Rect::new(x, c.y - alto / 2, 1, alto as u32), color);
     }
 }

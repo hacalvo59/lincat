@@ -327,7 +327,7 @@ pub struct Memoria<'a> {
 
 /// Cuántos tensores del catálogo (unos 4 KB cada uno) llevan la cinta, las barras chicas, la
 /// reproducción y los campos de texto de los diálogos.
-pub const CAMPOS: usize = cinta::TENSORES + barras::TENSORES + reproduccion::TENSORES + propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS + dialogo_operacion::CAMPOS;
+pub const CAMPOS: usize = cinta::TENSORES + barras::TENSORES + reproduccion::TENSORES + propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS + dialogo_operacion::CAMPOS + paneles::TENSORES;
 
 /// Corta los primeros `n` tensores de `resto` (lo que queda sigue en `resto`).
 fn tomar<'a>(resto: &mut &'a mut [rustgraph_logica::TensorWidget], n: usize) -> &'a mut [rustgraph_logica::TensorWidget] {
@@ -433,7 +433,7 @@ pub struct App<'a> {
     /// Menú del botón derecho.
     pub contextual: contextual::MenuContextual,
     /// Paneles acoplables y flotantes (debajo de la cinta).
-    pub paneles: paneles::Paneles,
+    pub paneles: paneles::Paneles<'a>,
     divisor: Divisor,
     pub editor: Editor<'a>,
     pub vista: VistaTrayectoria<'a>,
@@ -616,7 +616,7 @@ impl<'a> App<'a> {
             cinta: Cinta::nueva(tomar(&mut campos, cinta::TENSORES)),
             rapida: BarraChica::rapida(tomar(&mut campos, barras::NR)),
             contextual: contextual::MenuContextual::nuevo(),
-            paneles: paneles::Paneles::nuevos(),
+            paneles: paneles::Paneles::nuevos(tomar(&mut campos, paneles::TENSORES)),
             divisor: Divisor::nuevo((ancho as u32 * 2 / 5).max(320), true, 260),
             editor,
             vista,
