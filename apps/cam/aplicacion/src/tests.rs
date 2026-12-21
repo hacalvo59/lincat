@@ -26,7 +26,7 @@ std::thread_local! {
 
 /// Como `Vec::leak`, pero la memoria se devuelve al terminar la prueba (cuando termina su
 /// hilo, después de soltar la app que la usa).
-fn reserva<T: 'static>(mut v: Vec<T>) -> &'static mut [T] {
+pub(crate) fn reserva<T: 'static>(mut v: Vec<T>) -> &'static mut [T] {
     let (p, n) = (v.as_mut_ptr(), v.len());
     // Mover el Vec no mueve lo que guarda: el puntero sigue valiendo.
     RESERVAS.with(|r| r.borrow_mut().push(std::boxed::Box::new(v)));
@@ -5351,7 +5351,7 @@ fn fresado_circular_helicoidal_y_rosca_en_un_agujero_del_trabajo() {
     // Elegido a mano: fresado circular (por el diálogo).
     a.accion_trayectorias(AccionTray::Editar(i as u8, crate::dialogo_operacion::Pagina::Tipo));
     while a.gestor_en_dialogo_tipo() != TipoOperacion::FresadoCircular {
-        a.clic_tipo_en_dialogo();
+        a.tipo_siguiente_en_dialogo();
     }
     tecla(&mut a, codigo::ENTER);
     assert_eq!(a.modal, Modal::Ninguno, "{:?}", a.texto_modal());

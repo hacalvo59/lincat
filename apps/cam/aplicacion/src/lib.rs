@@ -1551,11 +1551,10 @@ impl<'a> App<'a> {
         self.ventana_operacion.grupo.ops()[self.ventana_operacion.indice].op.tipo
     }
 
-    /// Clic en el selector de tipo del diálogo (pruebas).
+    /// Elige en el diálogo el tipo siguiente (pruebas).
     #[cfg(test)]
-    pub(crate) fn clic_tipo_en_dialogo(&mut self) {
-        let p = self.ventana_operacion.centro_tipo(self.area_herramientas_ventana());
-        self.evento(&bus::Evento::MouseClick(p));
+    pub(crate) fn tipo_siguiente_en_dialogo(&mut self) {
+        self.ventana_operacion.siguiente_tipo();
     }
 
     #[cfg(test)]
