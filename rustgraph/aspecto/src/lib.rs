@@ -28,6 +28,55 @@ pub const fn mezclar(a: Rgb, b: Rgb, t: u8) -> Rgb {
     )
 }
 
+/// El verde manzana del tema verde: fuerte, no pastel; sobre él se lee el negro.
+pub const VERDE_MANZANA: Rgb = Rgb::new(118, 196, 24);
+
+/// Los temas: la paleta que elige una app. Son tres: oscuro (con el naranja de LINCAT), verde
+/// (el oscuro con el acento verde manzana, para otra app) y claro. Las apps de LINCAT de hoy usan
+/// el oscuro y el claro; el verde está para la que lo quiera.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Tema {
+    Oscuro,
+    Verde,
+    Claro,
+}
+
+impl Tema {
+    /// Los tres, en el orden en que se pasa de uno a otro.
+    pub const TODOS: [Tema; 3] = [Tema::Oscuro, Tema::Verde, Tema::Claro];
+
+    pub const fn paleta(self) -> Paleta {
+        match self {
+            Tema::Oscuro => Paleta::oscura(),
+            Tema::Verde => Paleta::verde(),
+            Tema::Claro => Paleta::clara(),
+        }
+    }
+
+    /// El que sigue: oscuro → verde → claro → oscuro.
+    pub const fn siguiente(self) -> Self {
+        match self {
+            Tema::Oscuro => Tema::Verde,
+            Tema::Verde => Tema::Claro,
+            Tema::Claro => Tema::Oscuro,
+        }
+    }
+
+    /// Su nombre en la configuración y en la pantalla.
+    pub const fn nombre(self) -> &'static str {
+        match self {
+            Tema::Oscuro => "oscuro",
+            Tema::Verde => "verde",
+            Tema::Claro => "claro",
+        }
+    }
+
+    /// El tema de ese nombre (el de la configuración).
+    pub fn de_nombre(n: &str) -> Option<Self> {
+        Self::TODOS.into_iter().find(|t| t.nombre() == n)
+    }
+}
+
 /// Colores base de la interfaz. Los tonos de controles se derivan mezclando
 /// el texto sobre el fondo (como una capa translúcida), así se adaptan solos
 /// a claro y oscuro.
@@ -89,6 +138,13 @@ impl Paleta {
             escritorio: Rgb::new(20, 20, 23),
             oscura: true,
         }
+    }
+
+    /// La oscura con el acento verde manzana fuerte en lugar del naranja (lo demás, igual).
+    pub const fn verde() -> Self {
+        let mut p = Self::oscura();
+        p.acento = VERDE_MANZANA;
+        p
     }
 
     /// Botón en reposo (texto al ~10 % sobre el fondo).
@@ -449,6 +505,30 @@ mod tests {
 
     fn superficie(buf: &mut [u32], w: u32, h: u32) -> Surface {
         unsafe { Surface::new(buf.as_mut_ptr(), w, h, w, 16, 8, 0) }
+    }
+
+    #[test]
+    fn el_tema_verde_es_el_oscuro_con_otro_acento() {
+        let (o, v) = (Paleta::oscura(), Paleta::verde());
+        assert_eq!(v.acento, VERDE_MANZANA);
+        assert_ne!(v.acento, o.acento);
+        // Todo lo demás, igual.
+        for (a, b) in [(v.fondo, o.fondo), (v.vista, o.vista), (v.cabecera, o.cabecera), (v.texto, o.texto), (v.texto_tenue, o.texto_tenue), (v.destructivo, o.destructivo), (v.sobre_acento, o.sobre_acento)] {
+            assert_eq!(a, b);
+        }
+        assert!(v.oscura);
+        // Fuerte, no pastel: mucho verde, poco rojo y casi nada de azul.
+        let g = VERDE_MANZANA;
+        assert!(g.g > 180 && g.r < 140 && g.b < 60, "{g:?}");
+        // Se pasa por los tres y se vuelve; cada nombre da su tema.
+        let mut t = Tema::Oscuro;
+        for _ in 0..3 {
+            assert_eq!(Tema::de_nombre(t.nombre()), Some(t));
+            t = t.siguiente();
+        }
+        assert_eq!(t, Tema::Oscuro);
+        assert_eq!(Tema::Verde.paleta().acento, VERDE_MANZANA);
+        assert_eq!(Tema::de_nombre("rosa"), None);
     }
 
     #[test]
