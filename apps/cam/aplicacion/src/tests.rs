@@ -1897,7 +1897,7 @@ fn cuerpos_combinar_y_dividir() {
     a.ejecutar(id::COMBINAR);
     assert!(a.diseno.en_comando());
     let tipo = a.diseno.centro_tipo().unwrap();
-    clic_en(&mut a, tipo); // sumar → restar
+    elegir_en_lista(&mut a, tipo, 1); // sumar → restar
     tecla(&mut a, codigo::ENTER);
     assert_eq!(a.diseno.cantidad_cuerpos(), 1);
     let p = a.diseno.propiedades_f().unwrap();
@@ -1906,7 +1906,7 @@ fn cuerpos_combinar_y_dividir() {
     // Dividir con el plano lateral en x = 50.
     a.ejecutar(id::DIVIDIR);
     let tipo = a.diseno.centro_tipo().unwrap();
-    clic_en(&mut a, tipo); // frontal → lateral
+    elegir_en_lista(&mut a, tipo, 2); // frontal → lateral
     borrar_campo(&mut a);
     escribir(&mut a, "50");
     tecla(&mut a, codigo::ENTER);
@@ -4090,14 +4090,23 @@ fn elegir_herramienta(a: &mut App, e: &[u16], buscada: &str) -> Vec<String> {
     a.ejecutar(id::CORTAR_EXTRUSION);
     let p = a.diseno.centro_herr().expect("el panel tiene el renglón de la herramienta");
     let mut vistas = vec![a.diseno.herr_en_panel()];
-    for _ in 0..8 {
+    for k in 1..9 {
         if vistas.last().unwrap().contains(buscada) {
             break;
         }
         clic_en(a, p);
+        let Some(o) = a.diseno.centro_opcion(k) else { break };
+        clic_en(a, o);
         vistas.push(a.diseno.herr_en_panel());
     }
     vistas
+}
+
+/// Abre la lista desplegable que está en `cabeza` y elige su opción `k`.
+fn elegir_en_lista(a: &mut App, cabeza: Point2D, k: usize) {
+    clic_en(a, cabeza);
+    let o = a.diseno.centro_opcion(k).expect("la lista se abrió");
+    clic_en(a, o);
 }
 
 #[test]
@@ -4117,9 +4126,21 @@ fn cada_maquinado_lleva_su_herramienta() {
     let vistas = elegir_herramienta(&mut a, &agujeros, "T4 Broca 5");
     assert!(vistas.last().unwrap().contains("T4 Broca 5"), "{vistas:?}");
     assert!(vistas[0].contains("auto (T1"), "empieza en la automática: {vistas:?}");
+    // La lista abierta va encima del lienzo y dice cuál está elegida.
+    let p = a.diseno.centro_herr().unwrap();
+    clic_en(&mut a, p);
+    assert!(a.diseno.centro_opcion(0).is_some(), "la lista se abrió");
+    let mut pant = Pantalla_::nueva();
+    a.dibujar(&pant.s(), 0);
+    if let Ok(dir) = std::env::var("CAPTURAS") {
+        rustgraph_png::guardar_surface_png(&format!("{dir}/panel_lista_herr.png"), &pant.s()).ok();
+    }
+    tecla(&mut a, codigo::ESC);
+    assert!(a.diseno.centro_opcion(0).is_none(), "Esc cierra la lista");
+    assert!(a.diseno.en_comando(), "y el comando sigue");
     tecla(&mut a, codigo::ENTER);
     assert_eq!(a.diseno.herr_de_fila("Agujero Ø5 pasante").as_deref(), Some("T4 Broca 5"));
-    // Al rebaje no: da la vuelta por las fresas y vuelve a la automática.
+    // Al rebaje no: se le ofrecen solo las fresas.
     let vistas = elegir_herramienta(&mut a, &[r], "nunca");
     assert!(vistas.iter().all(|v| !v.contains("Broca") && !v.contains("Grabador")), "{vistas:?}");
     assert!(vistas.iter().any(|v| v.contains("T2 Fresa plana 3")), "{vistas:?}");

@@ -1327,8 +1327,10 @@ where
     }
     if con_cabeza && t.encendida(capa::CONTENIDO) {
         let texto = if d.opciones_de_la_app(e) { renglones.texto(e, elegida) } else { d.renglon(e, elegida, &[]).map_or("", |g| g.texto) };
-        dibujar_texto(s, r.x + 10, r.y + (r.h as i32 - alto_texto() as i32) / 2, texto, p.texto);
         let li = lado_icono(r.h);
+        // El texto no pisa la flechita: se corta antes.
+        let corte = s.con_recorte(Rect::new(r.x, r.y, r.w.saturating_sub(li + 14), r.h));
+        dibujar_texto(&corte, r.x + 10, r.y + (r.h as i32 - alto_texto() as i32) / 2, texto, p.texto);
         Icono::Abajo.dibujar(s, r.x + r.w as i32 - li as i32 - 8, r.y + (r.h as i32 - li as i32) / 2, li, p.texto);
     }
     if con_lista && t.bits(c0::ESTADO) & estado::ABIERTO != 0 {

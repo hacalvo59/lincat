@@ -249,6 +249,11 @@ impl Soporte {
 /// Operaciones entre cuerpos que se guardan (en orden).
 pub const MAX_OPERACIONES: usize = 12;
 
+/// Las direcciones de un saliente, en el orden de su lista.
+const DIRECCIONES: [Direccion; 3] = [Direccion::Positiva, Direccion::Negativa, Direccion::Simetrica];
+/// Los tipos de combinar, en el orden de su lista.
+const TIPOS_COMBINAR: [TipoCombinar; 3] = [TipoCombinar::Sumar, TipoCombinar::Restar, TipoCombinar::Comun];
+
 /// Cómo se combinan los cuerpos.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TipoCombinar {
@@ -269,13 +274,6 @@ impl TipoCombinar {
         match self {
             TipoCombinar::Comun => "comun",
             _ => self.nombre(),
-        }
-    }
-    fn siguiente(self) -> Self {
-        match self {
-            TipoCombinar::Sumar => TipoCombinar::Restar,
-            TipoCombinar::Restar => TipoCombinar::Comun,
-            TipoCombinar::Comun => TipoCombinar::Sumar,
         }
     }
 }
@@ -424,16 +422,10 @@ enum Zona {
     PestanaArbol,
     PestanaTrayectorias,
     Fila(usize),
-    Aceptar,
-    Cancelar,
-    Direccion,
     CampoTexto,
     CampoAltura,
     CapaAnterior,
     CapaSiguiente,
-    Fusionar,
-    Tipo,
-    Herr,
     Ficha(ZonaFicha),
 }
 
@@ -742,8 +734,8 @@ pub struct Diseno<'a> {
     pub teclado: Teclado,
     aviso: TextoFijo<240>,
     aviso_error: bool,
-    hover_panel: Option<Zona>,
-    /// Las piezas del catálogo del panel: el fondo, el borde, las pestañas, el árbol y la capa.
+    /// Las piezas del catálogo del panel: el fondo, el borde, las pestañas, el árbol, la capa y
+    /// las propiedades del comando.
     panel: panel::PanelDiseno<'a>,
     /// Cómo se ve la pieza en 3D.
     pub estilo: EstiloVista,
@@ -965,7 +957,6 @@ impl<'a> Diseno<'a> {
             teclado,
             aviso: TextoFijo::vacio(),
             aviso_error: false,
-            hover_panel: None,
             panel: panel::PanelDiseno::nuevo(tensores),
             estilo: EstiloVista::Solido,
             capa3d: &mut [],
@@ -5696,12 +5687,52 @@ impl<'a> Diseno<'a> {
         let arbol = Rect::new(r.x + 4, y, r.w.saturating_sub(8), (rc.y - 14 - y).max(0) as u32);
         let pestanas = [self.rect_pestana_n(0), self.rect_pestana_n(1), self.rect_pestana_n(2)];
         let raya = Rect::new(r.x + 4, rc.y - 9, r.w.saturating_sub(8), 2);
-        panel::Lugares { panel: r, cabecera, pestanas, arbol, raya, capa: rc, capa_anterior: izq, capa_siguiente: der }
+        let mut l = panel::Lugares { panel: r, cabecera, pestanas, arbol, raya, capa: rc, capa_anterior: izq, capa_siguiente: der, ..Default::default() };
+        if self.en_comando() {
+            let d = self.disposicion();
+            let y0 = d.aceptar.y;
+            l.icono = Rect::new(r.x + 11, y0 + 3, 22, 22);
+            l.titulo = Rect::new(r.x + 40, y0 + 4, 0, 0);
+            (l.aceptar, l.cancelar, l.mensaje) = (d.aceptar, d.cancelar, d.mensaje);
+            let nada = Rect::new(r.x, r.y, 0, 0);
+            l.campo = d.campo.unwrap_or(nada);
+            l.altura = d.campo_altura.unwrap_or(nada);
+            l.direccion = d.direccion.unwrap_or(nada);
+            l.fusionar = d.fusionar.unwrap_or(nada);
+            l.herr = d.herr.unwrap_or(nada);
+            l.tipo = d.tipo.unwrap_or(nada);
+            l.elegidos = Point2D::new(r.x + 10, d.y_fin.max(d.mensaje.bottom() as i32 + 16));
+            l.resultados = Point2D::new(r.x + 10, d.y_fin + 4);
+            l.derecha = r.right() as i32;
+        }
+        l
+    }
+
+    /// ¿El comando trabaja sobre lo elegido (y lo cuenta en el panel)?
+    fn usa_seleccion(&self) -> bool {
+        self.herramienta.usa_seleccion() || matches!(self.entrada, Entrada::Empalme | Entrada::Chaflan | Entrada::Equidistancia | Entrada::Extrusion(_) | Entrada::MatrizRect)
+    }
+
+    /// Cuántos resultados de la densidad se muestran (0: no es la densidad).
+    fn n_resultados(&self) -> usize {
+        match (self.entrada, self.fisicas) {
+            (Entrada::Densidad, Some(f)) if f.n_cuerpos > 1 => 6 + f.n_cuerpos.min(6),
+            (Entrada::Densidad, Some(_)) => 5,
+            _ => 0,
+        }
     }
 
     /// Lo que se cumple en el panel.
     fn condiciones_panel(&self) -> panel::Condiciones {
-        panel::Condiciones { comando: self.en_comando(), trayectorias: self.mostrando_trayectorias(), gestor: self.hay_gestor, agarre: self.arrastrando_panel || self.sobre_borde }
+        let comando = self.en_comando();
+        let propiedades = if comando {
+            let d = self.disposicion();
+            let resultados = self.n_resultados();
+            panel::Propiedades { campo: d.campo.is_some(), altura: d.campo_altura.is_some(), direccion: d.direccion.is_some(), fusionar: d.fusionar.is_some(), herr: d.herr.is_some(), tipo: d.tipo.is_some(), elegidos: self.usa_seleccion() && resultados == 0, resultados }
+        } else {
+            panel::Propiedades::default()
+        };
+        panel::Condiciones { comando, trayectorias: self.mostrando_trayectorias(), gestor: self.hay_gestor, agarre: self.arrastrando_panel || self.sobre_borde, propiedades }
     }
 
     /// Ubica las piezas del panel y le da al árbol sus filas.
@@ -5717,6 +5748,56 @@ impl<'a> Diseno<'a> {
             }
         });
         self.panel.poner_filas(&niveles[..n]);
+        if self.en_comando() {
+            let dir = DIRECCIONES.iter().position(|&d| d == self.direccion_extrusion).unwrap_or(0);
+            self.panel.opciones(panel::fila::DIRECCION, DIRECCIONES.len(), dir);
+            let tipo = if self.entrada == Entrada::Combinar { TIPOS_COMBINAR.iter().position(|&t| t == self.tipo_combinar) } else { Some(self.plano_dividir.indice()) };
+            self.panel.opciones(panel::fila::TIPO, 3, tipo.unwrap_or(0));
+            let (t, n) = self.opciones_herr();
+            let k = t[..n].iter().position(|&t| t == self.herr_elegida).unwrap_or(0);
+            self.panel.opciones(panel::fila::HERR, n, k);
+            self.panel.marcar_fusionar(self.fusionar);
+        }
+    }
+
+    /// Atiende lo que pide el panel.
+    fn pedido_panel(&mut self, x: panel::Pedido) {
+        let z = match x {
+            panel::Pedido::PestanaArbol => Zona::PestanaArbol,
+            panel::Pedido::PestanaTrayectorias => Zona::PestanaTrayectorias,
+            panel::Pedido::Fila(i) => Zona::Fila(i),
+            panel::Pedido::CapaAnterior => Zona::CapaAnterior,
+            panel::Pedido::CapaSiguiente => Zona::CapaSiguiente,
+            panel::Pedido::Aceptar => return self.aceptar_comando(),
+            panel::Pedido::Cancelar => return self.terminar(),
+            panel::Pedido::Direccion(k) => {
+                self.direccion_extrusion = DIRECCIONES[k.min(DIRECCIONES.len() - 1)];
+                return;
+            }
+            panel::Pedido::Fusionar(si) => {
+                self.fusionar = si;
+                return;
+            }
+            panel::Pedido::Herr(k) => {
+                let (t, n) = self.opciones_herr();
+                if k < n {
+                    self.elegir_herr(t[k]);
+                }
+                return;
+            }
+            panel::Pedido::Tipo(k) => {
+                let k = k.min(2);
+                if self.entrada == Entrada::Combinar {
+                    self.tipo_combinar = TIPOS_COMBINAR[k];
+                } else {
+                    self.plano_dividir = PLANOS[k];
+                    let m = self.medio_de_la_pieza(self.plano_dividir);
+                    self.campos.poner(TEXTO, texto_q(Self::w_a_mundo(self.plano_dividir, m), 3).como_str());
+                }
+                return;
+            }
+        };
+        self.clic_panel(z);
     }
 
     /// ¿La fila va resaltada (es lo elegido o lo que se edita)?
@@ -6000,7 +6081,7 @@ impl<'a> Diseno<'a> {
                     return Some(Zona::Ficha(z));
                 }
             }
-            let candidatos = [(Some(d.aceptar), Zona::Aceptar), (Some(d.cancelar), Zona::Cancelar), (d.direccion, Zona::Direccion), (d.campo, Zona::CampoTexto), (d.campo_altura, Zona::CampoAltura), (d.fusionar, Zona::Fusionar), (d.tipo, Zona::Tipo), (d.herr, Zona::Herr)];
+            let candidatos = [(d.campo, Zona::CampoTexto), (d.campo_altura, Zona::CampoAltura)];
             return candidatos.iter().find(|(r, _)| r.is_some_and(|r| r.contains(p))).map(|(_, z)| *z);
         }
         None
@@ -6026,6 +6107,12 @@ impl<'a> Diseno<'a> {
     #[cfg(test)]
     pub fn centro_tipo(&self) -> Option<Point2D> {
         self.disposicion().tipo.map(|r| r.centro())
+    }
+
+    /// Centro de la opción `k` de la lista abierta del panel (para las pruebas).
+    #[cfg(test)]
+    pub fn centro_opcion(&self, k: usize) -> Option<Point2D> {
+        self.panel.centro_opcion(k)
     }
 
     /// Centro del botón Aceptar del panel de propiedades (para las pruebas).
@@ -6062,8 +6149,6 @@ impl<'a> Diseno<'a> {
 
     fn clic_panel(&mut self, z: Zona) {
         match z {
-            Zona::Aceptar => self.aceptar_comando(),
-            Zona::Cancelar => self.terminar(),
             Zona::PestanaArbol => {
                 self.ver_trayectorias = false;
                 if self.en_comando() {
@@ -6075,19 +6160,6 @@ impl<'a> Diseno<'a> {
                     self.terminar();
                 }
                 self.ver_trayectorias = true;
-            }
-            Zona::Direccion => self.direccion_extrusion = self.direccion_extrusion.siguiente(),
-            Zona::Fusionar => self.fusionar = !self.fusionar,
-            Zona::Herr => self.siguiente_herr(),
-            Zona::Tipo => {
-                if self.entrada == Entrada::Combinar {
-                    self.tipo_combinar = self.tipo_combinar.siguiente();
-                } else {
-                    let i = (self.plano_dividir.indice() + 1) % 3;
-                    self.plano_dividir = PLANOS[i];
-                    let m = self.medio_de_la_pieza(self.plano_dividir);
-                    self.campos.poner(TEXTO, texto_q(Self::w_a_mundo(self.plano_dividir, m), 3).como_str());
-                }
             }
             Zona::CampoTexto => {
                 self.campos.enfocar(Some(TEXTO));
@@ -6199,8 +6271,19 @@ impl<'a> Diseno<'a> {
                 return true;
             }
         }
-        // El panel del catálogo: las pestañas, el árbol y la capa (no mientras se arrastra su
-        // borde).
+        // Con una lista del panel abierta, las teclas son de ella (Esc la cierra, Enter elige).
+        if let Evento::TeclaPresionada(_) | Evento::TeclaLiberada(_) = *ev {
+            if self.panel.lista_abierta().is_some() {
+                let c = self.condiciones_panel();
+                let (_, pedido) = self.panel.vuelta(&rustgraph_logica::Entrada::de_evento(ev, self.raton), c);
+                if let Some(x) = pedido {
+                    self.pedido_panel(x);
+                }
+                return true;
+            }
+        }
+        // El panel del catálogo: las pestañas, el árbol, la capa y las propiedades del comando
+        // (no mientras se arrastra su borde).
         if !self.arrastrando_panel && !(matches!(*ev, Evento::MouseClick(p) if self.en_borde_panel(p))) {
             let p = match *ev {
                 Evento::MouseMove(p) | Evento::MouseClick(p) | Evento::MouseSuelto(p) => Some(p),
@@ -6211,15 +6294,8 @@ impl<'a> Diseno<'a> {
                 self.preparar_panel();
                 let c = self.condiciones_panel();
                 let (cambio, pedido) = self.panel.vuelta(&rustgraph_logica::Entrada::de_evento(ev, p), c);
-                let z = pedido.map(|x| match x {
-                    panel::Pedido::PestanaArbol => Zona::PestanaArbol,
-                    panel::Pedido::PestanaTrayectorias => Zona::PestanaTrayectorias,
-                    panel::Pedido::Fila(i) => Zona::Fila(i),
-                    panel::Pedido::CapaAnterior => Zona::CapaAnterior,
-                    panel::Pedido::CapaSiguiente => Zona::CapaSiguiente,
-                });
-                if let Some(z) = z {
-                    self.clic_panel(z);
+                if let Some(x) = pedido {
+                    self.pedido_panel(x);
                     return true;
                 }
                 // Un clic en ellas es de ellas (el soltar sigue: puede terminar un arrastre del
@@ -6270,7 +6346,6 @@ impl<'a> Diseno<'a> {
                 self.sobre_borde = self.en_borde_panel(p);
                 self.raton = p;
                 self.sobre_lienzo = lienzo.contains(p);
-                self.hover_panel = self.zona_en(p);
                 if self.vista3d {
                     // Un clic que se mueve más de 4 px pasa a orbitar.
                     if let Some(desde) = self.pulsado3d {
@@ -6981,6 +7056,9 @@ impl<'a> Diseno<'a> {
             let r = Rect::new(lienzo.x + 8, lienzo.bottom() as i32 - 78, lienzo.w.saturating_sub(16), 34);
             sl.fill_rounded_rect(r, 8, p.destructivo);
             dibujar_texto_con(&sl, r.x + 12, r.y + 8, motivo, &Fuente::PEQUENA, Rgb::new(255, 255, 255));
+        }
+        if self.en_comando() {
+            self.dibujar_listas_panel(s, p);
         }
     }
 
@@ -7887,7 +7965,8 @@ impl<'a> Diseno<'a> {
         let mut tc: TextoFijo<40> = TextoFijo::vacio();
         let _ = write!(tc, "Capa: {}", CAPAS[self.capa]);
         let c = self.condiciones_panel();
-        self.panel.dibujar(s, p, c, self.raton, tc.como_str(), &panel::DelArbol { filas: &filas[..n], activas: &activas[..n] });
+        let raton = self.raton;
+        self.con_textos_panel(tc.como_str(), &filas[..n], &activas[..n], p, |panel, textos, del| panel.dibujar(s, p, c, raton, textos, del));
         // La muestra del color de cada cuerpo, a la derecha de su fila.
         if c == (panel::Condiciones { comando: false, trayectorias: false, ..c }) {
             let (desde, visibles) = self.panel.desde_y_visibles();
@@ -7912,112 +7991,79 @@ impl<'a> Diseno<'a> {
         }
     }
 
+    /// Los campos de escribir del comando (lo demás son piezas del catálogo).
     fn dibujar_propiedades(&self, s: &Surface, p: &Paleta) {
-        let r = self.rect_panel();
         let d = self.disposicion();
-        let (titulo, icono) = self.titulo_comando();
-        let y0 = d.aceptar.y;
-        icono.dibujar(s, r.x + 22, y0 + 14, 22, p.texto, p.acento);
-        dibujar_texto_con(s, r.x + 40, y0 + 4, titulo, &Fuente::NEGRITA, p.texto);
-        let verde = Rgb::new(80, 190, 110);
-        for (z, rr, ico, color) in [(Zona::Aceptar, d.aceptar, ic::ACEPTAR, verde), (Zona::Cancelar, d.cancelar, ic::CANCELAR, p.destructivo)] {
-            s.fill_rounded_rect(rr, 6, if self.hover_panel == Some(z) { p.control_hover() } else { p.control() });
-            ico.dibujar(s, rr.centro().x, rr.centro().y, 18, color, color);
-        }
-        // Mensaje.
-        let (texto, error) = self.mensaje_comando();
-        dibujar_texto_con(s, d.mensaje.x, d.mensaje.y - 20, "Mensaje", &Fuente::NEGRITA, p.texto_tenue);
-        let tinte = if error { p.destructivo } else { Rgb::new(250, 196, 64) };
-        s.fill_rounded_rect(d.mensaje, 6, mezclar(tinte, p.fondo, if p.oscura { 46 } else { 70 }));
-        s.fill_rect(Rect::new(d.mensaje.x, d.mensaje.y + 4, 3, d.mensaje.h.saturating_sub(8)), tinte);
-        let mut y = d.mensaje.y + 7;
-        envolver(texto.como_str(), d.mensaje.w - 20, &Fuente::PEQUENA, |renglon| {
-            dibujar_texto_con(s, d.mensaje.x + 12, y, renglon, &Fuente::PEQUENA, p.texto);
-            y += 18;
-        });
-        // Parámetros.
         if let Some(c) = d.campo {
-            dibujar_texto_con(s, c.x, c.y - 38, "Parámetros", &Fuente::NEGRITA, p.texto_tenue);
-            dibujar_texto_con(s, c.x, c.y - 18, self.etiqueta_campo(), &Fuente::PEQUENA, p.texto_tenue);
             self.campos.dibujar_en(s, p, TEXTO, c, "");
         }
         if let Some(c) = d.campo_altura {
-            dibujar_texto_con(s, c.x, c.y - 18, "Altura (mm)", &Fuente::PEQUENA, p.texto_tenue);
             self.campos.dibujar_en(s, p, ALTURA, c, "mm");
         }
-        if let Some(c) = d.direccion {
-            s.fill_rounded_rect(c, 6, if self.hover_panel == Some(Zona::Direccion) { p.control_hover() } else { p.control() });
-            let mut t: TextoFijo<64> = TextoFijo::vacio();
-            let _ = write!(t, "Dirección: {}   (Tab)", self.direccion_extrusion.nombre());
-            dibujar_texto_con(s, c.x + 10, c.y + 4, t.como_str(), &Fuente::PEQUENA, p.texto);
+    }
+
+    /// Arma los textos del panel (la capa, el comando, el campo, lo elegido y los resultados) y
+    /// lo que da al dibujar, y llama a `f` con ellos.
+    fn con_textos_panel(&mut self, capa: &str, filas: &[Fila], activas: &[bool], p: &Paleta, f: impl FnOnce(&mut panel::PanelDiseno<'a>, &[&str; 4 + panel::N_RESULTADOS], &panel::DelPanel)) {
+        let (titulo, icono) = self.titulo_comando();
+        let (mensaje, error) = self.mensaje_comando();
+        let mut elegidos: TextoFijo<40> = TextoFijo::vacio();
+        if let Entrada::Extrusion(_) = self.entrada {
+            // Se maquinan contornos: contarlos, no sus tramos.
+            let n = self.contornos_sel(&mut [0u16; SELECCION_MAX]).unwrap_or(0);
+            let _ = write!(elegidos, "{} {}", n, if n == 1 { "contorno" } else { "contornos" });
+        } else {
+            let _ = write!(elegidos, "Elegidos: {}", self.n_sel);
         }
-        if let Some(c) = d.fusionar {
-            let caja = Rect::new(c.x, c.y + 3, 18, 18);
-            s.fill_rounded_rect(caja, 4, if self.fusionar { p.acento } else { p.control() });
-            if self.fusionar {
-                ic::ACEPTAR.dibujar(s, caja.centro().x, caja.centro().y, 14, p.sobre_acento, p.sobre_acento);
-            }
-            dibujar_texto_con(s, c.x + 26, c.y + 3, "Fusionar resultado", &Fuente::PEQUENA, if self.hover_panel == Some(Zona::Fusionar) { p.acento } else { p.texto });
-        }
-        if let Some(c) = d.herr {
-            s.fill_rounded_rect(c, 6, if self.hover_panel == Some(Zona::Herr) { p.control_hover() } else { p.control() });
-            dibujar_texto_con(s, c.x + 10, c.y + 4, self.texto_eleccion_herr().como_str(), &Fuente::PEQUENA, p.texto);
-        }
-        if let Some(c) = d.tipo {
-            s.fill_rounded_rect(c, 6, if self.hover_panel == Some(Zona::Tipo) { p.control_hover() } else { p.control() });
-            let mut t: TextoFijo<64> = TextoFijo::vacio();
-            if self.entrada == Entrada::Combinar {
-                let _ = write!(t, "Tipo: {}   (clic cambia)", self.tipo_combinar.nombre());
-            } else {
-                let _ = write!(t, "Plano: {}   (clic cambia)", self.plano_dividir.nombre());
-            }
-            dibujar_texto_con(s, c.x + 10, c.y + 4, t.como_str(), &Fuente::PEQUENA, p.texto);
-        }
-        if let (Entrada::Densidad, Some(f)) = (self.entrada, self.fisicas) {
+        let mut valores = [TextoFijo::<64>::vacio(); panel::N_RESULTADOS];
+        if let (Entrada::Densidad, Some(fi)) = (self.entrada, self.fisicas) {
             let densidad = self.densidad_actual();
-            let x = r.x + 10;
-            let mut y = d.y_fin + 4;
-            dibujar_texto_con(s, x, y, "Resultados", &Fuente::NEGRITA, p.texto_tenue);
-            y += 24;
-            let mut fila = |etiqueta: &str, valor: core::fmt::Arguments| {
-                let mut v: TextoFijo<64> = TextoFijo::vacio();
-                let _ = v.write_fmt(valor);
-                dibujar_texto_con(s, x, y, etiqueta, &Fuente::PEQUENA, p.texto_tenue);
-                let w = ancho_texto_con(v.como_str(), &Fuente::PEQUENA) as i32;
-                dibujar_texto_con(s, r.right() as i32 - 12 - w, y, v.como_str(), &Fuente::PEQUENA, p.texto);
-                y += 20;
-            };
-            fila("Masa", format_args!("{} g", texto_fijo(f.volumen * densidad, 2).como_str()));
-            fila("Volumen", format_args!("{} mm³", texto_fijo(f.volumen, 2).como_str()));
-            fila("Centro de masa X", format_args!("{} mm", texto_fijo(f.centro[0], 2).como_str()));
-            fila("Centro de masa Y", format_args!("{} mm", texto_fijo(f.centro[1], 2).como_str()));
-            fila("Centro de masa Z", format_args!("{} mm", texto_fijo(f.centro[2], 2).como_str()));
-            if f.n_cuerpos > 1 {
-                fila("Cuerpos", format_args!("{}", f.n_cuerpos));
-                for c in 0..f.n_cuerpos.min(6) {
-                    let mut e: TextoFijo<24> = TextoFijo::vacio();
-                    let _ = write!(e, "  Cuerpo{}", c + 1);
-                    fila(e.como_str(), format_args!("{} g", texto_fijo(f.por_cuerpo[c] * densidad, 2).como_str()));
-                }
+            let _ = write!(valores[0], "{} g", texto_fijo(fi.volumen * densidad, 2).como_str());
+            let _ = write!(valores[1], "{} mm³", texto_fijo(fi.volumen, 2).como_str());
+            for k in 0..3 {
+                let _ = write!(valores[2 + k], "{} mm", texto_fijo(fi.centro[k], 2).como_str());
             }
-            return;
-        }
-        // Lo elegido, para los comandos que trabajan sobre la selección.
-        let usa_sel = self.herramienta.usa_seleccion() || matches!(self.entrada, Entrada::Empalme | Entrada::Chaflan | Entrada::Equidistancia | Entrada::Extrusion(_) | Entrada::MatrizRect);
-        if usa_sel {
-            let mut t: TextoFijo<40> = TextoFijo::vacio();
-            match self.entrada {
-                // Se maquinan contornos: contarlos, no sus tramos.
-                Entrada::Extrusion(_) => {
-                    let n = self.contornos_sel(&mut [0u16; SELECCION_MAX]).unwrap_or(0);
-                    let _ = write!(t, "{} {}", n, if n == 1 { "contorno" } else { "contornos" });
-                }
-                _ => {
-                    let _ = write!(t, "Elegidos: {}", self.n_sel);
-                }
+            let _ = write!(valores[5], "{}", fi.n_cuerpos);
+            for c in 0..fi.n_cuerpos.min(6) {
+                let _ = write!(valores[6 + c], "{} g", texto_fijo(fi.por_cuerpo[c] * densidad, 2).como_str());
             }
-            dibujar_texto_con(s, r.x + 10, d.y_fin.max(d.mensaje.bottom() as i32 + 16), t.como_str(), &Fuente::PEQUENA, p.texto_tenue);
         }
+        let mut textos = [""; 4 + panel::N_RESULTADOS];
+        textos[0] = capa;
+        textos[1] = titulo;
+        textos[2] = self.etiqueta_campo();
+        textos[3] = elegidos.como_str();
+        for (t, v) in textos[4..].iter_mut().zip(valores.iter()) {
+            *t = v.como_str();
+        }
+        let mut dirs = [TextoFijo::<64>::vacio(); 3];
+        for (t, d) in dirs.iter_mut().zip(DIRECCIONES) {
+            let _ = write!(t, "Dirección: {}   (Tab)", d.nombre());
+        }
+        let mut tipos = [TextoFijo::<64>::vacio(); 3];
+        for (k, t) in tipos.iter_mut().enumerate() {
+            if self.entrada == Entrada::Combinar {
+                let _ = write!(t, "Tipo: {}", TIPOS_COMBINAR[k].nombre());
+            } else {
+                let _ = write!(t, "Plano: {}", PLANOS[k].nombre());
+            }
+        }
+        let (ts, n) = self.opciones_herr();
+        let mut herr = [TextoFijo::<96>::vacio(); cam_biblioteca::biblioteca::MAX_HERRAMIENTAS + 1];
+        for (h, &t) in herr.iter_mut().zip(&ts[..n]) {
+            *h = self.texto_opcion_herr(t);
+        }
+        let dirs_s = [dirs[0].como_str(), dirs[1].como_str(), dirs[2].como_str()];
+        let tipos_s = [tipos[0].como_str(), tipos[1].como_str(), tipos[2].como_str()];
+        let del = panel::DelPanel { filas, activas, icono, mensaje: mensaje.como_str(), error, direccion: &dirs_s, tipo: &tipos_s, herr: &herr[..n], tenue: p.texto_tenue, texto: p.texto, rojo: p.destructivo };
+        f(&mut self.panel, &textos, &del);
+    }
+
+    /// Las listas abiertas y las ayudas del panel: encima del lienzo.
+    fn dibujar_listas_panel(&mut self, s: &Surface, p: &Paleta) {
+        let mut tc: TextoFijo<40> = TextoFijo::vacio();
+        let _ = write!(tc, "Capa: {}", CAPAS[self.capa]);
+        self.con_textos_panel(tc.como_str(), &[], &[], p, |panel, textos, del| panel.dibujar_listas(s, p, textos, del));
     }
 }
 

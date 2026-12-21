@@ -511,10 +511,14 @@ fn main() {
             app.evento(&Evento::MouseClick(f));
             app.evento(&Evento::MouseSuelto(f));
         }
+        app.dibujar(&s, 0);
+        guardar("1f_saliente_fusionar.png", &s);
         tecla(&mut app, 28);
         app.diseno.elegir_cuerpos(0b11);
         app.ejecutar(cam::id::COMBINAR);
         app.diseno.fijar_tipo_combinar(cam::diseno::TipoCombinar::Restar);
+        app.dibujar(&s, 0);
+        guardar("1f_combinar.png", &s);
         tecla(&mut app, 28);
         app.ejecutar(cam::id::DIVIDIR);
         tecla(&mut app, 28);

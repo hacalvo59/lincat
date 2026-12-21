@@ -162,30 +162,42 @@ impl Diseno<'_> {
         matches!(self.entrada, Entrada::Extrusion(_)) && self.sketch_con_herramientas(self.hoja)
     }
 
-    /// La siguiente herramienta que sirve para lo elegido (0 = automática).
-    pub(super) fn siguiente_herr(&mut self) {
+    /// Las herramientas que se ofrecen para lo elegido: primero la automática (0) y después
+    /// las que sirven, en orden. Devuelve sus números T y cuántas son.
+    pub(super) fn opciones_herr(&self) -> ([u8; cam_biblioteca::biblioteca::MAX_HERRAMIENTAS + 1], usize) {
         let radio = if self.entrada == Entrada::Extrusion(TipoExtrusion::Corte) { self.radio_seleccion() } else { None };
-        let actual = self.herr_elegida;
-        let siguiente = self.lista_herr.iter().filter(|x| Self::herr_sirve(x, radio)).map(|x| x.t).find(|&t| t > actual);
-        self.herr_elegida = siguiente.unwrap_or(0);
-        self.herr_tocada = true;
+        let mut t = [0u8; cam_biblioteca::biblioteca::MAX_HERRAMIENTAS + 1];
+        let mut n = 1;
+        for x in self.lista_herr.iter().filter(|x| Self::herr_sirve(x, radio)) {
+            if n < t.len() {
+                t[n] = x.t;
+                n += 1;
+            }
+        }
+        (t, n)
     }
 
-    /// Texto del renglón de la herramienta en el panel.
-    pub(super) fn texto_eleccion_herr(&self) -> TextoFijo<96> {
-        let mut t: TextoFijo<96> = TextoFijo::vacio();
-        match self.lista_herr.buscar(self.herr_elegida) {
-            Some(x) if self.herr_elegida != 0 => {
-                let _ = write!(t, "Herramienta: T{} {}   (clic cambia)", x.t, x.nombre.como_str());
+    /// El texto de la opción con la herramienta `t` (0: la automática).
+    pub(super) fn texto_opcion_herr(&self, t: u8) -> TextoFijo<96> {
+        let mut texto: TextoFijo<96> = TextoFijo::vacio();
+        match self.lista_herr.buscar(t).filter(|_| t != 0) {
+            Some(x) => {
+                let _ = write!(texto, "Herramienta: T{} {}", x.t, x.nombre.como_str());
             }
-            _ => match self.lista_herr.buscar(self.lista_herr.auto) {
+            None => match self.lista_herr.buscar(self.lista_herr.auto) {
                 Some(x) => {
-                    let _ = write!(t, "Herramienta: auto (T{} {})   (clic cambia)", x.t, x.nombre.como_str());
+                    let _ = write!(texto, "Herramienta: auto (T{} {})", x.t, x.nombre.como_str());
                 }
-                None => t.agregar("Herramienta: no hay fresas en la biblioteca"),
+                None => texto.agregar("Herramienta: no hay fresas en la biblioteca"),
             },
         }
-        t
+        texto
+    }
+
+    /// Elige la herramienta `t` (0: la automática).
+    pub(super) fn elegir_herr(&mut self, t: u8) {
+        self.herr_elegida = t;
+        self.herr_tocada = true;
     }
 
     /// Al aceptar el corte: la clase de cada contorno maquinado queda con la
@@ -209,7 +221,7 @@ impl Diseno<'_> {
 
     /// Lo que dice el renglón de la herramienta.
     pub fn herr_en_panel(&self) -> std::string::String {
-        self.texto_eleccion_herr().como_str().into()
+        self.texto_opcion_herr(self.herr_elegida).como_str().into()
     }
 
     /// La herramienta que el árbol muestra debajo del maquinado con ese texto.

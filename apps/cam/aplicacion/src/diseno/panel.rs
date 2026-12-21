@@ -11,22 +11,30 @@
 //!  [<]       Capa: CONTORNO       [>] ┃
 //! ```
 //!
+//! Con un comando, en lugar del árbol van sus propiedades: el ícono y el nombre del comando,
+//! Aceptar y Cancelar, el mensaje, el nombre de los campos (los campos son del diseño), la
+//! dirección, el tipo o el plano y la herramienta (desplegables), «Fusionar resultado» (una
+//! casilla), cuántos hay elegidos y, con la densidad, los resultados.
+//!
 //! Este módulo es la tabla y su director. Dónde va cada fila (la capa 0), qué filas tiene el
-//! árbol y qué se cumple lo dice el diseño; lo que pide cada clic vuelve como un [`Pedido`]. Las
-//! propiedades de un comando se dibujan encima, en el cuerpo del panel.
+//! árbol, qué opciones tiene cada desplegable y qué se cumple lo dice el diseño; lo que pide cada
+//! clic vuelve como un [`Pedido`].
 
 use super::Fila;
+use crate::config::TextoFijo;
+use crate::iconos::{self as ic, Ico};
 use motor::q64::Q64;
 use motor::{Point2D, Rect};
-use rustgraph_aspecto::Paleta;
+use rustgraph_aspecto::{mezclar, Paleta};
 use rustgraph_catalogo::{aviso, capa, icono, variante, widget};
 use rustgraph_interfaz::arbol::Marca;
-use rustgraph_interfaz::capas::{dibujar_todos_con, Renglones};
+use rustgraph_interfaz::capas::{dibujar_listas_con, dibujar_widgets_con, Renglones};
 use rustgraph_logica::arbol::FilaArbol;
 use rustgraph_logica::lista as li;
-use rustgraph_logica::tensor::{c0, estado};
+use rustgraph_logica::tensor::{c0, cn, estado, Dir};
 use rustgraph_logica::{declarar, Aplicacion, Director, Entrada, Relaciones, TensorWidget};
 use rustgraph_render::{Rgb, Surface};
+use rustgraph_texto::{ancho_texto_con, dibujar_texto_con, Fuente};
 
 /// Las filas de la tabla.
 pub(super) mod fila {
@@ -41,17 +49,44 @@ pub(super) mod fila {
     pub const CAPA_ANTERIOR: u8 = 8;
     pub const CAPA: u8 = 9;
     pub const CAPA_SIGUIENTE: u8 = 10;
+    /// Las propiedades del comando.
+    pub const ICONO: u8 = 11;
+    pub const TITULO: u8 = 12;
+    pub const ACEPTAR: u8 = 13;
+    pub const CANCELAR: u8 = 14;
+    pub const MENSAJE_TITULO: u8 = 15;
+    pub const MENSAJE: u8 = 16;
+    pub const PARAMETROS: u8 = 17;
+    pub const NOMBRE_CAMPO: u8 = 18;
+    pub const NOMBRE_ALTURA: u8 = 19;
+    pub const DIRECCION: u8 = 20;
+    pub const FUSIONAR: u8 = 21;
+    pub const HERR: u8 = 22;
+    pub const TIPO: u8 = 23;
+    pub const ELEGIDOS: u8 = 24;
+    pub const RESULTADOS: u8 = 25;
+    /// Los nombres de los resultados y, después, sus valores.
+    pub const NOMBRE_RESULTADO: u8 = 26;
+    pub const VALOR_RESULTADO: u8 = NOMBRE_RESULTADO + super::N_RESULTADOS as u8;
 }
 
+/// Los resultados de la densidad: masa, volumen, el centro de masa, cuántos cuerpos y la masa
+/// de los seis primeros.
+pub const N_RESULTADOS: usize = 12;
+const NOMBRES_RESULTADOS: [&str; N_RESULTADOS] = ["Masa", "Volumen", "Centro de masa X", "Centro de masa Y", "Centro de masa Z", "Cuerpos", "  Cuerpo1", "  Cuerpo2", "  Cuerpo3", "  Cuerpo4", "  Cuerpo5", "  Cuerpo6"];
+
 /// Los tensores que toma de la reserva de `main`.
-pub const TENSORES: usize = 11;
+pub const TENSORES: usize = fila::VALOR_RESULTADO as usize + N_RESULTADOS;
 
 /// Las funciones: cada pestaña que se toca, un clic en una fila del árbol y las flechitas de
 /// la capa.
-static FUNCIONES: [&str; 5] = ["arbol", "trayectorias", "fila", "capa_anterior", "capa_siguiente"];
-/// Lo que se cumple (ver [`Condiciones`]).
-static CONDICIONES: [&str; 5] = ["ver_arbol", "comando", "trayectorias", "gestor", "agarre"];
-const TEXTOS: [&str; 1] = ["capa"];
+static FUNCIONES: [&str; 11] = ["arbol", "trayectorias", "fila", "capa_anterior", "capa_siguiente", "aceptar", "cancelar", "direccion", "fusionar", "herr", "tipo"];
+/// Lo que se cumple (ver [`Condiciones`]): lo del panel, qué propiedades tiene el comando y
+/// cuántos resultados se ven (`r`k).
+static CONDICIONES: [&str; 13 + N_RESULTADOS] = ["ver_arbol", "comando", "trayectorias", "gestor", "agarre", "campo", "altura", "direccion", "fusionar", "herr", "tipo", "elegidos", "densidad", "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11"];
+/// Los textos que da el diseño: la capa, el nombre del comando, el del campo, cuántos hay
+/// elegidos y el valor de cada resultado.
+const TEXTOS: [&str; 4 + N_RESULTADOS] = ["capa", "titulo", "campo", "elegidos", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11"];
 
 /// Lo que pide un clic en el panel.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -62,6 +97,28 @@ pub enum Pedido {
     Fila(usize),
     CapaAnterior,
     CapaSiguiente,
+    Aceptar,
+    Cancelar,
+    /// La opción elegida de la dirección, del tipo (o el plano) y de la herramienta.
+    Direccion(usize),
+    Tipo(usize),
+    Herr(usize),
+    /// La casilla «Fusionar resultado», marcada o no.
+    Fusionar(bool),
+}
+
+/// Qué propiedades tiene el comando en curso.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Propiedades {
+    pub campo: bool,
+    pub altura: bool,
+    pub direccion: bool,
+    pub fusionar: bool,
+    pub herr: bool,
+    pub tipo: bool,
+    pub elegidos: bool,
+    /// Los resultados de la densidad que se ven (0: no es la densidad).
+    pub resultados: usize,
 }
 
 /// Lo que se cumple en el panel.
@@ -75,12 +132,17 @@ pub struct Condiciones {
     pub gestor: bool,
     /// El borde se está arrastrando, o el puntero está cerca (se enciende).
     pub agarre: bool,
+    /// Las propiedades del comando (sin comando, ninguna).
+    pub propiedades: Propiedades,
 }
 
 impl Condiciones {
     fn bits(self) -> u128 {
         let ver_arbol = !self.comando && !self.trayectorias;
-        [ver_arbol, self.comando, self.trayectorias, self.gestor, self.agarre].iter().enumerate().fold(0, |b, (i, &si)| b | (si as u128) << i)
+        let pr = if self.comando { self.propiedades } else { Propiedades::default() };
+        let si = [ver_arbol, self.comando, self.trayectorias, self.gestor, self.agarre, pr.campo, pr.altura, pr.direccion, pr.fusionar, pr.herr, pr.tipo, pr.elegidos, pr.resultados > 0];
+        let b = si.iter().enumerate().fold(0, |b, (i, &si)| b | (si as u128) << i);
+        (0..pr.resultados.min(N_RESULTADOS)).fold(b, |b, k| b | 1 << (si.len() + k))
     }
 }
 
@@ -126,6 +188,65 @@ static TABLA: Relaciones<TENSORES, 0> = {
     declarar(r.agregar(widget::HERRAMIENTA, "", CERO, "capa_siguiente"));
     declarar(r.icono(icono::ADELANTE));
     declarar(r.ayuda("Capa siguiente para lo nuevo"));
+    // Las propiedades del comando.
+    declarar(r.agregar(widget::VISTA, "", CERO, ""));
+    declarar(r.ver("comando"));
+    declarar(r.agregar(widget::ETIQUETA, "", CERO, ""));
+    declarar(r.titulo_de("titulo"));
+    declarar(r.variante(variante::NEGRITA));
+    declarar(r.ver("comando"));
+    declarar(r.agregar(widget::HERRAMIENTA, "", CERO, "aceptar"));
+    declarar(r.ayuda("Aceptar (Enter)"));
+    declarar(r.ver("comando"));
+    declarar(r.agregar(widget::HERRAMIENTA, "", CERO, "cancelar"));
+    declarar(r.ayuda("Cancelar (Esc)"));
+    declarar(r.ver("comando"));
+    declarar(r.agregar(widget::ETIQUETA, "Mensaje", CERO, ""));
+    declarar(r.variante(variante::NEGRITA));
+    declarar(r.ver("comando"));
+    // El mensaje: la caja teñida con el texto partido en renglones (la dibuja el diseño).
+    declarar(r.agregar(widget::VISTA, "", CERO, ""));
+    declarar(r.ver("comando"));
+    declarar(r.agregar(widget::ETIQUETA, "Parámetros", CERO, ""));
+    declarar(r.variante(variante::NEGRITA));
+    declarar(r.ver("campo"));
+    declarar(r.agregar(widget::ETIQUETA, "", CERO, ""));
+    declarar(r.titulo_de("campo"));
+    declarar(r.variante(variante::TENUE));
+    declarar(r.ver("campo"));
+    declarar(r.agregar(widget::ETIQUETA, "Altura (mm)", CERO, ""));
+    declarar(r.variante(variante::TENUE));
+    declarar(r.ver("altura"));
+    declarar(r.agregar(widget::DESPLEGABLE, "Dirección", CERO, "direccion"));
+    declarar(r.ver("direccion"));
+    declarar(r.agregar(widget::CASILLA, "Fusionar resultado", CERO, "fusionar"));
+    declarar(r.ver("fusionar"));
+    declarar(r.agregar(widget::DESPLEGABLE, "Herramienta", CERO, "herr"));
+    declarar(r.ver("herr"));
+    declarar(r.agregar(widget::DESPLEGABLE, "Tipo", CERO, "tipo"));
+    declarar(r.ver("tipo"));
+    declarar(r.agregar(widget::ETIQUETA, "", CERO, ""));
+    declarar(r.titulo_de("elegidos"));
+    declarar(r.variante(variante::TENUE));
+    declarar(r.ver("elegidos"));
+    declarar(r.agregar(widget::ETIQUETA, "Resultados", CERO, ""));
+    declarar(r.variante(variante::NEGRITA));
+    declarar(r.ver("densidad"));
+    let mut k = 0;
+    while k < N_RESULTADOS {
+        declarar(r.agregar(widget::ETIQUETA, NOMBRES_RESULTADOS[k], CERO, ""));
+        declarar(r.variante(variante::TENUE));
+        declarar(r.ver(CONDICIONES[13 + k]));
+        k += 1;
+    }
+    let mut k = 0;
+    while k < N_RESULTADOS {
+        declarar(r.agregar(widget::ETIQUETA, "", CERO, ""));
+        declarar(r.titulo_de(TEXTOS[4 + k]));
+        declarar(r.variante(variante::TENUE));
+        declarar(r.ver(CONDICIONES[13 + k]));
+        k += 1;
+    }
     r
 };
 
@@ -134,7 +255,7 @@ fn lugar(r: Rect) -> [Q64; 4] {
 }
 
 /// Dónde va cada cosa del panel (la capa 0, la calcula el diseño).
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lugares {
     pub panel: Rect,
     pub cabecera: Rect,
@@ -144,19 +265,52 @@ pub struct Lugares {
     pub capa: Rect,
     pub capa_anterior: Rect,
     pub capa_siguiente: Rect,
+    /// Las propiedades del comando (las que no tiene, en cero).
+    pub icono: Rect,
+    pub titulo: Rect,
+    pub aceptar: Rect,
+    pub cancelar: Rect,
+    pub mensaje: Rect,
+    pub campo: Rect,
+    pub altura: Rect,
+    pub direccion: Rect,
+    pub fusionar: Rect,
+    pub herr: Rect,
+    pub tipo: Rect,
+    /// Arriba a la izquierda de «Elegidos» y de los resultados, y el borde derecho del cuerpo.
+    pub elegidos: Point2D,
+    pub resultados: Point2D,
+    pub derecha: i32,
 }
 
 /// Lo que da el diseño al dibujar: de cada fila del árbol su texto, su ícono, la nota de la
-/// derecha y si va resaltada.
-pub struct DelArbol<'f> {
+/// derecha y si va resaltada; el ícono del comando, el mensaje y las opciones de cada
+/// desplegable.
+pub struct DelPanel<'f> {
     pub filas: &'f [Fila],
     /// Las filas elegidas (la k: la fila k).
     pub activas: &'f [bool],
+    pub icono: Ico,
+    pub mensaje: &'f str,
+    /// El mensaje es un error (rojo; si no, amarillo).
+    pub error: bool,
+    pub direccion: &'f [&'f str],
+    pub tipo: &'f [&'f str],
+    pub herr: &'f [TextoFijo<96>],
+    pub tenue: Rgb,
+    pub texto: Rgb,
+    pub rojo: Rgb,
 }
 
-impl Renglones for DelArbol<'_> {
+impl Renglones for DelPanel<'_> {
     fn texto(&self, e: u8, k: usize) -> &str {
-        if e == fila::ARBOL { self.filas.get(k).map_or("", |f| f.texto.como_str()) } else { "" }
+        match e {
+            fila::ARBOL => self.filas.get(k).map_or("", |f| f.texto.como_str()),
+            fila::DIRECCION => self.direccion.get(k).copied().unwrap_or(""),
+            fila::TIPO => self.tipo.get(k).copied().unwrap_or(""),
+            fila::HERR => self.herr.get(k).map_or("", |t| t.como_str()),
+            _ => "",
+        }
     }
     fn marca(&self, _e: u8, _k: usize) -> Marca {
         Marca::NINGUNA
@@ -170,9 +324,41 @@ impl Renglones for DelArbol<'_> {
     fn nota(&self, e: u8, k: usize) -> &str {
         if e == fila::ARBOL { self.filas.get(k).map_or("", |f| f.extra.como_str()) } else { "" }
     }
+    fn color(&self, e: u8) -> Option<Rgb> {
+        match e {
+            fila::MENSAJE_TITULO | fila::PARAMETROS | fila::RESULTADOS => Some(self.tenue),
+            e if e >= fila::VALOR_RESULTADO => Some(self.texto),
+            _ => None,
+        }
+    }
     fn dibujar_icono(&self, e: u8, k: usize, s: &Surface, cx: i32, cy: i32, lado: u32, base: Rgb, acento: Rgb) {
-        if let Some(f) = self.filas.get(k).filter(|_| e == fila::ARBOL) {
-            f.icono.dibujar(s, cx, cy, lado, base, acento);
+        let verde = Rgb::new(80, 190, 110);
+        match e {
+            fila::ARBOL => {
+                if let Some(f) = self.filas.get(k) {
+                    f.icono.dibujar(s, cx, cy, lado, base, acento);
+                }
+            }
+            fila::ACEPTAR => ic::ACEPTAR.dibujar(s, cx, cy, 18, verde, verde),
+            fila::CANCELAR => ic::CANCELAR.dibujar(s, cx, cy, 18, self.rojo, self.rojo),
+            _ => {}
+        }
+    }
+    fn dibujar_vista(&self, e: u8, s: &Surface, p: &Paleta, r: Rect) {
+        match e {
+            fila::ICONO => self.icono.dibujar(s, r.centro().x, r.centro().y, 22, p.texto, p.acento),
+            fila::MENSAJE => {
+                // La caja teñida (roja si es un error), su raya a la izquierda y el texto.
+                let tinte = if self.error { p.destructivo } else { Rgb::new(250, 196, 64) };
+                s.fill_rounded_rect(r, 6, mezclar(tinte, p.fondo, if p.oscura { 46 } else { 70 }));
+                s.fill_rect(Rect::new(r.x, r.y + 4, 3, r.h.saturating_sub(8)), tinte);
+                let mut y = r.y + 7;
+                super::envolver(self.mensaje, r.w.saturating_sub(20), &Fuente::PEQUENA, |renglon| {
+                    dibujar_texto_con(s, r.x + 12, y, renglon, &Fuente::PEQUENA, p.texto);
+                    y += 18;
+                });
+            }
+            _ => {}
         }
     }
 }
@@ -219,6 +405,62 @@ impl<'a> PanelDiseno<'a> {
         let _ = self.d.poner_lugar(fila::RAYA, lugar(l.raya));
         let _ = self.d.poner_lugar(fila::CAPA_ANTERIOR, lugar(l.capa_anterior));
         let _ = self.d.poner_lugar(fila::CAPA_SIGUIENTE, lugar(l.capa_siguiente));
+        for (e, r) in [(fila::ICONO, l.icono), (fila::ACEPTAR, l.aceptar), (fila::CANCELAR, l.cancelar), (fila::MENSAJE, l.mensaje), (fila::DIRECCION, l.direccion), (fila::FUSIONAR, l.fusionar), (fila::HERR, l.herr), (fila::TIPO, l.tipo)] {
+            let _ = self.d.poner_lugar(e, lugar(r));
+        }
+        let (n, c) = (&Fuente::NEGRITA, &Fuente::PEQUENA);
+        self.etiqueta(fila::MENSAJE_TITULO, l.mensaje.x, l.mensaje.y - 20, "Mensaje", n);
+        self.etiqueta(fila::PARAMETROS, l.campo.x, l.campo.y - 38, "Parámetros", n);
+        self.etiqueta(fila::NOMBRE_ALTURA, l.altura.x, l.altura.y - 18, "Altura (mm)", c);
+        self.etiqueta(fila::RESULTADOS, l.resultados.x, l.resultados.y, "Resultados", n);
+        for (k, nombre) in NOMBRES_RESULTADOS.iter().enumerate() {
+            self.etiqueta(fila::NOMBRE_RESULTADO + k as u8, l.resultados.x, l.resultados.y + 24 + 20 * k as i32, nombre, c);
+        }
+    }
+
+    /// Pone la etiqueta `e` arriba a la izquierda en (`x`, `y`), del ancho de `texto`.
+    fn etiqueta(&mut self, e: u8, x: i32, y: i32, texto: &str, f: &Fuente) {
+        let w = ancho_texto_con(texto, f);
+        let _ = self.d.poner_lugar(e, lugar(Rect::new(x, y, w, f.alto as u32)));
+    }
+
+    /// La desplegable `e` (con las opciones del diseño) ofrece `n` y tiene elegida la `k`.
+    pub fn opciones(&mut self, e: u8, n: usize, k: usize) {
+        let renglones = self.d.tensor(e).map_or(0, |t| t.entero(c0::RENGLONES));
+        if renglones != n as i64 || self.indice(e) != k {
+            let _ = self.d.poner_cuantos(e, n, Some(k));
+        }
+    }
+
+    /// La opción elegida de la desplegable `e`.
+    fn indice(&self, e: u8) -> usize {
+        self.d.valor(e).map_or(0, |v| v.piso().max(0) as usize)
+    }
+
+    /// Marca o desmarca «Fusionar resultado».
+    pub fn marcar_fusionar(&mut self, si: bool) {
+        if (self.indice(fila::FUSIONAR) != 0) != si {
+            let _ = self.d.poner_valor(fila::FUSIONAR, q(si as i64));
+        }
+    }
+
+    /// La zona de la lista abierta de una desplegable, si hay una.
+    pub fn lista_abierta(&self) -> Option<Rect> {
+        [fila::DIRECCION, fila::HERR, fila::TIPO].into_iter().find_map(|e| {
+            let t = self.d.tensor(e)?;
+            (t.visible() && t.bits(c0::ESTADO) & estado::ABIERTO != 0).then(|| {
+                let [x, y, w, h] = t.rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X)).map(|v| v.piso());
+                Rect::new(x as i32, y as i32, w.max(0) as u32, h.max(0) as u32)
+            })
+        })
+    }
+
+    /// El centro de la opción `k` de la lista abierta (pruebas).
+    #[cfg(test)]
+    pub fn centro_opcion(&self, k: usize) -> Option<Point2D> {
+        let z = self.lista_abierta()?;
+        let alto = 30;
+        Some(Point2D::new(z.x + 40, z.y + 6 + k as i32 * alto + alto / 2))
     }
 
     /// Las filas del árbol (su nivel; ninguna es carpeta). El árbol queda sin elegida: lo
@@ -256,7 +498,13 @@ impl<'a> PanelDiseno<'a> {
                 1 => Some(Pedido::PestanaTrayectorias),
                 2 => self.d.elegido(fila::ARBOL).map(Pedido::Fila),
                 3 => Some(Pedido::CapaAnterior),
-                _ => Some(Pedido::CapaSiguiente),
+                4 => Some(Pedido::CapaSiguiente),
+                5 => Some(Pedido::Aceptar),
+                6 => Some(Pedido::Cancelar),
+                7 => Some(Pedido::Direccion(self.indice(fila::DIRECCION))),
+                8 => Some(Pedido::Fusionar(self.indice(fila::FUSIONAR) != 0)),
+                9 => Some(Pedido::Herr(self.indice(fila::HERR))),
+                _ => Some(Pedido::Tipo(self.indice(fila::TIPO))),
             };
         }
         (antes != self.foto() || pedido.is_some(), pedido)
@@ -276,19 +524,35 @@ impl<'a> PanelDiseno<'a> {
         };
         // El árbol, solo si se ve (con un comando, su lugar es de las propiedades).
         let arbol = self.d.tensor(fila::ARBOL).is_some_and(|t| t.visible()) && l.arbol.contains(p);
-        l.cabecera.contains(p) || arbol || l.capa_anterior.contains(p) || l.capa_siguiente.contains(p)
+        let propiedad = [fila::ACEPTAR, fila::CANCELAR, fila::DIRECCION, fila::FUSIONAR, fila::HERR, fila::TIPO].into_iter().any(|e| self.d.tensor(e).is_some_and(|t| t.visible()) && self.d.lugar(e).is_some_and(|[x, y, w, h]| Rect::new(x as i32, y as i32, w as u32, h as u32).contains(p)));
+        l.cabecera.contains(p) || arbol || propiedad || l.capa_anterior.contains(p) || l.capa_siguiente.contains(p) || self.lista_abierta().is_some_and(|z| z.contains(p))
     }
 
-    /// Lo dibuja con lo que se cumple ahora (una vuelta quieta con el puntero en `raton`): el
-    /// texto de la capa centrado en su lugar, y el árbol con lo que da el diseño.
-    pub fn dibujar(&mut self, s: &Surface, p: &Paleta, c: Condiciones, raton: Point2D, capa: &str, arbol: &DelArbol) {
+    /// Lo dibuja con lo que se cumple ahora (una vuelta quieta con el puntero en `raton`), sin
+    /// las listas abiertas ni las ayudas (van encima del lienzo: [`PanelDiseno::dibujar_listas`]).
+    /// `textos`: la capa, el nombre del comando, el del campo, cuántos hay elegidos y el valor de
+    /// cada resultado. Pone en su lugar lo que mide lo que dice: el texto de la capa (centrado),
+    /// el nombre del comando, el del campo, «Elegidos» y cada valor (pegado a la derecha).
+    pub fn dibujar(&mut self, s: &Surface, p: &Paleta, c: Condiciones, raton: Point2D, textos: &[&str; 4 + N_RESULTADOS], del: &DelPanel) {
         self.d.vuelta(&Entrada::en(raton.x as i64, raton.y as i64, rustgraph_logica::Suceso::Nada), c.bits());
         if let Some(l) = self.lugares {
-            let f = &rustgraph_texto::Fuente::PEQUENA;
-            let w = rustgraph_texto::ancho_texto_con(capa, f) as i32;
+            let f = &Fuente::PEQUENA;
+            let w = ancho_texto_con(textos[0], f) as i32;
             let r = Rect::new(l.capa.centro().x - w / 2, l.capa.centro().y - f.alto as i32 / 2, w as u32, f.alto as u32);
             let _ = self.d.poner_lugar(fila::CAPA, lugar(r));
+            self.etiqueta(fila::TITULO, l.titulo.x, l.titulo.y, textos[1], &Fuente::NEGRITA);
+            self.etiqueta(fila::NOMBRE_CAMPO, l.campo.x, l.campo.y - 18, textos[2], f);
+            self.etiqueta(fila::ELEGIDOS, l.elegidos.x, l.elegidos.y, textos[3], f);
+            for k in 0..N_RESULTADOS {
+                let w = ancho_texto_con(textos[4 + k], f) as i32;
+                self.etiqueta(fila::VALOR_RESULTADO + k as u8, l.derecha - 12 - w, l.resultados.y + 24 + 20 * k as i32, textos[4 + k], f);
+            }
         }
-        dibujar_todos_con(s, p, &self.d, &[capa], arbol);
+        dibujar_widgets_con(s, p, &self.d, textos, del);
+    }
+
+    /// Las listas abiertas y la ayuda bajo el puntero: encima de todo (del lienzo también).
+    pub fn dibujar_listas(&self, s: &Surface, p: &Paleta, textos: &[&str; 4 + N_RESULTADOS], del: &DelPanel) {
+        dibujar_listas_con(s, p, &self.d, textos, del);
     }
 }
