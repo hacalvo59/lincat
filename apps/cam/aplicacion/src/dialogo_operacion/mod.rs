@@ -54,6 +54,8 @@ pub enum Pagina {
     /// Entrada y salida de los contornos (Lead In/Out).
     EntradaSalida,
     Enlace,
+    /// Adonde va la herramienta antes de empezar y al terminar.
+    Referencia,
     Refrigerante,
     /// Una línea de G-code antes de la operación y otra después.
     Texto,
@@ -63,12 +65,13 @@ pub enum Pagina {
     Vista,
 }
 
-const PAGINAS: [(Pagina, &str); 9] = [
+const PAGINAS: [(Pagina, &str); 10] = [
     (Pagina::Tipo, "Tipo de trayectoria"),
     (Pagina::Herramienta, "Herramienta"),
     (Pagina::Corte, "Parámetros de corte"),
     (Pagina::EntradaSalida, "Entrada / salida"),
     (Pagina::Enlace, "Parámetros de enlace"),
+    (Pagina::Referencia, "Punto de referencia"),
     (Pagina::Refrigerante, "Refrigerante"),
     (Pagina::Texto, "Texto en el programa"),
     (Pagina::Geometria, "Geometría"),
@@ -534,6 +537,11 @@ impl<'a> VentanaOperacion<'a> {
         self.poner(10, q(o.op.perforado.espera).como_str());
         self.poner(48, o.op.texto_antes.como_str());
         self.poner(49, o.op.texto_despues.como_str());
+        for (k, r) in [(50, o.op.referencia.entrada), (52, o.op.referencia.salida)] {
+            let (x, y) = r.map_or((TextoFijo::vacio(), TextoFijo::vacio()), |r| (q(r.x), q(r.y)));
+            self.poner(k, x.como_str());
+            self.poner(k + 1, y.como_str());
+        }
         self.refrescar_alturas();
         self.sin_foco();
     }
@@ -647,6 +655,7 @@ impl<'a> VentanaOperacion<'a> {
             Pagina::Enlace => a.enlace != b.enlace,
             Pagina::Refrigerante => a.op.refrigerante != b.op.refrigerante,
             Pagina::Texto => a.op.texto_antes != b.op.texto_antes || a.op.texto_despues != b.op.texto_despues,
+            Pagina::Referencia => a.op.referencia != b.op.referencia,
             Pagina::Geometria => a.agujeros != b.agujeros,
             Pagina::EntradaSalida => a.op.contorno.entrada_salida != b.op.contorno.entrada_salida,
             Pagina::Vista => false,
@@ -671,6 +680,7 @@ impl<'a> VentanaOperacion<'a> {
             Pagina::Enlace => &[4, 5, 6, 7, 8],
             Pagina::EntradaSalida => &[20, 21, 22, 23, 24, 25, 26],
             Pagina::Texto => &[48, 49],
+            Pagina::Referencia => &[50, 51, 52, 53],
             _ => &[],
         }
     }
@@ -847,11 +857,37 @@ impl<'a> VentanaOperacion<'a> {
             }
             textos[k] = cam_biblioteca::proceso::TextoPrograma::nuevo(t);
         }
+        // Los puntos de referencia: X e Y, o ninguno.
+        let mut referencia = cam_biblioteca::proceso::Referencia::NINGUNA;
+        for (k, nombre) in [(50, "Entrada"), (52, "Salida")] {
+            let (x, y) = (self.texto(k), self.texto(k + 1));
+            let (x, y) = (x.como_str().trim(), y.como_str().trim());
+            let r = match (x.is_empty(), y.is_empty()) {
+                (true, true) => None,
+                (false, false) => match (Q64::leer(sin_coma(x).como_bytes()), Q64::leer(sin_coma(y).como_bytes())) {
+                    (Some(x), Some(y)) => Some(motor::q64::Punto2::new(x, y)),
+                    _ => {
+                        let _ = write!(self.error, "{nombre}: X e Y tienen que ser medidas.");
+                        return false;
+                    }
+                },
+                _ => {
+                    let _ = write!(self.error, "{nombre}: hacen falta X e Y (o ninguno de los dos).");
+                    return false;
+                }
+            };
+            if k == 50 {
+                referencia.entrada = r;
+            } else {
+                referencia.salida = r;
+            }
+        }
         let editable: [bool; 5] = core::array::from_fn(|k| self.editable(4 + k));
         {
             let o = self.op_mut();
             o.comentario = comentario;
             (o.op.texto_antes, o.op.texto_despues) = (textos[0], textos[1]);
+            o.op.referencia = referencia;
             o.op.puentes = puentes;
             o.op.paso_lateral = leer[2];
             o.op.sobremetal = leer[3];
@@ -1054,7 +1090,7 @@ impl<'a> VentanaOperacion<'a> {
             return None;
         }
         Some(match self.pagina {
-            Pagina::Tipo | Pagina::Herramienta | Pagina::Refrigerante | Pagina::Texto | Pagina::Geometria | Pagina::Vista => Id::General,
+            Pagina::Tipo | Pagina::Herramienta | Pagina::Refrigerante | Pagina::Texto | Pagina::Referencia | Pagina::Geometria | Pagina::Vista => Id::General,
             Pagina::EntradaSalida => Id::Guias,
             Pagina::Enlace => Id::Enlace,
             Pagina::Corte => match self.op().op.tipo {
@@ -1422,6 +1458,11 @@ impl<'a> VentanaOperacion<'a> {
             26 => self.area.y + 104 + 4 * 46 + 16,
             38..=40 => self.area.y + 164 + (campo - 38) as i32 * 46,
             47 => self.area.y + 164,
+            50..=53 => {
+                // Entrada arriba, salida abajo; X a la izquierda, Y a la derecha.
+                let (fila, col) = ((campo as i32 - 50) / 2, (campo as i32 - 50) % 2);
+                return Rect::new(x + col * 150, self.area.y + 124 + fila * 64, 100, 30);
+            }
             48 => self.area.y + 104,
             49 => self.area.y + 168,
             43..=46 => {

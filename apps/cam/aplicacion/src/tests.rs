@@ -6036,3 +6036,65 @@ fn el_texto_en_el_programa_va_antes_y_despues_de_la_operacion() {
     a.ejecutar(id::VERIFICAR);
     assert_eq!(a.sim.choques(), crate::material::Choques::default());
 }
+
+#[test]
+fn el_punto_de_referencia_lleva_la_herramienta_antes_y_despues() {
+    use crate::trayectorias::AccionTray;
+    use motor::q64::Punto2;
+    let mut a = app_trabajo(120, 80, 18);
+    assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
+    let r = rect_en_sketch(&mut a, 20, 20, 60, 50);
+    assert!(maquinar(&mut a, &[r], TipoExtrusion::Corte, 5));
+    a.ejecutar(id::MAQUINA_FRESADORA);
+    a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
+    a.modal = Modal::Ninguno;
+    let sin = String::from_utf8_lossy(a.editor.texto()).into_owned();
+    {
+        let o = a.gestor.as_mut().unwrap().op_mut(0).unwrap();
+        o.op.referencia.entrada = Some(Punto2::new(Q64::de_entero(-10), Q64::de_entero(-10)));
+        o.op.referencia.salida = Some(Punto2::new(Q64::de_entero(130), Q64::de_entero(90)));
+    }
+    assert!(a.sucias()[0], "cambiar el punto de referencia ensucia la operación");
+    a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
+    a.modal = Modal::Ninguno;
+    let g = String::from_utf8_lossy(a.editor.texto()).into_owned();
+    // Entrada: tras arrancar el husillo, al retiro y al punto; después, lo de siempre.
+    let ent = g.find("\nG0 X-10 Y-10\n").expect("va a la entrada");
+    assert!(ent > g.find("M3 S").unwrap() && ent < g.find("\nG1").unwrap(), "{g}");
+    let sal = g.find("\nG0 X130 Y90\n").expect("va a la salida");
+    assert!(sal > g.rfind("\nG1").unwrap() && sal < g.find("\nM30").unwrap(), "{g}");
+    // Sin ellos, el programa es el de antes más esas líneas.
+    assert_eq!(g.lines().count(), sin.lines().count() + 4, "dos subidas y dos rápidos:\n{g}");
+    // Se guarda y se lee.
+    let mut texto = Vec::new();
+    a.gestor.as_ref().unwrap().escribir(|b| texto.extend_from_slice(b));
+    let t = core::str::from_utf8(&texto).unwrap();
+    assert!(t.contains("referencia.entrada = -10 -10\nreferencia.salida = 130 90\n"), "{t}");
+    let leido = crate::gestor::GrupoMaquina::leer(t).unwrap();
+    assert_eq!(leido.ops()[0].op.referencia, a.gestor.as_ref().unwrap().ops()[0].op.referencia);
+    let mut p = Vec::new();
+    a.proceso.escribir(|l| p.extend_from_slice(l));
+    let pr = cam_biblioteca::proceso::Proceso::leer(&p).unwrap();
+    assert_eq!(pr.operaciones.iter().next().unwrap().referencia, a.gestor.as_ref().unwrap().ops()[0].op.referencia);
+    // La simulación corre sin choques (los rápidos van arriba).
+    a.ejecutar(id::VERIFICAR);
+    assert_eq!(a.sim.choques(), crate::material::Choques::default());
+}
+
+#[test]
+fn el_punto_de_referencia_sigue_al_cero_de_pieza() {
+    use crate::trayectorias::AccionTray;
+    use motor::q64::Punto2;
+    let mut a = app_trabajo(120, 80, 18);
+    assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
+    let r = rect_en_sketch(&mut a, 20, 20, 60, 50);
+    assert!(maquinar(&mut a, &[r], TipoExtrusion::Corte, 5));
+    a.ejecutar(id::MAQUINA_FRESADORA);
+    a.gestor.as_mut().unwrap().op_mut(0).unwrap().op.referencia.entrada = Some(Punto2::new(Q64::CERO, Q64::CERO));
+    a.gestor.as_mut().unwrap().stock.origen = cam_biblioteca::proceso::Origen::Centro;
+    a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
+    a.modal = Modal::Ninguno;
+    let g = String::from_utf8_lossy(a.editor.texto()).into_owned();
+    // La esquina del dibujo, con el cero al centro del material de 120 × 80.
+    assert!(g.contains("\nG0 X-60 Y-40\n"), "{g}");
+}

@@ -381,6 +381,21 @@ pub struct Operacion {
     /// comentario) y otra después (vacías, nada). Se escriben tal cual.
     pub texto_antes: TextoPrograma,
     pub texto_despues: TextoPrograma,
+    /// Puntos de referencia: adonde va la herramienta antes de empezar y al terminar.
+    pub referencia: Referencia,
+}
+
+/// Puntos de referencia de una operación (en el plano del dibujo, desde el cero de pieza): la
+/// herramienta sube al retiro y va en rápido a la entrada antes de empezar, y a la salida al
+/// terminar. `None`: no va.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Referencia {
+    pub entrada: Option<Punto2>,
+    pub salida: Option<Punto2>,
+}
+
+impl Referencia {
+    pub const NINGUNA: Referencia = Referencia { entrada: None, salida: None };
 }
 
 /// Una línea de G-code del usuario (64 bytes).
@@ -421,6 +436,7 @@ impl Operacion {
             grabado_ancho: Q64::CERO,
             texto_antes: TextoPrograma::VACIO,
             texto_despues: TextoPrograma::VACIO,
+            referencia: Referencia::NINGUNA,
             trama: None,
         }
     }
@@ -1016,6 +1032,12 @@ fn generar_trasladado(
             w.con_trama(t);
             w.texto(t.plano()).fin();
         }
+        // El punto de referencia de entrada: arriba, al retiro, y en rápido hasta él.
+        let corrido = |q: Punto2| Punto2::new(q.x + proceso.desplazamiento().x, q.y + proceso.desplazamiento().y);
+        if let Some(q) = op.referencia.entrada.map(corrido) {
+            w.texto("G0").palabra('Z', p.z_seguro).fin();
+            w.texto("G0").palabra('X', q.x).palabra('Y', q.y).fin();
+        }
         // Las figuras de la capa al principio del buffer.
         let mut k = 0;
         for j in 0..n {
@@ -1120,6 +1142,10 @@ fn generar_trasladado(
             r.sin_alcanzar += c.sin_alcanzar;
             r.sin_puentes += c.sin_puentes;
             r.sin_entrada += c.sin_entrada;
+        }
+        if let Some(q) = op.referencia.salida.map(corrido) {
+            w.texto("G0").palabra('Z', p.z_seguro).fin();
+            w.texto("G0").palabra('X', q.x).palabra('Y', q.y).fin();
         }
         if de_costado {
             // De vuelta a la trama de la cara: el plano y arriba.
@@ -1310,6 +1336,20 @@ impl Proceso {
                         }
                         "grabado.ancho" => o.grabado_ancho = dec()?,
                         "texto.antes" => o.texto_antes = TextoPrograma::nuevo(v),
+                        "referencia.entrada" | "referencia.salida" => {
+                            let mut it = v.split_whitespace();
+                            let x = it.next().and_then(leer_decimal).ok_or(inval)?;
+                            let y = it.next().and_then(leer_decimal).ok_or(inval)?;
+                            if it.next().is_some() {
+                                return Err(inval);
+                            }
+                            let q = Some(Punto2::new(x, y));
+                            if clave == "referencia.entrada" {
+                                o.referencia.entrada = q;
+                            } else {
+                                o.referencia.salida = q;
+                            }
+                        }
                         "texto.despues" => o.texto_despues = TextoPrograma::nuevo(v),
                         "trama" => {
                             // «eje signo corrimiento» para x, y, z de la figura: «0 1 0 2 1 10 1 -1 60».
@@ -1560,6 +1600,14 @@ impl Proceso {
             }
             if ag.rosca_izquierda {
                 linea(&["agujeros.rosca_izquierda = si"]);
+            }
+            for (clave, r) in [("referencia.entrada = ", o.referencia.entrada), ("referencia.salida = ", o.referencia.salida)] {
+                if let Some(r) = r {
+                    let mut ty = [0u8; 48];
+                    let nx = q(r.x, &mut t);
+                    let ny = q(r.y, &mut ty);
+                    linea(&[clave, core::str::from_utf8(&t[..nx]).unwrap_or("0"), " ", core::str::from_utf8(&ty[..ny]).unwrap_or("0")]);
+                }
             }
             for (clave, t) in [("texto.antes = ", &o.texto_antes), ("texto.despues = ", &o.texto_despues)] {
                 if !t.esta_en_blanco() {

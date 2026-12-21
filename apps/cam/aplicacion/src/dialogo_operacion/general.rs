@@ -1,6 +1,6 @@
 //! La hoja general del diálogo: las páginas Tipo (el tipo, de dónde sale y el comentario),
 //! Herramienta (el filtro y la lista), Refrigerante, Texto en el programa (una línea antes y
-//! otra después) y Geometría (de qué operación salen los
+//! otra después), Punto de referencia (entrada y salida, X e Y) y Geometría (de qué operación salen los
 //! agujeros y los botones para elegirlos; los agujeros sobre la pieza los dibuja el diálogo).
 
 use super::hoja::{boton, chico, desplegable, etiqueta, lista, linea, renglon, texto_app, Hoja};
@@ -15,7 +15,7 @@ use rustgraph_interfaz::capas::Renglones;
 use rustgraph_logica::{Relaciones, TensorWidget};
 use motor::Rect;
 
-pub(super) const N: usize = 23;
+pub(super) const N: usize = 32;
 
 pub(super) mod fila {
     pub const TIPO_NOMBRE: u8 = 0;
@@ -41,13 +41,22 @@ pub(super) mod fila {
     pub const DESPUES_NOMBRE: u8 = 20;
     pub const DESPUES: u8 = 21;
     pub const TEXTO_AYUDA: u8 = 22;
+    pub const REF_AYUDA: u8 = 23;
+    pub const ENTRADA_NOMBRE: u8 = 24;
+    pub const ENTRADA_X: u8 = 25;
+    pub const ENTRADA_Y: u8 = 26;
+    pub const SALIDA_NOMBRE: u8 = 27;
+    pub const SALIDA_X: u8 = 28;
+    pub const SALIDA_Y: u8 = 29;
+    pub const X: u8 = 30;
+    pub const Y: u8 = 31;
 }
 
 /// Los campos de texto de la hoja: (campo del diálogo, fila).
-pub(super) const CAMPOS_HOJA: [(usize, u8); 3] = [(0, fila::COMENTARIO), (48, fila::ANTES), (49, fila::DESPUES)];
+pub(super) const CAMPOS_HOJA: [(usize, u8); 7] = [(0, fila::COMENTARIO), (48, fila::ANTES), (49, fila::DESPUES), (50, fila::ENTRADA_X), (51, fila::ENTRADA_Y), (52, fila::SALIDA_X), (53, fila::SALIDA_Y)];
 
 const FUNCIONES: [&str; 7] = ["tipo", "filtro", "elegir_herramienta", "refrigerante", "agujeros_de", "todos", "en_orden"];
-const CONDICIONES: [&str; 10] = ["tipo", "tipo_elegible", "tipo_fijo", "tipo_manual", "herramienta", "sin_herramientas", "refrigerante", "geometria", "agujeros_propios", "texto"];
+const CONDICIONES: [&str; 11] = ["tipo", "tipo_elegible", "tipo_fijo", "tipo_manual", "herramienta", "sin_herramientas", "refrigerante", "geometria", "agujeros_propios", "texto", "referencia"];
 const TEXTOS: [&str; 3] = ["tipo", "origen", "estado"];
 
 const REFRIGERANTES: [(Refrigerante, &str); 3] = [(Refrigerante::Ninguno, "Sin refrigerante"), (Refrigerante::Inundacion, "Inundación (M8)"), (Refrigerante::Niebla, "Niebla (M7)")];
@@ -77,6 +86,15 @@ static TABLA: Relaciones<N, 0> = {
     assert!(etiqueta(&mut r, "Después", variante::TENUE, "texto") == fila::DESPUES_NOMBRE);
     assert!(linea(&mut r, "texto") == fila::DESPUES);
     assert!(etiqueta(&mut r, "Una línea de G-code cada una, tal cual (por ejemplo M0 para parar). Vacías, nada.", variante::TENUE, "texto") == fila::TEXTO_AYUDA);
+    assert!(etiqueta(&mut r, "Sube al retiro y va en rápido al punto: antes de empezar y al terminar. Vacíos, no va.", variante::TENUE, "referencia") == fila::REF_AYUDA);
+    assert!(etiqueta(&mut r, "Entrada", variante::TENUE, "referencia") == fila::ENTRADA_NOMBRE);
+    assert!(linea(&mut r, "referencia") == fila::ENTRADA_X);
+    assert!(linea(&mut r, "referencia") == fila::ENTRADA_Y);
+    assert!(etiqueta(&mut r, "Salida", variante::TENUE, "referencia") == fila::SALIDA_NOMBRE);
+    assert!(linea(&mut r, "referencia") == fila::SALIDA_X);
+    assert!(linea(&mut r, "referencia") == fila::SALIDA_Y);
+    assert!(etiqueta(&mut r, "X", variante::TENUE, "referencia") == fila::X);
+    assert!(etiqueta(&mut r, "Y", variante::TENUE, "referencia") == fila::Y);
     r
 };
 
@@ -100,6 +118,7 @@ pub(super) fn condiciones(v: &VentanaOperacion, bib: &Biblioteca) -> u128 {
         geo,
         geo && v.op().agujeros.de.is_none(),
         p == Pagina::Texto,
+        p == Pagina::Referencia,
     ];
     c.iter().enumerate().fold(0, |b, (k, &si)| b | (si as u128) << k)
 }
@@ -120,6 +139,7 @@ pub(super) fn lugares(v: &VentanaOperacion) -> [(u8, Rect); N] {
         r
     };
     let (an, de) = (ancho(v.rect_campo_texto(48)), ancho(v.rect_campo_texto(49)));
+    let (ex, sx) = (v.rect_campo_texto(50), v.rect_campo_texto(52));
     [
         (fila::TIPO_NOMBRE, chico(x, y0, "Tipo")),
         (fila::TIPO, t),
@@ -144,6 +164,16 @@ pub(super) fn lugares(v: &VentanaOperacion) -> [(u8, Rect); N] {
         (fila::DESPUES_NOMBRE, chico(x, de.y + 6, "Después")),
         (fila::DESPUES, de),
         (fila::TEXTO_AYUDA, renglon(x, a.y + 70, derecha)),
+        (fila::REF_AYUDA, renglon(x, a.y + 70, derecha)),
+        (fila::ENTRADA_NOMBRE, chico(x, ex.y + 6, "Entrada")),
+        (fila::ENTRADA_X, ex),
+        (fila::ENTRADA_Y, v.rect_campo_texto(51)),
+        (fila::SALIDA_NOMBRE, chico(x, sx.y + 6, "Salida")),
+        (fila::SALIDA_X, sx),
+        (fila::SALIDA_Y, v.rect_campo_texto(53)),
+        // X e Y encabezan sus columnas.
+        (fila::X, chico(ex.x + 4, ex.y - 18, "X")),
+        (fila::Y, chico(ex.x + 154, ex.y - 18, "Y")),
     ]
 }
 

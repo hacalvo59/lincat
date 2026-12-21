@@ -627,3 +627,29 @@ fn pagina_de_texto_en_el_programa() {
     assert!(v.aplicar(), "{}", v.error());
     assert!(v.op().op.texto_despues.esta_en_blanco());
 }
+
+#[test]
+fn pagina_del_punto_de_referencia() {
+    let mut v = ventana();
+    let t = v.rect_pagina(indice_de(Pagina::Referencia)).centro();
+    clic(&mut v, t);
+    assert_eq!(v.pagina, Pagina::Referencia);
+    let c = v.rect_campo_texto(51).centro();
+    clic(&mut v, c);
+    assert_eq!(v.foco(), Some(51));
+    v.poner(50, "-10");
+    v.poner(51, "5,5");
+    assert!(v.aplicar(), "{}", v.error());
+    assert_eq!(v.op().op.referencia.entrada, Some(motor::q64::Punto2::new(Q64::de_entero(-10), Q64::de_fraccion(11, 2))));
+    assert_eq!(v.op().op.referencia.salida, None);
+    assert!(v.editada(Pagina::Referencia));
+    // Uno solo no: se dice y no se toma.
+    v.poner(52, "100");
+    assert!(!v.aplicar() && v.error().contains("Salida") && v.error().contains("X e Y"), "{}", v.error());
+    assert_eq!(v.op().op.referencia.salida, None);
+    v.poner(53, "abc");
+    assert!(!v.aplicar() && v.error().contains("medidas"), "{}", v.error());
+    v.poner(53, "0");
+    assert!(v.aplicar(), "{}", v.error());
+    assert_eq!(v.op().op.referencia.salida, Some(motor::q64::Punto2::new(Q64::de_entero(100), Q64::CERO)));
+}

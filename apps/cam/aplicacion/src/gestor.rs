@@ -335,6 +335,7 @@ pub const OP_VACIA: OperacionCam = OperacionCam {
         trama: None,
         texto_antes: cam_biblioteca::proceso::TextoPrograma::VACIO,
         texto_despues: cam_biblioteca::proceso::TextoPrograma::VACIO,
+        referencia: cam_biblioteca::proceso::Referencia::NINGUNA,
     },
     origen: OrigenOp::Manual,
     enlace: Enlace::de_fabrica(Q64::CERO),
@@ -670,6 +671,18 @@ impl GrupoMaquina {
         if !o.op.texto_antes.esta_en_blanco() || !o.op.texto_despues.esta_en_blanco() {
             h.bytes(o.op.texto_antes.como_str().trim().as_bytes());
             h.bytes(o.op.texto_despues.como_str().trim().as_bytes());
+        }
+        // Los puntos de referencia, solo si hay.
+        if o.op.referencia != cam_biblioteca::proceso::Referencia::NINGUNA {
+            for r in [o.op.referencia.entrada, o.op.referencia.salida] {
+                match r {
+                    Some(q) => {
+                        h.q64(q.x);
+                        h.q64(q.y);
+                    }
+                    None => h.u64(u64::MAX),
+                }
+            }
         }
         for a in [Some(o.enlace.retiro), Some(o.enlace.plano_avance), Some(o.enlace.tope), Some(o.enlace.profundidad), o.enlace.despeje] {
             match a {
@@ -1117,6 +1130,11 @@ impl GrupoMaquina {
                 linea(format_args!("agujeros.elegidos ={}", t.como_str()));
             }
             linea(format_args!("comentario = {}", o.comentario.como_str()));
+            for (clave, r) in [("referencia.entrada", o.op.referencia.entrada), ("referencia.salida", o.op.referencia.salida)] {
+                if let Some(r) = r {
+                    linea(format_args!("{clave} = {} {}", q(r.x).como_str(), q(r.y).como_str()));
+                }
+            }
             for (clave, t) in [("texto.antes", &o.op.texto_antes), ("texto.despues", &o.op.texto_despues)] {
                 if !t.esta_en_blanco() {
                     linea(format_args!("{clave} = {}", t.como_str().trim()));
@@ -1376,6 +1394,16 @@ impl GrupoMaquina {
                 }
                 "comentario" => o.comentario = TextoFijo::de(valor),
                 "texto.antes" => o.op.texto_antes = cam_biblioteca::proceso::TextoPrograma::nuevo(valor),
+                "referencia.entrada" | "referencia.salida" => {
+                    let mut partes = valor.split_whitespace();
+                    let mut sig = || partes.next().ok_or(error("referencia: X e Y"));
+                    let q = Some(motor::q64::Punto2::new(medida(sig()?)?, medida(sig()?)?));
+                    if clave == "referencia.entrada" {
+                        o.op.referencia.entrada = q;
+                    } else {
+                        o.op.referencia.salida = q;
+                    }
+                }
                 "texto.despues" => o.op.texto_despues = cam_biblioteca::proceso::TextoPrograma::nuevo(valor),
                 "visible" => o.visible = sino(valor)?,
                 "bloqueada" => o.bloqueada = sino(valor)?,
