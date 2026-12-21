@@ -25,7 +25,7 @@ use rustgraph_interfaz::{AccionArbol, AccionPestana, Arbol, Distribucion, Marca,
 use rustgraph_render::{Rgb, Surface};
 use rustgraph_teclado::{codigo, Teclado};
 use rustgraph_terminal::{medida_para, Celda, Terminal};
-use rustgraph_texto::{ancho_texto_con, dibujar_texto_con, Fuente};
+use rustgraph_texto::{ancho_texto_con, Fuente};
 
 // ── Tamaños ──────────────────────────────────────────────────────────
 
@@ -91,7 +91,7 @@ pub struct Memoria {
 }
 
 /// Cuántos tensores toman las piezas del catálogo de la reserva de `main`.
-pub const CAMPOS: usize = marco::TENSORES;
+pub const CAMPOS: usize = marco::TENSORES + bienvenida::TENSORES;
 
 /// Toma `n` tensores del principio de `resto`.
 fn tomar(resto: &mut &'static mut [rustgraph_logica::TensorWidget], n: usize) -> &'static mut [rustgraph_logica::TensorWidget] {
@@ -266,6 +266,8 @@ pub struct App {
     barra: barra::BarraIde,
     /// El logo, las pestañas de los paneles y la barra de estado.
     marco: marco::Marco<'static>,
+    /// Lo que se ve sin proyecto: los dos botones y los recientes.
+    bienvenida: bienvenida::Bienvenida<'static>,
     dist: Distribucion,
     ver_explorador: bool,
     ver_terminal: bool,
@@ -523,6 +525,7 @@ impl App {
             pantalla: Pantalla::Bienvenida,
             barra: barra::BarraIde::nueva(Self::rect_barra(w), h),
             marco: marco::Marco::nuevo(tomar(&mut campos, marco::TENSORES)),
+            bienvenida: bienvenida::Bienvenida::nueva(tomar(&mut campos, bienvenida::TENSORES)),
             dist,
             ver_explorador: true,
             ver_terminal: true,
@@ -2295,20 +2298,20 @@ impl App {
         Rect::new(t.x + (t.w - w) as i32 / 2, t.y + (t.h - h) as i32 / 2, w, h)
     }
 
-    fn boton_bienvenida(&self, i: usize) -> Rect {
-        let b = self.rect_bienvenida();
-        Rect::new(b.x + 32 + i as i32 * 210, b.y + 110, 190, 40)
-    }
-
+    #[cfg(test)]
     fn fila_reciente(&self, i: usize) -> Rect {
-        let b = self.rect_bienvenida();
-        Rect::new(b.x + 24, b.y + 210 + i as i32 * 50, b.w.saturating_sub(48), 46)
+        bienvenida::rect_fila(self.rect_bienvenida(), i)
     }
 
     /// La ✕ de la fila `i`: la saca de los recientes.
+    #[cfg(test)]
     fn quitar_reciente_rect(&self, i: usize) -> Rect {
-        let f = self.fila_reciente(i);
-        Rect::new(f.right() as i32 - 40, f.y + 7, 32, 32)
+        bienvenida::rect_quitar(self.rect_bienvenida(), i)
+    }
+
+    /// Cuántos recientes hay (están seguidos, desde el primero).
+    fn cuantos_recientes(&self) -> usize {
+        self.recientes.iter().take_while(|r| r.is_some()).count()
     }
 
     /// Saca el proyecto `i` de los recientes (la carpeta no se toca).
@@ -2492,17 +2495,18 @@ impl App {
     }
 
     fn evento_bienvenida(&mut self, ev: &Evento) {
-        let Evento::MouseClick(p) = *ev else { return };
-        if self.boton_bienvenida(0).contains(p) {
-            self.ejecutar(id::NUEVO_PROYECTO);
-        } else if self.boton_bienvenida(1).contains(p) {
-            self.ejecutar(id::ABRIR_CARPETA);
-        } else if let Some(i) = (0..MAX_RECIENTES).find(|&i| self.recientes[i].is_some() && self.quitar_reciente_rect(i).contains(p)) {
-            self.quitar_reciente(i);
-        } else if let Some(i) = (0..MAX_RECIENTES).find(|&i| self.recientes[i].is_some() && self.fila_reciente(i).contains(p)) {
-            if let Some(r) = self.recientes[i].clone() {
-                self.abrir_proyecto(r.como_bytes());
+        let (b, n) = (self.rect_bienvenida(), self.cuantos_recientes());
+        self.bienvenida.ubicar(b, n);
+        match self.bienvenida.procesar(ev) {
+            Some(bienvenida::Pedido::Nuevo) => self.ejecutar(id::NUEVO_PROYECTO),
+            Some(bienvenida::Pedido::Abrir) => self.ejecutar(id::ABRIR_CARPETA),
+            Some(bienvenida::Pedido::Quitar(i)) => self.quitar_reciente(i),
+            Some(bienvenida::Pedido::Reciente(i)) => {
+                if let Some(r) = self.recientes.get(i).cloned().flatten() {
+                    self.abrir_proyecto(r.como_bytes());
+                }
             }
+            None => {}
         }
     }
 
@@ -2798,52 +2802,16 @@ impl App {
         self.dibujar_cursor(s);
     }
 
-    fn dibujar_bienvenida(&self, s: &Surface, p: &Paleta) {
-        let b = self.rect_bienvenida();
-        s.fill_rounded_rect(b, 12, p.vista);
-        Icono::Cangrejo.dibujar(s, b.x + 24, b.y + 28, 64, p.acento);
-        dibujar_texto_con(s, b.x + 100, b.y + 34, "RustGraph IDE", &Fuente::TITULO, p.texto);
-        dibujar_texto_con(s, b.x + 100, b.y + 70, "Creá un proyecto nuevo o abrí uno existente", &Fuente::NORMAL, p.texto_tenue);
-        for (i, (texto, icono)) in [("Nuevo proyecto", Icono::Mas), ("Abrir carpeta", Icono::Carpeta)].into_iter().enumerate() {
-            let r = self.boton_bienvenida(i);
-            let encima = r.contains(self.raton);
-            let fondo = match (i, encima) {
-                (0, true) => p.acento_hover(),
-                (0, false) => p.acento,
-                (_, true) => p.control_hover(),
-                _ => p.control(),
-            };
-            let color = if i == 0 { p.sobre_acento } else { p.texto };
-            s.fill_rounded_rect(r, 8, fondo);
-            icono.dibujar(s, r.x + 14, r.y + 11, 18, color);
-            dibujar_texto_con(s, r.x + 42, r.y + 10, texto, &Fuente::NORMAL, color);
-        }
-        dibujar_texto_con(s, b.x + 32, b.y + 178, "PROYECTOS RECIENTES", &Fuente::PEQUENA, p.texto_tenue);
-        let mut alguno = false;
-        for i in 0..MAX_RECIENTES {
-            let Some(r) = self.recientes[i].as_ref() else { continue };
-            let f = self.fila_reciente(i);
-            if f.bottom() > b.bottom() {
-                break;
+    fn dibujar_bienvenida(&mut self, s: &Surface, p: &Paleta) {
+        let (b, n) = (self.rect_bienvenida(), self.cuantos_recientes());
+        self.bienvenida.ubicar(b, n);
+        let mut lista = [("", ""); MAX_RECIENTES];
+        for (k, r) in self.recientes.iter().take(n).enumerate() {
+            if let Some(r) = r {
+                lista[k] = (texto_de(nombre_de(r.como_bytes())), texto_de(r.como_bytes()));
             }
-            alguno = true;
-            if f.contains(self.raton) {
-                s.fill_rounded_rect(f, 6, p.control_hover());
-                s.fill_rect(Rect::new(f.x, f.y + 4, 3, f.h - 8), p.acento);
-                // La ✕ para sacarlo de la lista (resaltada si el ratón está encima).
-                let x = self.quitar_reciente_rect(i);
-                if x.contains(self.raton) {
-                    s.fill_rounded_rect(x, 6, p.destructivo);
-                }
-                Icono::Cerrar.dibujar(s, x.x, x.y, 32, if x.contains(self.raton) { Rgb::new(255, 255, 255) } else { p.texto_tenue });
-            }
-            Icono::Carpeta.dibujar(s, f.x + 10, f.y + 14, 18, p.texto);
-            dibujar_texto_con(s, f.x + 38, f.y + 4, texto_de(nombre_de(r.como_bytes())), &Fuente::NEGRITA, p.texto);
-            dibujar_texto_con(s, f.x + 38, f.y + 24, texto_de(r.como_bytes()), &Fuente::PEQUENA, p.texto_tenue);
         }
-        if !alguno {
-            dibujar_texto_con(s, b.x + 32, b.y + 212, "Todavía no hay ninguno.", &Fuente::NORMAL, p.texto_tenue);
-        }
+        self.bienvenida.dibujar(s, p, &lista[..n]);
     }
 
     fn dibujar_trabajo(&mut self, s: &Surface, p: &Paleta, ahora: u64) {
@@ -3040,6 +3008,7 @@ pub mod dialogos;
 pub mod explorador;
 pub mod form_git;
 pub mod marco;
+pub mod bienvenida;
 pub mod git;
 pub mod ia;
 pub mod indice;

@@ -544,7 +544,8 @@ where
 /// arrastra, el contorno de la carpeta de abajo; por cada fila, corrida según su nivel, el
 /// triángulo de la carpeta (abierta o cerrada), su ícono, su texto y la letra de su marca a la
 /// derecha; la barrita si no entran todas; y lo que se arrastra, junto al puntero. Resaltado:
-/// la fila bajo el puntero (si no se arrastra).
+/// la fila bajo el puntero (si no se arrastra). Con filas de [`DOS_RENGLONES`] píxeles o más y
+/// una nota, el texto va en negrita arriba y la nota debajo, chica y tenue.
 pub fn dibujar_arbol<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, renglones: &dyn Renglones)
 where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
@@ -592,6 +593,24 @@ where
             continue;
         }
         let xi = area.x + nd.nivel as i32 * sangria;
+        // Con lugar para dos renglones y una nota: el texto en negrita arriba y la nota debajo,
+        // en la letra chica y tenue (los proyectos recientes: el nombre y la ruta).
+        let nota = renglones.nota(e, i as usize);
+        if alto >= DOS_RENGLONES && !nota.is_empty() {
+            let xt = xi + sangria + 20;
+            if renglones.icono_de_la_app(e, i as usize) {
+                renglones.dibujar_icono(e, i as usize, s, xi + sangria + 8, y + alto / 2, 16, tenue, p.acento);
+            } else {
+                let icono = renglones.icono(e, i as usize).unwrap_or(if nd.carpeta { Icono::Carpeta } else { Icono::Documento });
+                icono.dibujar(s, xi + sangria, y + (alto - 16) / 2, 16, p.acento);
+            }
+            let marca = renglones.marca(e, i as usize);
+            let (fn_, fc) = (&Fuente::NEGRITA, &Fuente::PEQUENA);
+            let arriba = y + (alto - fn_.alto as i32 - fc.alto as i32 - 2) / 2;
+            dibujar_texto_con(s, xt, arriba, renglones.texto(e, i as usize), fn_, marca.color.unwrap_or(p.texto));
+            dibujar_texto_con(s, xt, arriba + fn_.alto as i32 + 2, nota, fc, p.texto_tenue);
+            continue;
+        }
         if nd.carpeta {
             let tri = if nd.abierta { Icono::TrianguloAbajo } else { Icono::TrianguloDerecha };
             tri.dibujar(s, xi, y + (alto - 16) / 2, 16, tenue);
@@ -605,7 +624,6 @@ where
         }
         let marca = renglones.marca(e, i as usize);
         dibujar_texto_con(s, xi + sangria + 20, y + dy, renglones.texto(e, i as usize), &fuente, marca.color.unwrap_or(p.texto));
-        let nota = renglones.nota(e, i as usize);
         if !nota.is_empty() {
             // Encima del final del texto, si es largo: con el fondo de la fila, hasta el borde.
             let w = ancho_texto_con(nota, &fuente) as i32;
@@ -640,6 +658,9 @@ where
         dibujar_texto_con(s, r.x + 6, r.y + dy, texto, &fuente, p.texto);
     }
 }
+
+/// Desde este alto de fila (en píxeles), el árbol escribe la nota debajo del texto.
+pub const DOS_RENGLONES: i32 = 40;
 
 // ── Las pestañas ────────────────────────────────────────────────────────────
 
@@ -1462,7 +1483,8 @@ pub const fn estado_del_tensor(t: &TensorWidget) -> u8 {
 
 /// El botón de la entidad `e` con la pila de capas `estilo` (la de siempre es
 /// [`estilo_boton`]). Todo sale del tensor: el lugar, si está a la vista, el estado, la
-/// variante y qué capas están encendidas. El texto es su etiqueta, en negrita y al medio.
+/// variante y qué capas están encendidas. El texto es su etiqueta, en negrita y al medio; con
+/// ícono (`r.icono(n)`), el dibujo va a su izquierda y los dos juntos al medio.
 pub fn dibujar_boton_con<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, estilo: &Estilo)
 where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
@@ -1488,11 +1510,22 @@ where
         variante::SUGERIDO | variante::DESTRUCTIVO => p.sobre_acento,
         _ => p.texto,
     };
-    let w = ancho_texto_con(texto, &Fuente::NEGRITA) as i32;
+    // Con ícono (`r.icono(n)`): el dibujo a la izquierda del texto, y los dos juntos al medio.
+    let n = t.leer(Dir::nueva(capa::CONTENIDO, cn::ICONO)).piso();
+    let icono = Icono::de_numero(n.clamp(0, 255) as u8).filter(|_| n > 0);
+    let con = if icono.is_some() { (LADO_ICONO_BOTON + ENTRE_ICONO_BOTON) as i32 } else { 0 };
+    let w = ancho_texto_con(texto, &Fuente::NEGRITA) as i32 + con;
     let tx = r.x + (r.w as i32 - w) / 2;
     let ty = r.y + (r.h as i32 - alto_texto() as i32) / 2;
-    dibujar_texto_con(s, tx, ty, texto, &Fuente::NEGRITA, color);
+    if let Some(i) = icono {
+        i.dibujar(s, tx, r.y + (r.h as i32 - LADO_ICONO_BOTON as i32) / 2, LADO_ICONO_BOTON, color);
+    }
+    dibujar_texto_con(s, tx + con, ty, texto, &Fuente::NEGRITA, color);
 }
+
+/// El lado del ícono de un botón con ícono, y lo que lo separa del texto.
+pub const LADO_ICONO_BOTON: u32 = 18;
+pub const ENTRE_ICONO_BOTON: u32 = 8;
 
 /// La caja: escondida, una marca chica en el borde que la llama; a la vista, la caja de los
 /// menús con sus renglones y el resaltado sobre el marcado.
@@ -1645,6 +1678,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// El botón con ícono: el dibujo a la izquierda del texto y los dos juntos al medio (lo
+    /// pintado empieza 13 píxeles antes que sin ícono, la mitad de 18 + 8, menos el margen que
+    /// el dibujo deja adentro de su cuadro).
+    #[test]
+    fn el_boton_con_icono_lo_pone_antes_del_texto() {
+        let q = Q64::de_entero;
+        let p = Paleta::oscura();
+        let primera = |con: bool| {
+            let mut r: Relaciones<1, 1> = Relaciones::nueva();
+            r.agregar(widget::BOTON, "Abrir carpeta", Lugar::En([q(0), q(0), q(200), q(40)]), "abrir").unwrap();
+            if con {
+                r.icono(rustgraph_catalogo::icono::CARPETA).unwrap();
+            }
+            let app = Aplicacion { funciones: &["abrir"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(200), q(40)] };
+            let d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+            let mut px = std::vec![0u32; 200 * 40];
+            // SAFETY: el buffer mide 200 × 40 y vive mientras se usa la vista.
+            let s = unsafe { Surface::new(px.as_mut_ptr(), 200, 40, 200, 16, 8, 0) };
+            dibujar(&s, &p, &d, 0, &[]);
+            // La primera columna (sin las esquinas) con algo distinto del fondo del botón.
+            let fondo = px[20 * 200 + 12];
+            (12..188).find(|&x| (8..32).any(|y| px[y * 200 + x] != fondo)).unwrap()
+        };
+        let (sin, con) = (primera(false), primera(true));
+        let corrido = sin as i32 - con as i32;
+        assert!((9..=13).contains(&corrido), "sin ícono empieza en {sin}, con ícono en {con}");
     }
 
     /// Un clic: se hunde al apretar, avisa al soltar encima y la app corre su función; soltar
@@ -2707,6 +2768,48 @@ mod tests {
         let y = alto_fila + alto_fila / 2;
         assert!((200 - 9..200).all(|x| en(x, y) == color(p.vista)), "y después, hasta el borde: el texto largo no asoma");
         assert!((xn..200 - 10).any(|x| (alto_fila..2 * alto_fila).any(|y| en(x, y) != color(p.vista))), "la nota se escribe");
+    }
+
+    /// Con filas de dos renglones (`poner_alto_fila`), la nota va debajo del texto y no a la
+    /// derecha; el alto fuera de 1 a 255, o en otro widget, se dice.
+    #[test]
+    fn el_arbol_de_dos_renglones_pone_la_nota_debajo() {
+        use rustgraph_logica::arbol::FilaArbol;
+        struct Recientes;
+        impl Renglones for Recientes {
+            fn texto(&self, _e: u8, _k: usize) -> &str {
+                "lincat"
+            }
+            fn nota(&self, _e: u8, _k: usize) -> &str {
+                "/home/hac/Escritorio/lincat"
+            }
+        }
+        let q = Q64::de_entero;
+        let mut r: Relaciones<2, 0> = Relaciones::nueva();
+        r.agregar(widget::ARBOL, "", Lugar::En([q(0), q(0), q(300), q(92)]), "").unwrap();
+        r.agregar(widget::BOTON, "Ir", Lugar::En([q(0), q(0), q(50), q(30)]), "").unwrap();
+        let app = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(300), q(100)] };
+        let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo(), TensorWidget::nuevo()]).unwrap();
+        assert!(d.poner_alto_fila(1, 46).is_err(), "un botón no tiene filas");
+        assert!(d.poner_alto_fila(0, 0).is_err() && d.poner_alto_fila(0, 256).is_err());
+        d.poner_alto_fila(0, 46).unwrap();
+        d.poner_filas(0, &[FilaArbol::nueva(0, false, false); 2], None).unwrap();
+        let p = Paleta::oscura();
+        let (ancho, alto) = (300u32, 100u32);
+        let mut px = std::vec![0u32; (ancho * alto) as usize];
+        // SAFETY: el buffer mide ancho × alto y vive mientras se usa la vista.
+        let s = unsafe { Surface::new(px.as_mut_ptr(), ancho, alto, ancho, 16, 8, 0) };
+        dibujar_todos_con(&s, &p, &d, &[], &Recientes);
+        let fondo = px[(ancho - 1) as usize];
+        let escrito = |y0: i32, y1: i32, x0: i32, x1: i32| (y0..y1).any(|y| (x0..x1).any(|x| px[(y * ancho as i32 + x) as usize] != fondo));
+        // Las dos mitades de la primera fila tienen letras desde el mismo lugar (después del
+        // ícono); a la derecha, donde iba la nota, no hay nada.
+        let xt = rustgraph_logica::arbol::SANGRIA as i32 + 20;
+        assert!(escrito(2, 23, xt, xt + 40), "el nombre arriba");
+        assert!(escrito(24, 44, xt, xt + 40), "la ruta abajo");
+        assert!(!escrito(0, 46, 260, 300), "nada a la derecha");
+        // La segunda fila empieza a los 46.
+        assert!(escrito(46 + 24, 92, xt, xt + 40));
     }
 
     /// La etiqueta con el color que elige la app (`Renglones::color`): la letra sigue siendo la

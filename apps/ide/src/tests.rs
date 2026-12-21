@@ -305,7 +305,9 @@ fn la_x_saca_un_proyecto_de_los_recientes_sin_tocar_la_carpeta() {
     a.cargar_recientes(std::format!("/uno\n{}\n/tres\n", t.0).as_bytes());
     // Clic en la ✕ de la segunda fila.
     let x = a.quitar_reciente_rect(1);
-    a.evento(&Evento::MouseClick(x.centro()));
+    for ev in [Evento::MouseMove(x.centro()), Evento::MouseClick(x.centro()), Evento::MouseSuelto(x.centro())] {
+        a.evento(&ev);
+    }
     let mut buf = [0u8; 4096];
     let n = a.tomar_recientes(&mut buf).unwrap();
     assert_eq!(core::str::from_utf8(&buf[..n]).unwrap(), "/uno\n/tres\n");

@@ -1314,6 +1314,24 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         self.poner_zona_lista(e, fila)
     }
 
+    /// El alto de cada fila de la lista o el árbol `e`, en píxeles (al cargar es
+    /// [`crate::lista::ALTO_FILA`]). Con el alto de dos renglones, el árbol escribe la nota
+    /// debajo del texto (los proyectos recientes: el nombre y la ruta). Dice si el widget no es
+    /// una lista ni un árbol, o si el alto no está entre 1 y 255.
+    pub fn poner_alto_fila(&mut self, e: u8, alto: u32) -> Result<(), ErrorCarga> {
+        let fila = *self.rel.fila(e).ok_or(ErrorCarga::nuevo(TipoError::NoLlevaRenglones, e))?;
+        if fila.widget != widget::LISTA && fila.widget != widget::ARBOL {
+            return Err(ErrorCarga::nuevo(TipoError::NoLlevaRenglones, e));
+        }
+        if !(1..=255).contains(&alto) {
+            return Err(ErrorCarga { nombre: fila.etiqueta, tiene: alto as usize, entran: 255, ..ErrorCarga::nuevo(TipoError::DemasiadosRenglones, e) });
+        }
+        let t = &mut self.tensores.as_mut()[e as usize];
+        assert!(t.escribir(Dir::c0(c0::ALTO_RENGLON), Q64::de_entero(alto as i64)));
+        crate::lista::no_correr_de_mas(t, &Entrada::en(0, 0, Suceso::Nada));
+        Ok(())
+    }
+
     /// Las filas que se ven del árbol `e` (las de sus carpetas abiertas, en orden: las da la
     /// app, que es la dueña de los nodos) y cuál va elegida. Se llama al empezar y cada vez que
     /// la app cambia algo (abrió o cerró una carpeta: aviso «alternar»; movió un nodo). Si la
