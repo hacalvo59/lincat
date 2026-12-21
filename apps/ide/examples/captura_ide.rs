@@ -27,6 +27,7 @@ fn memoria() -> Memoria {
         busqueda_filas: Vec::leak(vec![ide::busqueda::Fila::default(); ide::busqueda::MAX_FILAS]),
         busqueda_banco: leak(ide::busqueda::BYTES_BUSQUEDA),
         ia: leak(ide::ia::BYTES_IA),
+        campos: Vec::leak(vec![rustgraph_logica::TensorWidget::nuevo(); ide::CAMPOS]),
     }
 }
 

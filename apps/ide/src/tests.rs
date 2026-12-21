@@ -27,6 +27,7 @@ fn memoria() -> Memoria {
         busqueda_filas: Vec::leak(vec![busqueda::Fila::default(); busqueda::MAX_FILAS]),
         busqueda_banco: leak(busqueda::BYTES_BUSQUEDA),
         ia: leak(ia::BYTES_IA),
+        campos: Vec::leak(vec![rustgraph_logica::TensorWidget::nuevo(); crate::CAMPOS]),
     }
 }
 
@@ -821,7 +822,9 @@ fn buscar_y_reemplazar_en_todo_el_proyecto() {
     assert_eq!(a.foco, Foco::Editor);
     let r = a.dist.rect_de(EXPLORADOR, a.rect_trabajo()).unwrap();
     let pe = App::pestana_lateral(r, Lateral::Explorador);
-    a.evento(&Evento::MouseClick(Point2D::new(pe.x + 5, pe.y + 5)));
+    for ev in [Evento::MouseMove(Point2D::new(pe.x + 5, pe.y + 5)), Evento::MouseClick(Point2D::new(pe.x + 5, pe.y + 5)), Evento::MouseSuelto(Point2D::new(pe.x + 5, pe.y + 5))] {
+        a.evento(&ev);
+    }
     assert_eq!(a.lateral, Lateral::Explorador);
 }
 

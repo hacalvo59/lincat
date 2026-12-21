@@ -339,8 +339,35 @@ pub fn u32_a_dec(mut n: u32, buf: &mut [u8]) -> usize {
     len
 }
 
+/// El tramo más largo del principio de `t` que entra en `ancho` píxeles con la letra `f`, sin
+/// partir una letra (para que un texto no pise a otro: el de la izquierda de una barra de estado).
+pub fn lo_que_entra<'t>(t: &'t str, ancho: i32, f: &Fuente) -> &'t str {
+    if ancho_texto_con(t, f) as i32 <= ancho {
+        return t;
+    }
+    let mut fin = 0;
+    for (i, c) in t.char_indices() {
+        let j = i + c.len_utf8();
+        if ancho_texto_con(&t[..j], f) as i32 > ancho {
+            break;
+        }
+        fin = j;
+    }
+    &t[..fin]
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lo_que_entra_no_parte_letras() {
+        use super::{ancho_texto_con, lo_que_entra, Fuente};
+        let f = &Fuente::PEQUENA;
+        let t = "Línea más larga que el lugar";
+        assert_eq!(lo_que_entra(t, 10_000, f), t);
+        assert_eq!(lo_que_entra(t, 0, f), "");
+        assert_eq!(lo_que_entra(t, ancho_texto_con("Lín", f) as i32, f), "Lín");
+    }
+
     extern crate std;
     use std::vec;
     use std::vec::Vec;

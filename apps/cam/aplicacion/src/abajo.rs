@@ -24,7 +24,7 @@ use rustgraph_logica::tensor::{c0, estado};
 use rustgraph_logica::{declarar, Aplicacion, Director, Entrada, Relaciones, Suceso, TensorWidget};
 use rustgraph_render::Rgb;
 use rustgraph_render::Surface;
-use rustgraph_texto::{ancho_texto_con, Fuente};
+use rustgraph_texto::{ancho_texto_con, lo_que_entra, Fuente};
 
 /// Las filas de la tabla.
 mod fila {
@@ -99,23 +99,6 @@ impl Renglones for Colores {
             _ => None,
         }
     }
-}
-
-/// El tramo más largo del principio de `t` que entra en `ancho` píxeles (sin partir una letra).
-pub fn lo_que_entra(t: &str, ancho: i32) -> &str {
-    let f = &Fuente::PEQUENA;
-    if ancho_texto_con(t, f) as i32 <= ancho {
-        return t;
-    }
-    let mut fin = 0;
-    for (i, c) in t.char_indices() {
-        let j = i + c.len_utf8();
-        if ancho_texto_con(&t[..j], f) as i32 > ancho {
-            break;
-        }
-        fin = j;
-    }
-    &t[..fin]
 }
 
 pub struct Abajo<'a> {
@@ -211,7 +194,7 @@ impl<'a> Abajo<'a> {
         let y = a.y + (a.h as i32 - f.alto as i32) / 2;
         let wd = ancho_texto_con(derecha.0, f) as i32;
         let xd = a.right() as i32 - MARGEN_TEXTO - wd;
-        let izq = lo_que_entra(izquierda.0, xd - ENTRE_TEXTOS - (a.x + MARGEN_TEXTO));
+        let izq = lo_que_entra(izquierda.0, xd - ENTRE_TEXTOS - (a.x + MARGEN_TEXTO), &Fuente::PEQUENA);
         let wi = ancho_texto_con(izq, f) as i32;
         let _ = self.d.poner_lugar(fila::IZQUIERDA, lugar(Rect::new(a.x + MARGEN_TEXTO, y, wi as u32, f.alto as u32)));
         let _ = self.d.poner_lugar(fila::DERECHA, lugar(Rect::new(xd, y, wd as u32, f.alto as u32)));
@@ -247,15 +230,6 @@ mod tests {
         let afuera = Point2D::new(600, 760);
         a.procesar(&Evento::MouseClick(afuera), Modo::Diseno);
         assert_eq!(a.procesar(&Evento::MouseSuelto(afuera), Modo::Diseno).1, None);
-    }
-
-    #[test]
-    fn lo_que_entra_no_parte_letras() {
-        let t = "Línea más larga que el lugar";
-        assert_eq!(lo_que_entra(t, 10_000), t);
-        assert_eq!(lo_que_entra(t, 0), "");
-        let corto = lo_que_entra(t, ancho_texto_con("Lín", &Fuente::PEQUENA) as i32);
-        assert_eq!(corto, "Lín");
     }
 
     #[test]

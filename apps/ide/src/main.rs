@@ -460,6 +460,7 @@ fn run() -> i32 {
             busqueda_filas: reservar::<ide::busqueda::Fila>(ide::busqueda::MAX_FILAS)?,
             busqueda_banco: reservar::<u8>(ide::busqueda::BYTES_BUSQUEDA)?,
             ia: reservar::<u8>(ide::ia::BYTES_IA)?,
+            campos: reservar::<rustgraph_logica::TensorWidget>(ide::CAMPOS)?,
         })
     })();
     let Some(memoria) = memoria else {

@@ -86,6 +86,18 @@ pub struct Memoria {
     pub busqueda_banco: &'static mut [u8],
     /// La IA local: `ia::BYTES_IA` bytes (el pedido, la línea que se lee y la conversación).
     pub ia: &'static mut [u8],
+    /// Los tensores de las piezas del catálogo ([`CAMPOS`]).
+    pub campos: &'static mut [rustgraph_logica::TensorWidget],
+}
+
+/// Cuántos tensores toman las piezas del catálogo de la reserva de `main`.
+pub const CAMPOS: usize = marco::TENSORES;
+
+/// Toma `n` tensores del principio de `resto`.
+fn tomar(resto: &mut &'static mut [rustgraph_logica::TensorWidget], n: usize) -> &'static mut [rustgraph_logica::TensorWidget] {
+    let (a, b) = core::mem::take(resto).split_at_mut(n);
+    *resto = b;
+    a
 }
 
 // ── Menús ────────────────────────────────────────────────────────────
@@ -252,6 +264,8 @@ pub struct App {
     pub paleta: Paleta,
     pub pantalla: Pantalla,
     barra: barra::BarraIde,
+    /// El logo, las pestañas de los paneles y la barra de estado.
+    marco: marco::Marco<'static>,
     dist: Distribucion,
     ver_explorador: bool,
     ver_terminal: bool,
@@ -429,6 +443,8 @@ fn texto_de(b: &[u8]) -> &str {
 impl App {
     /// Arma el IDE en la memoria `m`. `inicio`: la carpeta personal ($HOME), para el diálogo.
     pub fn nueva(w: u32, h: u32, m: Memoria, inicio: Option<&[u8]>) -> App {
+        assert!(m.campos.len() >= CAMPOS, "memoria de las piezas: hacen falta {CAMPOS} tensores");
+        let mut campos = m.campos;
         // Las ranuras de los editores, cada una con su parte del texto.
         let n = m.editores.len().min(MAX_ARCHIVOS).min(m.textos.len() / BYTES_EDITOR);
         let mut resto: &'static mut [u8] = m.textos;
@@ -506,6 +522,7 @@ impl App {
             ultima_salida_tarea: 0,
             pantalla: Pantalla::Bienvenida,
             barra: barra::BarraIde::nueva(Self::rect_barra(w), h),
+            marco: marco::Marco::nuevo(tomar(&mut campos, marco::TENSORES)),
             dist,
             ver_explorador: true,
             ver_terminal: true,
@@ -2548,13 +2565,22 @@ impl App {
         // Soltar el botón va a todos (cada uno sabe si estaba arrastrando).
         let a_todos = matches!(ev, Evento::MouseSuelto(_));
         let (r_explorador, r_editor, r_terminal) = (self.dist.rect_de(EXPLORADOR, area), self.dist.rect_de(EDITOR, area), self.dist.rect_de(TERMINAL, area));
-        // Las pestañas del panel de la izquierda: «Explorador» y «Buscar».
-        if let (Evento::MouseClick(p), Some(r)) = (ev, r_explorador) {
-            if let Some(l) = [Lateral::Explorador, Lateral::Buscar].into_iter().find(|&l| Self::pestana_lateral(r, l).contains(*p)) {
-                self.lateral = l;
-                if l == Lateral::Buscar {
-                    self.panel_buscar.enfocar("");
-                }
+        // Las pestañas de los paneles (el marco): «Explorador» y «Buscar», «Terminal» e «IA».
+        self.ubicar_marco();
+        let c = self.condiciones_marco();
+        match self.marco.procesar(ev, c) {
+            Some(marco::Pedido::Explorador) => return self.lateral = Lateral::Explorador,
+            Some(marco::Pedido::Buscar) => {
+                self.lateral = Lateral::Buscar;
+                self.panel_buscar.enfocar("");
+                return;
+            }
+            Some(marco::Pedido::Terminal) => return self.abajo = Abajo::Terminal,
+            Some(marco::Pedido::Ia) => return self.mostrar_ia(),
+            None => {}
+        }
+        if let Evento::MouseClick(p) = ev {
+            if self.marco.tiene(*p) {
                 return;
             }
         }
@@ -2628,17 +2654,6 @@ impl App {
                         }
                     }
                 }
-            }
-        }
-        // Las pestañas del panel de abajo: «Terminal» e «IA».
-        if let (Evento::MouseClick(p), Some(r)) = (ev, r_terminal) {
-            if let Some(l) = [Abajo::Terminal, Abajo::Ia].into_iter().find(|&l| Self::pestana_abajo(r, l).contains(*p)) {
-                if l == Abajo::Ia {
-                    self.mostrar_ia();
-                } else {
-                    self.abajo = Abajo::Terminal;
-                }
-                return;
             }
         }
         if (a_todos || destino == Some(TERMINAL)) && self.abajo == Abajo::Ia {
@@ -2746,11 +2761,9 @@ impl App {
             Pantalla::Bienvenida => self.dibujar_bienvenida(s, &p),
             Pantalla::Trabajo => self.dibujar_trabajo(s, &p, ahora),
         }
-        self.dibujar_estado(s, &p);
+        self.dibujar_marco(s, &p);
         self.habilitar_menus();
         self.barra.dibujar(s, &p);
-        s.fill_rect(Rect::new(0, 0, ANCHO_LOGO, ALTO_BARRA), p.cabecera);
-        Icono::Cangrejo.dibujar_centrado(s, ANCHO_LOGO as i32 / 2 + 4, ALTO_BARRA as i32 / 2, 30, p.acento);
         if self.form.abierta {
             s.velar(self.pantalla_rect(), Rgb::new(0, 0, 0), 140);
             let pant = self.pantalla_rect();
@@ -2848,22 +2861,7 @@ impl App {
             let s = &s.con_recorte(r);
             match id {
                 EXPLORADOR => {
-                    s.fill_rect(r, p.cabecera_inactiva);
-                    for (l, t) in [(Lateral::Explorador, "EXPLORADOR"), (Lateral::Buscar, "BUSCAR")] {
-                        let pr = Self::pestana_lateral(r, l);
-                        let activa = self.lateral == l;
-                        let color = match (activa, foco == Foco::Explorador) {
-                            (true, true) => p.acento,
-                            (true, false) => p.texto,
-                            (false, _) => p.texto_tenue,
-                        };
-                        dibujar_texto_con(s, pr.x + 4, r.y + 6, t, &Fuente::PEQUENA, color);
-                        if activa {
-                            s.fill_rect(Rect::new(pr.x + 4, pr.bottom() as i32 - 3, pr.w.saturating_sub(8), 2), color);
-                        } else if pr.contains(self.raton) {
-                            p.resaltar(s, pr, 4);
-                        }
-                    }
+                    // Las pestañas las dibuja el marco.
                     if self.lateral == Lateral::Buscar {
                         let b = &self.busqueda;
                         let buscado = b.patron() == self.panel_buscar.buscar().bytes() && b.op == self.panel_buscar.opciones() && !b.patron().is_empty();
@@ -2881,32 +2879,12 @@ impl App {
                             e.poner_foco(foco == Foco::Editor);
                             e.dibujar(s, p, ed, ahora);
                         }
-                        None => {
-                            s.fill_rect(ed, p.vista);
-                            let t = "Abrí un archivo desde el explorador";
-                            let w = ancho_texto_con(t, &Fuente::NORMAL) as i32;
-                            dibujar_texto_con(s, ed.x + (ed.w as i32 - w) / 2, ed.y + ed.h as i32 / 2 - 10, t, &Fuente::NORMAL, p.texto_tenue);
-                        }
+                        // Sin archivo, el fondo y qué hacer los dibuja el marco.
+                        None => {}
                     }
                 }
                 TERMINAL => {
-                    s.fill_rect(r, p.cabecera_inactiva);
-                    let corriendo = self.ia_corriendo == Some(PedidoIa::Chat);
-                    for (l, t) in [(Abajo::Terminal, "TERMINAL"), (Abajo::Ia, if corriendo { "IA …" } else { "IA" })] {
-                        let pr = Self::pestana_abajo(r, l);
-                        let activa = self.abajo == l;
-                        let color = match (activa, foco == Foco::Terminal) {
-                            (true, true) => p.acento,
-                            (true, false) => p.texto,
-                            (false, _) => p.texto_tenue,
-                        };
-                        dibujar_texto_con(s, pr.x + 4, r.y + 6, t, &Fuente::PEQUENA, color);
-                        if activa {
-                            s.fill_rect(Rect::new(pr.x + 4, pr.bottom() as i32 - 3, pr.w.saturating_sub(8), 2), color);
-                        } else if pr.contains(self.raton) {
-                            p.resaltar(s, pr, 4);
-                        }
-                    }
+                    // Las pestañas las dibuja el marco.
                     let r = Self::area_abajo(r);
                     if self.abajo == Abajo::Ia {
                         let estado = if self.ia_error {
@@ -2932,47 +2910,71 @@ impl App {
         self.dist.dibujar(s, p, area);
     }
 
-    fn dibujar_estado(&self, s: &Surface, p: &Paleta) {
-        let r = self.rect_estado();
-        s.fill_rect(r, p.cabecera_inactiva);
-        s.fill_rect(Rect::new(r.x, r.y, r.w, 1), p.borde());
-        let y = r.y + 5;
-        // A la izquierda: el aviso o el archivo; a la derecha: línea, columna y lenguaje. Sobre
-        // una ubicación de la terminal, cómo abrirla.
-        let sobre_ubicacion = self.pantalla == Pantalla::Trabajo
+    /// Dónde va cada cosa del marco: el logo, la barra de estado y las pestañas de los paneles
+    /// que se ven.
+    fn lugares_marco(&self) -> marco::Lugares {
+        let fila_de = |r: Rect, una: Rect, otra: Rect| (Rect::new(r.x, r.y, r.w, ALTO_TITULO_EXPLORADOR), [una, otra]);
+        let trabajo = self.pantalla == Pantalla::Trabajo;
+        let area = self.rect_trabajo();
+        let lateral = self.dist.rect_de(EXPLORADOR, area).filter(|_| trabajo).map(|r| fila_de(r, Self::pestana_lateral(r, Lateral::Explorador), Self::pestana_lateral(r, Lateral::Buscar)));
+        let abajo = self.dist.rect_de(TERMINAL, area).filter(|_| trabajo).map(|r| fila_de(r, Self::pestana_abajo(r, Abajo::Terminal), Self::pestana_abajo(r, Abajo::Ia)));
+        let sin_archivo = self.dist.rect_de(EDITOR, area).filter(|_| trabajo && self.ranura_activa().is_none()).map(|r| Self::partes_editor(r).1);
+        marco::Lugares { logo: Rect::new(0, 0, ANCHO_LOGO, ALTO_BARRA), estado: self.rect_estado(), lateral, abajo, sin_archivo }
+    }
+
+    fn condiciones_marco(&self) -> marco::Condiciones {
+        marco::Condiciones { buscar: self.lateral == Lateral::Buscar, ia: self.abajo == Abajo::Ia, ia_corriendo: self.ia_corriendo == Some(PedidoIa::Chat) }
+    }
+
+    fn ubicar_marco(&mut self) {
+        let l = self.lugares_marco();
+        self.marco.ubicar(l);
+    }
+
+    /// El marco con los textos de la barra de estado: a la izquierda el aviso (y su porqué), el
+    /// archivo o el proyecto; a la derecha la línea, la columna y el lenguaje, y la rama de git.
+    fn dibujar_marco(&mut self, s: &Surface, p: &Paleta) {
+        self.ubicar_marco();
+        let trabajo = self.pantalla == Pantalla::Trabajo;
+        // Sobre una ubicación de la terminal, cómo abrirla.
+        let sobre_ubicacion = trabajo
             && self.abajo == Abajo::Terminal
             && self.dist.rect_de(TERMINAL, self.rect_trabajo()).and_then(|t| self.ubicacion_en(Self::area_abajo(t), self.raton)).is_some();
+        let mut aviso = [0u8; 160];
+        let mut w = Escritor { b: &mut aviso, n: 0 };
+        let (mut izquierda, mut detalle) = (("", None), "");
         if sobre_ubicacion {
-            dibujar_texto_con(s, r.x + 12, y, "Ctrl+clic: abrir el archivo en esa línea", &Fuente::PEQUENA, p.acento);
+            izquierda = ("Ctrl+clic: abrir el archivo en esa línea", Some(p.acento));
         } else if !self.aviso.is_empty() {
-            let color = if self.aviso_error { p.destructivo } else { p.acento };
-            dibujar_texto_con(s, r.x + 12, y, self.aviso, &Fuente::PEQUENA, color);
+            let color = Some(if self.aviso_error { p.destructivo } else { p.acento });
             if self.n_detalle > 0 {
-                let x = r.x + 12 + ancho_texto_con(self.aviso, &Fuente::PEQUENA) as i32;
-                dibujar_texto_con(s, x, y, ": ", &Fuente::PEQUENA, color);
-                let x = x + ancho_texto_con(": ", &Fuente::PEQUENA) as i32;
-                dibujar_texto_con(s, x, y, texto_de(&self.detalle[..self.n_detalle]), &Fuente::PEQUENA, p.texto);
+                let _ = core::fmt::Write::write_fmt(&mut w, format_args!("{}: ", self.aviso));
+                detalle = texto_de(&self.detalle[..self.n_detalle]);
+            } else {
+                let _ = core::fmt::Write::write_str(&mut w, self.aviso);
             }
-        } else if let Some(rn) = self.ranura_activa().filter(|_| self.pantalla == Pantalla::Trabajo) {
+            izquierda = ("", color);
+        } else if let Some(rn) = self.ranura_activa().filter(|_| trabajo) {
             if let Some(ruta) = self.rutas[rn].as_ref() {
                 let base = self.proyecto.as_ref().map_or(0, |x| x.como_bytes().len() + 1);
                 let rel = ruta.como_bytes().get(base..).unwrap_or(ruta.como_bytes());
-                dibujar_texto_con(s, r.x + 12, y, texto_de(rel), &Fuente::PEQUENA, p.texto_tenue);
+                izquierda = (texto_de(rel), None);
             }
         } else if let Some(pr) = self.proyecto.as_ref() {
-            dibujar_texto_con(s, r.x + 12, y, texto_de(pr.como_bytes()), &Fuente::PEQUENA, p.texto_tenue);
+            izquierda = (texto_de(pr.como_bytes()), None);
         }
-        // A la derecha de todo: la rama de git y cuánto falta subir y bajar.
-        let mut derecha = r.right() as i32 - 14;
-        if self.git_visto && !self.git.es_repo && self.pantalla == Pantalla::Trabajo {
-            let t = "sin git (menú Git)";
-            let ancho = ancho_texto_con(t, &Fuente::PEQUENA) as i32;
-            dibujar_texto_con(s, derecha - ancho, y, t, &Fuente::PEQUENA, p.texto_tenue);
-            derecha -= ancho + 24;
+        let n_aviso = w.n;
+        if izquierda.0.is_empty() && n_aviso > 0 {
+            izquierda.0 = texto_de(&aviso[..n_aviso]);
         }
-        if self.git.es_repo && self.pantalla == Pantalla::Trabajo {
-            let mut b = [0u8; 160];
-            let mut w = Escritor { b: &mut b, n: 0 };
+        // La rama de git y cuánto falta subir y bajar.
+        let mut b = [0u8; 160];
+        let mut w = Escritor { b: &mut b, n: 0 };
+        let mut git = ("", None);
+        if self.git_visto && !self.git.es_repo && trabajo {
+            git = ("sin git (menú Git)", None);
+        }
+        if self.git.es_repo && trabajo {
             let rama = if self.git.rama().is_empty() { "(sin rama)" } else { texto_de(self.git.rama()) };
             let _ = core::fmt::Write::write_fmt(&mut w, format_args!("rama {rama}"));
             if self.git.adelante > 0 {
@@ -2981,22 +2983,22 @@ impl App {
             if self.git.atras > 0 {
                 let _ = core::fmt::Write::write_fmt(&mut w, format_args!(" · {} por bajar", self.git.atras));
             }
-            let n = w.n;
-            let t = texto_de(&b[..n]);
-            let ancho = ancho_texto_con(t, &Fuente::PEQUENA) as i32;
-            dibujar_texto_con(s, derecha - ancho, y, t, &Fuente::PEQUENA, p.acento);
-            derecha -= ancho + 24;
+            git = ("", Some(p.acento));
         }
-        if let Some(rn) = self.ranura_activa().filter(|_| self.pantalla == Pantalla::Trabajo) {
+        let n_git = w.n;
+        if git.0.is_empty() {
+            git.0 = texto_de(&b[..n_git]);
+        }
+        let mut l = [0u8; 96];
+        let mut w = Escritor { b: &mut l, n: 0 };
+        if let Some(rn) = self.ranura_activa().filter(|_| trabajo) {
             let e = &self.editores[rn];
-            let mut b = [0u8; 96];
-            let mut w = Escritor { b: &mut b, n: 0 };
             let _ = core::fmt::Write::write_fmt(&mut w, format_args!("Línea {}, Col {}  ·  {}{}", e.linea_cursor(), e.columna_cursor() + 1, e.lenguaje().nombre, if e.modificado() { "  ·  sin guardar" } else { "" }));
-            let n = w.n;
-            let t = texto_de(&b[..n]);
-            let ancho = ancho_texto_con(t, &Fuente::PEQUENA) as i32;
-            dibujar_texto_con(s, derecha - ancho, y, t, &Fuente::PEQUENA, p.texto_tenue);
         }
+        let n_l = w.n;
+        let estado = marco::Estado { izquierda, detalle, linea: texto_de(&l[..n_l]), git };
+        let c = self.condiciones_marco();
+        self.marco.dibujar(s, p, c, &estado);
     }
 
     fn dibujar_cursor(&self, s: &Surface) {
@@ -3037,6 +3039,7 @@ pub mod conversacion;
 pub mod dialogos;
 pub mod explorador;
 pub mod form_git;
+pub mod marco;
 pub mod git;
 pub mod ia;
 pub mod indice;
