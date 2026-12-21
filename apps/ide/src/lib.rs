@@ -91,7 +91,7 @@ pub struct Memoria {
 }
 
 /// Cuántos tensores toman las piezas del catálogo de la reserva de `main`.
-pub const CAMPOS: usize = marco::TENSORES + bienvenida::TENSORES;
+pub const CAMPOS: usize = marco::TENSORES + bienvenida::TENSORES + nuevo::TENSORES;
 
 /// Toma `n` tensores del principio de `resto`.
 fn tomar(resto: &mut &'static mut [rustgraph_logica::TensorWidget], n: usize) -> &'static mut [rustgraph_logica::TensorWidget] {
@@ -289,7 +289,7 @@ pub struct App {
     elegir: rustgraph_interfaz::vista_archivos::VistaArchivos,
     pedido_carpeta: PedidoCarpeta,
     /// El formulario «Nuevo proyecto».
-    form: nuevo::FormNuevo,
+    form: nuevo::FormNuevo<'static>,
     /// El menú del botón derecho en el explorador, y sobre qué nodo se abrió.
     menu: contextual::MenuExplorador,
     menu_nodo: Option<u16>,
@@ -548,7 +548,7 @@ impl App {
             archivos,
             elegir: rustgraph_interfaz::vista_archivos::VistaArchivos::nuevo(),
             pedido_carpeta: PedidoCarpeta::Abrir,
-            form: nuevo::FormNuevo::nuevo(),
+            form: nuevo::FormNuevo::nuevo(tomar(&mut campos, nuevo::TENSORES)),
             menu: contextual::MenuExplorador::nuevo(),
             menu_nodo: None,
             copiado: None,
@@ -2805,6 +2805,9 @@ impl App {
     fn dibujar_bienvenida(&mut self, s: &Surface, p: &Paleta) {
         let (b, n) = (self.rect_bienvenida(), self.cuantos_recientes());
         self.bienvenida.ubicar(b, n);
+        if self.form.abierta || self.form_git.abierta || self.lanzador.abierto || self.elegir.abierto() || self.dialogos.abierto() {
+            self.bienvenida.sin_puntero();
+        }
         let mut lista = [("", ""); MAX_RECIENTES];
         for (k, r) in self.recientes.iter().take(n).enumerate() {
             if let Some(r) = r {

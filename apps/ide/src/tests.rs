@@ -188,13 +188,23 @@ fn el_formulario_junta_ubicacion_nombre_tipo_y_workspace() {
     for k in [46, 30, 49] {
         tecla(&mut a, k); // «can»
     }
+    // El tipo: abrir la lista y elegir «Librería».
     let pant = a.pantalla_rect();
-    let lib = {
-        let f = nuevo::FormNuevo::rect_en(pant);
-        Point2D::new(f.x + f.w as i32 * 3 / 4, f.y + 260)
-    };
-    a.evento(&Evento::MouseClick(lib));
+    let cabeza = nuevo::FormNuevo::rect_de(nuevo::FormNuevo::rect_en(pant), nuevo::fila::TIPO).centro();
+    for ev in [Evento::MouseMove(cabeza), Evento::MouseClick(cabeza), Evento::MouseSuelto(cabeza)] {
+        a.evento(&ev);
+    }
+    let o = a.form.opcion_tipo(1).unwrap();
+    let lib = Point2D::new(o.x + 20, o.y + 15);
+    for ev in [Evento::MouseMove(lib), Evento::MouseClick(lib), Evento::MouseSuelto(lib)] {
+        a.evento(&ev);
+    }
     assert!(a.form.libreria);
+    // Enter crea con el nombre enfocado.
+    let n = nuevo::FormNuevo::rect_de(nuevo::FormNuevo::rect_en(pant), nuevo::fila::NOMBRE).centro();
+    for ev in [Evento::MouseClick(n), Evento::MouseSuelto(n)] {
+        a.evento(&ev);
+    }
     tecla(&mut a, codigo::ENTER);
     assert!(!a.form.abierta, "creado");
     let cargo = std::fs::read_to_string(std::format!("{}/Cargo.toml", ws.0)).unwrap();

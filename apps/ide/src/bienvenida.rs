@@ -238,6 +238,11 @@ impl<'a> Bienvenida<'a> {
         })
     }
 
+    /// Olvida el puntero (algo se abrió encima: ninguna ✕ ni resaltado queda encendido).
+    pub fn sin_puntero(&mut self) {
+        self.raton = Point2D::new(-1, -1);
+    }
+
     /// Dibuja el bloque con los recientes: (nombre, ruta) de cada uno.
     pub fn dibujar(&mut self, s: &Surface, p: &Paleta, recientes: &[(&str, &str)]) {
         let b = self.bits();
