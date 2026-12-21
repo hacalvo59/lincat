@@ -91,7 +91,7 @@ pub struct Memoria {
 }
 
 /// Cuántos tensores toman las piezas del catálogo de la reserva de `main`.
-pub const CAMPOS: usize = marco::TENSORES + bienvenida::TENSORES + nuevo::TENSORES + form_git::TENSORES + panel_buscar::TENSORES + panel_ia::TENSORES;
+pub const CAMPOS: usize = marco::TENSORES + bienvenida::TENSORES + nuevo::TENSORES + form_git::TENSORES + panel_buscar::TENSORES + panel_ia::TENSORES + rustgraph_interfaz::lanzador::TENSORES;
 
 /// Toma `n` tensores del principio de `resto`.
 fn tomar(resto: &mut &'static mut [rustgraph_logica::TensorWidget], n: usize) -> &'static mut [rustgraph_logica::TensorWidget] {
@@ -356,7 +356,7 @@ pub struct App {
     /// El formulario de git (confirmar, subir, bajar).
     form_git: form_git::FormGit<'static>,
     /// El lanzador de órdenes (Ctrl+Mayús+P): las de los menús, buscadas por su nombre.
-    lanzador: Lanzador,
+    lanzador: Lanzador<'static>,
     /// El mensaje del commit pedido (va a la orden como `$2`), terminado en 0.
     texto_tarea: [u8; 260],
     sucio: bool,
@@ -562,7 +562,7 @@ impl App {
             detalle: [0; 200],
             n_detalle: 0,
             form_git: form_git::FormGit::nuevo(tomar(&mut campos, form_git::TENSORES)),
-            lanzador: Lanzador::nuevo(),
+            lanzador: Lanzador::nuevo(tomar(&mut campos, rustgraph_interfaz::lanzador::TENSORES)),
             texto_tarea: [0; 260],
             sucio: true,
             parpadeo: u64::MAX,

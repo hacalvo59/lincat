@@ -916,6 +916,13 @@ fn todas_las_ordenes_con_ctrl_mayus_p() {
         tecla(&mut a, k);
     }
     assert!(a.ver_terminal);
+    if let Ok(dir) = std::env::var("CAPTURAS") {
+        let mut px = vec![0u32; 1280 * 760];
+        // SAFETY: el buffer mide 1280 × 760 y vive mientras se use la vista.
+        let s = unsafe { Surface::new(px.as_mut_ptr(), 1280, 760, 1280, 16, 8, 0) };
+        a.frame(&s, 0);
+        rustgraph_png::guardar_surface_png(&std::format!("{dir}/lanzador.png"), &s).ok();
+    }
     tecla(&mut a, codigo::ENTER);
     assert!(!a.lanzador.abierto && !a.ver_terminal);
     // «buscar»: el panel de búsqueda.

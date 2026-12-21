@@ -79,7 +79,8 @@ pub trait Renglones {
     fn icono_de_la_app(&self, _e: u8, _k: usize) -> bool {
         false
     }
-    /// El árbol: una nota corta a la derecha de la fila, tenue (lo que está oculto, bloqueado…).
+    /// El árbol y la lista: una nota corta a la derecha de la fila, tenue (lo que está oculto,
+    /// bloqueado…; en la lista, en letra chica: el atajo de una orden).
     fn nota(&self, _e: u8, _k: usize) -> &str {
         ""
     }
@@ -88,6 +89,11 @@ pub trait Renglones {
     /// sin él empiezan en el borde.
     fn antes(&self, _e: u8, _k: usize) -> &str {
         ""
+    }
+    /// La lista `e`: el ancho de la columna de [`antes`](Renglones::antes), si la app lo elige
+    /// (el nombre de un menú es más largo que un número de línea).
+    fn ancho_antes(&self, _e: u8) -> i32 {
+        ANCHO_ANTES
     }
     /// La lista: los bytes del texto de la fila que van marcados, sobre una caja del acento (lo
     /// encontrado en una búsqueda). `None`: nada marcado.
@@ -542,7 +548,14 @@ where
             if !antes.is_empty() {
                 x += SANGRIA_ANTES;
                 dibujar_texto_con(s, x, y + dy, antes, &fuente, p.texto_tenue);
-                x += ANCHO_ANTES;
+                x += renglones.ancho_antes(e);
+            }
+            // La nota, chica y tenue, contra el borde derecho (antes de la barrita).
+            let nota = renglones.nota(e, k);
+            if !nota.is_empty() {
+                let chica = Fuente::PEQUENA;
+                let xn = area.right() as i32 - 10 - if n > v { 6 } else { 0 } - ancho_texto_con(nota, &chica) as i32;
+                dibujar_texto_con(s, xn, y + (alto - chica.alto as i32) / 2, nota, &chica, p.texto_tenue);
             }
             let texto = renglones.texto(e, k);
             if let Some((a, z)) = renglones.marcado(e, k) {
