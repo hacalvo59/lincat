@@ -847,7 +847,8 @@ where
 }
 
 /// El separador de la entidad `e`: una raya fina (Contenido), de pie si su lugar es más alto
-/// que ancho y acostada si es más ancho que alto.
+/// que ancho y acostada si es más ancho que alto; encendido (`activo_si`), de 3 píxeles y del
+/// acento.
 pub fn dibujar_separador<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8)
 where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
@@ -855,11 +856,14 @@ where
     let Some(t) = d.tensor(e) else { return };
     let Some(r) = lugar_visible(t) else { return };
     if t.encendida(capa::CONTENIDO) {
+        // Encendido (`activo_si`: el borde que se agarra, con el puntero cerca): más grueso y
+        // del acento.
+        let (grueso, color) = if t.bits(c0::ESTADO) & estado::ACTIVO != 0 { (3, p.acento) } else { (1, p.borde()) };
         // De pie (entre botones) o acostado (entre partes de una ventana), según su lugar.
         if r.w > r.h {
-            s.fill_rect(Rect::new(r.x + 6, r.y + r.h as i32 / 2, r.w.saturating_sub(12), 1), p.borde());
+            s.fill_rect(Rect::new(r.x + 6, r.y + r.h as i32 / 2 - grueso as i32 / 2, r.w.saturating_sub(12), grueso), color);
         } else {
-            s.fill_rect(Rect::new(r.x + 6, r.y + 6, 1, r.h.saturating_sub(12)), p.borde());
+            s.fill_rect(Rect::new(r.x + 6 - grueso as i32 / 2, r.y + 6, grueso, r.h.saturating_sub(12)), color);
         }
     }
 }

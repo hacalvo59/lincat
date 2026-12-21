@@ -50,8 +50,11 @@ const SELECCION_MAX: usize = MAX_ENTIDADES;
 mod fuentes;
 mod herr_maquinado;
 pub use fuentes::{FuenteMaquinado, MAX_FUENTES};
+mod panel;
 mod trabajo;
 pub use herr_maquinado::HerrCorta;
+/// Los tensores del panel de la izquierda (los toma de la reserva de `main`).
+pub const TENSORES_PANEL: usize = panel::TENSORES;
 use herr_maquinado::{HerrMaquinados, ListaHerr};
 pub use trabajo::{Bloque, MATERIALES};
 use trabajo::{EsperaCara, FichaMaterial, Marcas, ZonaFicha, HOJA_BLOQUE};
@@ -412,8 +415,6 @@ pub enum Accion {
     CapaSiguiente,
 }
 
-/// Alto de cada fila del árbol.
-const ALTO_FILA: i32 = 22;
 /// Franja de arriba del panel (pestañas Árbol / Propiedades).
 const ALTO_CABECERA: i32 = 30;
 
@@ -455,6 +456,7 @@ enum FilaAccion {
 }
 
 /// Fila del árbol de la pieza.
+#[derive(Copy, Clone)]
 struct Fila {
     nivel: i32,
     icono: Ico,
@@ -741,6 +743,8 @@ pub struct Diseno<'a> {
     aviso: TextoFijo<240>,
     aviso_error: bool,
     hover_panel: Option<Zona>,
+    /// Las piezas del catálogo del panel: el fondo, el borde, las pestañas, el árbol y la capa.
+    panel: panel::PanelDiseno<'a>,
     /// Cómo se ve la pieza en 3D.
     pub estilo: EstiloVista,
     /// Imagen sombreada de la pieza y la cara de cada píxel (del tamaño del
@@ -894,7 +898,8 @@ fn recortar(mut a: (i64, i64), mut b: (i64, i64), r: Rect) -> Option<((i32, i32)
 
 impl<'a> Diseno<'a> {
     /// Crea el diseño en `memoria` (al menos [`bytes_memoria`] bytes).
-    pub fn nuevo(memoria: &'a mut [u8], teclado: Teclado) -> Option<Self> {
+    /// El panel de la izquierda toma `tensores` (al menos [`TENSORES_PANEL`]).
+    pub fn nuevo(memoria: &'a mut [u8], teclado: Teclado, tensores: &'a mut [rustgraph_logica::TensorWidget]) -> Option<Self> {
         let (croquis, resto) = tomar::<Croquis>(memoria)?;
         let mut resto = resto;
         let mut hojas: [Option<&'a mut Croquis>; MAX_HOJAS] = Default::default();
@@ -961,6 +966,7 @@ impl<'a> Diseno<'a> {
             aviso: TextoFijo::vacio(),
             aviso_error: false,
             hover_panel: None,
+            panel: panel::PanelDiseno::nuevo(tensores),
             estilo: EstiloVista::Solido,
             capa3d: &mut [],
             caras3d: &mut [],
@@ -5667,23 +5673,60 @@ impl<'a> Diseno<'a> {
         Rect::new(x, r.y, 0, 0)
     }
 
-    fn rect_pestana_tray(&self) -> Rect {
-        self.rect_pestana_n(2)
-    }
-
-    fn rect_pestana_panel(&self, propiedades: bool) -> Rect {
-        self.rect_pestana_n(propiedades as usize)
-    }
-
     fn rect_capa(&self) -> (Rect, Rect, Rect) {
         let r = self.rect_panel();
         let rc = Rect::new(r.x + 10, r.bottom() as i32 - 34, r.w - 20, 24);
         (rc, Rect::new(rc.x, rc.y, 30, rc.h), Rect::new(rc.right() as i32 - 30, rc.y, 30, rc.h))
     }
 
+    /// El lugar de la fila `i` del árbol (corrida lo que corrió la rueda).
     fn rect_fila(&self, i: usize) -> Rect {
+        let a = self.lugares_panel().arbol;
+        let (desde, _) = self.panel.desde_y_visibles();
+        let alto = rustgraph_logica::arbol::ALTO_FILA as i32;
+        Rect::new(a.x, a.y + (i as i32 - desde as i32) * alto, a.w, alto as u32)
+    }
+
+    /// Dónde va cada cosa del panel (la capa 0 de sus piezas del catálogo).
+    fn lugares_panel(&self) -> panel::Lugares {
         let r = self.rect_panel();
-        Rect::new(r.x + 4, r.y + ALTO_CABECERA + 6 + i as i32 * ALTO_FILA, r.w - 8, ALTO_FILA as u32)
+        let (rc, izq, der) = self.rect_capa();
+        let cabecera = Rect::new(r.x, r.y, r.w.saturating_sub(1), ALTO_CABECERA as u32);
+        let y = r.y + ALTO_CABECERA + 6;
+        let arbol = Rect::new(r.x + 4, y, r.w.saturating_sub(8), (rc.y - 14 - y).max(0) as u32);
+        let pestanas = [self.rect_pestana_n(0), self.rect_pestana_n(1), self.rect_pestana_n(2)];
+        let raya = Rect::new(r.x + 4, rc.y - 9, r.w.saturating_sub(8), 2);
+        panel::Lugares { panel: r, cabecera, pestanas, arbol, raya, capa: rc, capa_anterior: izq, capa_siguiente: der }
+    }
+
+    /// Lo que se cumple en el panel.
+    fn condiciones_panel(&self) -> panel::Condiciones {
+        panel::Condiciones { comando: self.en_comando(), trayectorias: self.mostrando_trayectorias(), gestor: self.hay_gestor, agarre: self.arrastrando_panel || self.sobre_borde }
+    }
+
+    /// Ubica las piezas del panel y le da al árbol sus filas.
+    fn preparar_panel(&mut self) {
+        let l = self.lugares_panel();
+        self.panel.ubicar(l);
+        let mut niveles = [0u8; rustgraph_logica::arbol::MAX_FILAS];
+        let mut n = 0;
+        self.filas(|_, f| {
+            if n < niveles.len() {
+                niveles[n] = f.nivel.clamp(0, 63) as u8;
+                n += 1;
+            }
+        });
+        self.panel.poner_filas(&niveles[..n]);
+    }
+
+    /// ¿La fila va resaltada (es lo elegido o lo que se edita)?
+    fn fila_activa(&self, f: &Fila) -> bool {
+        f.extra.como_str() == "editando"
+            || matches!(f.accion, FilaAccion::Extrusion(h, k) if self.sel_maquinado.is_some_and(|(hs, ks)| hs == h && self.misma_clase(h, ks, k)))
+            || matches!(f.accion, FilaAccion::Extrusion(pl, k) if self.extrusion_elegida_3d(pl, k))
+            || matches!(f.accion, FilaAccion::Cuerpo(c) if self.sel_cuerpos & (1 << c) != 0)
+            || matches!(f.accion, FilaAccion::Operacion(i) if self.sel_operacion == Some(i))
+            || matches!(f.accion, FilaAccion::Bisel(i) if self.sel_bisel == Some(i))
     }
 
     /// Filas del árbol de la pieza, en orden.
@@ -5948,23 +5991,8 @@ impl<'a> Diseno<'a> {
         if !self.rect_panel().contains(p) {
             return None;
         }
-        let (_, izq, der) = self.rect_capa();
-        if izq.contains(p) {
-            return Some(Zona::CapaAnterior);
-        }
-        if der.contains(p) {
-            return Some(Zona::CapaSiguiente);
-        }
-        if self.hay_gestor && self.rect_pestana_tray().contains(p) {
-            return Some(Zona::PestanaTrayectorias);
-        }
-        if !self.en_comando() && self.ver_trayectorias && self.rect_pestana_panel(false).contains(p) {
-            return Some(Zona::PestanaArbol);
-        }
+        // Las pestañas, el árbol y la capa los atiende el director del panel.
         if self.en_comando() {
-            if self.rect_pestana_panel(false).contains(p) {
-                return Some(Zona::PestanaArbol);
-            }
             let d = self.disposicion();
             if self.entrada == Entrada::Material {
                 let r = self.rect_ficha(&d);
@@ -5975,13 +6003,7 @@ impl<'a> Diseno<'a> {
             let candidatos = [(Some(d.aceptar), Zona::Aceptar), (Some(d.cancelar), Zona::Cancelar), (d.direccion, Zona::Direccion), (d.campo, Zona::CampoTexto), (d.campo_altura, Zona::CampoAltura), (d.fusionar, Zona::Fusionar), (d.tipo, Zona::Tipo), (d.herr, Zona::Herr)];
             return candidatos.iter().find(|(r, _)| r.is_some_and(|r| r.contains(p))).map(|(_, z)| *z);
         }
-        let mut hallada = None;
-        self.filas(|i, _| {
-            if self.rect_fila(i).contains(p) {
-                hallada = Some(Zona::Fila(i));
-            }
-        });
-        hallada
+        None
     }
 
     /// Centro de la fila del árbol con ese texto (para las pruebas).
@@ -6175,6 +6197,38 @@ impl<'a> Diseno<'a> {
             PasoVentana::Aplicar(a, b) => {
                 self.zoom_ventana(a, b);
                 return true;
+            }
+        }
+        // El panel del catálogo: las pestañas, el árbol y la capa (no mientras se arrastra su
+        // borde).
+        if !self.arrastrando_panel && !(matches!(*ev, Evento::MouseClick(p) if self.en_borde_panel(p))) {
+            let p = match *ev {
+                Evento::MouseMove(p) | Evento::MouseClick(p) | Evento::MouseSuelto(p) => Some(p),
+                Evento::Rueda(_) => Some(self.raton),
+                _ => None,
+            };
+            if let Some(p) = p {
+                self.preparar_panel();
+                let c = self.condiciones_panel();
+                let (cambio, pedido) = self.panel.vuelta(&rustgraph_logica::Entrada::de_evento(ev, p), c);
+                let z = pedido.map(|x| match x {
+                    panel::Pedido::PestanaArbol => Zona::PestanaArbol,
+                    panel::Pedido::PestanaTrayectorias => Zona::PestanaTrayectorias,
+                    panel::Pedido::Fila(i) => Zona::Fila(i),
+                    panel::Pedido::CapaAnterior => Zona::CapaAnterior,
+                    panel::Pedido::CapaSiguiente => Zona::CapaSiguiente,
+                });
+                if let Some(z) = z {
+                    self.clic_panel(z);
+                    return true;
+                }
+                // Un clic en ellas es de ellas (el soltar sigue: puede terminar un arrastre del
+                // lienzo).
+                match *ev {
+                    Evento::MouseClick(p) if self.panel.tiene(p) => return true,
+                    Evento::Rueda(_) if self.panel.tiene(p) => return cambio,
+                    _ => {}
+                }
             }
         }
         match *ev {
@@ -7812,89 +7866,50 @@ impl<'a> Diseno<'a> {
         dibujar_texto_con(s, area.x + 14, area.bottom() as i32 - 24, nombre.como_str(), &Fuente::PEQUENA, p.texto_tenue);
     }
 
-    fn dibujar_panel(&self, s: &Surface, p: &Paleta) {
+    /// El panel de la izquierda: las piezas del catálogo (el fondo, el borde, las pestañas, el
+    /// árbol y la capa) y, con un comando, sus propiedades en el cuerpo.
+    fn dibujar_panel(&mut self, s: &Surface, p: &Paleta) {
+        self.preparar_panel();
         let r = self.rect_panel();
-        s.fill_rect(r, p.fondo);
-        s.fill_rect(Rect::new(r.right() as i32 - 1, r.y, 1, r.h), p.borde());
-        if self.arrastrando_panel || self.sobre_borde {
-            s.fill_rect(Rect::new(r.right() as i32 - 2, r.y, 3, r.h), p.acento);
-        }
-        // Pestañas: Árbol / Propiedades (la del comando solo con un comando en curso).
-        let cab = Rect::new(r.x, r.y, r.w - 1, ALTO_CABECERA as u32);
-        s.fill_rect(cab, p.cabecera);
-        s.fill_rect(Rect::new(r.x, cab.bottom() as i32 - 1, cab.w, 1), p.borde());
         let comando = self.en_comando();
-        let tray = self.mostrando_trayectorias();
-        let pestanas = [(self.rect_pestana_panel(false), "Árbol", !comando && !tray, Zona::PestanaArbol, true), (self.rect_pestana_panel(true), "Propiedades", comando, Zona::Cancelar, false), (self.rect_pestana_tray(), "Trayectorias", tray, Zona::PestanaTrayectorias, true)];
-        for (rt, t, sel, zona, clic) in pestanas {
-            if zona == Zona::PestanaTrayectorias && !self.hay_gestor {
-                continue;
+        // Las filas del árbol, con lo que va resaltado.
+        let vacia = Fila { nivel: 0, icono: ic::CUERPO, texto: TextoFijo::vacio(), extra: TextoFijo::vacio(), accion: FilaAccion::Nada };
+        let mut filas = [vacia; rustgraph_logica::arbol::MAX_FILAS];
+        let mut activas = [false; rustgraph_logica::arbol::MAX_FILAS];
+        let mut n = 0;
+        self.filas(|_, f| {
+            if n < filas.len() {
+                filas[n] = *f;
+                activas[n] = self.fila_activa(f);
+                n += 1;
             }
-            let prop = !clic;
-            if sel {
-                s.fill_rect(rt, p.fondo);
-                s.fill_rect(Rect::new(rt.x, rt.y, rt.w, 2), p.acento);
-            } else if clic && self.hover_panel == Some(zona) {
-                s.fill_rect(rt, p.control_hover());
+        });
+        let mut tc: TextoFijo<40> = TextoFijo::vacio();
+        let _ = write!(tc, "Capa: {}", CAPAS[self.capa]);
+        let c = self.condiciones_panel();
+        self.panel.dibujar(s, p, c, self.raton, tc.como_str(), &panel::DelArbol { filas: &filas[..n], activas: &activas[..n] });
+        // La muestra del color de cada cuerpo, a la derecha de su fila.
+        if c == (panel::Condiciones { comando: false, trayectorias: false, ..c }) {
+            let (desde, visibles) = self.panel.desde_y_visibles();
+            let cuerpo = s.con_recorte(self.lugares_panel().arbol);
+            for (i, f) in filas[..n].iter().enumerate().skip(desde).take(visibles) {
+                if let FilaAccion::Cuerpo(k) = f.accion {
+                    let rf = self.rect_fila(i);
+                    let col = self.apariencias[k.min(crate::masa::MAX_CUERPOS - 1)].color;
+                    cuerpo.fill_rounded_rect(Rect::new(rf.right() as i32 - 18, rf.y + 6, 12, 12), 3, Rgb::new(col[0], col[1], col[2]));
+                }
             }
-            let habilitada = sel || !prop;
-            let w = ancho_texto_con(t, &Fuente::PEQUENA) as i32;
-            dibujar_texto_con(s, rt.x + (rt.w as i32 - w) / 2, rt.y + 5, t, &Fuente::PEQUENA, if sel { p.texto } else if habilitada { p.texto_tenue } else { mezclar(p.texto_tenue, p.fondo, 120) });
         }
-        let (rc, izq, der) = self.rect_capa();
-        let cuerpo = s.con_recorte(Rect::new(r.x, cab.bottom() as i32, r.w - 1, (rc.y - cab.bottom() as i32 - 6).max(0) as u32));
         if comando {
+            let (rc, _, _) = self.rect_capa();
+            let cab = ALTO_CABECERA;
+            let cuerpo = s.con_recorte(Rect::new(r.x, r.y + cab, r.w - 1, (rc.y - r.y - cab - 6).max(0) as u32));
             self.dibujar_propiedades(&cuerpo, p);
             if self.entrada == Entrada::Material {
                 let r = self.rect_ficha(&self.disposicion());
                 self.ficha.dibujar(&cuerpo, p, r.x, r.y, r.w);
             }
-        } else if !tray {
-            self.dibujar_arbol(&cuerpo, p);
         }
-        // Capa para lo nuevo (abajo de todo).
-        s.fill_rect(Rect::new(r.x + 10, rc.y - 8, r.w - 20, 1), p.borde());
-        s.fill_rounded_rect(rc, 6, p.control());
-        for (z, rr, t) in [(Zona::CapaAnterior, izq, "<"), (Zona::CapaSiguiente, der, ">")] {
-            if self.hover_panel == Some(z) {
-                s.fill_rounded_rect(rr, 6, p.control_hover());
-            }
-            dibujar_texto_con(s, rr.x + 10, rr.y + 2, t, &Fuente::NEGRITA, p.texto);
-        }
-        let mut tc: TextoFijo<40> = TextoFijo::vacio();
-        let _ = write!(tc, "Capa: {}", CAPAS[self.capa]);
-        let w = ancho_texto_con(tc.como_str(), &Fuente::PEQUENA) as i32;
-        dibujar_texto_con(s, rc.x + (rc.w as i32 - w) / 2, rc.y + 3, tc.como_str(), &Fuente::PEQUENA, p.texto);
-    }
-
-    fn dibujar_arbol(&self, s: &Surface, p: &Paleta) {
-        self.filas(|i, f| {
-            let r = self.rect_fila(i);
-            let activa = f.extra.como_str() == "editando"
-                || matches!(f.accion, FilaAccion::Extrusion(h, k) if self.sel_maquinado.is_some_and(|(hs, ks)| hs == h && self.misma_clase(h, ks, k)))
-                || matches!(f.accion, FilaAccion::Extrusion(pl, k) if self.extrusion_elegida_3d(pl, k))
-                || matches!(f.accion, FilaAccion::Cuerpo(c) if self.sel_cuerpos & (1 << c) != 0)
-                || matches!(f.accion, FilaAccion::Operacion(i) if self.sel_operacion == Some(i))
-                || matches!(f.accion, FilaAccion::Bisel(i) if self.sel_bisel == Some(i));
-            if activa {
-                s.fill_rounded_rect(r, 4, mezclar(p.acento, p.fondo, 60));
-            } else if self.hover_panel == Some(Zona::Fila(i)) && f.accion != FilaAccion::Nada {
-                s.fill_rounded_rect(r, 4, p.control_hover());
-            }
-            let x = r.x + 6 + f.nivel * 16;
-            f.icono.dibujar(s, x + 8, r.centro().y, 16, p.texto, p.acento);
-            if let FilaAccion::Cuerpo(c) = f.accion {
-                // Muestra del color del cuerpo.
-                let col = self.apariencias[c.min(crate::masa::MAX_CUERPOS - 1)].color;
-                s.fill_rounded_rect(Rect::new(r.right() as i32 - 18, r.y + 5, 12, 12), 3, Rgb::new(col[0], col[1], col[2]));
-            }
-            let fuente = if f.nivel == 0 { &Fuente::NEGRITA } else { &Fuente::PEQUENA };
-            dibujar_texto_con(s, x + 22, r.y + 3, f.texto.como_str(), fuente, p.texto);
-            if !f.extra.esta_vacio() {
-                let w = ancho_texto_con(f.extra.como_str(), &Fuente::PEQUENA) as i32;
-                dibujar_texto_con(s, r.right() as i32 - w - 6, r.y + 3, f.extra.como_str(), &Fuente::PEQUENA, p.texto_tenue);
-            }
-        });
     }
 
     fn dibujar_propiedades(&self, s: &Surface, p: &Paleta) {

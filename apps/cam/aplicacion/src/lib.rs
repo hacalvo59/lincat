@@ -329,7 +329,7 @@ pub struct Memoria<'a> {
 
 /// Cuántos tensores del catálogo (unos 4 KB cada uno) llevan la cinta, las barras chicas, la
 /// reproducción y los campos de texto de los diálogos.
-pub const CAMPOS: usize = cinta::TENSORES + barras::TENSORES + reproduccion::TENSORES + propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS + dialogo_operacion::CAMPOS + paneles::TENSORES + trayectorias::TENSORES + abajo::TENSORES + inicio::TENSORES;
+pub const CAMPOS: usize = cinta::TENSORES + barras::TENSORES + reproduccion::TENSORES + propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS + dialogo_operacion::CAMPOS + paneles::TENSORES + trayectorias::TENSORES + abajo::TENSORES + inicio::TENSORES + 2 * diseno::TENSORES_PANEL;
 
 /// Corta los primeros `n` tensores de `resto` (lo que queda sigue en `resto`).
 fn tomar<'a>(resto: &mut &'a mut [rustgraph_logica::TensorWidget], n: usize) -> &'a mut [rustgraph_logica::TensorWidget] {
@@ -602,12 +602,13 @@ impl<'a> App<'a> {
         dialogo.agregar_lugar("Programas", config.carpeta.como_bytes());
         dialogo.agregar_lugar("USB", config.usb.como_bytes());
         dialogo.agregar_lugar("Raíz", b"/");
-        let mut diseno = Diseno::nuevo(m.diseno, Teclado::nuevo(config.teclado)).expect("memoria del diseño");
-        diseno.fijar_lienzo3d(m.diseno_color, m.diseno_caras);
         assert!(m.campos.len() >= CAMPOS, "memoria de los campos: hacen falta {CAMPOS} tensores");
         let mut campos = m.campos;
+        let mut diseno = Diseno::nuevo(m.diseno, Teclado::nuevo(config.teclado), tomar(&mut campos, diseno::TENSORES_PANEL)).expect("memoria del diseño");
+        diseno.fijar_lienzo3d(m.diseno_color, m.diseno_caras);
         let ensamble = ensamble::Ensamble::nuevo(m.ensamble, m.ensamble_color, m.ensamble_caras, Teclado::nuevo(config.teclado), tomar(&mut campos, ensamble::CAMPOS)).expect("memoria del ensamblaje");
-        let pieza_aux = if m.pieza_aux.is_empty() { None } else { Diseno::nuevo(m.pieza_aux, Teclado::nuevo(config.teclado)) };
+        let tensores_aux = tomar(&mut campos, diseno::TENSORES_PANEL);
+        let pieza_aux = if m.pieza_aux.is_empty() { None } else { Diseno::nuevo(m.pieza_aux, Teclado::nuevo(config.teclado), tensores_aux) };
         let hasta = if config.segundos_inicio == 0 { 1 } else { ahora_ns + config.segundos_inicio as u64 * 1_000_000_000 };
         let mut app = Self {
             ancho,
