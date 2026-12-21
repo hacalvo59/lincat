@@ -10,6 +10,7 @@
 #![cfg_attr(not(test), no_std)]
 
 mod abajo;
+mod inicio;
 mod capas;
 mod cubo;
 pub mod avisos;
@@ -60,7 +61,7 @@ use kernel::{self as k, Errno, Ruta};
 use cam_biblioteca::simulacion::Reproductor;
 use motor::q64::{Punto2 as P64, Punto3 as P3, Q64};
 use motor::{Point2D, Rect};
-use rustgraph_render::{Capa, Estilo, Lado, Pintura, Rgb, Surface, NORMAL};
+use rustgraph_render::Surface;
 use rustgraph_texto::{ancho_texto_con, dibujar_texto_con, Fuente};
 
 pub const VERSION: &str = "0.1.0";
@@ -328,7 +329,7 @@ pub struct Memoria<'a> {
 
 /// Cuántos tensores del catálogo (unos 4 KB cada uno) llevan la cinta, las barras chicas, la
 /// reproducción y los campos de texto de los diálogos.
-pub const CAMPOS: usize = cinta::TENSORES + barras::TENSORES + reproduccion::TENSORES + propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS + dialogo_operacion::CAMPOS + paneles::TENSORES + trayectorias::TENSORES + abajo::TENSORES;
+pub const CAMPOS: usize = cinta::TENSORES + barras::TENSORES + reproduccion::TENSORES + propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS + dialogo_operacion::CAMPOS + paneles::TENSORES + trayectorias::TENSORES + abajo::TENSORES + inicio::TENSORES;
 
 /// Corta los primeros `n` tensores de `resto` (lo que queda sigue en `resto`).
 fn tomar<'a>(resto: &mut &'a mut [rustgraph_logica::TensorWidget], n: usize) -> &'a mut [rustgraph_logica::TensorWidget] {
@@ -500,6 +501,8 @@ pub struct App<'a> {
     pub panel_tray: trayectorias::PanelTrayectorias<'a>,
     /// Las pestañas del trabajo y la barra de estado.
     abajo: abajo::Abajo<'a>,
+    /// La pantalla de inicio.
+    inicio: inicio::Inicio<'a>,
     /// Armando el dibujo para el gestor: sin ventana Proceso ni `.proceso` suelto.
     armando_gestor: bool,
     /// Huella del trabajo con que se armó el dibujo del gestor por última vez.
@@ -666,6 +669,7 @@ impl<'a> App<'a> {
             gestor: None,
             panel_tray: trayectorias::PanelTrayectorias::nuevo(tomar(&mut campos, trayectorias::TENSORES)),
             abajo: abajo::Abajo::nuevo(tomar(&mut campos, abajo::TENSORES)),
+            inicio: inicio::Inicio::nuevo(tomar(&mut campos, inicio::TENSORES)),
             armando_gestor: false,
             huella_armada: None,
             ventana_proceso: VentanaProceso::nueva(Teclado::nuevo(config.teclado), tomar(&mut campos, proceso_ui::CAMPOS)),
@@ -3542,52 +3546,14 @@ impl<'a> App<'a> {
         dibujar_texto_con(s, x, (ALTO_BARRA as i32 - Fuente::PEQUENA.alto as i32) / 2, nombre, &Fuente::PEQUENA, p.texto_tenue);
     }
 
-    fn dibujar_inicio(&self, s: &Surface, p: &Paleta) {
+    /// La pantalla de inicio: el fondo del escritorio y la tarjeta (del catálogo).
+    fn dibujar_inicio(&mut self, s: &Surface, p: &Paleta) {
         s.clear(p.escritorio);
-        let (w, h) = (self.ancho.min(720).saturating_sub(40), self.alto.min(460).saturating_sub(40));
-        let tarjeta = Rect::new((self.ancho - w) as i32 / 2, (self.alto - h) as i32 / 2, w, h);
-        let caja = Estilo::vacio()
-            .con(Capa::Sombra { dx: 0, dy: 8, blur: 32, spread: 0, color: Rgb::new(0, 0, 0), alpha: if p.oscura { 170 } else { 80 } }, NORMAL)
-            .con(Capa::Relleno(Pintura::Solido(p.fondo)), NORMAL)
-            .con(Capa::Borde { grosor: 1, pintura: Pintura::Solido(p.borde()), lado: Lado::Dentro }, NORMAL);
-        s.pintar_estilo(tarjeta, 16, &caja, NORMAL);
-        let centro = tarjeta.centro().x;
-        let centrado = |s: &Surface, y: i32, t: &str, f: &Fuente, c: Rgb| {
-            let w = ancho_texto_con(t, f) as i32;
-            dibujar_texto_con(s, centro - w / 2, y, t, f, c);
-        };
-        let mut y = tarjeta.y + 28;
-        // Logo (o un recuadro con las iniciales si no hay).
-        let caja_logo = Rect::new(centro - 150, y, 300, 140);
-        match self.logo {
-            Some(l) => {
-                rustgraph_imagen::dibujar_ajustada(s, l.pixeles, l.ancho, l.alto, caja_logo);
-            }
-            None => {
-                s.fill_rounded_rect(Rect::new(centro - 60, y + 10, 120, 120), 24, p.acento);
-                let inicial = self.config.empresa_nombre.como_str().chars().next().unwrap_or('C');
-                let mut b = [0u8; 4];
-                let t = inicial.encode_utf8(&mut b);
-                let f = Fuente::TITULO.con_alto(64).negrita();
-                let w = ancho_texto_con(t, &f) as i32;
-                dibujar_texto_con(s, centro - w / 2, y + 36, t, &f, p.sobre_acento);
-            }
-        }
-        y += 160;
-        centrado(s, y, self.config.empresa_nombre.como_str(), &Fuente::TITULO, p.texto);
-        y += 40;
-        for linea in [self.config.empresa_direccion.como_str(), self.config.empresa_telefono.como_str(), self.config.empresa_email.como_str()] {
-            if !linea.is_empty() {
-                centrado(s, y, linea, &Fuente::NORMAL, p.texto_tenue);
-                y += 26;
-            }
-        }
-        let pie = tarjeta.bottom() as i32 - 56;
-        s.fill_rect(Rect::new(tarjeta.x + 24, pie - 12, tarjeta.w - 48, 1), p.borde());
         let mut t: TextoFijo<64> = TextoFijo::vacio();
         let _ = write!(t, "CAM {VERSION} · hecho con RustGraph");
-        centrado(s, pie, t.como_str(), &Fuente::PEQUENA, p.texto_tenue);
-        centrado(s, pie + 20, "Pulsá una tecla o hacé clic para continuar", &Fuente::PEQUENA, p.texto_tenue);
+        let c = &self.config;
+        let datos = [c.empresa_direccion.como_str(), c.empresa_telefono.como_str(), c.empresa_email.como_str()];
+        self.inicio.dibujar(s, p, self.ancho, self.alto, self.logo.as_ref(), c.empresa_nombre.como_str(), datos, t.como_str());
     }
 
     /// Nombre de la pieza para el árbol (el archivo sin la extensión).

@@ -846,7 +846,8 @@ where
     dibujar_texto_con(s, caja.x + medida::RELLENO_AYUDA as i32, caja.y + medida::ARRIBA_AYUDA as i32, texto, &Fuente::PEQUENA, p.fondo);
 }
 
-/// El separador de la entidad `e`: una raya fina vertical (Contenido).
+/// El separador de la entidad `e`: una raya fina (Contenido), de pie si su lugar es más alto
+/// que ancho y acostada si es más ancho que alto.
 pub fn dibujar_separador<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8)
 where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
@@ -854,7 +855,12 @@ where
     let Some(t) = d.tensor(e) else { return };
     let Some(r) = lugar_visible(t) else { return };
     if t.encendida(capa::CONTENIDO) {
-        s.fill_rect(Rect::new(r.x + 6, r.y + 6, 1, r.h.saturating_sub(12)), p.borde());
+        // De pie (entre botones) o acostado (entre partes de una ventana), según su lugar.
+        if r.w > r.h {
+            s.fill_rect(Rect::new(r.x + 6, r.y + r.h as i32 / 2, r.w.saturating_sub(12), 1), p.borde());
+        } else {
+            s.fill_rect(Rect::new(r.x + 6, r.y + 6, 1, r.h.saturating_sub(12)), p.borde());
+        }
     }
 }
 
