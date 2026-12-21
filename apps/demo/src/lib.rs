@@ -2,20 +2,21 @@
 //! poder probarla sin hardware: `main.rs` solo abre DRM/evdev y le pasa a la
 //! `App` los eventos y el buffer trasero.
 //!
-//! - Izquierda: ventana con botones, checkbox y slider (estilos por capas del Theme).
-//! - Derecha: vista cartesiana con malla, ejes y el boceto (puntos con snap).
+//! - Izquierda: una ventana del catálogo con botones, casilla y deslizador ([`TABLA`]).
+//! - Derecha: vista cartesiana (una vista del catálogo) con malla, ejes y el boceto (puntos con
+//!   snap): ese contenido lo dibuja el demo.
+//! - Abajo: la barra de estado (un panel y etiquetas del catálogo).
 //! - Ventanas del escritorio (ObjetoUniversal): clic para seleccionar, arrastre
 //!   para mover, botones de cabecera (minimizar/cerrar), flechas del teclado
 //!   numérico para mover, R rota (cuaternión), +/- escalan, T/Q pintan la capa 1,
 //!   M minimiza/restaura, X cierra.
-//! - Capas (norma de RustGraph: cada capa se dibuja una vez): lo que no flota (fondo, panel, malla,
-//!   botones, barra) es la VENTANA, la capa de abajo: vive en su memoria y
-//!   solo se redibuja la zona que cambia ella misma. Las ventanas A, B y C son
+//! - Capas (norma de RustGraph: cada capa se dibuja una vez): lo que no flota (fondo, la ventana
+//!   del muestrario, la vista, la barra) es la VENTANA, la capa de abajo: vive en su memoria y
+//!   solo se redibuja la zona que cambia ella misma. Las piezas del catálogo avisan lo que
+//!   cambió por el bus (`tomar_cambios`) y su zona se redibuja. Las ventanas A, B y C son
 //!   widgets del compositor: sus matrices se dibujan una vez y moverlas,
 //!   rotarlas o escalarlas solo arma esa zona (ventana copiada + capas encima).
 #![cfg_attr(not(test), no_std)]
-
-use core::cell::UnsafeCell;
 
 use escritorio::escritorio::Escritorio;
 use bus::evento_registro::Evento as EventoRegistro;
@@ -28,25 +29,112 @@ use bus::{Bus, Evento};
 use input as tecla;
 use motor::q64::Q64;
 use motor::{Point2D, Rect};
+use rustgraph_aspecto::Paleta;
+use rustgraph_catalogo::{variante, widget};
+use rustgraph_interfaz::capas::{dibujar_todos_con, Renglones};
+use rustgraph_interfaz::puntero::{dibujar_puntero, ALTO_PUNTERO, ANCHO_PUNTERO};
+use rustgraph_logica::{declarar, Aplicacion, Director, Entrada, Lugar, Relaciones, Suceso};
 use rustgraph_render::{rasterizaciones_totales, reiniciar_rasterizaciones, Danio, DanioDoble, Rgb, Surface};
-use rustgraph_texto::{alto_texto, ancho_texto, dibujar_texto, u32_a_dec};
-use rustgraph_widgets::{estado_de, Button, Checkbox, Label, Slider, Theme, Ventana, Widget};
+use rustgraph_texto::{ancho_texto_con, lo_que_entra, Fuente};
 
-// ── Sprites de los botones ───────────────────────────────────────────
+pub use rustgraph_logica::TensorWidget;
 
-/// Botones cacheados del showroom.
+// ── La tabla del catálogo ────────────────────────────────────────────
+
+/// Las filas de la tabla.
+pub mod fila {
+    /// La ventana del muestrario (su ✕ sale del demo).
+    pub const VENTANA: u8 = 0;
+    pub const TEMA: u8 = 1;
+    pub const MALLA: u8 = 2;
+    pub const SALIR: u8 = 3;
+    pub const AYUDA1: u8 = 4;
+    pub const AYUDA3: u8 = 6;
+    pub const CASILLA: u8 = 7;
+    pub const PASO: u8 = 8;
+    pub const AYUDA4: u8 = 9;
+    pub const AYUDA6: u8 = 11;
+    /// La vista cartesiana: su contenido (malla, ejes, boceto) lo dibuja el demo.
+    pub const VISTA: u8 = 12;
+    /// La barra de estado: el fondo, los números, el plano y «ESC: salir».
+    pub const BARRA: u8 = 13;
+    pub const ESTADO: u8 = 14;
+    pub const PLANO: u8 = 15;
+    pub const ESC: u8 = 16;
+}
+
+/// Los tensores que toma de la reserva de `main` (ver [`Memoria`]).
+pub const TENSORES: usize = 17;
+
+const fn q(v: i64) -> Q64 {
+    Q64((v as i128) << 64)
+}
+
+/// Un lugar en píxeles.
+const fn en(x: i64, y: i64, w: i64, h: i64) -> Lugar {
+    Lugar::En([q(x), q(y), q(w), q(h)])
+}
+
+/// La ventana del muestrario: dónde va y su ancho (el alto depende de la pantalla).
+const VX: i64 = 16;
+const VY: i64 = 28;
+const VW: i64 = 310;
+
+/// Las piezas, declaradas. Si tuvieran un error, no compilaría.
+pub static TABLA: Relaciones<TENSORES, 0> = {
+    let mut r = Relaciones::nueva();
+    declarar(r.agregar(widget::VENTANA, "RustGraph · estilos", en(VX, VY, VW, 300), "salir"));
+    declarar(r.agregar(widget::BOTON, "Tema", en(VX + 12, VY + 58, 120, 40), "tema"));
+    declarar(r.agregar(widget::BOTON, "Malla", en(VX + 144, VY + 58, 120, 40), "malla"));
+    declarar(r.agregar(widget::BOTON, "Salir", en(VX + 12, VY + 110, 120, 40), "salir"));
+    declarar(r.agregar(widget::ETIQUETA, "Tab mueve el foco", en(VX + 144, VY + 108, 160, 20), ""));
+    declarar(r.variante(variante::TENUE));
+    declarar(r.agregar(widget::ETIQUETA, "Esp/Ent activan", en(VX + 144, VY + 128, 160, 20), ""));
+    declarar(r.variante(variante::TENUE));
+    declarar(r.agregar(widget::ETIQUETA, "Arrastrá la malla", en(VX + 144, VY + 148, 160, 20), ""));
+    declarar(r.variante(variante::TENUE));
+    declarar(r.agregar(widget::CASILLA, "Mostrar malla", en(VX + 12, VY + 178, 260, 24), "casilla"));
+    declarar(r.agregar(widget::DESLIZADOR, "Paso", en(VX + 12, VY + 214, 280, 44), "paso"));
+    declarar(r.rango(q(16), q(120)));
+    declarar(r.agregar(widget::ETIQUETA, "Rueda: zoom también", en(VX + 12, VY + 272, 280, 20), ""));
+    declarar(r.variante(variante::TENUE));
+    declarar(r.agregar(widget::ETIQUETA, "Clic corto: punto · C limpia", en(VX + 12, VY + 292, 280, 20), ""));
+    declarar(r.variante(variante::TENUE));
+    declarar(r.agregar(widget::ETIQUETA, "Las piezas son del catálogo", en(VX + 12, VY + 312, 280, 20), ""));
+    declarar(r.variante(variante::TENUE));
+    declarar(r.agregar(widget::VISTA, "", en(0, 0, 64, 64), ""));
+    declarar(r.agregar(widget::PANEL, "", en(0, 0, 64, 40), ""));
+    declarar(r.agregar(widget::ETIQUETA, "", en(0, 0, 64, 20), ""));
+    declarar(r.titulo_de("estado"));
+    declarar(r.agregar(widget::ETIQUETA, "", en(0, 0, 64, 20), ""));
+    declarar(r.titulo_de("plano"));
+    declarar(r.agregar(widget::ETIQUETA, ESC_SALIR, en(0, 0, 64, 20), ""));
+    declarar(r.variante(variante::TENUE));
+    r
+};
+
+const ESC_SALIR: &str = "ESC: salir";
+
+/// Las funciones adonde llevan las piezas.
+static FUNCIONES: [&str; 5] = ["tema", "malla", "salir", "casilla", "paso"];
+/// Los textos que da el demo al dibujar.
+static TEXTOS: [&str; 2] = ["estado", "plano"];
+
+/// El demo cargado: sus tensores, de la reserva de `main`.
+type Piezas = Director<'static, &'static mut [TensorWidget], TENSORES, 0>;
+
+fn lugar(r: Rect) -> [Q64; 4] {
+    [q(r.x as i64), q(r.y as i64), q(r.w.max(1) as i64), q(r.h.max(1) as i64)]
+}
+
+// ── Botones del showroom ─────────────────────────────────────────────
+
+/// Botones del showroom (Tema, Malla, Salir): cada uno pide un cálculo al escritorio.
 pub const NBOT: usize = 3;
-/// NORMAL/HOVER/PRESIONADO × sin/con foco.
-const ESTADOS: usize = 6;
-/// Botón 120×40 + margen 8 por lado (sombra blur 5, glow 6).
-const SP_W: u32 = 136;
-const SP_H: u32 = 56;
-const SP_PX: usize = (SP_W * SP_H) as usize;
-const POOL_PX: usize = NBOT * ESTADOS * SP_PX;
 
-/// Id de los botones en el bus de capas (0..=127 entra en el registro de 64 bits),
+/// Id de las piezas del catálogo en el bus de capas (0..=127 entra en el registro de 64 bits),
 /// lejos de los ids de los ObjetoUniversal del escritorio.
-const ID_BOTON_BASE: u8 = 100;
+const ID_PIEZA_BASE: u8 = 100;
 /// Id de la ventana que muestra el último cálculo.
 const ID_VENTANA_CALCULO: u8 = 12;
 
@@ -56,12 +144,18 @@ const ESCALA_PASO_INV: Q64 = Q64::de_fraccion(4, 5);
 /// Rotación de un toque de R (radianes, ~14°).
 const ROTACION_PASO: Q64 = Q64::de_fraccion(1, 4);
 
-/// Lo que la sombra de la ventana showroom sobresale de su rect.
+/// Lo que la sombra de la ventana del muestrario sobresale de su lugar.
 const MARGEN_PANEL: u32 = 32;
+/// Lo que pueden sobresalir las otras piezas (sombra, brillo del foco, el pomo).
+const MARGEN_PIEZA: u32 = 12;
 /// Unidad de mundo del boceto: 1 nodo de malla = UNI.
 const UNI: i32 = 16;
 /// Puntos del boceto (tamaño fijo).
 const MAX_PTS: usize = 32;
+/// Lo que ocupa a lo sumo el texto del plano en la barra.
+const ANCHO_PLANO: u32 = 300;
+/// El largo del texto de la barra.
+const LARGO_ESTADO: usize = 256;
 
 /// Bloques de capas del compositor (16 KB cada uno: 4 MB).
 pub const BLOQUES: usize = 256;
@@ -77,11 +171,13 @@ pub struct Memoria {
     pub bloques: &'static mut [u32],
     /// Reserva de contenido de las ventanas (`BLOQUES_CONTENIDO` × `CELDAS_BLOQUE` celdas).
     pub contenido: &'static mut [u32],
+    /// Los tensores de las piezas del catálogo ([`TENSORES`]).
+    pub tensores: &'static mut [TensorWidget],
 }
 
 impl Memoria {
     /// Lo que necesita cada parte (en `u32`) para una pantalla de `w` × `h`: ventana, bloques
-    /// de capas y contenido.
+    /// de capas y contenido. Los tensores son [`TENSORES`].
     pub const fn tamanos(w: u32, h: u32) -> (usize, usize, usize) {
         (compositor::px_ventana(w, h), BLOQUES * compositor::PX_BLOQUE, BLOQUES_CONTENIDO * CELDAS_BLOQUE)
     }
@@ -92,8 +188,8 @@ impl Memoria {
 pub enum ErrorApp {
     Capas(ErrorCapas),
     Contenido(ErrorContenido),
-    /// La ventana del muestrario no tiene lugar para todos sus widgets (8 de cada tipo).
-    Widgets,
+    /// La tabla de las piezas no se pudo cargar (pocos tensores).
+    Piezas,
 }
 
 impl From<ErrorCapas> for ErrorApp {
@@ -102,21 +198,9 @@ impl From<ErrorCapas> for ErrorApp {
     }
 }
 
-/// Zona que ocupa el cursor centrado en (x, y).
+/// Zona que ocupa el puntero con la punta en (x, y).
 const fn rect_cursor(x: i32, y: i32) -> Rect {
-    Rect::new(x - 8, y - 8, 17, 17)
-}
-
-/// Zona del sprite de un botón (el botón más el margen de sombra/brillo).
-const fn rect_sprite(r: Rect) -> Rect {
-    Rect::new(r.x - 8, r.y - 8, SP_W, SP_H)
-}
-
-/// Slot del pool para el estado del botón: 0..2 = NORMAL/HOVER/PRESIONADO,
-/// +3 con foco (el glow del foco es otra capa del estilo → otro sprite).
-fn slot_de(presionado: bool, hover: bool, foco: bool) -> usize {
-    let base = if presionado { 2 } else if hover { 1 } else { 0 };
-    base + if foco { 3 } else { 0 }
+    Rect::new(x - 4, y - 4, ANCHO_PUNTERO as u32 + 8, ALTO_PUNTERO as u32 + 8)
 }
 
 /// Firma barata (FNV-1a) de una lista de valores: si cambia, cambió lo que se ve.
@@ -137,31 +221,32 @@ fn mezcla(a: Rgb, b: Rgb, t: u32) -> Rgb {
     Rgb::new(m(a.r, b.r), m(a.g, b.g), m(a.b, b.b))
 }
 
-/// Dibuja el número entero `v` desde `x` y devuelve la X siguiente al texto.
-fn txt_num(s: &Surface, x: i32, y: i32, v: i32, c: Rgb) -> i32 {
-    let mut fin = x;
-    if v < 0 {
-        dibujar_texto(s, fin, y, "-", c);
-        fin += ancho_texto("-") as i32;
-    }
-    let mut buf = [0u8; 12];
-    let n = u32_a_dec(v.unsigned_abs(), &mut buf);
-    if let Ok(t) = core::str::from_utf8(&buf[..n]) {
-        dibujar_texto(s, fin, y, t, c);
-        fin += ancho_texto(t) as i32;
-    }
-    fin
+/// Un texto de largo fijo (sin alloc): lo que no entra se corta (en una letra entera).
+struct Linea<const N: usize> {
+    b: [u8; N],
+    n: usize,
 }
 
-/// Cursor tipo cruz: sombra oscura gruesa, trazo claro y centro acentuado.
-fn dibujar_cursor(s: &Surface, x: i32, y: i32, centro: Rgb) {
-    let sombra = Rgb::new(8, 8, 12);
-    let claro = Rgb::new(235, 238, 246);
-    s.fill_rect(Rect::new(x - 8, y - 1, 17, 3), sombra);
-    s.fill_rect(Rect::new(x - 1, y - 8, 3, 17), sombra);
-    s.fill_rect(Rect::new(x - 8, y, 17, 1), claro);
-    s.fill_rect(Rect::new(x, y - 8, 1, 17), claro);
-    s.fill_rect(Rect::new(x, y, 1, 1), centro);
+impl<const N: usize> Linea<N> {
+    const fn nueva() -> Self {
+        Self { b: [0; N], n: 0 }
+    }
+
+    fn como_str(&self) -> &str {
+        core::str::from_utf8(&self.b[..self.n]).unwrap_or("")
+    }
+}
+
+impl<const N: usize> core::fmt::Write for Linea<N> {
+    fn write_str(&mut self, t: &str) -> core::fmt::Result {
+        let mut fin = t.len().min(N - self.n);
+        while !t.is_char_boundary(fin) {
+            fin -= 1;
+        }
+        self.b[self.n..self.n + fin].copy_from_slice(&t.as_bytes()[..fin]);
+        self.n += fin;
+        Ok(())
+    }
 }
 
 /// Flecha hacia arriba en la capa `capa` (16 × 16) de la ventana `id` (para que se vea la
@@ -197,17 +282,38 @@ fn con<'e, 'a>(o: &'e ObjetoUniversal, esc: &'e Escritorio<'a>) -> ConContenido<
     ConContenido { objeto: o, contenido: &esc.contenido }
 }
 
+/// Lo que da el demo al dibujar las piezas: el color del plano y el contenido de la vista.
+struct DelDemo<'a> {
+    app: &'a App,
+    plano: Rgb,
+}
+
+impl Renglones for DelDemo<'_> {
+    fn texto(&self, _e: u8, _k: usize) -> &str {
+        ""
+    }
+    fn color(&self, e: u8) -> Option<Rgb> {
+        (e == fila::PLANO).then_some(self.plano)
+    }
+    fn dibujar_vista(&self, e: u8, s: &Surface, p: &Paleta, r: Rect) {
+        if e == fila::VISTA {
+            self.app.dibujar_malla(&s.con_recorte(r.inset(2)), p);
+        }
+    }
+}
+
 /// El demo entero: estado, eventos, daño y dibujo. Sin I/O.
 pub struct App {
     w: u32,
     h: u32,
-    tema_oscuro: Theme,
-    tema_claro: Theme,
     usar_claro: bool,
-    win: Ventana,
+    /// Las piezas del catálogo: la ventana del muestrario, la vista y la barra.
+    d: Piezas,
     escritorio: Escritorio<'static>,
     ultimo_resultado: u32,
     saliendo: bool,
+    /// Los botones que pidieron su cálculo y todavía no lo tuvieron (bus lleno).
+    pendiente: [bool; NBOT],
 
     // Cursor y arrastres
     mx: i32,
@@ -228,16 +334,13 @@ pub struct App {
     // Barra de estado
     barra: Rect,
 
-    // Bus de capas: productores = vigilante de botones y escritorio;
-    // consumidor = el dibujo (marca daño y elige el sprite de cada botón).
+    // Bus de capas: productores = las piezas del catálogo y el escritorio;
+    // consumidor = el dibujo (marca daño).
     bus_capas: Bus,
     perdidos_vistos: u32,
-    prev_slot: [u8; NBOT],
-    capa_actual: [u8; NBOT],
 
     // Daño y firmas de lo que no viaja por flags
     danio: DanioDoble,
-    firma_panel: u64,
     firma_vista: u64,
     firma_barra: u64,
     cursor_prev: (i32, i32, bool),
@@ -248,9 +351,8 @@ pub struct App {
     skips_mostrado: u32,
     rast_mostrado: usize,
 
-    // Cache de sprites: pool fijo, un tema a la vez.
+    /// Para qué tema se ajustaron las capas (255: todavía no).
     calibrado_para: u8,
-    sprites: UnsafeCell<[u32; POOL_PX]>,
 
     // Capas: la ventana (lo que no flota) y las de los widgets que flotan.
     comp: Compositor<'static>,
@@ -271,44 +373,33 @@ pub struct App {
 }
 
 impl App {
-    /// `mem`: la capa de la ventana y la reserva de bloques (ver `Memoria`).
+    /// `mem`: la capa de la ventana, la reserva de bloques y los tensores (ver `Memoria`).
     pub fn nuevo(w: u32, h: u32, mem: Memoria) -> Result<Self, ErrorApp> {
-        let tema_oscuro = Theme::plano_oscuro();
-        let tema_claro = Theme::plano_claro();
-
-        // ── Showroom: ventana con widgets colocados a mano ──
-        let wx0: i32 = 16;
-        let wy0: i32 = 28;
-        let wpanel: u32 = 310;
-        let hpanel: u32 = h.saturating_sub(180).max(300);
-        let mut win = Ventana::nuevo("win", Rect::new(wx0, wy0, wpanel, hpanel), "RustGraph · estilos");
-        let wyc: i32 = wy0 + tema_oscuro.alto_cabecera as i32 - 24;
-
-        let mut entran = true;
-        entran &= win.agregar_boton(Button::nuevo("Tema", Rect::new(wx0 + 12, wyc + 36, 120, 40)));
-        entran &= win.agregar_boton(Button::nuevo("Malla", Rect::new(wx0 + 144, wyc + 36, 120, 40)));
-        entran &= win.agregar_boton(Button::nuevo("Salir", Rect::new(wx0 + 12, wyc + 88, 120, 40)));
-        // El pintado directo de los botones lo reemplaza el blit del sprite.
-        for bi in 0..NBOT {
-            if let Some(b) = win.panel.botones[bi].as_mut() {
-                b.obj.estilo.visible = false;
-            }
-        }
-        entran &= win.agregar_label(Label::nuevo("ayuda1", Rect::new(wx0 + 144, wyc + 94, 155, 16), "Tab mueve el foco"));
-        entran &= win.agregar_label(Label::nuevo("ayuda2", Rect::new(wx0 + 144, wyc + 112, 155, 16), "Esp/Ent activan"));
-        entran &= win.agregar_label(Label::nuevo("ayuda3", Rect::new(wx0 + 144, wyc + 130, 155, 16), "Arrastrá la malla"));
-        let mut chk = Checkbox::nuevo("Mostrar malla", Rect::new(wx0 + 12, wyc + 144, 20, 20));
-        chk.marcado = true;
-        entran &= win.agregar_checkbox(chk);
-        let mut paso = Slider::nuevo("Paso", Rect::new(wx0 + 12, wyc + 184, 190, 24), 16, 120);
-        paso.valor = 40;
-        entran &= win.agregar_slider(paso);
-        entran &= win.agregar_label(Label::nuevo("ayuda4", Rect::new(wx0 + 12, wyc + 224, 190, 16), "Rueda: zoom también"));
-        entran &= win.agregar_label(Label::nuevo("ayuda5", Rect::new(wx0 + 12, wyc + 244, 220, 16), "Clic corto: punto · C limpia"));
-        entran &= win.agregar_label(Label::nuevo("ayuda6", Rect::new(wx0 + 12, wyc + 264, 260, 16), "Botones: 1 rasterización, luego blit"));
-
-        if !entran {
-            return Err(ErrorApp::Widgets);
+        // ── Las piezas del catálogo ──
+        let app = Aplicacion { funciones: &FUNCIONES, condiciones: &[], textos: &TEXTOS, paneles: &[], pantalla: [q(w as i64), q(h as i64)] };
+        let mut d = Director::cargar(&TABLA, &app, mem.tensores).map_err(|_| ErrorApp::Piezas)?;
+        let hpanel = h.saturating_sub(180).max(360);
+        let _ = d.poner_lugar(fila::VENTANA, lugar(Rect::new(VX as i32, VY as i32, VW as u32, hpanel)));
+        let _ = d.poner_valor(fila::CASILLA, Q64::UNO);
+        let _ = d.poner_valor(fila::PASO, q(40));
+        // Vista cartesiana a la derecha de la ventana; barra de estado abajo.
+        let vx = (VX + VW) as i32 + 16;
+        let vy = VY as i32 + 16;
+        let vista = Rect::new(vx, vy, w.saturating_sub(vx as u32 + 16).max(64), h.saturating_sub(vy as u32 + 96).max(64));
+        let barra = Rect::new(16, h as i32 - 56, w.saturating_sub(32), 40);
+        let _ = d.poner_lugar(fila::VISTA, lugar(vista));
+        let _ = d.poner_lugar(fila::BARRA, lugar(barra));
+        let f = &Fuente::NORMAL;
+        let (ty, alto) = (barra.y + (barra.h as i32 - f.alto as i32) / 2, f.alto as u32);
+        let wesc = ancho_texto_con(ESC_SALIR, f);
+        let xesc = barra.right() as i32 - 12 - wesc as i32;
+        let xplano = (xesc - 24 - ANCHO_PLANO as i32).max(barra.x + 12);
+        let _ = d.poner_lugar(fila::ESC, lugar(Rect::new(xesc, ty, wesc, alto)));
+        let _ = d.poner_lugar(fila::PLANO, lugar(Rect::new(xplano, ty, ANCHO_PLANO, alto)));
+        let _ = d.poner_lugar(fila::ESTADO, lugar(Rect::new(barra.x + 12, ty, (xplano - 24 - barra.x - 12).max(1) as u32, alto)));
+        // El estado inicial no es un "cambio": el primer cuadro dibuja todo.
+        for e in 0..TENSORES as u8 {
+            d.tomar_cambios(e);
         }
 
         // ── Escritorio: un solo registro de ObjetoUniversal ──
@@ -341,29 +432,15 @@ impl App {
         }
         escritorio.activar(Some(10));
 
-        // Vista cartesiana a la derecha del panel; barra de estado abajo.
-        let vx = wx0 + wpanel as i32 + 16;
-        let vy = wy0 + 16;
-        let vista = Rect::new(vx, vy, w.saturating_sub(vx as u32 + 16).max(64), h.saturating_sub(vy as u32 + 96).max(64));
-        let barra = Rect::new(16, h as i32 - 56, w.saturating_sub(32), 40);
-
-        let mut prev_slot = [0u8; NBOT];
-        for (bi, slot) in prev_slot.iter_mut().enumerate() {
-            if let Some(b) = win.panel.botones[bi].as_ref() {
-                *slot = slot_de(b.presionado, b.hover, b.focus) as u8;
-            }
-        }
-
         let mut app = Self {
             w,
             h,
-            tema_oscuro,
-            tema_claro,
             usar_claro: false,
-            win,
+            d,
             escritorio,
             ultimo_resultado: 0,
             saliendo: false,
+            pendiente: [false; NBOT],
             mx: w as i32 / 2,
             my: h as i32 / 2,
             ventana_arrastrando: false,
@@ -379,10 +456,7 @@ impl App {
             barra,
             bus_capas: Bus::nuevo(),
             perdidos_vistos: 0,
-            prev_slot,
-            capa_actual: prev_slot,
             danio: DanioDoble::nuevo(Rect::new(0, 0, w, h)),
-            firma_panel: 0,
             firma_vista: 0,
             firma_barra: 0,
             cursor_prev: (w as i32 / 2, h as i32 / 2, false),
@@ -391,7 +465,6 @@ impl App {
             skips_mostrado: 0,
             rast_mostrado: 0,
             calibrado_para: 255,
-            sprites: UnsafeCell::new([0; POOL_PX]),
             comp: {
                 // Formato de la pantalla DRM (XRGB8888); `calibrar` lo ajusta.
                 // SAFETY: vista sin píxeles: solo se usa su formato.
@@ -407,7 +480,6 @@ impl App {
             px_ventana_redibujados: 0,
         };
         app.danio_ventana.marcar(Rect::new(0, 0, w, h));
-        app.firma_panel = app.calc_firma_panel();
         app.firma_vista = app.calc_firma_vista();
         app.firma_barra = app.calc_firma_barra();
         Ok(app)
@@ -418,21 +490,21 @@ impl App {
         Point2D::new(self.mx, self.my)
     }
 
-    /// El usuario pidió salir (ESC o botón "Salir").
+    /// El usuario pidió salir (ESC, el botón "Salir" o la ✕ de la ventana).
     pub const fn quiere_salir(&self) -> bool {
         self.saliendo
     }
 
-    fn tema(&self) -> &Theme {
-        if self.usar_claro { &self.tema_claro } else { &self.tema_oscuro }
+    fn paleta(&self) -> Paleta {
+        if self.usar_claro { Paleta::clara() } else { Paleta::oscura() }
     }
 
     fn paso_malla(&self) -> i32 {
-        self.win.panel.sliders[0].as_ref().map_or(40, |sl| sl.valor).max(2) as i32
+        self.d.valor(fila::PASO).map_or(40, |v| v.redondear() as i32).max(2)
     }
 
     fn malla_visible(&self) -> bool {
-        self.win.panel.checkboxes[0].as_ref().is_some_and(|c| c.marcado)
+        self.d.valor(fila::CASILLA).is_some_and(|v| v != Q64::CERO)
     }
 
     /// Origen (0, 0) del mundo en pantalla.
@@ -440,17 +512,11 @@ impl App {
         (self.vista.x + self.vista.w as i32 / 2 + self.off_x, self.vista.y + self.vista.h as i32 / 2 + self.off_y)
     }
 
-    /// Vista del sprite `(bi, ei)` dentro del pool (rangos disjuntos, sin alloc).
-    fn sprite(&self, bi: usize, ei: usize) -> Surface {
-        debug_assert!(bi < NBOT && ei < ESTADOS);
-        let base = (bi * ESTADOS + ei) * SP_PX;
-        // SAFETY: el pool vive lo que vive `self`; cada sprite es un rango
-        // disjunto [base, base+SP_PX). UnsafeCell permite escribirlo a través
-        // de `&self` (solo la calibración escribe, y nada lee al mismo tiempo).
-        unsafe {
-            let ptr = (self.sprites.get() as *mut u32).add(base);
-            Surface::new(ptr, SP_W, SP_H, SP_W, 16, 8, 0)
-        }
+    /// La zona de la pieza `e` en la pantalla, con lo que puede sobresalir.
+    fn zona_pieza(&self, e: u8) -> Option<Rect> {
+        let [x, y, w, h] = self.d.lugar(e)?;
+        let m = if e == fila::VENTANA { MARGEN_PANEL } else { MARGEN_PIEZA };
+        Some(Rect::new(x as i32, y as i32, w as u32, h as u32).outset(m))
     }
 
     // ── Eventos ──────────────────────────────────────────────────────
@@ -461,7 +527,6 @@ impl App {
             Evento::MouseMove(p) => {
                 self.mx = p.x.clamp(0, self.w as i32 - 1);
                 self.my = p.y.clamp(0, self.h as i32 - 1);
-                self.win.actualizar_hover(Point2D::new(self.mx, self.my));
                 if self.ventana_arrastrando {
                     // Arrastrar la ventana activa: solo cambia su capa 0.
                     let (dx, dy) = (self.mx - self.win_grab.0, self.my - self.win_grab.1);
@@ -495,27 +560,33 @@ impl App {
                 self.ventana_arrastrando = false;
             }
             Evento::Rueda(delta) => {
-                // Ruleta = zoom: mueve el slider real para que todo quede sincronizado.
-                if let Some(sl) = self.win.panel.sliders[0].as_mut() {
-                    let nv = if delta > 0 { sl.valor.saturating_sub(4) } else { sl.valor.saturating_add(4) };
-                    sl.valor = nv.clamp(sl.min, sl.max);
-                }
+                // Ruleta = zoom: mueve el deslizador para que todo quede sincronizado.
+                let v = self.paso_malla();
+                let nv = if delta > 0 { v - 4 } else { v + 4 }.clamp(16, 120);
+                let _ = self.d.poner_valor(fila::PASO, q(nv as i64));
             }
             Evento::TeclaPresionada(k) => self.tecla(k),
             _ => {}
         }
-        // Click, soltar, Tab y Espacio los procesan los propios widgets.
-        self.win.update(ev);
-        // Vigilante de capas: si la capa activa de un botón cambió, el flag viaja
-        // por el bus. Capa 0 es la transformación: el sprite `slot` es la capa `slot+1`.
-        for bi in 0..NBOT {
-            if let Some(b) = self.win.panel.botones[bi].as_ref() {
-                let slot = slot_de(b.presionado, b.hover, b.focus) as u8;
-                if slot != self.prev_slot[bi] {
-                    self.prev_slot[bi] = slot;
-                    // Lleno: el bus lo cuenta en perdidos() y la vuelta repinta todo.
-                    let _ = self.bus_capas.publicar_cambio_capa(ID_BOTON_BASE + bi as u8, slot + 1);
-                }
+        // Las piezas del catálogo: clic, soltar, Tab, Espacio y Enter los atienden ellas.
+        if let Evento::Rueda(_) = *ev {
+            return;
+        }
+        // Debajo de una ventana del escritorio (o arrastrando una) las piezas no tienen el
+        // puntero: la ventana flota encima. Soltar igual les llega, afuera de todas.
+        let tapado = self.ventana_arrastrando || self.escritorio.en_punto(self.mx, self.my).is_some();
+        let entrada = match *ev {
+            Evento::MouseSuelto(_) if tapado => Entrada::en(-1, -1, Suceso::Suelto),
+            Evento::MouseMove(_) | Evento::MouseClick(_) if tapado => Entrada::en(-1, -1, Suceso::Movio),
+            _ if tapado => Entrada::de_evento(ev, Point2D::new(-1, -1)),
+            _ => Entrada::de_evento(ev, Point2D::new(self.mx, self.my)),
+        };
+        let salida = self.d.vuelta(&entrada, 0);
+        for &f in salida.funciones() {
+            match f {
+                0..=2 => self.pendiente[f as usize] = true,
+                // La casilla y el deslizador: su valor se lee al dibujar.
+                _ => {}
             }
         }
     }
@@ -632,16 +703,13 @@ impl App {
         if self.saliendo {
             return false;
         }
+        if self.calibrado_para != self.usar_claro as u8 {
+            self.calibrar(s);
+        }
         self.recolectar_danio();
         if !self.danio.hay_cambios() {
             self.skips += 1;
             return false;
-        }
-
-        if self.calibrado_para != self.usar_claro as u8 {
-            self.calibrar(s);
-            // El buffer quedó con el frame de calibración: hay que pintarlo entero.
-            self.danio.marcar_todo();
         }
 
         // Lo que muestra la barra queda fijo durante todo el dibujo.
@@ -658,18 +726,13 @@ impl App {
         self.danio_ventana.limpiar();
         // 2. Armar la salida: ventana copiada + widgets encima + cursor.
         let a_pintar = self.danio.a_pintar();
-        let centro = self.color_cursor();
+        let puntero = Point2D::new(self.mx, self.my);
         for r in a_pintar.rects() {
             let (comp, esc) = (&mut self.comp, &self.escritorio);
             comp.componer(s, *r, en_orden(esc));
-            dibujar_cursor(&s.con_recorte(*r), self.mx, self.my, centro);
+            dibujar_puntero(&s.con_recorte(*r), puntero);
         }
         true
-    }
-
-    fn color_cursor(&self) -> Rgb {
-        // Rojo mientras algo está agarrado.
-        if self.cursor_prev.2 { Rgb::new(255, 90, 90) } else { self.tema().focus }
     }
 
     /// Marca una zona de la ventana (cambió ella misma) y la de la salida.
@@ -680,10 +743,10 @@ impl App {
 
     /// Dibuja de nuevo todas las capas de los widgets (tema nuevo o flags perdidos).
     fn rasterizar_widgets(&mut self) {
-        let paleta = if self.usar_claro { &self.tema_claro.paleta } else { &self.tema_oscuro.paleta };
+        let paleta = self.paleta();
         for o in self.escritorio.objetos.iter() {
             let w = con(o, &self.escritorio);
-            if self.comp.rasterizar_todo(&w, paleta).is_err() {
+            if self.comp.rasterizar_todo(&w, &paleta).is_err() {
                 self.sin_lugar = true;
             }
             let (antes, ahora) = self.comp.tomar_danio(&w);
@@ -702,11 +765,9 @@ impl App {
     /// Acciones de los botones del showroom y contenido dinámico.
     fn acciones(&mut self) {
         for bi in 0..NBOT {
-            let Some(b) = self.win.panel.botones[bi].as_mut() else { continue };
-            if !b.presionado {
+            if !self.pendiente[bi] {
                 continue;
             }
-            b.presionado = false;
             // El botón envía un Request al escritorio para calcular.
             let flags = match bi {
                 0 => COMPUTO_LINEA,
@@ -715,9 +776,9 @@ impl App {
             };
             let req = EventoRegistro::request_con_flags(bi as u8, 0, flags, 100);
             if !self.escritorio.bus.publicar_registro(req) {
-                b.presionado = true; // Bus lleno: el pedido queda para la vuelta siguiente.
-                continue;
+                continue; // Bus lleno: el pedido queda para la vuelta siguiente.
             }
+            self.pendiente[bi] = false;
             if let Some(res) = self.escritorio.procesar_un_evento() {
                 self.ultimo_resultado = res;
             }
@@ -725,9 +786,8 @@ impl App {
             match bi {
                 0 => self.usar_claro = !self.usar_claro,
                 1 => {
-                    if let Some(c) = self.win.panel.checkboxes[0].as_mut() {
-                        c.marcado = !c.marcado;
-                    }
+                    let v = if self.malla_visible() { Q64::CERO } else { Q64::UNO };
+                    let _ = self.d.poner_valor(fila::CASILLA, v);
                 }
                 _ => self.saliendo = true,
             }
@@ -782,7 +842,16 @@ impl App {
 
     /// Cambios → flags → daño.
     fn recolectar_danio(&mut self) {
-        // Los objetos convierten sus bits `sucio` en flags del bus...
+        // Las piezas del catálogo y los objetos convierten lo que les cambió en flags del bus...
+        for e in 0..TENSORES as u8 {
+            let m = self.d.tomar_cambios(e);
+            // La vista anota dónde está el puntero (para su módulo): eso no se ve. Lo que muestra
+            // lo sigue su firma.
+            if m != 0 && e != fila::VISTA {
+                // Lleno: el bus lo cuenta en perdidos() y la vuelta repinta todo.
+                let _ = self.bus_capas.publicar_cambio_capa(ID_PIEZA_BASE + e, m.trailing_zeros() as u8);
+            }
+        }
         self.escritorio.publicar_cambios(&self.bus_capas);
         // ...y el dibujo los consume: cada uno marca su zona vieja y nueva.
         while let Some(ev) = self.bus_capas.recibir() {
@@ -791,11 +860,10 @@ impl App {
                 continue;
             }
             let (id, capa) = (flag.entidad(), flag.matriz());
-            let bi = id.wrapping_sub(ID_BOTON_BASE) as usize;
-            if bi < NBOT && capa >= 1 {
-                // Los botones del panel son parte de la ventana.
-                self.capa_actual[bi] = capa - 1;
-                if let Some(r) = self.win.panel.botones[bi].as_ref().map(|b| rect_sprite(b.rect())) {
+            let pieza = id.wrapping_sub(ID_PIEZA_BASE);
+            if (pieza as usize) < TENSORES {
+                // Las piezas del catálogo son parte de la ventana.
+                if let Some(r) = self.zona_pieza(pieza) {
                     self.marcar_ventana(r);
                 }
             } else {
@@ -806,9 +874,9 @@ impl App {
             }
         }
         {
-            let paleta = if self.usar_claro { &self.tema_claro.paleta } else { &self.tema_oscuro.paleta };
+            let paleta = self.paleta();
             let (comp, esc, danio) = (&mut self.comp, &self.escritorio, &mut self.danio);
-            if comp.atender_pendientes(self.t, paleta, |i| esc.buscar(i).map(|o| con(o, esc)), |r| danio.marcar(r)).is_err() {
+            if comp.atender_pendientes(self.t, &paleta, |i| esc.buscar(i).map(|o| con(o, esc)), |r| danio.marcar(r)).is_err() {
                 self.sin_lugar = true;
             }
             self.t = self.t.wrapping_add(1);
@@ -819,12 +887,7 @@ impl App {
             self.rasterizar_widgets();
             self.marcar_ventana(Rect::new(0, 0, self.w, self.h));
         }
-        // Lo que no viaja por flags se compara por firma.
-        let f = self.calc_firma_panel();
-        if f != self.firma_panel {
-            self.firma_panel = f;
-            self.marcar_ventana(self.win.rect().outset(MARGEN_PANEL));
-        }
+        // Lo que no viaja por flags (el contenido de la vista) se compara por firma.
         let f = self.calc_firma_vista();
         if f != self.firma_vista {
             self.firma_vista = f;
@@ -846,22 +909,6 @@ impl App {
             self.firma_barra = f;
             self.marcar_ventana(self.barra);
         }
-    }
-
-    /// Estado visible del panel (sin los botones: esos van por flags).
-    fn calc_firma_panel(&self) -> u64 {
-        let mut vals = [0i32; 24];
-        let mut n = 0;
-        for c in self.win.panel.checkboxes.iter().flatten() {
-            vals[n] = c.marcado as i32 | (c.hover as i32) << 1 | (c.focus as i32) << 2;
-            n += 1;
-        }
-        for sl in self.win.panel.sliders.iter().flatten() {
-            vals[n] = sl.valor as i32;
-            vals[n + 1] = sl.hover as i32 | (sl.focus as i32) << 1;
-            n += 2;
-        }
-        firma(&vals[..n])
     }
 
     fn calc_firma_vista(&self) -> u64 {
@@ -912,40 +959,13 @@ impl App {
         self.escritorio.activar(Some(id));
     }
 
-    /// Cache de sprites: cada (botón × estado) se rasteriza UNA vez por tema.
+    /// Ajusta las capas a la pantalla y al tema: el formato de color de la pantalla, y todo
+    /// dibujado de nuevo (la ventana entera y las capas de los widgets).
     pub fn calibrar(&mut self, pantalla: &Surface) {
-        // Las capas usan el formato de color de la pantalla.
         if self.comp.fijar_formato(pantalla).is_err() {
             self.sin_lugar = true;
         }
-        // Se trabaja en la capa de la ventana; después se redibuja entera.
-        let s = &self.comp.ventana();
-        let tema = if self.usar_claro { &self.tema_claro } else { &self.tema_oscuro };
-        // (a) Frame limpio SIN botones ni cursor: el parche capturado es solo el
-        //     fondo estático del panel alrededor de cada botón.
-        s.clear(tema.fondo_app);
-        self.win.draw(s, tema);
-        for bi in 0..NBOT {
-            let Some(b) = self.win.panel.botones[bi].as_ref() else { continue };
-            let r = b.rect();
-            if let Some(parche) = s.sub(rect_sprite(r)) {
-                for ei in 0..ESTADOS {
-                    self.sprite(bi, ei).copiar_de(&parche);
-                }
-            }
-            // (b) Rasterizar cada estado: estilo + texto, como Button::draw.
-            for ei in 0..ESTADOS {
-                let base = ei % 3; // 0=NORMAL 1=HOVER 2=PRESIONADO
-                let estado = estado_de(base == 2, base == 1, ei >= 3);
-                let sp = self.sprite(bi, ei);
-                sp.pintar_estilo(Rect::new(8, 8, r.w, r.h), tema.corner_radius, &tema.boton, estado);
-                let wt = ancho_texto(b.obj.nombre) as i32;
-                let ht = alto_texto() as i32;
-                dibujar_texto(&sp, 8 + (r.w as i32 - wt) / 2, 8 + (r.h as i32 - ht) / 2, b.obj.nombre, tema.texto);
-            }
-        }
         self.calibrado_para = self.usar_claro as u8;
-        // Tema nuevo: la ventana entera y todas las capas de los widgets.
         self.marcar_ventana(Rect::new(0, 0, self.w, self.h));
         self.rasterizar_widgets();
     }
@@ -953,133 +973,96 @@ impl App {
     // ── Dibujo ───────────────────────────────────────────────────────
 
     /// La escena completa desde cero: la ventana dibujada de nuevo, los
-    /// widgets encima con sus capas y el cursor (referencia de las pruebas y
+    /// widgets encima con sus capas y el puntero (referencia de las pruebas y
     /// de las capturas; el frame normal copia la capa de la ventana).
     pub fn escena(&self, s: &Surface) {
         self.dibujar_ventana(s);
         self.comp.poner_widgets(s, s.bounds(), en_orden(&self.escritorio));
-        dibujar_cursor(s, self.mx, self.my, self.color_cursor());
+        dibujar_puntero(s, Point2D::new(self.mx, self.my));
     }
 
     /// La ventana (la capa de abajo): todo lo que no flota. Se llama con el
     /// recorte puesto en la zona que cambió.
     fn dibujar_ventana(&self, s: &Surface) {
-        let tema = self.tema();
+        let p = self.paleta();
         // Fondo: borra lo que hubiera en la zona.
-        s.clear(tema.fondo_app);
-        self.dibujar_vista(s, tema);
-        // Ventana showroom con acabado por capas.
-        self.win.draw(s, tema);
-        // Botones: blit del sprite de la capa que indicó el último flag.
-        for bi in 0..NBOT {
-            if let Some(b) = self.win.panel.botones[bi].as_ref() {
-                let r = rect_sprite(b.rect());
-                s.blit(r.x, r.y, &self.sprite(bi, self.capa_actual[bi] as usize));
-            }
-        }
-        self.dibujar_barra(s, tema);
+        s.clear(p.escritorio);
+        let mut estado = Linea::<LARGO_ESTADO>::nueva();
+        self.escribir_estado(&mut estado);
+        let ancho = self.d.lugar(fila::ESTADO).map_or(0, |l| l[2] as i32);
+        let estado = lo_que_entra(estado.como_str(), ancho, &Fuente::NORMAL);
+        // P: la ventana activa en un plano de la placa (se ve igual; la mueve la placa).
+        let (plano, color) = match (self.plano, self.falla_plano) {
+            (Some(_), _) => ("Plano: sí (la mueve la placa)", p.acento),
+            (None, Some(m)) => (m, p.destructivo),
+            (None, None) => ("Plano: no (P)", p.texto_tenue),
+        };
+        let ancho = self.d.lugar(fila::PLANO).map_or(0, |l| l[2] as i32);
+        let plano = lo_que_entra(plano, ancho, &Fuente::NORMAL);
+        dibujar_todos_con(s, &p, &self.d, &[estado, plano], &DelDemo { app: self, plano: color });
     }
 
-    /// Vista cartesiana: malla cada `paso` px, ejes por el origen y el boceto.
-    fn dibujar_vista(&self, s: &Surface, tema: &Theme) {
-        let v = self.vista;
-        if v.intersect(&s.bounds()).is_none() {
-            return;
+    /// Los números de la barra: el ratón, la malla, el boceto y los contadores.
+    fn escribir_estado(&self, t: &mut Linea<LARGO_ESTADO>) {
+        use core::fmt::Write;
+        let _ = write!(t, "Mouse: {} {}   Paso: {}   Pan: {} {}   Pts: {}", self.mx, self.my, self.paso_malla(), self.off_x, self.off_y, self.n_pts);
+        if self.n_pts > 0 {
+            let (ux, uy) = self.pts[self.n_pts - 1];
+            let _ = write!(t, " ({} {})", ux / UNI, uy / UNI);
         }
-        s.fill_rounded_rect(v, tema.corner_radius, tema.fondo_panel);
-        s.stroke_rounded_rect(v, tema.corner_radius, 1, tema.borde);
-        let sc = s.con_recorte(v.inset(2));
-        let interior = sc.bounds();
+        // Capas de widgets dibujadas: mover o rotar una ventana no las aumenta. Skip: frames
+        // dormidos desde el último dibujo (descanso por flag).
+        let capas = if self.sin_lugar { "Capas (sin lugar!)" } else { "Capas" };
+        let _ = write!(
+            t,
+            "   Rast: {}   {}: {}   Esc: {}   Win: {}   Skip: {}",
+            self.rast_mostrado,
+            capas,
+            self.capas_mostrado,
+            self.ultimo_resultado,
+            self.ventanas_visibles(),
+            self.skips_mostrado
+        );
+    }
+
+    /// El contenido de la vista cartesiana: malla cada `paso` px, ejes por el origen y el
+    /// boceto. `s` viene recortada al interior de la vista.
+    fn dibujar_malla(&self, s: &Surface, p: &Paleta) {
+        let interior = s.bounds();
         if interior.is_empty() {
             return;
         }
         let paso = self.paso_malla();
         let (ox, oy) = self.origen();
         if self.malla_visible() {
-            let c = mezcla(tema.borde, tema.fondo_panel, 140);
+            let c = mezcla(p.texto_tenue, p.vista, 70);
             // Primera línea visible: el múltiplo de `paso` (desde el origen) más a la izquierda.
             let mut x = ox - (ox - interior.x).div_euclid(paso) * paso;
             while (x as i64) < interior.right() {
-                sc.fill_rect(Rect::new(x, interior.y, 1, interior.h), c);
+                s.fill_rect(Rect::new(x, interior.y, 1, interior.h), c);
                 x += paso;
             }
             let mut y = oy - (oy - interior.y).div_euclid(paso) * paso;
             while (y as i64) < interior.bottom() {
-                sc.fill_rect(Rect::new(interior.x, y, interior.w, 1), c);
+                s.fill_rect(Rect::new(interior.x, y, interior.w, 1), c);
                 y += paso;
             }
         }
         // Ejes.
-        let eje = mezcla(tema.focus, tema.fondo_panel, 200);
-        sc.fill_rect(Rect::new(ox, interior.y, 1, interior.h), eje);
-        sc.fill_rect(Rect::new(interior.x, oy, interior.w, 1), eje);
+        let eje = mezcla(p.acento, p.vista, 200);
+        s.fill_rect(Rect::new(ox, interior.y, 1, interior.h), eje);
+        s.fill_rect(Rect::new(interior.x, oy, interior.w, 1), eje);
         // Boceto: los puntos unidos en orden.
-        let a_pantalla = |p: (i32, i32)| (ox + p.0 * paso / UNI, oy + p.1 * paso / UNI);
+        let a_pantalla = |q: (i32, i32)| (ox + q.0 * paso / UNI, oy + q.1 * paso / UNI);
         for i in 1..self.n_pts {
             let (x0, y0) = a_pantalla(self.pts[i - 1]);
             let (x1, y1) = a_pantalla(self.pts[i]);
-            sc.draw_line(x0, y0, x1, y1, tema.texto);
+            s.draw_line(x0, y0, x1, y1, p.texto);
         }
-        for p in &self.pts[..self.n_pts] {
-            let (x, y) = a_pantalla(*p);
-            sc.fill_circle(x, y, 4, tema.focus);
+        for q in &self.pts[..self.n_pts] {
+            let (x, y) = a_pantalla(*q);
+            s.fill_circle(x, y, 4, p.acento);
         }
-    }
-
-    fn dibujar_barra(&self, s: &Surface, tema: &Theme) {
-        let barra = self.barra;
-        if barra.intersect(&s.bounds()).is_none() {
-            return;
-        }
-        s.fill_rounded_rect(barra, 6, tema.fondo_panel);
-        s.stroke_rounded_rect(barra, 6, 1, tema.borde);
-        // Todo el texto queda dentro de la barra (lo que no entra, se corta).
-        let s = &s.con_recorte(barra.inset(2));
-        let ytxt = barra.y + (barra.h as i32 - alto_texto() as i32) / 2;
-        let campo = |x: &mut i32, nombre: &str| {
-            dibujar_texto(s, *x, ytxt, nombre, tema.texto);
-            *x += ancho_texto(nombre) as i32 + 6;
-        };
-        let mut x = barra.x + 12;
-        campo(&mut x, "Mouse:");
-        x = txt_num(s, x, ytxt, self.mx, tema.focus) + 4;
-        x = txt_num(s, x, ytxt, self.my, tema.focus) + 14;
-        campo(&mut x, "Paso:");
-        x = txt_num(s, x, ytxt, self.paso_malla(), tema.focus) + 14;
-        campo(&mut x, "Pan:");
-        x = txt_num(s, x, ytxt, self.off_x, tema.focus) + 4;
-        x = txt_num(s, x, ytxt, self.off_y, tema.focus) + 14;
-        campo(&mut x, "Pts:");
-        x = txt_num(s, x, ytxt, self.n_pts as i32, tema.focus) + 14;
-        if self.n_pts > 0 {
-            let (ux, uy) = self.pts[self.n_pts - 1];
-            x = txt_num(s, x, ytxt, ux / UNI, tema.texto) + 3;
-            x = txt_num(s, x, ytxt, uy / UNI, tema.texto) + 14;
-        }
-        campo(&mut x, "Rast:");
-        x = txt_num(s, x, ytxt, self.rast_mostrado as i32, tema.focus) + 14;
-        // Capas de widgets dibujadas: mover o rotar una ventana no las aumenta.
-        campo(&mut x, if self.sin_lugar { "Capas (sin lugar!):" } else { "Capas:" });
-        x = txt_num(s, x, ytxt, self.capas_mostrado as i32, tema.focus) + 14;
-        campo(&mut x, "Esc:");
-        x = txt_num(s, x, ytxt, self.ultimo_resultado as i32, tema.focus) + 14;
-        campo(&mut x, "Win:");
-        x = txt_num(s, x, ytxt, self.ventanas_visibles() as i32, tema.focus) + 14;
-        // Frames dormidos desde el último dibujo (descanso por flag).
-        campo(&mut x, "Skip:");
-        x = txt_num(s, x, ytxt, self.skips_mostrado as i32, tema.focus) + 14;
-        // P: la ventana activa en un plano de la placa (se ve igual; la mueve la placa).
-        campo(&mut x, "Plano:");
-        let (texto, color) = match (self.plano, self.falla_plano) {
-            (Some(_), _) => ("sí (la mueve la placa)", tema.focus),
-            (None, Some(m)) => (m, Rgb::new(240, 110, 90)),
-            (None, None) => ("no (P)", tema.texto),
-        };
-        dibujar_texto(s, x, ytxt, texto, color);
-
-        let ayuda = "ESC: salir";
-        let xa = barra.right() as i32 - ancho_texto(ayuda) as i32 - 4;
-        dibujar_texto(s, xa, ytxt, ayuda, tema.texto);
     }
 }
 

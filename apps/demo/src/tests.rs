@@ -22,7 +22,7 @@ fn surf(b: &mut [u32]) -> Surface {
 /// App con su memoria de capas (de `Vec`, solo en pruebas).
 fn app_nueva() -> App {
     let (pv, pb, pc) = Memoria::tamanos(W, H);
-    App::nuevo(W, H, Memoria { ventana: Vec::leak(vec![0u32; pv]), bloques: Vec::leak(vec![0u32; pb]), contenido: Vec::leak(vec![0u32; pc]) }).unwrap()
+    App::nuevo(W, H, Memoria { ventana: Vec::leak(vec![0u32; pv]), bloques: Vec::leak(vec![0u32; pb]), contenido: Vec::leak(vec![0u32; pc]), tensores: Vec::leak(vec![TensorWidget::nuevo(); TENSORES]) }).unwrap()
 }
 
 /// Generador xorshift: reproducible, sin dependencias.
@@ -79,8 +79,10 @@ fn rect_de(app: &App, id: u8) -> Option<Rect> {
     app.escritorio.buscar(id).filter(|o| o.es_visible()).map(|o| o.rect_marco())
 }
 
+/// El centro del botón `bi` del showroom (Tema, Malla, Salir).
 fn centro_boton(app: &App, bi: usize) -> Point2D {
-    app.win.panel.botones[bi].as_ref().unwrap().rect().centro()
+    let [x, y, w, h] = app.d.lugar(fila::TEMA + bi as u8).unwrap();
+    Rect::new(x as i32, y as i32, w as u32, h as u32).centro()
 }
 
 /// Un evento aleatorio, sesgado hacia lo interesante (ventanas, botones, vista).
@@ -165,7 +167,7 @@ fn simular(semilla: u64, pasos: u32) -> u32 {
     pant.frames
 }
 
-/// Corre en un hilo con pila grande: la App lleva el pool de sprites adentro.
+/// Corre en un hilo con pila grande: la App es grande (el bus, el registro de objetos).
 fn con_pila_grande(f: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new().stack_size(64 << 20).spawn(f).unwrap().join().unwrap();
 }
@@ -227,7 +229,7 @@ fn escenario_guiado() {
         let antes = app.escritorio.capa(10, 1).unwrap().to_vec();
         paso(&mut app, &mut pant, Evento::TeclaPresionada(tecla::KEY_TAB as u32), "tab");
         assert_eq!(app.escritorio.capa(10, 1).unwrap(), &antes[..]);
-        // Cambiar el tema con el botón (recalibra los sprites).
+        // Cambiar el tema con el botón (dibuja todo de nuevo).
         let b = centro_boton(&app, 0);
         paso(&mut app, &mut pant, Evento::MouseMove(b), "ir a Tema");
         paso(&mut app, &mut pant, Evento::MouseClick(b), "clic Tema");
@@ -337,5 +339,48 @@ fn p_sube_la_ventana_activa_a_un_plano_y_la_baja() {
         app.evento(&Evento::TeclaPresionada(tecla::KEY_R as u32));
         app.evento(&Evento::TeclaPresionada(tecla::KEY_P as u32));
         assert!(app.plano().is_none(), "los planos no giran");
+    });
+}
+
+
+/// Las piezas del catálogo hacen lo suyo: Malla y la casilla prenden y apagan la malla, la rueda
+/// mueve el deslizador del paso y la ✕ de la ventana sale. Cada cuadro, igual que redibujar todo.
+#[test]
+fn las_piezas_del_catalogo() {
+    con_pila_grande(|| {
+        let mut app = app_nueva();
+        let mut pant = Pantalla::nueva();
+        pant.frame(&mut app, "inicio");
+        let clic = |app: &mut App, pant: &mut Pantalla, p: Point2D, que: &str| {
+            for ev in [Evento::MouseMove(p), Evento::MouseClick(p), Evento::MouseSuelto(p)] {
+                app.evento(&ev);
+                pant.frame(app, que);
+            }
+        };
+        let centro = |app: &App, e: u8| {
+            let [x, y, w, h] = app.d.lugar(e).unwrap();
+            Rect::new(x as i32, y as i32, w as u32, h as u32)
+        };
+        assert!(app.malla_visible());
+        let malla = centro_boton(&app, 1);
+        clic(&mut app, &mut pant, malla, "Malla");
+        assert!(!app.malla_visible(), "Malla la apaga");
+        let c = centro(&app, fila::CASILLA);
+        clic(&mut app, &mut pant, Point2D::new(c.x + 10, c.y + c.h as i32 / 2), "casilla");
+        assert!(app.malla_visible(), "la casilla la prende");
+        // La rueda: el paso del deslizador.
+        assert_eq!(app.paso_malla(), 40);
+        app.evento(&Evento::Rueda(-1));
+        pant.frame(&mut app, "rueda");
+        assert_eq!(app.paso_malla(), 44);
+        assert_eq!(app.d.valor(fila::PASO), Some(Q64::de_entero(44)));
+        // La ✕ de la ventana del muestrario.
+        let v = centro(&app, fila::VENTANA);
+        let x = Point2D::new(v.right() as i32 - 11 - 12, v.y + 11 + 12);
+        for ev in [Evento::MouseMove(x), Evento::MouseClick(x), Evento::MouseSuelto(x)] {
+            app.evento(&ev);
+        }
+        assert!(!app.frame(&surf(&mut pant.bufs[pant.trasero])));
+        assert!(app.quiere_salir(), "la ✕ sale");
     });
 }

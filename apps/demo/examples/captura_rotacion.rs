@@ -1,10 +1,10 @@
 //! Captura PNG de la corrección de rotación: ventanas del escritorio giradas
 //! y ampliadas SIN agujeros en el contenido, con la barra de título más
-//! grande (estilo Adwaita, la ventana es lo principal).
+//! grande (la ventana es lo principal).
 //!
 //!     cargo run --release -p demo --example captura_rotacion -- captura_rotacion.png
 
-use demo::{App, Memoria};
+use demo::{App, Memoria, TensorWidget, TENSORES};
 use motor::q64::Q64;
 use rustgraph_png::guardar_surface_png;
 use rustgraph_render::Surface;
@@ -18,9 +18,9 @@ fn main() {
     // SAFETY: buf vive mientras viva la Surface.
     let s = unsafe { Surface::new(buf.as_mut_ptr(), W, H, W, 16, 8, 0) };
 
-    // App con tema OSCURO (usar_claro = false por defecto) → estilo Adwaita-like.
+    // App con tema oscuro (usar_claro = false por defecto).
     let (pv, pb, pc) = Memoria::tamanos(W, H);
-    let mem = Memoria { ventana: Vec::leak(vec![0u32; pv]), bloques: Vec::leak(vec![0u32; pb]), contenido: Vec::leak(vec![0u32; pc]) };
+    let mem = Memoria { ventana: Vec::leak(vec![0u32; pv]), bloques: Vec::leak(vec![0u32; pb]), contenido: Vec::leak(vec![0u32; pc]), tensores: Vec::leak(vec![TensorWidget::nuevo(); TENSORES]) };
     let mut app = Box::new(App::nuevo(W, H, mem).expect("capas"));
     // Ventana 11: girada 45° y ampliada 2× (el caso que dejaba agujeros y,
     // ampliado más aún, mataba el proceso con el índice fuera de rango).

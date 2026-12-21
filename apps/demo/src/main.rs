@@ -13,11 +13,12 @@ entry!(run);
 /// Espera cuando no hay nada que dibujar.
 const REPOSO_NS: u64 = 1_000_000;
 
-/// `n` píxeles de memoria anónima (el kernel la entrega en cero).
-fn reservar(n: usize) -> Option<&'static mut [u32]> {
-    let p = kernel::mmap_anon(n.checked_mul(4)?.max(1)).ok()?;
-    // SAFETY: memoria nueva, alineada a página, en cero y válida todo el programa.
-    Some(unsafe { core::slice::from_raw_parts_mut(p as *mut u32, n) })
+/// `n` cosas de memoria anónima (el kernel la entrega en cero).
+fn reservar<T>(n: usize) -> Option<&'static mut [T]> {
+    let p = kernel::mmap_anon(n.checked_mul(core::mem::size_of::<T>())?.max(1)).ok()?;
+    // SAFETY: memoria nueva, alineada a página, en cero y válida todo el programa. Los píxeles
+    // aceptan el cero; los tensores los inicializa el director al cargar la tabla.
+    Some(unsafe { core::slice::from_raw_parts_mut(p as *mut T, n) })
 }
 
 /// El motivo de una falla de la placa, corto, para la barra del demo.
@@ -51,13 +52,15 @@ fn run() -> i32 {
         eprintln!("rustgraph: sin caché de letras (no hubo memoria)");
     }
 
-    // Memoria grande: la capa de la ventana y los bloques de las capas.
+    // Memoria grande: la capa de la ventana, los bloques de las capas y los tensores.
     let (px_ventana, px_bloques, celdas) = Memoria::tamanos(w, h);
-    let (Some(ventana), Some(bloques), Some(contenido)) = (reservar(px_ventana), reservar(px_bloques), reservar(celdas)) else {
+    let (Some(ventana), Some(bloques), Some(contenido), Some(tensores)) =
+        (reservar(px_ventana), reservar(px_bloques), reservar(celdas), reservar(demo::TENSORES))
+    else {
         eprintln!("rustgraph: no hay memoria para las capas");
         return 4;
     };
-    let mut app = match App::nuevo(w, h, Memoria { ventana, bloques, contenido }) {
+    let mut app = match App::nuevo(w, h, Memoria { ventana, bloques, contenido, tensores }) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("rustgraph: capas: {e:?}");

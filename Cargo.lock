@@ -118,11 +118,13 @@ dependencies = [
  "kernel",
  "motor",
  "rt",
+ "rustgraph-aspecto",
+ "rustgraph-catalogo",
+ "rustgraph-interfaz",
+ "rustgraph-logica",
  "rustgraph-png",
  "rustgraph-render",
  "rustgraph-texto",
- "rustgraph-ui",
- "rustgraph-widgets",
 ]
 
 [[package]]
