@@ -20,7 +20,7 @@ use cam_biblioteca::dxf::{self, ErrorDxf, ItemDxf};
 use rustgraph_interfaz::{solo_lineas, LineasFijas};
 use rustgraph_logica::Relaciones;
 use componentes::teclado::{codigo, Teclado};
-use componentes::vista::{Camara, PasoVentana, ZoomVentana, INDICACION_VENTANA, VENTANA_MIN};
+use componentes::vista::{Camara, PasoVentana, ZoomVentana, VENTANA_MIN};
 use croquis::extrusion::{self, Direccion, TipoExtrusion, TramoContorno, MAX_CONTORNO, MAX_POLIGONO};
 use croquis::transformar::{self as tr, Transformacion};
 use croquis::restriccion::{signo_de, signo_tangente};
@@ -50,14 +50,15 @@ const SELECCION_MAX: usize = MAX_ENTIDADES;
 mod fuentes;
 mod herr_maquinado;
 pub use fuentes::{FuenteMaquinado, MAX_FUENTES};
+mod carteles;
 mod panel;
 mod trabajo;
 pub use herr_maquinado::HerrCorta;
 /// Los tensores del panel de la izquierda (los toma de la reserva de `main`).
-pub const TENSORES_PANEL: usize = panel::TENSORES;
+pub const TENSORES_PANEL: usize = panel::TENSORES + carteles::TENSORES;
 use herr_maquinado::{HerrMaquinados, ListaHerr};
 pub use trabajo::{Bloque, MATERIALES};
-use trabajo::{EsperaCara, FichaMaterial, Marcas, ZonaFicha, HOJA_BLOQUE};
+use trabajo::{EsperaCara, FichaMaterial, Marcas, HOJA_BLOQUE};
 
 const fn alinear(n: usize) -> usize {
     (n + 15) & !15
@@ -426,7 +427,8 @@ enum Zona {
     CampoAltura,
     CapaAnterior,
     CapaSiguiente,
-    Ficha(ZonaFicha),
+    /// El campo de la medida `i` de la ficha del material.
+    Medida(usize),
 }
 
 /// Qué hace un clic en una fila del árbol.
@@ -737,6 +739,8 @@ pub struct Diseno<'a> {
     /// Las piezas del catálogo del panel: el fondo, el borde, las pestañas, el árbol, la capa y
     /// las propiedades del comando.
     panel: panel::PanelDiseno<'a>,
+    /// Los carteles del lienzo: lo que espera el comando, la ventana de acercar y la pieza a medias.
+    carteles: carteles::Carteles<'a>,
     /// Cómo se ve la pieza en 3D.
     pub estilo: EstiloVista,
     /// Imagen sombreada de la pieza y la cara de cada píxel (del tamaño del
@@ -890,8 +894,10 @@ fn recortar(mut a: (i64, i64), mut b: (i64, i64), r: Rect) -> Option<((i32, i32)
 
 impl<'a> Diseno<'a> {
     /// Crea el diseño en `memoria` (al menos [`bytes_memoria`] bytes).
-    /// El panel de la izquierda toma `tensores` (al menos [`TENSORES_PANEL`]).
+    /// El panel de la izquierda y los carteles del lienzo toman `tensores` (al menos
+    /// [`TENSORES_PANEL`]).
     pub fn nuevo(memoria: &'a mut [u8], teclado: Teclado, tensores: &'a mut [rustgraph_logica::TensorWidget]) -> Option<Self> {
+        let (del_panel, de_carteles) = tensores.split_at_mut(panel::TENSORES);
         let (croquis, resto) = tomar::<Croquis>(memoria)?;
         let mut resto = resto;
         let mut hojas: [Option<&'a mut Croquis>; MAX_HOJAS] = Default::default();
@@ -957,7 +963,8 @@ impl<'a> Diseno<'a> {
             teclado,
             aviso: TextoFijo::vacio(),
             aviso_error: false,
-            panel: panel::PanelDiseno::nuevo(tensores),
+            panel: panel::PanelDiseno::nuevo(del_panel),
+            carteles: carteles::Carteles::nuevo(de_carteles),
             estilo: EstiloVista::Solido,
             capa3d: &mut [],
             caras3d: &mut [],
@@ -5704,6 +5711,12 @@ impl<'a> Diseno<'a> {
             l.elegidos = Point2D::new(r.x + 10, d.y_fin.max(d.mensaje.bottom() as i32 + 16));
             l.resultados = Point2D::new(r.x + 10, d.y_fin + 4);
             l.derecha = r.right() as i32;
+            if self.entrada == Entrada::Material {
+                let f = self.rect_ficha(&d);
+                l.ficha = Point2D::new(f.x, f.y);
+                l.material = FichaMaterial::rect_material(f.x, f.y, f.w);
+                l.medidas = [0, 1, 2].map(|i| FichaMaterial::rect_medida(i, f.x, f.y, f.w));
+            }
         }
         l
     }
@@ -5728,7 +5741,7 @@ impl<'a> Diseno<'a> {
         let propiedades = if comando {
             let d = self.disposicion();
             let resultados = self.n_resultados();
-            panel::Propiedades { campo: d.campo.is_some(), altura: d.campo_altura.is_some(), direccion: d.direccion.is_some(), fusionar: d.fusionar.is_some(), herr: d.herr.is_some(), tipo: d.tipo.is_some(), elegidos: self.usa_seleccion() && resultados == 0, resultados }
+            panel::Propiedades { campo: d.campo.is_some(), altura: d.campo_altura.is_some(), direccion: d.direccion.is_some(), fusionar: d.fusionar.is_some(), herr: d.herr.is_some(), tipo: d.tipo.is_some(), elegidos: self.usa_seleccion() && resultados == 0, resultados, material: self.entrada == Entrada::Material }
         } else {
             panel::Propiedades::default()
         };
@@ -5757,6 +5770,7 @@ impl<'a> Diseno<'a> {
             let k = t[..n].iter().position(|&t| t == self.herr_elegida).unwrap_or(0);
             self.panel.opciones(panel::fila::HERR, n, k);
             self.panel.marcar_fusionar(self.fusionar);
+            self.panel.opciones(panel::fila::MATERIAL, trabajo::MATERIALES.len(), self.ficha.tipo);
         }
     }
 
@@ -5776,6 +5790,10 @@ impl<'a> Diseno<'a> {
             }
             panel::Pedido::Fusionar(si) => {
                 self.fusionar = si;
+                return;
+            }
+            panel::Pedido::Material(k) => {
+                self.ficha.tipo = k.min(trabajo::MATERIALES.len() - 1);
                 return;
             }
             panel::Pedido::Herr(k) => {
@@ -6077,8 +6095,8 @@ impl<'a> Diseno<'a> {
             let d = self.disposicion();
             if self.entrada == Entrada::Material {
                 let r = self.rect_ficha(&d);
-                if let Some(z) = self.ficha.zona_en(p, r.x, r.y, r.w) {
-                    return Some(Zona::Ficha(z));
+                if let Some(i) = self.ficha.medida_en(p, r.x, r.y, r.w) {
+                    return Some(Zona::Medida(i));
                 }
             }
             let candidatos = [(d.campo, Zona::CampoTexto), (d.campo_altura, Zona::CampoAltura)];
@@ -6107,6 +6125,15 @@ impl<'a> Diseno<'a> {
     #[cfg(test)]
     pub fn centro_tipo(&self) -> Option<Point2D> {
         self.disposicion().tipo.map(|r| r.centro())
+    }
+
+    /// Centro de la lista de los materiales de la ficha (para las pruebas).
+    #[cfg(test)]
+    pub fn centro_material(&self) -> Option<Point2D> {
+        (self.entrada == Entrada::Material).then(|| {
+            let f = self.rect_ficha(&self.disposicion());
+            FichaMaterial::rect_material(f.x, f.y, f.w).centro()
+        })
     }
 
     /// Centro de la opción `k` de la lista abierta del panel (para las pruebas).
@@ -6171,8 +6198,7 @@ impl<'a> Diseno<'a> {
             }
             Zona::CapaAnterior => self.accion(Accion::CapaAnterior),
             Zona::CapaSiguiente => self.accion(Accion::CapaSiguiente),
-            Zona::Ficha(ZonaFicha::Tipo(i)) => self.ficha.tipo = i,
-            Zona::Ficha(ZonaFicha::Medida(i)) => self.ficha.enfocar(i),
+            Zona::Medida(i) => self.ficha.enfocar(i),
             Zona::Fila(i) => {
                 let mut accion = FilaAccion::Nada;
                 self.filas(|k, f| {
@@ -7042,43 +7068,32 @@ impl<'a> Diseno<'a> {
             self.dibujar_restricciones(&sl, p, lienzo);
             self.dibujar_vista_previa(&sl, p, lienzo);
         }
-        self.dibujar_pedido(&sl, p, lienzo);
         self.dibujar_triedro(&sl, p, lienzo);
         if self.ventana.activo() {
             self.ventana.dibujar(&sl, self.raton, p.acento);
-            let w = ancho_texto_con(INDICACION_VENTANA, &Fuente::NEGRITA) + 32;
-            let r = Rect::new(lienzo.x + (lienzo.w as i32 - w as i32) / 2, lienzo.y + 56, w, 34);
-            sl.fill_rounded_rect(r, 8, p.acento);
-            dibujar_texto_con(&sl, r.x + 16, r.y + 8, INDICACION_VENTANA, &Fuente::NEGRITA, p.sobre_acento);
         }
-        if let Some(motivo) = self.pieza_incompleta() {
-            // Donde se está mirando: una pieza a medias no puede pasar por entera.
-            let r = Rect::new(lienzo.x + 8, lienzo.bottom() as i32 - 78, lienzo.w.saturating_sub(16), 34);
-            sl.fill_rounded_rect(r, 8, p.destructivo);
-            dibujar_texto_con(&sl, r.x + 12, r.y + 8, motivo, &Fuente::PEQUENA, Rgb::new(255, 255, 255));
-        }
+        // Los carteles: lo que espera el comando y, donde se está mirando, si la pieza quedó a
+        // medias (no puede pasar por entera).
+        let (pedido, ventana, incompleta) = (self.pedido(), self.ventana.activo(), self.pieza_incompleta());
+        self.carteles.dibujar(s, p, lienzo, pedido, ventana, incompleta);
         if self.en_comando() {
             self.dibujar_listas_panel(s, p);
         }
     }
 
-    /// Lo que espera el comando, donde se está mirando: arriba del lienzo.
-    fn dibujar_pedido(&self, s: &Surface, p: &Paleta, lienzo: Rect) {
+    /// Lo que espera el comando: el cartel de arriba del lienzo.
+    fn pedido(&self) -> Option<&'static str> {
         let trabajo = self.bloque.is_some();
         let texto = match (self.esperando_contorno, self.esperando_cara) {
             (_, EsperaCara::Sketch(_)) if self.vista3d => "Sketch: clic en una cara del material  (Esc cancela)",
-            _ if self.vista3d => return,
+            _ if self.vista3d => return None,
             (Some(TipoExtrusion::Saliente), _) if trabajo => "Cortar alrededor: clic adentro del contorno  (Esc cancela)",
             (Some(_), _) if trabajo => "Cortar adentro: clic adentro del contorno  (Esc cancela)",
             (Some(TipoExtrusion::Saliente), _) => "Extruir: clic adentro del contorno  (Esc cancela)",
             (Some(_), _) => "Cortar: clic adentro del contorno  (Esc cancela)",
-            _ => return,
+            _ => return None,
         };
-        let w = ancho_texto_con(texto, &Fuente::NEGRITA) + 32;
-        // Debajo de la barra flotante de la vista.
-        let r = Rect::new(lienzo.x + (lienzo.w as i32 - w as i32) / 2, lienzo.y + 56, w, 34);
-        s.fill_rounded_rect(r, 8, p.acento);
-        dibujar_texto_con(s, r.x + 16, r.y + 8, texto, &Fuente::NEGRITA, p.sobre_acento);
+        Some(texto)
     }
 
     /// Con Elegir, el área cerrada bajo el ratón (si no hay una figura) se

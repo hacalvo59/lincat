@@ -23,7 +23,7 @@ pub const MATERIALES: [&str; 8] = ["MDF", "Contrachapado", "Madera blanda", "Mad
 /// Las medidas más grandes que se aceptan (mm).
 const MEDIDA_MAXIMA: i64 = 10_000;
 
-const ETIQUETAS: [&str; 3] = ["Largo X (mm)", "Ancho Y (mm)", "Espesor Z (mm)"];
+pub(super) const ETIQUETAS: [&str; 3] = ["Largo X (mm)", "Ancho Y (mm)", "Espesor Z (mm)"];
 
 /// El material del trabajo.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -134,7 +134,8 @@ pub(super) fn nombre_cara(c: CaraMecanizado) -> &'static str {
     }
 }
 
-/// La ficha del material: cuál y sus tres medidas.
+/// La ficha del material: cuál y sus tres medidas. El título, la lista de los materiales y el
+/// nombre de cada medida son del panel ([`super::panel`]); los tres campos, de acá.
 /// Los tres campos de las medidas, declarados (del catálogo: los lleva el director).
 static MEDIDAS: Relaciones<3, 0> = solo_lineas();
 
@@ -142,13 +143,6 @@ pub(super) struct FichaMaterial {
     pub tipo: usize,
     pub campos: LineasFijas<3>,
     pub foco: usize,
-}
-
-/// Qué se tocó en la ficha.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(super) enum ZonaFicha {
-    Tipo(usize),
-    Medida(usize),
 }
 
 impl FichaMaterial {
@@ -169,36 +163,25 @@ impl FichaMaterial {
         self.campos.enfocar(Some(i as u8));
     }
 
-    fn rect(z: ZonaFicha, x: i32, y: i32, w: u32) -> Rect {
-        match z {
-            ZonaFicha::Tipo(i) => Rect::new(x + (i % 2) as i32 * (w as i32 / 2 + 2), y + 20 + (i / 2) as i32 * 28, w / 2 - 2, 24),
-            ZonaFicha::Medida(i) => Rect::new(x, y + 20 + 4 * 28 + 30 + i as i32 * 54, w, 28),
-        }
+    /// La lista de los materiales, con la ficha arriba a la izquierda en (`x`, `y`) y `w` de ancho.
+    pub fn rect_material(x: i32, y: i32, w: u32) -> Rect {
+        Rect::new(x, y + 22, w, 26)
     }
 
-    fn zonas() -> impl Iterator<Item = ZonaFicha> {
-        (0..MATERIALES.len()).map(ZonaFicha::Tipo).chain((0..3).map(ZonaFicha::Medida))
+    /// El campo de la medida `i` (su nombre va 20 píxeles arriba).
+    pub fn rect_medida(i: usize, x: i32, y: i32, w: u32) -> Rect {
+        Rect::new(x, y + 22 + 34 + 24 + i as i32 * 54, w, 28)
     }
 
-    pub fn zona_en(&self, p: Point2D, x: i32, y: i32, w: u32) -> Option<ZonaFicha> {
-        Self::zonas().find(|&z| Self::rect(z, x, y, w).contains(p))
+    /// La medida en la que cae `p`, si cae en una.
+    pub fn medida_en(&self, p: Point2D, x: i32, y: i32, w: u32) -> Option<usize> {
+        (0..3).find(|&i| Self::rect_medida(i, x, y, w).contains(p))
     }
 
+    /// Los tres campos de las medidas.
     pub fn dibujar(&self, s: &Surface, p: &Paleta, x: i32, y: i32, w: u32) {
-        dibujar_texto_con(s, x, y, "Material", &Fuente::NEGRITA, p.texto);
-        for z in Self::zonas() {
-            let r = Self::rect(z, x, y, w);
-            match z {
-                ZonaFicha::Tipo(i) => {
-                    let sel = i == self.tipo;
-                    s.fill_rounded_rect(r, 5, if sel { p.acento } else { p.control() });
-                    dibujar_texto_con(s, r.x + 7, r.y + 4, MATERIALES[i], &Fuente::PEQUENA, if sel { p.sobre_acento } else { p.texto });
-                }
-                ZonaFicha::Medida(i) => {
-                    dibujar_texto_con(s, r.x, r.y - 20, ETIQUETAS[i], &Fuente::PEQUENA, p.texto_tenue);
-                    self.campos.dibujar_en(s, p, i as u8, r, "");
-                }
-            }
+        for i in 0..3 {
+            self.campos.dibujar_en(s, p, i as u8, Self::rect_medida(i, x, y, w), "");
         }
     }
 }

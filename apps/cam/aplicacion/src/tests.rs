@@ -2845,6 +2845,16 @@ fn arranca_con_el_material_y_sin_planos() {
     assert_eq!((b.largo, b.ancho, b.espesor), (Q64::de_entero(300), Q64::de_entero(200), Q64::de_entero(18)));
     assert!(a.diseno.vista_3d() && a.diseno.en_comando(), "el bloque a la vista y la ficha abierta");
     assert_eq!(a.diseno.con_solido(|s| s.n_prismas), 1);
+    // El material se elige de la lista (Aluminio es el séptimo).
+    let m = a.diseno.centro_material().expect("la ficha tiene la lista de los materiales");
+    clic_en(&mut a, m);
+    if let Ok(dir) = std::env::var("CAPTURAS") {
+        let mut pant = Pantalla_::nueva();
+        a.dibujar(&pant.s(), 0);
+        rustgraph_png::guardar_surface_png(&format!("{dir}/ficha_material.png"), &pant.s()).ok();
+    }
+    let o = a.diseno.centro_opcion(6).expect("la lista se abrió");
+    clic_en(&mut a, o);
     // Escribe las medidas: largo, Tab, ancho, Tab, espesor, Enter.
     for v in ["120", "80", "25"] {
         borrar_campo(&mut a);
@@ -2855,7 +2865,8 @@ fn arranca_con_el_material_y_sin_planos() {
     assert_eq!((b.largo, b.ancho, b.espesor), (Q64::de_entero(120), Q64::de_entero(80), Q64::de_entero(25)), "{}", a.diseno.aviso());
     let v = a.diseno.propiedades_f().unwrap().volumen;
     assert!((v - 240_000.0).abs() < 2400.0, "{v}");
-    assert!(a.diseno.centro_fila("MDF").is_some());
+    assert_eq!(b.tipo, 6, "el material elegido en la lista");
+    assert!(a.diseno.centro_fila("Aluminio").is_some());
     assert!(a.diseno.centro_fila("Nuevo sketch…").is_some());
     for nombre in ["Origen", "Plano Superior", "Plano Frontal", "Plano Lateral"] {
         assert!(a.diseno.centro_fila(nombre).is_none(), "{nombre} en el árbol");
@@ -3266,6 +3277,19 @@ fn nada_se_pierde_callado_al_borrar() {
     tecla(&mut a, codigo::SUPRIMIR);
     assert!(a.diseno.pieza_incompleta().is_some_and(|m| m.contains("contorno")), "se ve roto");
     assert!(a.diseno.centro_fila("Rebaje prof. 8").is_some(), "sigue en el árbol para arreglarlo");
+    // Y se ve: el cartel rojo abajo del lienzo.
+    let mut pant = Pantalla_::nueva();
+    a.dibujar(&pant.s(), 0);
+    if let Ok(dir) = std::env::var("CAPTURAS") {
+        rustgraph_png::guardar_surface_png(&format!("{dir}/cartel_incompleta.png"), &pant.s()).ok();
+    }
+    let rojo = {
+        let mut v = [0u32; 1];
+        let s1 = unsafe { Surface::new(v.as_mut_ptr(), 1, 1, 1, 16, 8, 0) };
+        s1.fill_rect(Rect::new(0, 0, 1, 1), a.paleta().destructivo);
+        v[0]
+    };
+    assert!(pant.px.iter().filter(|&&c| c == rojo).count() > 5000, "el cartel rojo se ve");
     a.ejecutar(id::MECANIZAR);
     assert!(matches!(a.modal, Modal::Mensaje { error: true }));
     a.modal = Modal::Ninguno;

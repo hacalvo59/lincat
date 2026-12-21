@@ -24,7 +24,7 @@
 
 /// La versión de todos los catálogos juntos. Sube cuando se agrega un número; nunca se cambia
 /// lo que un número ya significa.
-pub const VERSION: u16 = 21;
+pub const VERSION: u16 = 22;
 
 /// Los catálogos.
 pub mod cat {
@@ -618,8 +618,11 @@ pub mod variante {
     pub const TENUE: u8 = 9;
     /// La etiqueta en negrita: el título de una ventana (desde la versión 19).
     pub const NEGRITA: u8 = 10;
+    /// La etiqueta como cartel: un rectángulo redondeado del acento con su texto en negrita
+    /// centrado (lo que espera un comando, un aviso sobre el lienzo; desde la versión 22).
+    pub const CARTEL: u8 = 11;
     /// Cuántas hay.
-    pub const N: u8 = 11;
+    pub const N: u8 = 12;
 }
 
 /// Los nodos de lógica: qué funciones corren y en qué orden (en `rustgraph-logica`, `nodos`).

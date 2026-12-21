@@ -85,7 +85,8 @@ pub trait Renglones {
     }
     /// La etiqueta `e`: el color de su texto, si la app lo elige (un aviso en rojo, lo que está
     /// en marcha en el acento); `None`: el de su variante. La letra sigue siendo la de la
-    /// variante.
+    /// variante. En el cartel es el color del fondo (un aviso en rojo), y el texto va blanco o
+    /// negro según cuál se lea mejor encima.
     fn color(&self, _e: u8) -> Option<Rgb> {
         None
     }
@@ -1110,6 +1111,21 @@ where
         // Con `titulo_de`, el texto de la app; si no, su etiqueta. La variante dice la letra y
         // el color: chica y tenue, negrita, o del color de lo destructivo (un error).
         let texto = d.titulo(e, textos).unwrap_or(d.etiqueta(e).unwrap_or(""));
+        if t.variante(capa::CONTENIDO) == variante::CARTEL {
+            // El cartel: la caja redondeada y el texto en negrita, centrado.
+            let fondo = propio.unwrap_or(p.acento);
+            let letra = match propio {
+                None => p.sobre_acento,
+                Some(c) if (c.r as u32 * 299 + c.g as u32 * 587 + c.b as u32 * 114) / 1000 > 150 => Rgb::new(20, 20, 20),
+                Some(_) => Rgb::new(255, 255, 255),
+            };
+            s.fill_rounded_rect(r, RADIO_CARTEL, fondo);
+            let f = &Fuente::NEGRITA;
+            let w = ancho_texto_con(texto, f) as i32;
+            let corte = s.con_recorte(r);
+            dibujar_texto_con(&corte, r.x + (r.w as i32 - w).max(2 * MARGEN_CARTEL) / 2, r.y + (r.h as i32 - f.alto as i32) / 2, texto, f, letra);
+            return;
+        }
         let (fuente, color) = match t.variante(capa::CONTENIDO) {
             variante::TENUE => (Fuente::PEQUENA, p.texto_tenue),
             variante::NEGRITA => (Fuente::NEGRITA, p.texto),
@@ -1119,6 +1135,12 @@ where
         dibujar_texto_con(s, r.x, r.y, texto, &fuente, propio.unwrap_or(color));
     }
 }
+
+/// El radio de las esquinas del cartel.
+pub const RADIO_CARTEL: u32 = 8;
+/// Lo que queda a cada lado del texto en el cartel: la app le da al cartel el ancho del texto
+/// en negrita más dos márgenes.
+pub const MARGEN_CARTEL: i32 = 16;
 
 // ── La casilla ──────────────────────────────────────────────────────────────
 
@@ -2724,6 +2746,66 @@ mod tests {
         let s1 = unsafe { Surface::new(v.as_mut_ptr(), 1, 1, 1, 16, 8, 0) };
         s1.fill_rect(Rect::new(0, 0, 1, 1), Rgb::new(255, 0, 0));
         assert!(roja.contains(&v[0]) && !tenue.contains(&v[0]), "en rojo solo con el color de la app");
+    }
+
+    /// El cartel: la caja del acento con el texto centrado en negrita; con el color de la app,
+    /// la caja de ese color y la letra que se lee encima (blanca en el rojo).
+    #[test]
+    fn el_cartel_centrado_en_su_caja() {
+        struct Fondo(Option<Rgb>);
+        impl Renglones for Fondo {
+            fn texto(&self, _e: u8, _k: usize) -> &str {
+                ""
+            }
+            fn color(&self, _e: u8) -> Option<Rgb> {
+                self.0
+            }
+        }
+        let q = Q64::de_entero;
+        let mut r: Relaciones<1, 0> = Relaciones::nueva();
+        r.agregar(widget::ETIQUETA, "Clic en una cara", Lugar::En([q(10), q(5), q(180), q(34)]), "").unwrap();
+        r.variante(variante::CARTEL).unwrap();
+        let app = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(200), q(44)] };
+        let d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+        let p = Paleta::oscura();
+        let pintar = |color: Option<Rgb>| {
+            let mut px = std::vec![0u32; 200 * 44];
+            // SAFETY: el buffer mide 200 × 44 y vive mientras se usa la vista.
+            let s = unsafe { Surface::new(px.as_mut_ptr(), 200, 44, 200, 16, 8, 0) };
+            s.fill_rect(Rect::new(0, 0, 200, 44), p.vista);
+            dibujar_todos_con(&s, &p, &d, &[], &Fondo(color));
+            px
+        };
+        let un_px = |c: Rgb| {
+            let mut v = [0u32; 1];
+            // SAFETY: un píxel, vivo mientras se usa la vista.
+            let s1 = unsafe { Surface::new(v.as_mut_ptr(), 1, 1, 1, 16, 8, 0) };
+            s1.fill_rect(Rect::new(0, 0, 1, 1), c);
+            v[0]
+        };
+        let acento = pintar(None);
+        assert_eq!(acento[22 * 200 + 12], un_px(p.acento), "la caja del acento");
+        assert_eq!(acento[22 * 200 + 5], un_px(p.vista), "afuera no pinta");
+        // El texto, centrado: lo que no es la caja queda a los dos lados casi por igual (±4:
+        // lo que cada letra deja a sus costados).
+        let fila_texto = |px: &[u32], fondo: u32| {
+            let (mut a, mut b) = (200, 0);
+            // Lejos de las esquinas redondeadas.
+            for y in 14..30 {
+                for x in 10..190 {
+                    if px[y * 200 + x] != fondo {
+                        (a, b) = (a.min(x), b.max(x));
+                    }
+                }
+            }
+            (a, b)
+        };
+        let (a, b) = fila_texto(&acento, un_px(p.acento));
+        assert!(a > 10 && b < 189 && ((a - 10) as i32 - (189 - b) as i32).abs() <= 4, "centrado: {a}..{b}");
+        let rojo = Rgb::new(200, 40, 40);
+        let roja = pintar(Some(rojo));
+        assert_eq!(roja[22 * 200 + 12], un_px(rojo), "la caja del color de la app");
+        assert!(roja.contains(&un_px(Rgb::new(255, 255, 255))), "letra blanca en el rojo");
     }
 
     /// La barra de herramientas: en fila, con 2 píxeles entre una y otra; clic y soltar encima

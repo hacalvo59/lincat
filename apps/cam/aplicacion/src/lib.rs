@@ -10,6 +10,7 @@
 #![cfg_attr(not(test), no_std)]
 
 mod abajo;
+mod divisor;
 mod inicio;
 mod capas;
 mod cubo;
@@ -51,7 +52,6 @@ use cam_biblioteca::dxf::{self, ItemDxf};
 use componentes::dialogo::{DialogoArchivo, ModoDialogo, RespuestaDialogo};
 use rustgraph_interfaz::vista_archivos::VistaArchivos;
 use componentes::editor::Editor;
-use componentes::herramientas::Divisor;
 use componentes::menu::{ItemMenu, Menu, ALTO_BARRA};
 use componentes::reproduccion::{AccionReproduccion, Reproduccion, ALTO_REPRODUCCION};
 use reproduccion::BarraReproduccion;
@@ -329,7 +329,7 @@ pub struct Memoria<'a> {
 
 /// Cuántos tensores del catálogo (unos 4 KB cada uno) llevan la cinta, las barras chicas, la
 /// reproducción y los campos de texto de los diálogos.
-pub const CAMPOS: usize = cinta::TENSORES + barras::TENSORES + reproduccion::TENSORES + propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS + dialogo_operacion::CAMPOS + paneles::TENSORES + trayectorias::TENSORES + abajo::TENSORES + inicio::TENSORES + 2 * diseno::TENSORES_PANEL;
+pub const CAMPOS: usize = cinta::TENSORES + barras::TENSORES + reproduccion::TENSORES + propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS + dialogo_operacion::CAMPOS + paneles::TENSORES + trayectorias::TENSORES + abajo::TENSORES + inicio::TENSORES + divisor::TENSORES + 2 * diseno::TENSORES_PANEL;
 
 /// Corta los primeros `n` tensores de `resto` (lo que queda sigue en `resto`).
 fn tomar<'a>(resto: &mut &'a mut [rustgraph_logica::TensorWidget], n: usize) -> &'a mut [rustgraph_logica::TensorWidget] {
@@ -436,7 +436,7 @@ pub struct App<'a> {
     pub contextual: contextual::MenuContextual,
     /// Paneles acoplables y flotantes (debajo de la cinta).
     pub paneles: paneles::Paneles<'a>,
-    divisor: Divisor,
+    divisor: divisor::DivisorPrograma<'a>,
     pub editor: Editor<'a>,
     pub vista: VistaTrayectoria<'a>,
     /// La cámara de antes del último cambio de vista del programa (Alt+P).
@@ -624,7 +624,7 @@ impl<'a> App<'a> {
             rapida: BarraChica::rapida(tomar(&mut campos, barras::NR)),
             contextual: contextual::MenuContextual::nuevo(),
             paneles: paneles::Paneles::nuevos(tomar(&mut campos, paneles::TENSORES)),
-            divisor: Divisor::nuevo((ancho as u32 * 2 / 5).max(320), true, 260),
+            divisor: divisor::DivisorPrograma::nuevo(tomar(&mut campos, divisor::TENSORES), (ancho * 2 / 5).max(320)),
             editor,
             vista,
             camara_previa: None,

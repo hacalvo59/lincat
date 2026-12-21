@@ -14,7 +14,9 @@
 //! Con un comando, en lugar del árbol van sus propiedades: el ícono y el nombre del comando,
 //! Aceptar y Cancelar, el mensaje, el nombre de los campos (los campos son del diseño), la
 //! dirección, el tipo o el plano y la herramienta (desplegables), «Fusionar resultado» (una
-//! casilla), cuántos hay elegidos y, con la densidad, los resultados.
+//! casilla), cuántos hay elegidos y, con la densidad, los resultados. Con la ficha del material:
+//! «Material», la lista de los materiales y el nombre de las tres medidas (los campos son del
+//! diseño).
 //!
 //! Este módulo es la tabla y su director. Dónde va cada fila (la capa 0), qué filas tiene el
 //! árbol, qué opciones tiene cada desplegable y qué se cumple lo dice el diseño; lo que pide cada
@@ -68,6 +70,10 @@ pub(super) mod fila {
     /// Los nombres de los resultados y, después, sus valores.
     pub const NOMBRE_RESULTADO: u8 = 26;
     pub const VALOR_RESULTADO: u8 = NOMBRE_RESULTADO + super::N_RESULTADOS as u8;
+    /// La ficha del material: su título, la lista y el nombre de las tres medidas.
+    pub const MATERIAL_TITULO: u8 = VALOR_RESULTADO + super::N_RESULTADOS as u8;
+    pub const MATERIAL: u8 = MATERIAL_TITULO + 1;
+    pub const NOMBRE_MEDIDA: u8 = MATERIAL + 1;
 }
 
 /// Los resultados de la densidad: masa, volumen, el centro de masa, cuántos cuerpos y la masa
@@ -76,14 +82,14 @@ pub const N_RESULTADOS: usize = 12;
 const NOMBRES_RESULTADOS: [&str; N_RESULTADOS] = ["Masa", "Volumen", "Centro de masa X", "Centro de masa Y", "Centro de masa Z", "Cuerpos", "  Cuerpo1", "  Cuerpo2", "  Cuerpo3", "  Cuerpo4", "  Cuerpo5", "  Cuerpo6"];
 
 /// Los tensores que toma de la reserva de `main`.
-pub const TENSORES: usize = fila::VALOR_RESULTADO as usize + N_RESULTADOS;
+pub const TENSORES: usize = fila::NOMBRE_MEDIDA as usize + 3;
 
 /// Las funciones: cada pestaña que se toca, un clic en una fila del árbol y las flechitas de
 /// la capa.
-static FUNCIONES: [&str; 11] = ["arbol", "trayectorias", "fila", "capa_anterior", "capa_siguiente", "aceptar", "cancelar", "direccion", "fusionar", "herr", "tipo"];
+static FUNCIONES: [&str; 12] = ["arbol", "trayectorias", "fila", "capa_anterior", "capa_siguiente", "aceptar", "cancelar", "direccion", "fusionar", "herr", "tipo", "material"];
 /// Lo que se cumple (ver [`Condiciones`]): lo del panel, qué propiedades tiene el comando y
-/// cuántos resultados se ven (`r`k).
-static CONDICIONES: [&str; 13 + N_RESULTADOS] = ["ver_arbol", "comando", "trayectorias", "gestor", "agarre", "campo", "altura", "direccion", "fusionar", "herr", "tipo", "elegidos", "densidad", "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11"];
+/// cuántos resultados se ven (`r`k) y si está la ficha del material.
+static CONDICIONES: [&str; 14 + N_RESULTADOS] = ["ver_arbol", "comando", "trayectorias", "gestor", "agarre", "campo", "altura", "direccion", "fusionar", "herr", "tipo", "elegidos", "densidad", "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "material"];
 /// Los textos que da el diseño: la capa, el nombre del comando, el del campo, cuántos hay
 /// elegidos y el valor de cada resultado.
 const TEXTOS: [&str; 4 + N_RESULTADOS] = ["capa", "titulo", "campo", "elegidos", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11"];
@@ -105,6 +111,8 @@ pub enum Pedido {
     Herr(usize),
     /// La casilla «Fusionar resultado», marcada o no.
     Fusionar(bool),
+    /// El material elegido en la ficha (su número en la lista).
+    Material(usize),
 }
 
 /// Qué propiedades tiene el comando en curso.
@@ -119,6 +127,8 @@ pub struct Propiedades {
     pub elegidos: bool,
     /// Los resultados de la densidad que se ven (0: no es la densidad).
     pub resultados: usize,
+    /// La ficha del material.
+    pub material: bool,
 }
 
 /// Lo que se cumple en el panel.
@@ -142,7 +152,8 @@ impl Condiciones {
         let pr = if self.comando { self.propiedades } else { Propiedades::default() };
         let si = [ver_arbol, self.comando, self.trayectorias, self.gestor, self.agarre, pr.campo, pr.altura, pr.direccion, pr.fusionar, pr.herr, pr.tipo, pr.elegidos, pr.resultados > 0];
         let b = si.iter().enumerate().fold(0, |b, (i, &si)| b | (si as u128) << i);
-        (0..pr.resultados.min(N_RESULTADOS)).fold(b, |b, k| b | 1 << (si.len() + k))
+        let b = (0..pr.resultados.min(N_RESULTADOS)).fold(b, |b, k| b | 1 << (si.len() + k));
+        b | (pr.material as u128) << (si.len() + N_RESULTADOS)
     }
 }
 
@@ -247,6 +258,19 @@ static TABLA: Relaciones<TENSORES, 0> = {
         declarar(r.ver(CONDICIONES[13 + k]));
         k += 1;
     }
+    // La ficha del material.
+    declarar(r.agregar(widget::ETIQUETA, "Material", CERO, ""));
+    declarar(r.variante(variante::NEGRITA));
+    declarar(r.ver("material"));
+    declarar(r.agregar(widget::DESPLEGABLE, "Material", CERO, "material"));
+    declarar(r.ver("material"));
+    let mut k = 0;
+    while k < 3 {
+        declarar(r.agregar(widget::ETIQUETA, super::trabajo::ETIQUETAS[k], CERO, ""));
+        declarar(r.variante(variante::TENUE));
+        declarar(r.ver("material"));
+        k += 1;
+    }
     r
 };
 
@@ -281,6 +305,10 @@ pub struct Lugares {
     pub elegidos: Point2D,
     pub resultados: Point2D,
     pub derecha: i32,
+    /// La ficha del material: dónde va «Material», la lista y cada campo de las medidas.
+    pub ficha: Point2D,
+    pub material: Rect,
+    pub medidas: [Rect; 3],
 }
 
 /// Lo que da el diseño al dibujar: de cada fila del árbol su texto, su ícono, la nota de la
@@ -309,6 +337,7 @@ impl Renglones for DelPanel<'_> {
             fila::DIRECCION => self.direccion.get(k).copied().unwrap_or(""),
             fila::TIPO => self.tipo.get(k).copied().unwrap_or(""),
             fila::HERR => self.herr.get(k).map_or("", |t| t.como_str()),
+            fila::MATERIAL => super::trabajo::MATERIALES.get(k).copied().unwrap_or(""),
             _ => "",
         }
     }
@@ -405,7 +434,7 @@ impl<'a> PanelDiseno<'a> {
         let _ = self.d.poner_lugar(fila::RAYA, lugar(l.raya));
         let _ = self.d.poner_lugar(fila::CAPA_ANTERIOR, lugar(l.capa_anterior));
         let _ = self.d.poner_lugar(fila::CAPA_SIGUIENTE, lugar(l.capa_siguiente));
-        for (e, r) in [(fila::ICONO, l.icono), (fila::ACEPTAR, l.aceptar), (fila::CANCELAR, l.cancelar), (fila::MENSAJE, l.mensaje), (fila::DIRECCION, l.direccion), (fila::FUSIONAR, l.fusionar), (fila::HERR, l.herr), (fila::TIPO, l.tipo)] {
+        for (e, r) in [(fila::ICONO, l.icono), (fila::ACEPTAR, l.aceptar), (fila::CANCELAR, l.cancelar), (fila::MENSAJE, l.mensaje), (fila::DIRECCION, l.direccion), (fila::FUSIONAR, l.fusionar), (fila::HERR, l.herr), (fila::TIPO, l.tipo), (fila::MATERIAL, l.material)] {
             let _ = self.d.poner_lugar(e, lugar(r));
         }
         let (n, c) = (&Fuente::NEGRITA, &Fuente::PEQUENA);
@@ -413,6 +442,10 @@ impl<'a> PanelDiseno<'a> {
         self.etiqueta(fila::PARAMETROS, l.campo.x, l.campo.y - 38, "Parámetros", n);
         self.etiqueta(fila::NOMBRE_ALTURA, l.altura.x, l.altura.y - 18, "Altura (mm)", c);
         self.etiqueta(fila::RESULTADOS, l.resultados.x, l.resultados.y, "Resultados", n);
+        self.etiqueta(fila::MATERIAL_TITULO, l.ficha.x, l.ficha.y, "Material", n);
+        for (k, m) in l.medidas.iter().enumerate() {
+            self.etiqueta(fila::NOMBRE_MEDIDA + k as u8, m.x, m.y - 20, super::trabajo::ETIQUETAS[k], c);
+        }
         for (k, nombre) in NOMBRES_RESULTADOS.iter().enumerate() {
             self.etiqueta(fila::NOMBRE_RESULTADO + k as u8, l.resultados.x, l.resultados.y + 24 + 20 * k as i32, nombre, c);
         }
@@ -446,7 +479,7 @@ impl<'a> PanelDiseno<'a> {
 
     /// La zona de la lista abierta de una desplegable, si hay una.
     pub fn lista_abierta(&self) -> Option<Rect> {
-        [fila::DIRECCION, fila::HERR, fila::TIPO].into_iter().find_map(|e| {
+        [fila::DIRECCION, fila::HERR, fila::TIPO, fila::MATERIAL].into_iter().find_map(|e| {
             let t = self.d.tensor(e)?;
             (t.visible() && t.bits(c0::ESTADO) & estado::ABIERTO != 0).then(|| {
                 let [x, y, w, h] = t.rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X)).map(|v| v.piso());
@@ -504,7 +537,8 @@ impl<'a> PanelDiseno<'a> {
                 7 => Some(Pedido::Direccion(self.indice(fila::DIRECCION))),
                 8 => Some(Pedido::Fusionar(self.indice(fila::FUSIONAR) != 0)),
                 9 => Some(Pedido::Herr(self.indice(fila::HERR))),
-                _ => Some(Pedido::Tipo(self.indice(fila::TIPO))),
+                10 => Some(Pedido::Tipo(self.indice(fila::TIPO))),
+                _ => Some(Pedido::Material(self.indice(fila::MATERIAL))),
             };
         }
         (antes != self.foto() || pedido.is_some(), pedido)
@@ -524,7 +558,7 @@ impl<'a> PanelDiseno<'a> {
         };
         // El árbol, solo si se ve (con un comando, su lugar es de las propiedades).
         let arbol = self.d.tensor(fila::ARBOL).is_some_and(|t| t.visible()) && l.arbol.contains(p);
-        let propiedad = [fila::ACEPTAR, fila::CANCELAR, fila::DIRECCION, fila::FUSIONAR, fila::HERR, fila::TIPO].into_iter().any(|e| self.d.tensor(e).is_some_and(|t| t.visible()) && self.d.lugar(e).is_some_and(|[x, y, w, h]| Rect::new(x as i32, y as i32, w as u32, h as u32).contains(p)));
+        let propiedad = [fila::ACEPTAR, fila::CANCELAR, fila::DIRECCION, fila::FUSIONAR, fila::HERR, fila::TIPO, fila::MATERIAL].into_iter().any(|e| self.d.tensor(e).is_some_and(|t| t.visible()) && self.d.lugar(e).is_some_and(|[x, y, w, h]| Rect::new(x as i32, y as i32, w as u32, h as u32).contains(p)));
         l.cabecera.contains(p) || arbol || propiedad || l.capa_anterior.contains(p) || l.capa_siguiente.contains(p) || self.lista_abierta().is_some_and(|z| z.contains(p))
     }
 
