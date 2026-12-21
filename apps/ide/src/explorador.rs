@@ -242,7 +242,8 @@ mod tests {
     }
 
     #[test]
-    fn se_ve_y_pide_como_el_de_antes() {
+    fn pide_lo_suyo_y_se_ve() {
+        use AccionArbol::*;
         use Paso::*;
         let (ancho, alto) = (400u32, 200u32);
         let pintar = |p: &Paleta, f: &mut dyn FnMut(&Surface)| {
@@ -253,66 +254,93 @@ mod tests {
             f(&s);
             px
         };
+        let pt = Point2D::new;
         // Fila k: y de 10 + 24·k (el medio, 22 + 24·k). Filas: 0 proyecto, 1 src, 2 docs,
         // 3 Cargo.toml, 4 README.md, 5 a 10 notas. El triángulo de nivel 1: x de 26 a 42.
-        let casos: &[(&str, &[Paso])] = &[
-            ("quieto", &[]),
-            ("puntero sobre src", &[Mover(100, 46)]),
-            ("un clic abre src", &[Clic(100, 46, T), Suelto(100, 46)]),
-            ("un clic abre y cierra src", &[Clic(100, 46, T), Suelto(100, 46), Clic(100, 46, 2 * T), Suelto(100, 46)]),
-            ("el triángulo de src", &[Mover(30, 46), Clic(30, 46, T), Suelto(30, 46)]),
-            ("un clic abre Cargo.toml", &[Clic(100, 94, T), Suelto(100, 94)]),
-            ("con el foco: flechas", &[Clic(100, 22, T), Suelto(100, 22), Tecla(codigo::ABAJO), Tecla(codigo::DERECHA), Tecla(codigo::ABAJO)]),
-            ("Fin la trae", &[Clic(100, 22, T), Suelto(100, 22), Clic(100, 22, 2 * T), Suelto(100, 22), Tecla(codigo::FIN)]),
-            ("la rueda", &[Mover(100, 46), Rueda(-2)]),
-            ("menú en Cargo.toml", &[Mover(100, 94), Derecho(100, 94)]),
-            ("menú en lo vacío", &[Mover(100, 150), Derecho(100, 150), Rueda(-9)]),
-            ("arrastrando Cargo.toml sobre docs", &[Clic(100, 94, T), Mover(100, 70)]),
-            ("soltar Cargo.toml afuera", &[Clic(100, 94, T), Mover(300, 100), Suelto(300, 100)]),
+        // Cada caso: los pasos, lo que se pide (en orden, sin los pasos que no piden nada) y
+        // la elegida al final.
+        let casos: &[(&str, &[Paso], &[AccionArbol], Option<u16>)] = &[
+            ("quieto", &[], &[], None),
+            ("puntero sobre src", &[Mover(100, 46)], &[], None),
+            ("un clic abre src", &[Clic(100, 46, T), Suelto(100, 46)], &[Alternar(1)], Some(1)),
+            (
+                "un clic abre y cierra src",
+                &[Clic(100, 46, T), Suelto(100, 46), Clic(100, 46, 2 * T), Suelto(100, 46)],
+                &[Alternar(1), Alternar(1)],
+                Some(1),
+            ),
+            ("el triángulo de src", &[Mover(30, 46), Clic(30, 46, T), Suelto(30, 46)], &[Alternar(1)], None),
+            ("un clic abre Cargo.toml", &[Clic(100, 94, T), Suelto(100, 94)], &[Abrir(8)], Some(8)),
+            (
+                "con el foco: flechas",
+                &[Clic(100, 22, T), Suelto(100, 22), Tecla(codigo::ABAJO), Tecla(codigo::DERECHA), Tecla(codigo::ABAJO)],
+                &[Alternar(0), Elegir(10), Elegir(11)],
+                Some(11),
+            ),
+            (
+                "Fin la trae",
+                &[Clic(100, 22, T), Suelto(100, 22), Clic(100, 22, 2 * T), Suelto(100, 22), Tecla(codigo::FIN)],
+                &[Alternar(0), Alternar(0), Elegir(15)],
+                Some(15),
+            ),
+            ("la rueda", &[Mover(100, 46), Rueda(-2)], &[], None),
+            ("menú en Cargo.toml", &[Mover(100, 94), Derecho(100, 94)], &[Menu { nodo: Some(8), punto: pt(100, 94) }], Some(8)),
+            (
+                "menú en lo vacío",
+                &[Mover(100, 150), Derecho(100, 150), Rueda(-9)],
+                &[Menu { nodo: Some(10), punto: pt(100, 150) }],
+                Some(10),
+            ),
+            ("arrastrando Cargo.toml sobre docs", &[Clic(100, 94, T), Mover(100, 70)], &[Abrir(8)], Some(8)),
+            (
+                "soltar Cargo.toml afuera",
+                &[Clic(100, 94, T), Mover(300, 100), Suelto(300, 100)],
+                &[Abrir(8), SoltarFuera { nodo: 8, punto: pt(300, 100) }],
+                Some(8),
+            ),
         ];
         let t = Teclado::nuevo(Distribucion::Us);
         for p in [Paleta::oscura(), Paleta::clara()] {
-            for (caso, pasos) in casos {
-                let (mut n1, mut t1) = (std::vec![NODO_VACIO; 32], std::vec![0u8; 512]);
-                let (mut n2, mut t2) = (std::vec![NODO_VACIO; 32], std::vec![0u8; 512]);
-                let mut v = Arbol::nuevo(&mut n1, &mut t1);
-                let mut m = Arbol::nuevo(&mut n2, &mut t2);
-                armar(&mut v);
+            let mut vistas = std::vec::Vec::new();
+            for (caso, pasos, piden, elegida) in casos {
+                let (mut n, mut tx) = (std::vec![NODO_VACIO; 32], std::vec![0u8; 512]);
+                let mut m = Arbol::nuevo(&mut n, &mut tx);
                 armar(&mut m);
-                v.un_clic = true;
                 let mut x = Explorador::nuevo();
                 let mut ahora = 0u64;
-                let mut puntero = Point2D::new(0, 0);
+                let mut puntero = pt(0, 0);
+                let mut foco = false;
+                let mut pedidos = std::vec::Vec::new();
                 for &paso in pasos.iter() {
                     if let Clic(_, _, ns) = paso {
                         ahora = ns;
                     }
-                    // Los dos toman la hora al dibujar.
-                    pintar(&p, &mut |s| v.dibujar(s, &p, AREA, ahora));
-                    let foco = v.foco;
                     pintar(&p, &mut |s| x.dibujar(&m, s, &p, AREA, ahora, foco));
                     let ev = match paso {
-                        Mover(a, b) => Evento::MouseMove(Point2D::new(a, b)),
-                        Clic(a, b, _) => Evento::MouseClick(Point2D::new(a, b)),
-                        Suelto(a, b) => Evento::MouseSuelto(Point2D::new(a, b)),
-                        Derecho(a, b) => Evento::MouseAuxClick(Point2D::new(a, b)),
+                        Mover(a, b) => Evento::MouseMove(pt(a, b)),
+                        Clic(a, b, _) => Evento::MouseClick(pt(a, b)),
+                        Suelto(a, b) => Evento::MouseSuelto(pt(a, b)),
+                        Derecho(a, b) => Evento::MouseAuxClick(pt(a, b)),
                         Tecla(k) => Evento::TeclaPresionada(k),
                         Rueda(k) => Evento::Rueda(k),
                     };
                     if let Mover(a, b) | Clic(a, b, _) | Suelto(a, b) | Derecho(a, b) = paso {
-                        puntero = Point2D::new(a, b);
+                        puntero = pt(a, b);
+                        if let Clic(..) | Derecho(..) = paso {
+                            foco = AREA.contains(puntero);
+                        }
                     }
-                    let antes = v.procesar(&ev, AREA).1;
-                    let foco = v.foco;
-                    let ahora_pide = x.procesar(&mut m, &ev, AREA, puntero, &t, foco);
-                    assert_eq!(antes, ahora_pide, "{caso}: piden lo mismo");
+                    if let Some(a) = x.procesar(&mut m, &ev, AREA, puntero, &t, foco) {
+                        pedidos.push(a);
+                    }
                 }
-                assert_eq!(v.elegido(), m.elegido(), "{caso}: el mismo elegido");
-                let foco = v.foco;
-                let a = pintar(&p, &mut |s| v.dibujar(s, &p, AREA, ahora));
-                let b = pintar(&p, &mut |s| x.dibujar(&m, s, &p, AREA, ahora, foco));
-                assert!(a == b, "{caso}: el explorador del catálogo se ve como el de antes");
+                assert_eq!(&pedidos[..], *piden, "{caso}: lo que pide");
+                assert_eq!(m.elegido(), *elegida, "{caso}: la elegida");
+                vistas.push(pintar(&p, &mut |s| x.dibujar(&m, s, &p, AREA, ahora, foco)));
             }
+            assert!(vistas[1] != vistas[0], "el puntero se ve");
+            assert!(vistas[2] != vistas[1], "src abierta muestra sus archivos");
+            assert!(vistas[8] != vistas[1], "la rueda baja la vista");
         }
     }
 

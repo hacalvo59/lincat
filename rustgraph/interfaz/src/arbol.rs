@@ -1,23 +1,17 @@
-//! **El árbol** (un explorador de archivos, el árbol de operaciones de una pieza): nodos con su
-//! texto, carpetas que se abren y se cierran, elegir con el ratón o las flechas, abrir con doble
-//! clic o Enter, el menú del botón derecho, y **arrastrar un nodo**: soltarlo sobre una carpeta
-//! (mover) o fuera del árbol (la app lo lleva a otro widget, por ejemplo al editor).
+//! **Los nodos de un árbol** (un explorador de archivos, el árbol de operaciones de una pieza):
+//! nodos con su texto, carpetas que se abren y se cierran, el elegido y la marca de cada uno. Los
+//! muestra el árbol del catálogo (`widget::ARBOL`): la app le da las filas que se ven
+//! ([`Arbol::filas`]) y atiende lo que pide ([`AccionArbol`]).
 //!
 //! Los nodos y sus textos viven en la memoria que da la app ([`Arbol::nuevo`]); al llegar al tope,
 //! `agregar` lo dice. Los números de nodo no cambian mientras no se vacíe.
 
-use crate::{doble_clic, UMBRAL_ARRASTRE};
-use bus::Evento;
-use motor::{Point2D, Rect};
-use rustgraph_aspecto::{mezclar, Icono, Paleta};
-use rustgraph_render::{Rgb, Surface};
-use rustgraph_teclado::{codigo, Teclado};
-use rustgraph_texto::{dibujar_texto_con, Fuente};
+use motor::Point2D;
+use rustgraph_aspecto::Icono;
+use rustgraph_render::Rgb;
 
-/// Alto de cada fila.
-pub const ALTO_FILA: i32 = 24;
-/// Cuánto se corre cada nivel.
-const SANGRIA: i32 = 16;
+/// Alto de cada fila del árbol del catálogo.
+pub const ALTO_FILA: i32 = rustgraph_logica::arbol::ALTO_FILA as i32;
 /// Sin nodo.
 const NADA: u16 = u16::MAX;
 /// El `padre` de un nodo quitado (su lugar espera en la lista de libres).
@@ -95,25 +89,9 @@ pub struct Arbol<'a> {
     /// Los nodos quitados, para volver a usarlos (encadenados por `siguiente`).
     libre: u16,
     elegido: Option<u16>,
-    /// La primera fila que se ve.
-    desde: u32,
-    pub foco: bool,
-    pub teclado: Teclado,
-    pub fuente: Fuente,
     /// La app elige el ícono de un nodo por su nombre (por ejemplo, un cangrejo para los `.rs`);
     /// `None` o una respuesta `None`: carpeta o documento. Los elegidos van con el acento.
     pub icono_de: Option<fn(nombre: &[u8], carpeta: bool) -> Option<Icono>>,
-    /// Un clic alcanza: en una carpeta la abre o la cierra, en un archivo lo abre (sin doble
-    /// clic; como en los exploradores de proyectos).
-    pub un_clic: bool,
-    raton: Point2D,
-    /// Apretado sobre un nodo: (nodo, dónde).
-    apretado: Option<(u16, Point2D)>,
-    arrastrando: bool,
-    /// El último clic: (nodo, momento).
-    ultimo_clic: (u16, u64),
-    /// La hora, que llega al dibujar (para el doble clic).
-    ahora: u64,
 }
 
 impl<'a> Arbol<'a> {
@@ -128,17 +106,7 @@ impl<'a> Arbol<'a> {
             primero: NADA,
             libre: NADA,
             elegido: None,
-            desde: 0,
-            foco: false,
-            teclado: Teclado::default(),
-            fuente: Fuente::NORMAL,
             icono_de: None,
-            un_clic: false,
-            raton: Point2D::new(i32::MIN, i32::MIN),
-            apretado: None,
-            arrastrando: false,
-            ultimo_clic: (NADA, 0),
-            ahora: 0,
         }
     }
 
@@ -149,7 +117,6 @@ impl<'a> Arbol<'a> {
         self.primero = NADA;
         self.libre = NADA;
         self.elegido = None;
-        self.desde = 0;
     }
 
     /// Agrega un nodo al final de los hijos de `padre` (o de la raíz). Devuelve su número.
@@ -453,249 +420,6 @@ impl<'a> Arbol<'a> {
         });
         r
     }
-
-    /// El nodo de la fila `fila` y su nivel.
-    fn en_fila(&self, fila: u32) -> Option<(u16, u32)> {
-        let mut r = None;
-        self.filas(|f, x, n| {
-            if f == fila {
-                r = Some((x, n));
-            }
-            f < fila
-        });
-        r
-    }
-
-    fn filas_visibles(area: Rect) -> u32 {
-        (area.h as i32 / ALTO_FILA).max(1) as u32
-    }
-
-    /// Que el elegido se vea.
-    fn traer_elegido(&mut self, area: Rect) {
-        let Some(f) = self.elegido.and_then(|e| self.fila_de(e)) else { return };
-        let vis = Self::filas_visibles(area);
-        if f < self.desde {
-            self.desde = f;
-        } else if f >= self.desde + vis {
-            self.desde = f + 1 - vis;
-        }
-    }
-
-    fn fila_en(&self, p: Point2D, area: Rect) -> Option<(u16, u32)> {
-        if !area.contains(p) {
-            return None;
-        }
-        self.en_fila(self.desde + ((p.y - area.y) / ALTO_FILA) as u32)
-    }
-
-    // ── Eventos ──────────────────────────────────────────────────────
-
-    /// Un evento sobre `area`: `(redibujar, lo que pidió el usuario)`.
-    pub fn procesar(&mut self, ev: &Evento, area: Rect) -> (bool, Option<AccionArbol>) {
-        match *ev {
-            Evento::MouseClick(p) => {
-                let antes = self.foco;
-                self.foco = area.contains(p);
-                let Some((x, nivel)) = self.fila_en(p, area) else { return (self.foco != antes, None) };
-                // El triángulo de la carpeta.
-                let x_tri = area.x + nivel as i32 * SANGRIA;
-                if self.nodos[x as usize].carpeta && p.x >= x_tri && p.x < x_tri + SANGRIA {
-                    self.alternar(x);
-                    return (true, Some(AccionArbol::Alternar(x)));
-                }
-                self.elegido = Some(x);
-                self.apretado = Some((x, p));
-                if self.un_clic {
-                    if self.nodos[x as usize].carpeta {
-                        self.alternar(x);
-                        return (true, Some(AccionArbol::Alternar(x)));
-                    }
-                    return (true, Some(AccionArbol::Abrir(x)));
-                }
-                let (u, t) = self.ultimo_clic;
-                self.ultimo_clic = (x, self.ahora);
-                if doble_clic(u == x, t, self.ahora) {
-                    self.ultimo_clic = (NADA, 0);
-                    self.apretado = None;
-                    if self.nodos[x as usize].carpeta {
-                        self.alternar(x);
-                        return (true, Some(AccionArbol::Alternar(x)));
-                    }
-                    return (true, Some(AccionArbol::Abrir(x)));
-                }
-                (true, Some(AccionArbol::Elegir(x)))
-            }
-            Evento::MouseMove(p) => {
-                self.raton = p;
-                if let Some((_, p0)) = self.apretado {
-                    if !self.arrastrando && ((p.x - p0.x).abs() > UMBRAL_ARRASTRE || (p.y - p0.y).abs() > UMBRAL_ARRASTRE) {
-                        self.arrastrando = true;
-                    }
-                    return (self.arrastrando, None);
-                }
-                (area.contains(p), None)
-            }
-            Evento::MouseSuelto(p) => {
-                let apretado = self.apretado.take();
-                let arrastraba = core::mem::take(&mut self.arrastrando);
-                let Some((nodo, _)) = apretado else { return (false, None) };
-                if !arrastraba {
-                    return (false, None);
-                }
-                if !area.contains(p) {
-                    return (true, Some(AccionArbol::SoltarFuera { nodo, punto: p }));
-                }
-                match self.fila_en(p, area) {
-                    Some((sobre, _)) if self.nodos[sobre as usize].carpeta && !self.es_descendiente(sobre, nodo) => (true, Some(AccionArbol::Soltar { nodo, sobre })),
-                    _ => (true, None),
-                }
-            }
-            Evento::MouseAuxClick(p) if area.contains(p) => {
-                let nodo = self.fila_en(p, area).map(|(x, _)| x);
-                if let Some(x) = nodo {
-                    self.elegido = Some(x);
-                }
-                (true, Some(AccionArbol::Menu { nodo, punto: p }))
-            }
-            Evento::Rueda(d) if area.contains(self.raton) => {
-                let max = self.total_filas().saturating_sub(Self::filas_visibles(area));
-                self.desde = (self.desde as i64 - 3 * d as i64).clamp(0, max as i64) as u32;
-                (true, None)
-            }
-            Evento::TeclaLiberada(k) => {
-                self.teclado.registrar(k, false);
-                (false, None)
-            }
-            Evento::TeclaPresionada(k) => {
-                if self.teclado.registrar(k, true) || !self.foco {
-                    return (false, None);
-                }
-                let r = self.tecla(k);
-                self.traer_elegido(area);
-                r
-            }
-            _ => (false, None),
-        }
-    }
-
-    fn tecla(&mut self, k: u32) -> (bool, Option<AccionArbol>) {
-        use codigo::*;
-        let total = self.total_filas();
-        if total == 0 {
-            return (false, None);
-        }
-        let fila = self.elegido.and_then(|e| self.fila_de(e));
-        let ir = |a: &mut Self, f: u32| match a.en_fila(f) {
-            Some((x, _)) => {
-                a.elegido = Some(x);
-                (true, Some(AccionArbol::Elegir(x)))
-            }
-            None => (false, None),
-        };
-        match (k, fila) {
-            (ABAJO, None) | (INICIO, _) => ir(self, 0),
-            (FIN, _) => ir(self, total - 1),
-            (ABAJO, Some(f)) => ir(self, (f + 1).min(total - 1)),
-            (ARRIBA, Some(f)) => ir(self, f.saturating_sub(1)),
-            (DERECHA, Some(_)) | (IZQUIERDA, Some(_)) | (ENTER | KP_ENTER, Some(_)) => {
-                let x = self.elegido.unwrap_or(0);
-                let nd = self.nodos[x as usize];
-                match k {
-                    DERECHA if nd.carpeta && !nd.abierto => {
-                        self.alternar(x);
-                        (true, Some(AccionArbol::Alternar(x)))
-                    }
-                    DERECHA if nd.carpeta && nd.primer_hijo != NADA => {
-                        self.elegido = Some(nd.primer_hijo);
-                        (true, Some(AccionArbol::Elegir(nd.primer_hijo)))
-                    }
-                    IZQUIERDA if nd.carpeta && nd.abierto => {
-                        self.alternar(x);
-                        (true, Some(AccionArbol::Alternar(x)))
-                    }
-                    IZQUIERDA if nd.padre != NADA => {
-                        self.elegido = Some(nd.padre);
-                        (true, Some(AccionArbol::Elegir(nd.padre)))
-                    }
-                    ENTER | KP_ENTER if nd.carpeta => {
-                        self.alternar(x);
-                        (true, Some(AccionArbol::Alternar(x)))
-                    }
-                    ENTER | KP_ENTER => (true, Some(AccionArbol::Abrir(x))),
-                    _ => (false, None),
-                }
-            }
-            _ => (false, None),
-        }
-    }
-
-    // ── Dibujo ───────────────────────────────────────────────────────
-
-    /// Dibuja el árbol en `area`. `momento_ns` es la hora (para el doble clic).
-    pub fn dibujar(&mut self, s: &Surface, p: &Paleta, area: Rect, momento_ns: u64) {
-        self.ahora = momento_ns;
-        let s = &s.con_recorte(area);
-        s.fill_rect(area, p.vista);
-        let vis = Self::filas_visibles(area);
-        let total = self.total_filas();
-        self.desde = self.desde.min(total.saturating_sub(vis));
-        let dy = (ALTO_FILA - self.fuente.alto as i32) / 2;
-        let destino = if self.arrastrando { self.fila_en(self.raton, area).map(|(x, _)| x) } else { None };
-        let desde = self.desde;
-        let mut filas = [(NADA, 0u32); 128];
-        let mut n = 0;
-        self.filas(|f, x, nivel| {
-            if f >= desde && n < filas.len() && f < desde + vis {
-                filas[n] = (x, nivel);
-                n += 1;
-            }
-            f < desde + vis
-        });
-        for (i, &(x, nivel)) in filas[..n].iter().enumerate() {
-            let y = area.y + i as i32 * ALTO_FILA;
-            let fila = Rect::new(area.x, y, area.w, ALTO_FILA as u32);
-            let nd = self.nodos[x as usize];
-            if self.elegido == Some(x) {
-                s.fill_rect(fila, if self.foco { p.seleccion() } else { mezclar(p.texto, p.vista, 30) });
-            } else if destino == Some(x) && nd.carpeta {
-                s.stroke_rect(fila, 1, p.acento);
-            } else if fila.contains(self.raton) && !self.arrastrando {
-                s.fill_rect(fila, mezclar(p.texto, p.vista, 14));
-            }
-            let xi = area.x + nivel as i32 * SANGRIA;
-            let color = mezclar(p.texto, p.vista, 170);
-            if nd.carpeta {
-                let icono = if nd.abierto { Icono::TrianguloAbajo } else { Icono::TrianguloDerecha };
-                icono.dibujar(s, xi, y + (ALTO_FILA - 16) / 2, 16, color);
-            }
-            let propio = self.icono_de.and_then(|f| f(self.texto(x), nd.carpeta));
-            let icono = propio.unwrap_or(if nd.carpeta { Icono::Carpeta } else { Icono::Documento });
-            icono.dibujar(s, xi + SANGRIA, y + (ALTO_FILA - 16) / 2, 16, if nd.carpeta || propio.is_some() { p.acento } else { color });
-            let t = core::str::from_utf8(self.texto(x)).unwrap_or("?");
-            dibujar_texto_con(s, xi + SANGRIA + 20, y + dy, t, &self.fuente, nd.marca.color.unwrap_or(p.texto));
-            // La letra de la marca, a la derecha (antes de la barra).
-            if nd.marca.letra != '\0' {
-                let mut b = [0u8; 4];
-                let l = nd.marca.letra.encode_utf8(&mut b);
-                let w = rustgraph_texto::ancho_texto_con(l, &self.fuente) as i32;
-                dibujar_texto_con(s, area.right() as i32 - 14 - w, y + dy, l, &self.fuente, nd.marca.color.unwrap_or(p.texto_tenue));
-            }
-        }
-        // La barra, si no entra todo.
-        if total > vis {
-            let alto = ((area.h as u64 * vis as u64 / total as u64) as u32).max(16).min(area.h);
-            let y = area.y + ((area.h - alto) as u64 * self.desde as u64 / (total - vis) as u64) as i32;
-            s.fill_rect(Rect::new(area.x + area.w as i32 - 6, y, 4, alto), mezclar(p.texto, p.vista, 70));
-        }
-        // Lo que se arrastra, junto al puntero.
-        if let (true, Some((x, _))) = (self.arrastrando, self.apretado) {
-            let t = core::str::from_utf8(self.texto(x)).unwrap_or("?");
-            let w = rustgraph_texto::ancho_texto_con(t, &self.fuente) + 12;
-            let r = Rect::new(self.raton.x + 12, self.raton.y + 8, w, ALTO_FILA as u32);
-            s.fill_rect(r, mezclar(p.acento, p.vista, 90));
-            dibujar_texto_con(s, r.x + 6, r.y + dy, t, &self.fuente, p.texto);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -744,7 +468,6 @@ mod tests {
     }
 
     use super::*;
-    use crate::DOBLE_CLIC_NS;
     extern crate std;
     use std::vec;
 
@@ -756,16 +479,7 @@ mod tests {
         a.agregar(Some(src), b"main.rs", false, 2).unwrap();
         a.agregar(Some(src), b"lib.rs", false, 3).unwrap();
         a.agregar(Some(p), b"Cargo.toml", false, 4).unwrap();
-        a.foco = true;
         a
-    }
-
-    fn clic(a: &mut Arbol, area: Rect, fila: i32, x: i32, t: u64) -> Option<AccionArbol> {
-        a.ahora = t;
-        let p = Point2D::new(area.x + x, area.y + fila * ALTO_FILA + 5);
-        let r = a.procesar(&Evento::MouseClick(p), area).1;
-        a.procesar(&Evento::MouseSuelto(p), area);
-        r
     }
 
     #[test]
@@ -791,105 +505,5 @@ mod tests {
         a.alternar(0);
         a.elegir(2);
         assert!(a.nodo(0).unwrap().abierto && a.nodo(1).unwrap().abierto);
-    }
-
-    #[test]
-    fn raton_y_teclado() {
-        let (mut n, mut t) = (vec![NODO_VACIO; 16], vec![0u8; 256]);
-        let mut a = ejemplo(&mut n, &mut t);
-        let area = Rect::new(0, 0, 200, 10 * ALTO_FILA as u32);
-        // Clic en el triángulo de «proyecto»: se abre.
-        assert_eq!(clic(&mut a, area, 0, 4, 0), Some(AccionArbol::Alternar(0)));
-        // Clic en el texto de «Cargo.toml» (fila 2): elegir; doble clic: abrir.
-        assert_eq!(clic(&mut a, area, 2, 60, 1_000), Some(AccionArbol::Elegir(4)));
-        assert_eq!(clic(&mut a, area, 2, 60, 1_000 + DOBLE_CLIC_NS / 2), Some(AccionArbol::Abrir(4)));
-        // Teclado: arriba a «src», derecha la abre, abajo a «main.rs», Enter la abre.
-        let tecla = |a: &mut Arbol, k| a.procesar(&Evento::TeclaPresionada(k), area).1;
-        assert_eq!(tecla(&mut a, codigo::ARRIBA), Some(AccionArbol::Elegir(1)));
-        assert_eq!(tecla(&mut a, codigo::DERECHA), Some(AccionArbol::Alternar(1)));
-        assert_eq!(tecla(&mut a, codigo::DERECHA), Some(AccionArbol::Elegir(2)));
-        assert_eq!(tecla(&mut a, codigo::ENTER), Some(AccionArbol::Abrir(2)));
-        // Izquierda: al padre; otra vez: lo cierra.
-        assert_eq!(tecla(&mut a, codigo::IZQUIERDA), Some(AccionArbol::Elegir(1)));
-        assert_eq!(tecla(&mut a, codigo::IZQUIERDA), Some(AccionArbol::Alternar(1)));
-        assert_eq!(a.total_filas(), 3);
-        // Botón derecho.
-        let p = Point2D::new(50, ALTO_FILA * 2 + 3);
-        assert_eq!(a.procesar(&Evento::MouseAuxClick(p), area).1, Some(AccionArbol::Menu { nodo: Some(4), punto: p }));
-    }
-
-    #[test]
-    fn arrastrar_y_soltar() {
-        let (mut n, mut t) = (vec![NODO_VACIO; 16], vec![0u8; 256]);
-        let mut a = ejemplo(&mut n, &mut t);
-        let area = Rect::new(0, 0, 200, 10 * ALTO_FILA as u32);
-        a.alternar(0);
-        // «Cargo.toml» (fila 2) sobre la carpeta «src» (fila 1).
-        let de = Point2D::new(60, 2 * ALTO_FILA + 5);
-        a.procesar(&Evento::MouseClick(de), area);
-        a.procesar(&Evento::MouseMove(Point2D::new(60, ALTO_FILA + 5)), area);
-        let r = a.procesar(&Evento::MouseSuelto(Point2D::new(60, ALTO_FILA + 5)), area).1;
-        assert_eq!(r, Some(AccionArbol::Soltar { nodo: 4, sobre: 1 }));
-        // Una carpeta no se suelta dentro de sí misma.
-        let de = Point2D::new(60, ALTO_FILA + 5);
-        a.procesar(&Evento::MouseClick(de), area);
-        a.procesar(&Evento::MouseMove(Point2D::new(60, 5)), area);
-        a.procesar(&Evento::MouseMove(Point2D::new(60, ALTO_FILA + 6)), area);
-        assert_eq!(a.procesar(&Evento::MouseSuelto(Point2D::new(60, ALTO_FILA + 6)), area).1, None);
-        // Fuera del árbol: para la app.
-        a.procesar(&Evento::MouseClick(Point2D::new(60, 2 * ALTO_FILA + 5)), area);
-        a.procesar(&Evento::MouseMove(Point2D::new(500, 40)), area);
-        assert_eq!(a.procesar(&Evento::MouseSuelto(Point2D::new(500, 40)), area).1, Some(AccionArbol::SoltarFuera { nodo: 4, punto: Point2D::new(500, 40) }));
-        // Sin moverse no es arrastre.
-        a.procesar(&Evento::MouseClick(de), area);
-        assert_eq!(a.procesar(&Evento::MouseSuelto(de), area).1, None);
-    }
-
-    #[test]
-    fn dibuja_dentro() {
-        let (mut n, mut t) = (vec![NODO_VACIO; 16], vec![0u8; 256]);
-        let mut a = ejemplo(&mut n, &mut t);
-        a.alternar(0);
-        a.alternar(1);
-        a.elegir(3);
-        let (w, h) = (300u32, 200u32);
-        let mut px = vec![0x123456u32; (w * h) as usize];
-        // SAFETY: `px` vive toda la prueba y mide w × h.
-        let s = unsafe { Surface::new(px.as_mut_ptr(), w, h, w, 16, 8, 0) };
-        let area = Rect::new(20, 20, 200, 3 * ALTO_FILA as u32);
-        a.dibujar(&s, &Paleta::oscura(), area, 0);
-        for y in 0..h as i32 {
-            for x in 0..w as i32 {
-                assert!(area.contains(Point2D::new(x, y)) || px[(y as u32 * w + x as u32) as usize] == 0x123456);
-            }
-        }
-        // Con 3 filas a la vista y 5 en total, la elegida (fila 3) se trae al tocar una tecla.
-        a.procesar(&Evento::TeclaPresionada(codigo::ABAJO), area);
-        assert_eq!(a.elegido(), Some(4));
-        assert_eq!(a.desde, 2);
-    }
-
-    #[test]
-    fn con_un_clic_alcanza() {
-        let mut nodos = [NODO_VACIO; 16];
-        let mut textos = [0u8; 256];
-        let mut a = Arbol::nuevo(&mut nodos, &mut textos);
-        a.un_clic = true;
-        let raiz = a.agregar(None, b"proyecto", true, 0).unwrap();
-        let src = a.agregar(Some(raiz), b"src", true, 0).unwrap();
-        a.agregar(Some(src), b"main.rs", false, 0).unwrap();
-        a.alternar(raiz);
-        let area = Rect::new(0, 0, 300, 300);
-        let fila = |n: u32| Point2D::new(120, area.y + n as i32 * ALTO_FILA + ALTO_FILA / 2);
-        // Clic en el nombre de «src» (no en el triángulo): se abre.
-        assert_eq!(a.procesar(&Evento::MouseClick(fila(1)), area).1, Some(AccionArbol::Alternar(src)));
-        assert!(a.nodo(src).unwrap().abierto);
-        a.procesar(&Evento::MouseSuelto(fila(1)), area);
-        // Clic en «main.rs»: se abre el archivo.
-        assert_eq!(a.procesar(&Evento::MouseClick(fila(2)), area).1, Some(AccionArbol::Abrir(2)));
-        a.procesar(&Evento::MouseSuelto(fila(2)), area);
-        // Otro clic en «src»: se cierra (dos clics seguidos no se anulan).
-        assert_eq!(a.procesar(&Evento::MouseClick(fila(1)), area).1, Some(AccionArbol::Alternar(src)));
-        assert!(!a.nodo(src).unwrap().abierto);
     }
 }

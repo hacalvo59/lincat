@@ -277,7 +277,6 @@ impl Default for PestanasIde {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustgraph_interfaz::Pestanas;
     use rustgraph_teclado::Distribucion;
     extern crate std;
 
@@ -293,8 +292,10 @@ mod tests {
         Rueda(i32),
     }
 
+    /// Lo que pide cada suceso, la elegida y el orden después de cada caso; y lo que se ve cambia
+    /// con el puntero encima y con los cambios sin guardar.
     #[test]
-    fn se_ven_y_piden_como_las_de_antes() {
+    fn piden_lo_suyo_y_se_ven() {
         let (ancho, alto) = (900u32, 120u32);
         let pintar = |p: &Paleta, f: &mut dyn FnMut(&Surface)| {
             let mut px = std::vec![0u32; (ancho * alto) as usize];
@@ -306,57 +307,57 @@ mod tests {
         };
         const TRES: &[&str] = &["main.rs", "lib.rs", "Cargo.toml"];
         const VEINTE: &[&str] = &["archivo_largo.rs"; 20];
+        let fin: &[&str] = &["lib.rs", "Cargo.toml", "main.rs"];
         // Con tres: main.rs 0..97, lib.rs 97..181 (desde el borde del área).
-        let casos: &[(&str, &[&str], u32, &[Paso])] = &[
-            ("quietas", TRES, 0, &[]),
-            ("puntero sobre «main.rs»", TRES, 0, &[Paso::Mover(20)]),
-            ("puntero sobre la «×» de «lib.rs»", TRES, 0, &[Paso::Mover(170)]),
-            ("clic en «main.rs»", TRES, 0, &[Paso::Mover(20), Paso::Clic(20), Paso::Soltar(20)]),
-            ("clic en la «×»", TRES, 0, &[Paso::Mover(170), Paso::Clic(170)]),
-            ("«lib.rs» con cambios y el puntero encima", TRES, 0b10, &[Paso::Mover(120)]),
-            ("arrastrar «main.rs» al final", TRES, 0b1, &[Paso::Mover(20), Paso::Clic(20), Paso::Mover(250), Paso::Soltar(250)]),
-            ("botón del medio", TRES, 0, &[Paso::Medio(20)]),
-            ("veinte: flechas y la elegida a la vista", VEINTE, 0, &[]),
-            ("veinte: la flecha izquierda", VEINTE, 0, &[Paso::Mover(560), Paso::Clic(560)]),
-            ("veinte: la rueda", VEINTE, 0, &[Paso::Mover(100), Paso::Rueda(3)]),
+        type Caso<'c> = (&'c str, &'c [&'c str], u32, &'c [Paso], Option<AccionPestana>, usize, &'c [&'c str]);
+        let casos: &[Caso] = &[
+            ("quietas", TRES, 0, &[], None, 2, TRES),
+            ("puntero sobre «main.rs»", TRES, 0, &[Paso::Mover(20)], None, 2, TRES),
+            ("puntero sobre la «×» de «lib.rs»", TRES, 0, &[Paso::Mover(170)], None, 2, TRES),
+            ("clic en «main.rs»", TRES, 0, &[Paso::Mover(20), Paso::Clic(20), Paso::Soltar(20)], Some(AccionPestana::Elegir(0)), 0, TRES),
+            ("apretar la «×» (cierra al soltar)", TRES, 0, &[Paso::Mover(170), Paso::Clic(170)], Some(AccionPestana::Elegir(2)), 2, TRES),
+            ("«lib.rs» con cambios y el puntero encima", TRES, 0b10, &[Paso::Mover(120)], None, 2, TRES),
+            ("arrastrar «main.rs» al final", TRES, 0b1, &[Paso::Mover(20), Paso::Clic(20), Paso::Mover(250), Paso::Soltar(250)], Some(AccionPestana::Elegir(0)), 2, fin),
+            ("botón del medio", TRES, 0, &[Paso::Medio(20)], Some(AccionPestana::Cerrar(0)), 2, TRES),
+            ("veinte: la elegida, la última", VEINTE, 0, &[], None, 19, &VEINTE[..3]),
+            ("veinte: la flecha izquierda", VEINTE, 0, &[Paso::Mover(560), Paso::Clic(560), Paso::Soltar(560)], None, 19, &VEINTE[..3]),
+            ("veinte: la rueda", VEINTE, 0, &[Paso::Mover(100), Paso::Rueda(3)], None, 19, &VEINTE[..3]),
         ];
         let t = Teclado::nuevo(Distribucion::Us);
-        for p in [Paleta::oscura(), Paleta::clara()] {
-            for (caso, titulos, cambios, pasos) in casos {
-                let mut v = Pestanas::nuevas();
-                let mut n = PestanasIde::nuevas();
-                for (k, x) in titulos.iter().enumerate() {
-                    v.agregar(x, k as u32).unwrap();
-                    v.marcar_modificada(k, cambios & (1 << k) != 0);
-                    n.agregar(x, k as u32).unwrap();
-                    n.marcar_modificada(k, cambios & (1 << k) != 0);
-                }
-                for &paso in pasos.iter() {
-                    let y = AREA.y + 15;
-                    let ev = match paso {
-                        Paso::Mover(x) => Evento::MouseMove(Point2D::new(AREA.x + x, y)),
-                        Paso::Clic(x) => Evento::MouseClick(Point2D::new(AREA.x + x, y)),
-                        Paso::Soltar(x) => Evento::MouseSuelto(Point2D::new(AREA.x + x, y)),
-                        Paso::Medio(x) => Evento::MouseMedio(Point2D::new(AREA.x + x, y)),
-                        Paso::Rueda(r) => Evento::Rueda(r),
-                    };
-                    let puntero = match ev {
-                        Evento::MouseMove(p) | Evento::MouseClick(p) | Evento::MouseSuelto(p) | Evento::MouseMedio(p) => p,
-                        _ => Point2D::new(AREA.x + 100, y),
-                    };
-                    let antes = v.procesar(&ev, AREA).1.filter(|a| !matches!(a, AccionPestana::Mover { .. } | AccionPestana::Menu { .. }));
-                    let ahora = n.procesar(&ev, AREA, puntero, &t);
-                    assert_eq!(antes, ahora, "{caso}: piden lo mismo");
-                }
-                for k in 0..titulos.len() {
-                    assert_eq!((v.titulo(k), v.dato(k), v.modificada(k)), (n.titulo(k), n.dato(k), n.modificada(k)), "{caso}: los datos de la pestaña {k}");
-                }
-                assert_eq!(v.activa(), n.activa(), "{caso}: la elegida");
-                let a = pintar(&p, &mut |s| v.dibujar(s, &p, AREA));
-                let b = pintar(&p, &mut |s| n.dibujar(s, &p, AREA));
-                assert!(a == b, "{caso}: las pestañas del catálogo se ven como las de antes");
+        let p = Paleta::oscura();
+        let mut vistas = std::vec::Vec::new();
+        for (caso, titulos, cambios, pasos, pide, elegida, orden) in casos {
+            let mut n = PestanasIde::nuevas();
+            for (k, x) in titulos.iter().enumerate() {
+                n.agregar(x, k as u32).unwrap();
+                n.marcar_modificada(k, cambios & (1 << k) != 0);
             }
+            let mut pedido = None;
+            for &paso in pasos.iter() {
+                let y = AREA.y + 15;
+                let ev = match paso {
+                    Paso::Mover(x) => Evento::MouseMove(Point2D::new(AREA.x + x, y)),
+                    Paso::Clic(x) => Evento::MouseClick(Point2D::new(AREA.x + x, y)),
+                    Paso::Soltar(x) => Evento::MouseSuelto(Point2D::new(AREA.x + x, y)),
+                    Paso::Medio(x) => Evento::MouseMedio(Point2D::new(AREA.x + x, y)),
+                    Paso::Rueda(r) => Evento::Rueda(r),
+                };
+                let puntero = match ev {
+                    Evento::MouseMove(p) | Evento::MouseClick(p) | Evento::MouseSuelto(p) | Evento::MouseMedio(p) => p,
+                    _ => Point2D::new(AREA.x + 100, y),
+                };
+                pedido = n.procesar(&ev, AREA, puntero, &t).or(pedido);
+            }
+            assert_eq!(pedido, *pide, "{caso}: lo que pide");
+            assert_eq!(n.activa(), Some(*elegida), "{caso}: la elegida");
+            for (k, x) in orden.iter().enumerate() {
+                assert_eq!(n.titulo(k), *x, "{caso}: la pestaña {k}");
+            }
+            vistas.push(pintar(&p, &mut |s| n.dibujar(s, &p, AREA)));
         }
+        assert!(vistas[1] != vistas[0], "el puntero encima se ve");
+        assert!(vistas[5] != vistas[1], "los cambios sin guardar se ven");
+        assert!(vistas[9] != vistas[8], "la flecha corre las pestañas");
     }
 
     #[test]

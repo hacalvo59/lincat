@@ -88,77 +88,66 @@ impl BarraIde {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustgraph_interfaz::menu::{BarraMenu, ALTO_BARRA};
+    use rustgraph_interfaz::menu::ALTO_BARRA;
     use rustgraph_teclado::{codigo, Distribucion};
     extern crate std;
 
     const PANT: Rect = Rect::new(0, 0, 1280, 760);
     const LUGAR: Rect = Rect::new(36, 0, 1244, ALTO_BARRA);
 
-    /// Lo mismo a las dos barras: un suceso en (x, y).
-    fn a_las_dos(vieja: &mut BarraMenu, nueva: &mut BarraIde, ev: Evento) -> (Option<u16>, Option<u16>) {
+    /// Un suceso en (x, y).
+    fn suceso(b: &mut BarraIde, ev: Evento) -> Option<u16> {
         let p = match ev {
             Evento::MouseMove(p) | Evento::MouseClick(p) => p,
             _ => Point2D::new(0, 0),
         };
-        let t = Teclado::nuevo(Distribucion::Us);
-        (vieja.procesar(&ev, LUGAR).1, nueva.procesar(&ev, p, &t))
+        b.procesar(&ev, p, &Teclado::nuevo(Distribucion::Us))
     }
 
+    /// Se abre con un clic, pasa de un menú a otro con el puntero y las flechas, Esc la cierra y
+    /// Enter elige la primera orden que se puede; abierta, su lista se dibuja debajo.
     #[test]
-    fn se_ve_y_contesta_como_la_de_antes() {
-        let pintar = |p: &Paleta, f: &mut dyn FnMut(&Surface)| {
-            let mut px = std::vec![0u32; (PANT.w * PANT.h) as usize];
-            // SAFETY: el buffer mide ancho × alto y vive mientras se usa la vista.
-            let s = unsafe { Surface::new(px.as_mut_ptr(), PANT.w, PANT.h, PANT.w, 16, 8, 0) };
-            s.fill_rect(PANT, p.vista);
-            f(&s);
-            px
-        };
+    fn se_abre_recorre_y_elige() {
         let y = 20;
         // Para apuntar: el centro de cada título, leído de su tensor.
         let x_de = |b: &BarraIde, i: u8| b.centro_titulo(i).x;
         for p in [Paleta::oscura(), Paleta::clara()] {
             for (iniciar, hay, repo) in [(false, false, false), (true, true, false), (false, true, true)] {
-                let mut vieja = BarraMenu::nueva(MENUS);
-                for (o, si) in [(id::GIT_INICIAR, iniciar), (id::GIT_ACTUALIZAR, hay), (id::GIT_CONFIRMAR, repo), (id::GIT_SUBIR, repo), (id::GIT_BAJAR, repo)] {
-                    assert!(vieja.fijar_habilitado(o, si));
-                }
-                let mut nueva = BarraIde::nueva(LUGAR, PANT.h);
-                nueva.poner_condiciones(iniciar, hay, repo);
-                let git = x_de(&nueva, 2);
-                let archivo = x_de(&nueva, 0);
-                let pasos: [(&str, Evento); 9] = [
-                    ("sobre «Archivo»", Evento::MouseMove(Point2D::new(archivo, y))),
-                    ("«Archivo» abierto", Evento::MouseClick(Point2D::new(archivo, y))),
-                    ("sobre su segunda orden", Evento::MouseMove(Point2D::new(archivo, ALTO_BARRA as i32 + 50))),
-                    ("pasando a «Git»", Evento::MouseMove(Point2D::new(git, y))),
-                    ("sobre la primera de git", Evento::MouseMove(Point2D::new(git, ALTO_BARRA as i32 + 20))),
-                    ("abajo", Evento::TeclaPresionada(codigo::ABAJO)),
-                    ("a la derecha: «IA»", Evento::TeclaPresionada(codigo::DERECHA)),
-                    ("Escape", Evento::TeclaPresionada(codigo::ESC)),
-                    ("afuera", Evento::MouseMove(Point2D::new(600, 400))),
+                let mut b = BarraIde::nueva(LUGAR, PANT.h);
+                b.poner_condiciones(iniciar, hay, repo);
+                let git = x_de(&b, 2);
+                let archivo = x_de(&b, 0);
+                let pasos: [(&str, Evento, bool); 9] = [
+                    ("sobre «Archivo»", Evento::MouseMove(Point2D::new(archivo, y)), false),
+                    ("«Archivo» abierto", Evento::MouseClick(Point2D::new(archivo, y)), true),
+                    ("sobre su segunda orden", Evento::MouseMove(Point2D::new(archivo, ALTO_BARRA as i32 + 50)), true),
+                    ("pasando a «Git»", Evento::MouseMove(Point2D::new(git, y)), true),
+                    ("sobre la primera de git", Evento::MouseMove(Point2D::new(git, ALTO_BARRA as i32 + 20)), true),
+                    ("abajo", Evento::TeclaPresionada(codigo::ABAJO), true),
+                    ("a la derecha: «IA»", Evento::TeclaPresionada(codigo::DERECHA), true),
+                    ("Escape", Evento::TeclaPresionada(codigo::ESC), false),
+                    ("afuera", Evento::MouseMove(Point2D::new(600, 400)), false),
                 ];
-                for (caso, ev) in pasos {
-                    let (a, b) = a_las_dos(&mut vieja, &mut nueva, ev);
-                    assert_eq!(a, b, "{caso}: contestan lo mismo");
-                    assert_eq!(vieja.esta_abierto(), nueva.abierto(), "{caso}: abierta igual");
-                    let a = pintar(&p, &mut |s| {
-                        vieja.dibujar(s, &p, LUGAR);
-                        vieja.dibujar_desplegable(s, &p);
-                    });
-                    let b = pintar(&p, &mut |s| {
-                        nueva.dibujar(s, &p);
-                        nueva.dibujar_lista(s, &p);
-                    });
-                    assert!(a == b, "{caso} (git {iniciar} {hay} {repo}): la barra del catálogo se ve como la de antes");
+                for (caso, ev, abierta) in pasos {
+                    assert_eq!(suceso(&mut b, ev), None, "{caso}: no elige nada");
+                    assert_eq!(b.abierto(), abierta, "{caso}");
+                    let mut px = std::vec![0u32; (PANT.w * PANT.h) as usize];
+                    // SAFETY: el buffer mide ancho × alto y vive mientras se usa la vista.
+                    let s = unsafe { Surface::new(px.as_mut_ptr(), PANT.w, PANT.h, PANT.w, 16, 8, 0) };
+                    b.dibujar(&s, &p);
+                    b.dibujar_lista(&s, &p);
+                    let debajo = (ALTO_BARRA as usize + 10) * PANT.w as usize;
+                    assert_eq!(px[debajo..debajo + 600].iter().any(|&c| c != 0), abierta, "{caso}: la lista, solo abierta");
                 }
-                // Elegir: «Git», abajo hasta una habilitada, Enter.
-                a_las_dos(&mut vieja, &mut nueva, Evento::MouseClick(Point2D::new(git, y)));
-                a_las_dos(&mut vieja, &mut nueva, Evento::TeclaPresionada(codigo::ABAJO));
-                let (a, b) = a_las_dos(&mut vieja, &mut nueva, Evento::TeclaPresionada(codigo::ENTER));
-                assert_eq!(a, b, "Enter elige la misma");
-                assert!(!nueva.abierto());
+                // Elegir: «Git», abajo hasta una habilitada, Enter: la primera que se puede.
+                suceso(&mut b, Evento::MouseClick(Point2D::new(git, y)));
+                suceso(&mut b, Evento::TeclaPresionada(codigo::ABAJO));
+                let elegida = suceso(&mut b, Evento::TeclaPresionada(codigo::ENTER));
+                let primera = [id::GIT_CONFIRMAR, id::GIT_SUBIR, id::GIT_BAJAR, id::GIT_ACTUALIZAR, id::GIT_INICIAR].into_iter().find(|&o| b.habilitado(o));
+                assert_eq!(elegida, primera, "git {iniciar} {hay} {repo}");
+                if elegida.is_some() {
+                    assert!(!b.abierto());
+                }
             }
         }
     }

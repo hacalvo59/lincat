@@ -83,7 +83,7 @@ impl BarraCam {
 mod tests {
     use super::*;
     use componentes::teclado::{codigo, Distribucion};
-    use rustgraph_interfaz::menu::{BarraMenu, ALTO_BARRA};
+    use rustgraph_interfaz::menu::ALTO_BARRA;
     extern crate std;
 
     const PANT: Rect = Rect::new(0, 0, 1280, 800);
@@ -96,52 +96,40 @@ mod tests {
         assert!(!b.abierto());
     }
 
+    /// Se abre con un clic, pasa de un menú a otro con el puntero y las flechas y Esc la cierra;
+    /// abierta, su lista se dibuja debajo. «Enviar por la red» solo se puede con red.
     #[test]
-    fn se_ve_y_contesta_como_la_de_antes() {
-        let pintar = |p: &Paleta, f: &mut dyn FnMut(&Surface)| {
-            let mut px = std::vec![0u32; (PANT.w * PANT.h) as usize];
-            // SAFETY: el buffer mide ancho × alto y vive mientras se usa la vista.
-            let s = unsafe { Surface::new(px.as_mut_ptr(), PANT.w, PANT.h, PANT.w, 16, 8, 0) };
-            s.fill_rect(PANT, p.vista);
-            f(&s);
-            px
-        };
+    fn se_abre_recorre_y_cierra() {
         let t = Teclado::nuevo(Distribucion::Us);
         for p in [Paleta::oscura(), Paleta::clara()] {
             for red in [false, true] {
-                let mut vieja = BarraMenu::nueva(MENUS);
-                assert!(vieja.fijar_habilitado(id::ENVIAR_RED, red));
-                let mut nueva = BarraCam::nueva(LUGAR, PANT.h);
-                nueva.poner_red(red);
-                let archivo = nueva.centro_titulo(0);
-                let ver = nueva.centro_titulo(2);
-                let pasos: [(&str, Evento, Point2D); 8] = [
-                    ("sobre «Archivo»", Evento::MouseMove(archivo), archivo),
-                    ("«Archivo» abierto", Evento::MouseClick(archivo), archivo),
-                    ("sobre una orden", Evento::MouseMove(Point2D::new(archivo.x, ALTO_BARRA as i32 + 80)), Point2D::new(archivo.x, ALTO_BARRA as i32 + 80)),
-                    ("pasando a «Ver»", Evento::MouseMove(ver), ver),
-                    ("abajo", Evento::TeclaPresionada(codigo::ABAJO), ver),
-                    ("a la izquierda", Evento::TeclaPresionada(codigo::IZQUIERDA), ver),
-                    ("a la izquierda otra vez: «Archivo»", Evento::TeclaPresionada(codigo::IZQUIERDA), ver),
-                    ("Escape", Evento::TeclaPresionada(codigo::ESC), ver),
+                let mut b = BarraCam::nueva(LUGAR, PANT.h);
+                b.poner_red(red);
+                let archivo = b.centro_titulo(0);
+                let ver = b.centro_titulo(2);
+                let pasos: [(&str, Evento, Point2D, bool); 8] = [
+                    ("sobre «Archivo»", Evento::MouseMove(archivo), archivo, false),
+                    ("«Archivo» abierto", Evento::MouseClick(archivo), archivo, true),
+                    ("sobre una orden", Evento::MouseMove(Point2D::new(archivo.x, ALTO_BARRA as i32 + 80)), Point2D::new(archivo.x, ALTO_BARRA as i32 + 80), true),
+                    ("pasando a «Ver»", Evento::MouseMove(ver), ver, true),
+                    ("abajo", Evento::TeclaPresionada(codigo::ABAJO), ver, true),
+                    ("a la izquierda", Evento::TeclaPresionada(codigo::IZQUIERDA), ver, true),
+                    ("a la izquierda otra vez: «Archivo»", Evento::TeclaPresionada(codigo::IZQUIERDA), ver, true),
+                    ("Escape", Evento::TeclaPresionada(codigo::ESC), ver, false),
                 ];
-                for (caso, ev, puntero) in pasos {
-                    let (ca, a) = vieja.procesar(&ev, LUGAR);
-                    let (cb, b) = nueva.procesar(&ev, puntero, &t);
-                    assert_eq!(a, b, "{caso}: contestan lo mismo");
-                    assert!(cb || !ca, "{caso}: si la de antes pedía dibujar, esta también");
-                    assert_eq!(vieja.esta_abierto(), nueva.abierto(), "{caso}: abierta igual");
-                    let a = pintar(&p, &mut |s| {
-                        vieja.dibujar(s, &p, LUGAR);
-                        vieja.dibujar_desplegable(s, &p);
-                    });
-                    let b = pintar(&p, &mut |s| {
-                        nueva.dibujar(s, &p);
-                        nueva.dibujar_lista(s, &p);
-                    });
-                    assert!(a == b, "{caso} (red {red}): la barra del catálogo se ve como la de antes");
+                for (caso, ev, puntero, abierta) in pasos {
+                    let (_, elegida) = b.procesar(&ev, puntero, &t);
+                    assert_eq!(elegida, None, "{caso}: no elige nada");
+                    assert_eq!(b.abierto(), abierta, "{caso}");
+                    let mut px = std::vec![0u32; (PANT.w * PANT.h) as usize];
+                    // SAFETY: el buffer mide ancho × alto y vive mientras se usa la vista.
+                    let s = unsafe { Surface::new(px.as_mut_ptr(), PANT.w, PANT.h, PANT.w, 16, 8, 0) };
+                    b.dibujar(&s, &p);
+                    b.dibujar_lista(&s, &p);
+                    let debajo = (ALTO_BARRA as usize + 10) * PANT.w as usize;
+                    assert_eq!(px[debajo..debajo + 400].iter().any(|&c| c != 0), abierta, "{caso} (red {red}): la lista, solo abierta");
                 }
-                assert_eq!(nueva.habilitado(id::ENVIAR_RED), red);
+                assert_eq!(b.habilitado(id::ENVIAR_RED), red);
             }
         }
     }

@@ -216,7 +216,6 @@ fn lugar(r: Rect) -> [Q64; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustgraph_interfaz::{Dialogo, TipoDialogo};
     use rustgraph_teclado::{codigo, Distribucion};
     extern crate std;
 
@@ -288,7 +287,7 @@ mod tests {
     }
 
     #[test]
-    fn se_ven_como_los_de_antes() {
+    fn se_ven_tapando_lo_de_abajo() {
         let p = rustgraph_aspecto::Paleta::oscura();
         let pintar = |f: &mut dyn FnMut(&Surface)| {
             let mut px = std::vec![0u32; (PANT.w * PANT.h) as usize];
@@ -299,25 +298,24 @@ mod tests {
             f(&s);
             px
         };
-        let casos: [(u8, &str, &[&'static str]); 3] = [
-            (CAMBIOS, "Hay archivos con cambios sin guardar.", &["Guardar todo", "Descartar", "Cancelar"]),
-            (ACERCA, "Hecho entero con RustGraph: sin escritorio gráfico, sin memoria dinámica y sin libc. Software libre (GPLv3).", &["Aceptar"]),
-            (RENOMBRAR, "Nombre nuevo:", &["Aceptar", "Cancelar"]),
-        ];
-        for (e, texto, botones) in casos {
-            let titulo = DIALOGOS.fila(e).unwrap().etiqueta;
-            let mut viejo = Dialogo::nuevo();
-            let mut nuevo = Dialogos::nuevo();
+        let fondo = pintar(&mut |_| {});
+        let cerrado = Dialogos::nuevo();
+        assert!(pintar(&mut |s| cerrado.dibujar(s, &p)) == fondo, "cerrado no dibuja nada");
+        let mut vistas = std::vec::Vec::new();
+        for e in [CAMBIOS, ACERCA, RENOMBRAR] {
+            let mut d = Dialogos::nuevo();
             if e == RENOMBRAR {
-                assert!(viejo.entrada(titulo, texto, "piñón.rs"));
-                assert!(nuevo.pedir(e, texto, "piñón.rs", PANT));
+                assert!(d.pedir(e, "Nombre nuevo:", "piñón.rs", PANT));
             } else {
-                assert!(viejo.abrir(TipoDialogo::Pregunta, titulo, texto, botones));
-                assert!(nuevo.abrir(e, texto, PANT));
+                assert!(d.abrir(e, "Hay archivos con cambios sin guardar.", PANT));
             }
-            let a = pintar(&mut |s| viejo.dibujar(s, &p, PANT, 0));
-            let b = pintar(&mut |s| nuevo.dibujar(s, &p));
-            assert!(a == b, "«{titulo}»: el diálogo del catálogo se ve como el de antes");
+            let v = pintar(&mut |s| d.dibujar(s, &p));
+            assert!(v != fondo, "el diálogo {e} se ve");
+            // Lo de abajo se oscurece entero: ningún píxel queda como estaba.
+            let iguales = v.iter().zip(&fondo).filter(|(a, b)| a == b).count();
+            assert_eq!(iguales, 0, "el diálogo {e} tapa lo de abajo");
+            vistas.push(v);
         }
+        assert!(vistas[0] != vistas[1] && vistas[1] != vistas[2] && vistas[0] != vistas[2], "cada uno es distinto");
     }
 }

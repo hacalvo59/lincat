@@ -110,7 +110,8 @@ pub mod cn {
     /// El ancho de cada pestaña, un byte por pestaña: casillas 16 a 19 (64 pestañas).
     pub const ANCHOS: u8 = 16;
     /// En la capa Contenido de la lista (desde la versión 8; `DESDE` y `PEDIDO` como en las
-    /// pestañas): la fila del último clic y en qué momento (para el doble clic).
+    /// pestañas): la fila del último clic y en qué momento (para el doble clic). En las
+    /// pestañas: la elegida que se trajo a la vista la última vez.
     pub const ULTIMO: u8 = 20;
     pub const ULTIMO_NS: u8 = 21;
     /// Dónde quedó el puntero la última vez que se movió (las pestañas y la lista: lo marcado

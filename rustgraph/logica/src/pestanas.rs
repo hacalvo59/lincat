@@ -279,10 +279,15 @@ pub(crate) fn correr_pestanas_con_la_rueda(t: &mut TensorWidget, e: &Entrada) {
     }
 }
 
-/// `TRAER_LA_ELEGIDA`: corre las pestañas lo justo para que la elegida se vea, y vuelve a
-/// marcar la que quedó bajo el puntero.
+/// `TRAER_LA_ELEGIDA`: si la elegida cambió desde la última vez (se eligió otra, se movió, se
+/// cerró una), corre las pestañas lo justo para que se vea; y vuelve a marcar la que quedó bajo
+/// el puntero. Si no cambió, no las corre: así las flechas y la rueda pueden alejarse de ella.
 pub(crate) fn traer_la_elegida(t: &mut TensorWidget, _e: &Entrada) {
-    traer(t);
+    let elegida = t.entero(c0::ELEGIDO);
+    if elegida != entero(t, cn::ULTIMO) {
+        traer(t);
+        poner(t, cn::ULTIMO, elegida);
+    }
     remarcar(t);
 }
 

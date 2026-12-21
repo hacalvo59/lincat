@@ -106,24 +106,16 @@ impl Default for MenuExplorador {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustgraph_interfaz::MenuContextual;
     use rustgraph_teclado::{codigo, Distribucion};
     extern crate std;
 
     const PANT: Rect = Rect::new(0, 0, 1280, 760);
 
-    /// El menú de antes, para comparar.
-const MENU_EXPLORADOR: &[rustgraph_interfaz::ItemMenu] = &[
-    rustgraph_interfaz::ItemMenu::nuevo("Nuevo archivo", "", id::NUEVO_ARCHIVO),
-    rustgraph_interfaz::ItemMenu::nuevo("Nueva carpeta", "", id::NUEVA_CARPETA),
-    rustgraph_interfaz::ItemMenu::nuevo("Renombrar", "F2", id::RENOMBRAR).con_separador(),
-    rustgraph_interfaz::ItemMenu::nuevo("Eliminar", "Supr", id::ELIMINAR),
-    rustgraph_interfaz::ItemMenu::nuevo("Copiar", "Ctrl+C", id::COPIAR).con_separador(),
-    rustgraph_interfaz::ItemMenu::nuevo("Pegar", "Ctrl+V", id::PEGAR),
-];
-
+    /// Abierto en cualquier rincón, entra entero en la pantalla, junto al punto (si no entra
+    /// del lado de abajo o de la derecha, va del otro); con el puntero encima de una orden, esa
+    /// se resalta.
     #[test]
-    fn se_ve_como_el_de_antes() {
+    fn entra_en_la_pantalla_junto_al_punto() {
         let pintar = |p: &Paleta, f: &mut dyn FnMut(&Surface)| {
             let mut px = std::vec![0u32; (PANT.w * PANT.h) as usize];
             // SAFETY: el buffer mide ancho × alto y vive mientras se usa la vista.
@@ -132,29 +124,30 @@ const MENU_EXPLORADOR: &[rustgraph_interfaz::ItemMenu] = &[
             f(&s);
             px
         };
+        let t = Teclado::nuevo(Distribucion::Us);
         for p in [Paleta::oscura(), Paleta::clara()] {
+            let fondo = pintar(&p, &mut |_| {});
             for (x, y) in [(100, 100), (1270, 750), (5, 740), (1200, 10)] {
                 for (hay_copia, raiz) in [(false, false), (true, true)] {
                     let punto = Point2D::new(x, y);
-                    let mut viejo = MenuContextual::nuevo();
-                    assert!(viejo.abrir(MENU_EXPLORADOR, punto));
-                    viejo.apagar(id::PEGAR, !hay_copia);
-                    for a in [id::RENOMBRAR, id::ELIMINAR, id::COPIAR] {
-                        viejo.apagar(a, raiz);
+                    let mut m = MenuExplorador::nuevo();
+                    assert!(m.abrir(punto, PANT, hay_copia, raiz));
+                    let a = pintar(&p, &mut |s| m.dibujar(s, &p));
+                    // Lo pintado: una caja junto al punto.
+                    let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+                    for (k, (c, f)) in a.iter().zip(&fondo).enumerate() {
+                        if c != f {
+                            let (px, py) = ((k as u32 % PANT.w) as i32, (k as u32 / PANT.w) as i32);
+                            (x0, y0, x1, y1) = (x0.min(px), y0.min(py), x1.max(px), y1.max(py));
+                        }
                     }
-                    let mut nuevo = MenuExplorador::nuevo();
-                    assert!(nuevo.abrir(punto, PANT, hay_copia, raiz));
-                    let a = pintar(&p, &mut |s| viejo.dibujar(s, &p, PANT));
-                    let b = pintar(&p, &mut |s| nuevo.dibujar(s, &p));
-                    assert!(a == b, "en {x},{y} (copia {hay_copia}, raíz {raiz}): el del catálogo se ve como el de antes");
-                    // Con el puntero encima de la primera orden, también.
-                    let encima = Point2D::new(x.min(1000) + 20, if y > 700 { y - 150 } else { y + 12 });
-                    viejo.procesar(&Evento::MouseMove(encima), PANT);
-                    let t = Teclado::nuevo(Distribucion::Us);
-                    nuevo.procesar(&Evento::MouseMove(encima), encima, &t);
-                    let a = pintar(&p, &mut |s| viejo.dibujar(s, &p, PANT));
-                    let b = pintar(&p, &mut |s| nuevo.dibujar(s, &p));
-                    assert!(a == b, "en {x},{y} con el puntero encima: igual que el de antes");
+                    assert!(x0 <= x1 && y1 - y0 > 100, "en {x},{y}: se dibujó");
+                    assert!((x0 - 20..=x1 + 20).contains(&x) && (y0 - 20..=y1 + 20).contains(&y), "en {x},{y}: junto al punto ({x0},{y0})-({x1},{y1})");
+                    // Con el puntero encima de la primera orden, cambia.
+                    let encima = Point2D::new(x0 + 40, y0 + 16);
+                    m.procesar(&Evento::MouseMove(encima), encima, &t);
+                    let b = pintar(&p, &mut |s| m.dibujar(s, &p));
+                    assert!(a != b, "en {x},{y}: la orden bajo el puntero se resalta");
                 }
             }
         }

@@ -13,9 +13,7 @@ rustgraph-aspecto = { path = "../../rustgraph/aspecto" }
 rustgraph-texto = { path = "../../rustgraph/texto" }
 
 [dev-dependencies]
-rustgraph-widgets = { path = "../../rustgraph/widgets" }
-# Para las imágenes del manual (examples/manual_widgets.rs).
-rustgraph-ui = { path = "../../rustgraph/ui" }
+# Para las imágenes del manual (examples/manual_widgets).
 rustgraph-interfaz = { path = "../../rustgraph/interfaz" }
 rustgraph-entrada-texto = { path = "../../rustgraph/entrada_texto" }
 rustgraph-editor = { path = "../../rustgraph/editor" }

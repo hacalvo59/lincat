@@ -1632,6 +1632,54 @@ mod tests {
     use motor::Point2D;
     use rustgraph_logica::{Aplicacion, Entrada, Lugar, Opcion, Relaciones};
 
+    /// Lo que se dibujó y se pidió en una prueba, resumido en un número por paso (FNV-1a de 64
+    /// bits). Las pruebas que comparaban con los widgets de antes píxel por píxel anotaron sus
+    /// huellas mientras daban lo mismo que aquellos (2026-12-21); borrados los de antes, cada una
+    /// sigue pidiendo esas huellas. Si un dibujo cambia a propósito, la falla muestra las huellas
+    /// nuevas para anotarlas en su lugar.
+    struct Huellas {
+        prueba: &'static str,
+        todas: std::vec::Vec<u64>,
+    }
+
+    impl Huellas {
+        fn nuevas(prueba: &'static str) -> Huellas {
+            Huellas { prueba, todas: std::vec::Vec::new() }
+        }
+        fn sumar(h: &mut u64, b: &[u8]) {
+            for &x in b {
+                *h ^= x as u64;
+                *h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        /// Anota una imagen.
+        fn imagen(&mut self, px: &[u32]) {
+            let mut h = 0xcbf2_9ce4_8422_2325;
+            for v in px {
+                Self::sumar(&mut h, &v.to_le_bytes());
+            }
+            self.todas.push(h);
+        }
+        /// Anota un dato (lo que pide, lo que contesta), por cómo se escribe.
+        fn dato(&mut self, d: &dyn core::fmt::Debug) {
+            let mut h = 0xcbf2_9ce4_8422_2325;
+            Self::sumar(&mut h, std::format!("{d:?}").as_bytes());
+            self.todas.push(h);
+        }
+        /// Las compara con las anotadas.
+        fn comprobar(&self, anotadas: &[u64]) {
+            let primera = self.todas.iter().zip(anotadas).position(|(a, b)| a != b);
+            assert!(
+                self.todas.len() == anotadas.len() && primera.is_none(),
+                "{}: la huella {primera:?} no es la anotada (son {} y se anotaron {}); las de ahora: {:?}",
+                self.prueba,
+                self.todas.len(),
+                anotadas.len(),
+                self.todas
+            );
+        }
+    }
+
     // Antes de borrar la caja hecha a mano (`caja_borde.rs`, 2026-12-19), esta caja se comparó
     // con aquella píxel por píxel, escondida y abierta: salieron iguales.
     #[test]
@@ -1680,22 +1728,20 @@ mod tests {
         assert!(!d.tensor(0).unwrap().encendida(capa::RESALTADO), "la lógica no pisa al tema");
     }
 
-    /// El botón leído del tensor da los mismos píxeles que el botón de `rustgraph-widgets`, en
-    /// cada variante y cada estado: es el mismo botón, hecho de la otra forma.
+    /// El botón en cada variante y cada estado, con los dos temas, se ve como se anotó (las
+    /// huellas salen de cuando daba los mismos píxeles que el botón de antes).
     #[test]
-    fn el_boton_del_tensor_es_el_de_siempre() {
+    fn el_boton_se_ve_en_cada_variante_y_estado() {
+        let mut huellas = Huellas::nuevas("el_boton_se_ve_en_cada_variante_y_estado");
         use rustgraph_catalogo::variante as v;
         use rustgraph_logica::Suceso;
-        use rustgraph_widgets::{Button, Theme, Variante, Widget};
         let q = Q64::de_entero;
-        let variantes = [(v::NORMAL, Variante::Normal), (v::SUGERIDO, Variante::Sugerido), (v::DESTRUCTIVO, Variante::Destructivo), (v::PLANO, Variante::Plano)];
-        for tema in [Theme::plano_oscuro(), Theme::plano_claro()] {
-            let p = tema.paleta;
-            for (vt, vw) in variantes {
+        for p in [Paleta::oscura(), Paleta::clara()] {
+            for vt in [v::NORMAL, v::SUGERIDO, v::DESTRUCTIVO, v::PLANO] {
                 // (puntero encima, hundido, foco)
                 for (encima, hundido, foco) in [(false, false, false), (true, false, false), (true, true, false), (false, false, true), (true, false, true)] {
                     if vt == v::PLANO && !encima && foco {
-                        continue; // el plano de antes no mostraba el foco en reposo; este sí
+                        continue; // no se anotó: el de antes no mostraba el foco del plano en reposo
                     }
                     let mut r: Relaciones<1, 1> = Relaciones::nueva();
                     r.agregar(widget::BOTON, "Guardar", Lugar::En([q(30), q(20), q(140), q(40)]), "guardar").unwrap();
@@ -1710,22 +1756,11 @@ mod tests {
                     if foco {
                         assert!(d.enfocar(0));
                     }
-                    let mut a = std::vec![0u32; 200 * 80];
-                    let mut b = std::vec![0u32; 200 * 80];
-                    // SAFETY: los dos buffers miden 200 × 80 y viven mientras se usan las vistas.
-                    let (sa, sb) = unsafe { (Surface::new(a.as_mut_ptr(), 200, 80, 200, 16, 8, 0), Surface::new(b.as_mut_ptr(), 200, 80, 200, 16, 8, 0)) };
-                    sa.fill_rect(Rect::new(0, 0, 200, 80), p.fondo);
-                    sb.fill_rect(Rect::new(0, 0, 200, 80), p.fondo);
-                    dibujar(&sa, &p, &d, 0, &[]);
-                    let mut boton = Button::nuevo("Guardar", Rect::new(30, 20, 140, 40)).con_variante(vw);
-                    boton.hover = encima;
-                    boton.presionado = hundido;
-                    boton.focus = foco;
-                    boton.draw(&sb, &tema);
-                    assert!(a == b, "variante {vt}, encima {encima}, hundido {hundido}, foco {foco}: no da lo mismo");
+                    huellas.imagen(&pintar_con(&p, 200, 80, &|s| dibujar(s, &p, &d, 0, &[])));
                 }
             }
         }
+        huellas.comprobar(HUELLAS_EL_BOTON);
     }
 
     /// El botón con ícono: el dibujo a la izquierda del texto y los dos juntos al medio (lo
@@ -1794,39 +1829,22 @@ mod tests {
         assert!(!s.tomado);
     }
 
-    /// Pinta un widget del tensor y uno de antes sobre el mismo fondo: `true` si dan lo mismo.
-    fn iguales<S, const R: usize, const O: usize>(p: &Paleta, d: &Director<S, R, O>, viejo: &dyn Fn(&Surface)) -> bool
-    where
-        S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
-    {
-        let (w, h) = (360u32, 80u32);
-        let mut a = std::vec![0u32; (w * h) as usize];
-        let mut b = std::vec![0u32; (w * h) as usize];
-        // SAFETY: los dos buffers miden w × h y viven mientras se usan las vistas.
-        let (sa, sb) = unsafe { (Surface::new(a.as_mut_ptr(), w, h, w, 16, 8, 0), Surface::new(b.as_mut_ptr(), w, h, w, 16, 8, 0)) };
-        sa.fill_rect(Rect::new(0, 0, w, h), p.fondo);
-        sb.fill_rect(Rect::new(0, 0, w, h), p.fondo);
-        dibujar(&sa, p, d, 0, &[]);
-        viejo(&sb);
-        a == b
-    }
-
-    /// La etiqueta, la casilla y el deslizador leídos del tensor dan los mismos píxeles que los
-    /// de `rustgraph-widgets`, en cada estado y con los dos temas.
+    /// La etiqueta, la casilla y el deslizador, en cada estado y con los dos temas, se ven como
+    /// se anotó (cuando daban los mismos píxeles que los de antes), y el deslizador con el mismo
+    /// riel.
     #[test]
-    fn la_etiqueta_la_casilla_y_el_deslizador_del_tensor_son_los_de_siempre() {
+    fn la_etiqueta_la_casilla_y_el_deslizador_se_ven_en_cada_estado() {
+        let mut huellas = Huellas::nuevas("la_etiqueta_la_casilla_y_el_deslizador_se_ven_en_cada_estado");
         use rustgraph_logica::Suceso;
-        use rustgraph_widgets::{Checkbox, Label, Slider, Theme, Widget};
         let q = Q64::de_entero;
         let app = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(360), q(80)] };
-        for tema in [Theme::plano_oscuro(), Theme::plano_claro()] {
-            let p = tema.paleta;
+        let se_ve = |h: &mut Huellas, p: &Paleta, d: &Director<[TensorWidget; 1], 1, 1>| h.imagen(&pintar_con(p, 360, 80, &|s| dibujar(s, p, d, 0, &[])));
+        for p in [Paleta::oscura(), Paleta::clara()] {
             // La etiqueta.
             let mut r: Relaciones<1, 1> = Relaciones::nueva();
             r.agregar(widget::ETIQUETA, "Velocidad de avance", Lugar::En([q(12), q(20), q(200), q(20)]), "").unwrap();
             let d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
-            let l = Label::nuevo("l", Rect::new(12, 20, 200, 20), "Velocidad de avance");
-            assert!(iguales(&p, &d, &|s| l.draw(s, &tema)), "la etiqueta");
+            se_ve(&mut huellas, &p, &d);
             // La casilla: marcada o no, con el puntero encima o no, con el foco o no.
             for (marcada, encima, foco) in [(false, false, false), (false, true, false), (true, false, false), (true, true, false), (false, false, true), (true, true, true)] {
                 let mut r: Relaciones<1, 1> = Relaciones::nueva();
@@ -1840,9 +1858,7 @@ mod tests {
                 if foco {
                     assert!(d.enfocar(0));
                 }
-                let mut c = Checkbox::nuevo("Rejilla", Rect::new(12, 20, 160, 28));
-                (c.marcado, c.hover, c.focus) = (marcada, encima, foco);
-                assert!(iguales(&p, &d, &|s| c.draw(s, &tema)), "la casilla: marcada {marcada}, encima {encima}, foco {foco}");
+                se_ve(&mut huellas, &p, &d);
             }
             // El deslizador: en el mínimo, en el medio, en el máximo; con el puntero y el foco.
             for (valor, encima, foco) in [(0u32, false, false), (37, false, false), (250, true, false), (250, false, true), (90, true, true)] {
@@ -1856,13 +1872,12 @@ mod tests {
                 if foco {
                     assert!(d.enfocar(0));
                 }
-                let mut v = Slider::nuevo("Zoom", Rect::new(12, 20, 320, 30), 0, 250);
-                (v.valor, v.hover, v.focus) = (valor, encima, foco);
-                assert!(iguales(&p, &d, &|s| v.draw(s, &tema)), "el deslizador: valor {valor}, encima {encima}, foco {foco}");
+                se_ve(&mut huellas, &p, &d);
                 let riel = d.tensor(0).unwrap().rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X)).map(|v| v.piso());
-                assert_eq!((riel[0] as i32, riel[2] as i32), v.riel(Rect::new(12, 20, 320, 30)), "el mismo riel");
+                huellas.dato(&(riel[0], riel[2]));
             }
         }
+        huellas.comprobar(HUELLAS_LA_ETIQUETA_LA_CASILLA_Y_EL_DESLIZADOR);
     }
 
     /// La casilla se da vuelta con un clic o con Espacio y avisa; el deslizador sigue al clic, al
@@ -2010,12 +2025,12 @@ mod tests {
         assert!(!d.poner_valor(5, q(0)));
     }
 
-    /// La desplegable y el menú leídos del tensor dan los mismos píxeles que ComboBox y Menu,
-    /// cerrados y abiertos, con el puntero, con el foco y con los dos temas.
+    /// La desplegable y el menú, cerrados y abiertos, con el puntero, con el foco y con los dos
+    /// temas, se ven como se anotó (cuando daban los mismos píxeles que los de antes).
     #[test]
-    fn la_desplegable_y_el_menu_del_tensor_son_los_de_siempre() {
+    fn la_desplegable_y_el_menu_se_ven_cerrados_y_abiertos() {
+        let mut huellas = Huellas::nuevas("la_desplegable_y_el_menu_se_ven_cerrados_y_abiertos");
         use rustgraph_logica::Suceso;
-        use rustgraph_widgets::{ComboBox, Menu, Theme, Widget};
         let q = Q64::de_entero;
         let app = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(360), q(200)] };
         let opciones = ["Pino", "Roble", "Cedro"];
@@ -2027,8 +2042,7 @@ mod tests {
             f(&s);
             px
         };
-        for tema in [Theme::plano_oscuro(), Theme::plano_claro()] {
-            let p = tema.paleta;
+        for p in [Paleta::oscura(), Paleta::clara()] {
             for (elegida, abierta, encima, foco) in [(0, false, false, false), (1, false, true, false), (2, false, false, true), (1, true, false, false), (0, true, true, true)] {
                 for menu in [false, true] {
                     let mut r: Relaciones<1, 3> = Relaciones::nueva();
@@ -2049,36 +2063,20 @@ mod tests {
                     if foco {
                         assert!(d.enfocar(0));
                     }
-                    let a = pintar(&p, &|s| dibujar(s, &p, &d, 0, &[]));
-                    let b = if menu {
-                        let mut m = Menu::nuevo("m", Rect::new(12, 10, 110, 30), "Archivo", &opciones).unwrap();
-                        (m.abierta, m.hover, m.focus) = (abierta, encima, foco);
-                        pintar(&p, &|s| m.draw(s, &tema))
-                    } else {
-                        let mut c = ComboBox::nuevo("c", Rect::new(12, 10, 150, 30), &opciones).unwrap();
-                        (c.seleccionada, c.abierta, c.hover, c.focus) = (elegida, abierta, encima, foco);
-                        pintar(&p, &|s| c.draw(s, &tema))
-                    };
-                    assert!(a == b, "menú {menu}: elegida {elegida}, abierta {abierta}, encima {encima}, foco {foco}");
+                    huellas.imagen(&pintar(&p, &|s| dibujar(s, &p, &d, 0, &[])));
                 }
             }
         }
+        huellas.comprobar(HUELLAS_LA_DESPLEGABLE_Y_EL_MENU_SE_VEN_CERRADOS_Y_ABIERTOS);
     }
 
-    /// El menú contextual del tensor da los mismos píxeles que el `MenuContextual` de antes:
+    /// El menú contextual se ve como se anotó (cuando daba los mismos píxeles que el de antes):
     /// abierto en el medio, contra el borde de la derecha y de abajo (se corre y se abre hacia
     /// arriba), con una orden apagada, con una raya y con el puntero encima de una orden.
     #[test]
-    fn el_contextual_del_tensor_es_el_de_siempre() {
-        use crate::menu::ItemMenu;
-        use crate::menu_contextual::MenuContextual;
+    fn el_contextual_se_ve_donde_se_abre() {
+        let mut huellas = Huellas::nuevas("el_contextual_se_ve_donde_se_abre");
         use rustgraph_logica::Suceso;
-        const ITEMS: &[ItemMenu] = &[
-            ItemMenu::nuevo("Cortar", "Ctrl+X", 1),
-            ItemMenu::nuevo("Copiar", "Ctrl+C", 2),
-            ItemMenu::nuevo("Pegar", "Ctrl+V", 3),
-            ItemMenu::nuevo("Seleccionar todo", "Ctrl+A", 4).con_separador(),
-        ];
         let q = Q64::de_entero;
         let (ancho, alto) = (400, 300);
         let pantalla = Rect::new(0, 0, ancho, alto);
@@ -2105,25 +2103,18 @@ mod tests {
                         let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
                         let cond = if apagada { 0 } else { 1 };
                         d.vuelta(&Entrada::en(x, y, Suceso::ClicDerecho), cond);
-                        let mut m = MenuContextual::nuevo();
-                        assert!(m.abrir(ITEMS, motor::Point2D::new(x as i32, y as i32)));
-                        if apagada {
-                            m.apagar(2, true);
-                        }
                         if let Some(k) = sobre {
                             let caja = rect_de(d.tensor(0).unwrap().rect(Dir::c0(c0::LUGAR_X)));
                             let rr = rect_renglon(d.tensor(0).unwrap(), caja, k);
                             let (px, py) = (rr.x + 20, rr.y + 10);
                             d.vuelta(&Entrada::en(px as i64, py as i64, Suceso::Movio), cond);
-                            m.procesar(&Evento::MouseMove(motor::Point2D::new(px, py)), pantalla);
                         }
-                        let a = pintar(&p, &|s| dibujar_todos(s, &p, &d, &[]));
-                        let b = pintar(&p, &|s| m.dibujar(s, &p, pantalla));
-                        assert!(a == b, "en ({x}, {y}), apagada {apagada}, encima de {sobre:?}");
+                        huellas.imagen(&pintar(&p, &|s| dibujar_todos(s, &p, &d, &[])));
                     }
                 }
             }
         }
+        huellas.comprobar(HUELLAS_EL_CONTEXTUAL_SE_VE_DONDE_SE_ABRE);
     }
 
     /// La cinta (versión 17): una fila de pestañas (botones con ícono como pestañas: la
@@ -2484,22 +2475,19 @@ mod tests {
         assert_eq!(b.valor(0), Some(q(2)));
     }
 
-    /// La barra de menú del tensor (la barra y sus títulos, cada uno su fila) da los mismos
-    /// píxeles que la `BarraMenu` de antes: cerrada, con el puntero sobre un título, abierta,
-    /// con el puntero sobre una orden (habilitada o apagada), pasando a otro título con el
-    /// puntero y con la flecha de la derecha.
+    /// La barra de menú (la barra y sus títulos, cada uno su fila) se ve como se anotó (cuando
+    /// daba los mismos píxeles que la de antes): cerrada, con el puntero sobre un título,
+    /// abierta, con el puntero sobre una orden (habilitada o apagada), pasando a otro título con
+    /// el puntero y con la flecha de la derecha.
     #[test]
-    fn la_barra_del_tensor_es_la_de_siempre() {
-        use crate::menu::{BarraMenu, ItemMenu, Menu as MenuBarra, ALTO_BARRA};
+    fn la_barra_se_ve_cerrada_abierta_y_pasando() {
+        let mut huellas = Huellas::nuevas("la_barra_se_ve_cerrada_abierta_y_pasando");
+        use crate::menu::ALTO_BARRA;
         use motor::Point2D;
         use rustgraph_logica::Suceso;
         use rustgraph_teclado::codigo;
-        const ARCHIVO: &[ItemMenu] = &[ItemMenu::nuevo("Abrir…", "Ctrl+O", 1), ItemMenu::nuevo("Guardar", "Ctrl+S", 2), ItemMenu::nuevo("Salir", "", 3).con_separador()];
-        const VER: &[ItemMenu] = &[ItemMenu::nuevo("Simulación", "", 10), ItemMenu::nuevo("Rejilla", "G", 11)];
-        const MENUS: &[MenuBarra] = &[MenuBarra { titulo: "Archivo", items: ARCHIVO }, MenuBarra { titulo: "Ver", items: VER }];
         let q = Q64::de_entero;
         let (ancho, alto) = (800u32, 400u32);
-        let area = Rect::new(0, 0, ancho, ALTO_BARRA);
         let mut r: Relaciones<3, 5> = Relaciones::nueva();
         r.agregar(widget::BARRA, "", Lugar::En([q(0), q(0), q(ancho as i64), q(ALTO_BARRA as i64)]), "").unwrap();
         let dentro = Lugar::Dentro { de: 0, ancho: Q64::CERO, alto: Q64::CERO };
@@ -2519,7 +2507,7 @@ mod tests {
             f(&s);
             px
         };
-        // Lo mismo a las dos: un suceso en (x, y).
+        // Un suceso en (x, y).
         enum Paso { Mover(i32, i32), Clic(i32, i32), Tecla(u32) }
         let casos: &[(&str, bool, &[Paso])] = &[
             ("cerrada", false, &[]),
@@ -2533,35 +2521,25 @@ mod tests {
             ("vuelve a «Archivo» dando la vuelta", false, &[Paso::Clic(110, 20), Paso::Tecla(codigo::DERECHA), Paso::Tecla(codigo::ARRIBA)]),
         ];
         for p in [Paleta::oscura(), Paleta::clara()] {
-            for (nombre, apagada, pasos) in casos {
+            for (_nombre, apagada, pasos) in casos {
                 let cond = if *apagada { 0 } else { 1 };
                 let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo(), TensorWidget::nuevo(), TensorWidget::nuevo()]).unwrap();
-                let mut b = BarraMenu::nueva(MENUS);
-                if *apagada {
-                    assert!(b.fijar_habilitado(2, false));
-                }
                 let mut puntero = Point2D::new(0, 0);
                 for paso in pasos.iter() {
-                    let (ev, entrada) = match *paso {
-                        Paso::Mover(x, y) => (Evento::MouseMove(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::Movio)),
-                        Paso::Clic(x, y) => (Evento::MouseClick(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::Clic)),
-                        Paso::Tecla(k) => (Evento::TeclaPresionada(k), Entrada::en(puntero.x as i64, puntero.y as i64, Suceso::Tecla(k))),
+                    let entrada = match *paso {
+                        Paso::Mover(x, y) => Entrada::en(x as i64, y as i64, Suceso::Movio),
+                        Paso::Clic(x, y) => Entrada::en(x as i64, y as i64, Suceso::Clic),
+                        Paso::Tecla(k) => Entrada::en(puntero.x as i64, puntero.y as i64, Suceso::Tecla(k)),
                     };
                     if let Paso::Mover(x, y) | Paso::Clic(x, y) = *paso {
                         puntero = Point2D::new(x, y);
                     }
-                    b.procesar(&ev, area);
                     d.vuelta(&entrada, cond);
                 }
-                let a = pintar(&p, &|s| dibujar_todos(s, &p, &d, &[]));
-                let b = core::cell::RefCell::new(b);
-                let v = pintar(&p, &|s| {
-                    b.borrow_mut().dibujar(s, &p, area);
-                    b.borrow().dibujar_desplegable(s, &p);
-                });
-                assert!(a == v, "{nombre}");
+                huellas.imagen(&pintar(&p, &|s| dibujar_todos(s, &p, &d, &[])));
             }
         }
+        huellas.comprobar(HUELLAS_LA_BARRA_SE_VE_CERRADA_ABIERTA_Y_PASANDO);
     }
 
     /// La barra: un clic en un título abre su lista y es suyo; una orden corre su función y
@@ -2645,23 +2623,15 @@ mod tests {
         r
     }
 
-    /// La barra de herramientas leída del tensor da los mismos píxeles que la
-    /// `BarraHerramientas` de antes, con los dos temas: quieta, con el puntero encima, hundida,
-    /// alternada, apagada (con el puntero encima: sin fondo, el ícono tenue y la ayuda igual).
+    /// La barra de herramientas se ve como se anotó (cuando daba los mismos píxeles que la de
+    /// antes), con los dos temas: quieta, con el puntero encima, hundida, alternada, apagada (con
+    /// el puntero encima: sin fondo, el ícono tenue y la ayuda igual).
     #[test]
-    fn las_herramientas_del_tensor_son_las_de_siempre() {
-        use crate::herramientas::{BarraHerramientas, BotonHerramienta, ALTO_HERRAMIENTAS};
-        use motor::Point2D;
+    fn las_herramientas_se_ven_en_cada_estado() {
+        let mut huellas = Huellas::nuevas("las_herramientas_se_ven_en_cada_estado");
         use rustgraph_logica::Suceso;
-        const BOTONES: &[BotonHerramienta] = &[
-            BotonHerramienta::nuevo(Icono::Carpeta, 1, "Abrir"),
-            BotonHerramienta::nuevo(Icono::Guardar, 2, "Guardar"),
-            BotonHerramienta::SEPARADOR,
-            BotonHerramienta::nuevo(Icono::Reproducir, 3, "Simular"),
-        ];
         let q = Q64::de_entero;
         let (ancho, alto) = (500u32, 120u32);
-        let area = Rect::new(0, 0, ancho, ALTO_HERRAMIENTAS);
         let r = relaciones_herramientas(ancho as i64);
         let app = Aplicacion { funciones: &["abrir", "guardar", "simular"], condiciones: &["hay_cambios", "simulando"], textos: &[], paneles: &[], pantalla: [q(ancho as i64), q(alto as i64)] };
         let pintar = |p: &Paleta, f: &dyn Fn(&Surface)| {
@@ -2690,30 +2660,21 @@ mod tests {
             ("de «Abrir» a «Guardar» apagada", 0, &[Paso::Mover(20, 20), Paso::Mover(60, 20)]),
         ];
         for p in [Paleta::oscura(), Paleta::clara()] {
-            for (nombre, cond, pasos) in casos {
+            for (_nombre, cond, pasos) in casos {
                 let mut d = Director::cargar(&r, &app, core::array::from_fn::<_, 5, _>(|_| TensorWidget::nuevo())).unwrap();
-                let mut b = BarraHerramientas::nueva(BOTONES);
-                assert!(b.fijar_habilitado(2, cond & 1 != 0));
-                assert!(b.fijar_activo(3, cond & 2 != 0));
                 d.vuelta(&Entrada::en(0, 100, Suceso::Movio), *cond);
                 for paso in pasos.iter() {
-                    let (ev, entrada) = match *paso {
-                        Paso::Mover(x, y) => (Evento::MouseMove(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::Movio)),
-                        Paso::Clic(x, y) => (Evento::MouseClick(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::Clic)),
-                        Paso::Soltar(x, y) => (Evento::MouseSuelto(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::Suelto)),
+                    let entrada = match *paso {
+                        Paso::Mover(x, y) => Entrada::en(x as i64, y as i64, Suceso::Movio),
+                        Paso::Clic(x, y) => Entrada::en(x as i64, y as i64, Suceso::Clic),
+                        Paso::Soltar(x, y) => Entrada::en(x as i64, y as i64, Suceso::Suelto),
                     };
-                    b.procesar(&ev, area);
                     d.vuelta(&entrada, *cond);
                 }
-                let a = pintar(&p, &|s| dibujar_todos(s, &p, &d, &[]));
-                let b = core::cell::RefCell::new(b);
-                let v = pintar(&p, &|s| {
-                    b.borrow_mut().dibujar(s, &p, area);
-                    b.borrow().dibujar_ayuda(s, &p);
-                });
-                assert!(a == v, "{nombre}");
+                huellas.imagen(&pintar(&p, &|s| dibujar_todos(s, &p, &d, &[])));
             }
         }
+        huellas.comprobar(HUELLAS_LAS_HERRAMIENTAS_SE_VEN_EN_CADA_ESTADO);
     }
 
     /// La ayuda que da la app (`ayuda_de_la_app`): con el puntero encima se ve su texto, en una
@@ -3091,17 +3052,19 @@ mod tests {
         assert_eq!(Icono::de_numero(Icono::TODOS.len() as u8 + 1), None);
     }
 
-    /// Las pestañas leídas del tensor dan los mismos píxeles que las `Pestanas` de antes, con
-    /// los dos temas: quietas, con el puntero encima, sobre la «×», elegir, con cambios sin
-    /// guardar, arrastrar, muchas (con flechas), las flechas, la rueda.
+    /// Las pestañas piden y se ven como se anotó, con los dos temas: quietas, con el puntero
+    /// encima, sobre la «×», elegir, con cambios sin guardar, arrastrar, muchas (con flechas),
+    /// las flechas, la rueda. Las huellas salen de cuando daban lo mismo que las de antes, salvo
+    /// las de las flechas y la rueda: las de antes no se corrían de la elegida (la falla que se
+    /// arregló el 2026-12-21), y en esos casos se mira además que la vista se corra.
     #[test]
-    fn las_pestanas_del_tensor_son_las_de_siempre() {
-        use crate::pestanas::{AccionPestana, Pestanas, ALTO_PESTANAS};
+    fn las_pestanas_piden_y_se_ven_en_cada_caso() {
+        let mut huellas = Huellas::nuevas("las_pestanas_piden_y_se_ven_en_cada_caso");
+        use crate::pestanas::{AccionPestana, ALTO_PESTANAS};
         use motor::Point2D;
         use rustgraph_logica::Suceso;
         let q = Q64::de_entero;
         let (ancho, alto) = (600u32, 60u32);
-        let area = Rect::new(0, 0, ancho, ALTO_PESTANAS as u32);
         let mut r: Relaciones<1, 0> = Relaciones::nueva();
         r.agregar(widget::PESTANAS, "Archivos", Lugar::En([q(0), q(0), q(ancho as i64), q(ALTO_PESTANAS as i64)]), "elegir").unwrap();
         r.al(rustgraph_catalogo::aviso::CERRAR, "cerrar").unwrap();
@@ -3137,55 +3100,46 @@ mod tests {
             ("veinte: la rueda", VEINTE, 0, &[Paso::Mover(100, 15), Paso::Rueda(3)]),
             ("veinte: elegir y correr con la rueda", VEINTE, 0, &[Paso::Mover(500, 15), Paso::Clic(500, 15), Paso::Soltar(500, 15), Paso::Rueda(2), Paso::Rueda(-1)]),
         ];
+        // Desde cuál se ve al final, en los casos de las flechas y la rueda: con la última
+        // elegida, desde la 17; la flecha izquierda corre una; la rueda, de a una por paso.
+        let corridas: &[(&str, i64)] = &[("veinte: flechas y la elegida a la vista", 17), ("veinte: la flecha izquierda", 16), ("veinte: la rueda", 14), ("veinte: elegir y correr con la rueda", 16)];
         for p in [Paleta::oscura(), Paleta::clara()] {
             for (nombre, titulos, cambios, pasos) in casos {
-                let mut v = Pestanas::nuevas();
-                for (k, t) in titulos.iter().enumerate() {
-                    v.agregar(t, k as u32).unwrap();
-                    v.marcar_modificada(k, cambios & (1 << k) != 0);
-                }
                 let mut mios: std::vec::Vec<&str> = titulos.to_vec();
                 let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
-                d.poner_renglones(0, &mios, *cambios, v.activa()).unwrap();
-                let borrador = |v: &mut Pestanas| {
-                    let mut px = std::vec![0u32; (ancho * alto) as usize];
-                    // SAFETY: el buffer mide ancho × alto y vive mientras se usa la vista.
-                    let s = unsafe { Surface::new(px.as_mut_ptr(), ancho, alto, ancho, 16, 8, 0) };
-                    v.dibujar(&s, &p, area);
-                };
-                borrador(&mut v);
+                // La última queda elegida, como al ir abriéndolas.
+                d.poner_renglones(0, &mios, *cambios, Some(titulos.len() - 1)).unwrap();
                 for &paso in pasos.iter() {
-                    let (ev, entrada) = match paso {
-                        Paso::Mover(x, y) => (Evento::MouseMove(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::Movio)),
-                        Paso::Clic(x, y) => (Evento::MouseClick(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::Clic)),
-                        Paso::Soltar(x, y) => (Evento::MouseSuelto(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::Suelto)),
-                        Paso::Medio(x, y) => (Evento::MouseMedio(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::ClicMedio)),
-                        Paso::Derecho(x, y) => (Evento::MouseAuxClick(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::ClicDerecho)),
-                        Paso::Rueda(n) => (Evento::Rueda(n), Entrada::en(100, 15, Suceso::Rueda(n))),
+                    let entrada = match paso {
+                        Paso::Mover(x, y) => Entrada::en(x as i64, y as i64, Suceso::Movio),
+                        Paso::Clic(x, y) => Entrada::en(x as i64, y as i64, Suceso::Clic),
+                        Paso::Soltar(x, y) => Entrada::en(x as i64, y as i64, Suceso::Suelto),
+                        Paso::Medio(x, y) => Entrada::en(x as i64, y as i64, Suceso::ClicMedio),
+                        Paso::Derecho(x, y) => Entrada::en(x as i64, y as i64, Suceso::ClicDerecho),
+                        Paso::Rueda(n) => Entrada::en(100, 15, Suceso::Rueda(n)),
                     };
-                    let antes = v.procesar(&ev, area).1;
                     let s = d.vuelta(&entrada, 0);
-                    // Lo que pidió cada una: lo mismo.
                     let ahora = s.funciones().first().map(|&f| match f {
                         0 => AccionPestana::Elegir(d.elegido(0).unwrap()),
                         1 => AccionPestana::Cerrar(d.pedido(0).unwrap()),
                         2 => AccionPestana::Mover { de: d.movido_de(0).unwrap(), a: d.pedido(0).unwrap() },
                         _ => AccionPestana::Menu { pestana: d.pedido(0).unwrap(), punto: Point2D::new(entrada.x.piso() as i32, entrada.y.piso() as i32) },
                     });
-                    assert_eq!(antes, ahora, "{nombre}");
+                    huellas.dato(&ahora);
                     if let Some(AccionPestana::Mover { de, a }) = ahora {
                         // La app mueve sus títulos.
                         let x = mios.remove(de);
                         mios.insert(a, x);
                     }
-                    borrador(&mut v);
                 }
-                let a = pintar(&p, &|s| dibujar_todos_con(s, &p, &d, &[], &mios.as_slice()));
-                let v = core::cell::RefCell::new(v);
-                let b = pintar(&p, &|s| v.borrow_mut().dibujar(s, &p, area));
-                assert!(a == b, "{nombre}");
+                if let Some(&(_, desde)) = corridas.iter().find(|c| c.0 == *nombre) {
+                    assert_eq!(d.tensor(0).unwrap().entero_cn(cn::DESDE), desde, "{nombre}: desde cuál se ve");
+                    assert_eq!(d.elegido(0), Some(19), "{nombre}: la elegida no cambia");
+                }
+                huellas.imagen(&pintar(&p, &|s| dibujar_todos_con(s, &p, &d, &[], &mios.as_slice())));
             }
         }
+        huellas.comprobar(HUELLAS_LAS_PESTANAS_PIDEN_Y_SE_VEN_EN_CADA_CASO);
     }
 
     /// Las pestañas: lo que la app da y lo que dice si no entra.
@@ -3210,18 +3164,26 @@ mod tests {
         assert!(r2.al(0, "x").is_err() && r2.al(rustgraph_catalogo::aviso::N, "x").is_err(), "tocado va al destino; uno de más no existe");
     }
 
-    /// La lista leída del tensor da los mismos píxeles y pide lo mismo que la `Lista` de antes,
-    /// con los dos temas: quieta, con el puntero encima, elegir, el doble clic, perder el foco,
-    /// las teclas, la rueda, el menú, pocas filas.
+    /// La lista pide y se ve como se anotó (cuando daba lo mismo que la de antes), con los dos
+    /// temas: quieta, con el puntero encima, elegir, el doble clic, perder el foco, las teclas,
+    /// la rueda, el menú, pocas filas.
     #[test]
-    fn la_lista_del_tensor_es_la_de_siempre() {
-        use crate::lista::{AccionLista, Lista, ALTO_FILA_LISTA};
+    fn la_lista_pide_y_se_ve_en_cada_caso() {
+        let mut huellas = Huellas::nuevas("la_lista_pide_y_se_ve_en_cada_caso");
         use motor::Point2D;
         use rustgraph_logica::Suceso;
         use rustgraph_teclado::codigo;
+        /// Lo que pide, escrito como se anotó.
+        #[derive(Debug)]
+        #[allow(dead_code)] // se lee por cómo se escribe
+        enum AccionLista {
+            Elegir(usize),
+            Abrir(usize),
+            Menu { fila: Option<usize>, punto: Point2D },
+        }
+        const ALTO_FILA_LISTA: i32 = 24;
         let q = Q64::de_entero;
         let (ancho, alto) = (400u32, 160u32);
-        let area = Rect::new(10, 10, 200, 5 * ALTO_FILA_LISTA as u32);
         let mut r: Relaciones<1, 0> = Relaciones::nueva();
         r.agregar(widget::LISTA, "Herramientas", Lugar::En([q(10), q(10), q(200), q(5 * ALTO_FILA_LISTA as i64)]), "elegir").unwrap();
         r.al(rustgraph_catalogo::aviso::ABRIR, "abrir").unwrap();
@@ -3259,50 +3221,34 @@ mod tests {
             ("tres filas: clic abajo y flecha", 3, &[Paso::Clic(50, 120, 1_000_000_000), Paso::Tecla(codigo::ABAJO)]),
         ];
         for p in [Paleta::oscura(), Paleta::clara()] {
-            for (nombre, n, pasos) in casos {
-                let mut v = Lista::nueva();
+            for (_nombre, n, pasos) in casos {
                 let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
                 d.poner_cuantos(0, *n, None).unwrap();
                 let mut ahora = 0u64;
-                let borrador = |v: &mut Lista, ns: u64| {
-                    let mut px = std::vec![0u32; (ancho * alto) as usize];
-                    // SAFETY: el buffer mide ancho × alto y vive mientras se usa la vista.
-                    let s = unsafe { Surface::new(px.as_mut_ptr(), ancho, alto, ancho, 16, 8, 0) };
-                    v.dibujar(&s, &p, area, ns, *n, |i| textos[i]);
-                };
                 let mut puntero = (0i64, 0i64);
                 for &paso in pasos.iter() {
                     if let Paso::Clic(_, _, ns) = paso {
                         ahora = ns;
                     }
-                    borrador(&mut v, ahora);
-                    let (ev, entrada) = match paso {
-                        Paso::Mover(x, y) => (Evento::MouseMove(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::Movio)),
-                        Paso::Clic(x, y, _) => (Evento::MouseClick(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::Clic)),
-                        Paso::Derecho(x, y) => (Evento::MouseAuxClick(Point2D::new(x, y)), Entrada::en(x as i64, y as i64, Suceso::ClicDerecho)),
-                        Paso::Tecla(k) => (Evento::TeclaPresionada(k), Entrada::en(puntero.0, puntero.1, Suceso::Tecla(k))),
-                        Paso::Rueda(k) => (Evento::Rueda(k), Entrada::en(puntero.0, puntero.1, Suceso::Rueda(k))),
+                    let entrada = match paso {
+                        Paso::Mover(x, y) => Entrada::en(x as i64, y as i64, Suceso::Movio),
+                        Paso::Clic(x, y, _) => Entrada::en(x as i64, y as i64, Suceso::Clic),
+                        Paso::Derecho(x, y) => Entrada::en(x as i64, y as i64, Suceso::ClicDerecho),
+                        Paso::Tecla(k) => Entrada::en(puntero.0, puntero.1, Suceso::Tecla(k)),
+                        Paso::Rueda(k) => Entrada::en(puntero.0, puntero.1, Suceso::Rueda(k)),
                     };
                     if let Paso::Mover(x, y) | Paso::Clic(x, y, _) | Paso::Derecho(x, y) = paso {
                         puntero = (x as i64, y as i64);
                     }
-                    let antes = v.procesar(&ev, area, *n).1;
                     let s = d.vuelta(&entrada.en_momento(ahora), 0);
                     let ahora_pide = s.funciones().first().map(|&f| match f {
                         0 => AccionLista::Elegir(d.elegido(0).unwrap()),
                         1 => AccionLista::Abrir(d.elegido(0).unwrap()),
                         _ => AccionLista::Menu { fila: d.pedido(0), punto: Point2D::new(puntero.0 as i32, puntero.1 as i32) },
                     });
-                    assert_eq!(antes, ahora_pide, "{nombre}");
+                    huellas.dato(&ahora_pide);
                 }
-                let a = pintar(&p, &|s| dibujar_todos_con(s, &p, &d, &[], &textos.as_slice()));
-                let v = core::cell::RefCell::new(v);
-                let b = pintar(&p, &|s| v.borrow_mut().dibujar(s, &p, area, ahora, *n, |i| textos[i]));
-                if a != b {
-                    let difs: std::vec::Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
-                    std::eprintln!("{nombre}: {} distintos, primero en ({}, {}): {:x} vs {:x}", difs.len(), difs[0] % ancho as usize, difs[0] / ancho as usize, a[difs[0]], b[difs[0]]);
-                }
-                assert!(a == b, "{nombre}");
+                huellas.imagen(&pintar(&p, &|s| dibujar_todos_con(s, &p, &d, &[], &textos.as_slice())));
             }
         }
         // Lo que no es una lista no lleva cuántas.
@@ -3311,13 +3257,15 @@ mod tests {
         let app2 = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(100), q(100)] };
         let mut d2 = Director::cargar(&r2, &app2, [TensorWidget::nuevo()]).unwrap();
         assert!(d2.poner_cuantos(0, 3, None).is_err());
+        huellas.comprobar(HUELLAS_LA_LISTA_PIDE_Y_SE_VE_EN_CADA_CASO);
     }
 
-    /// El árbol leído del tensor da los mismos píxeles, y pide lo mismo, que el Arbol de
-    /// siempre, paso a paso: la app es dueña de los nodos (otro Arbol, el modelo) y le da al
-    /// director las filas que se ven después de cada vuelta.
+    /// El árbol pide y se ve como se anotó (cuando daba lo mismo que el de antes), paso a paso:
+    /// la app es dueña de los nodos (un Arbol, el modelo) y le da al director las filas que se
+    /// ven después de cada vuelta.
     #[test]
-    fn el_arbol_del_tensor_es_el_de_siempre() {
+    fn el_arbol_pide_y_se_ve_paso_a_paso() {
+        let mut huellas = Huellas::nuevas("el_arbol_pide_y_se_ve_paso_a_paso");
         use crate::arbol::{AccionArbol, Arbol, Marca, ALTO_FILA as ALTO_FILA_ARBOL, NODO_VACIO};
         use motor::Point2D;
         use rustgraph_catalogo::aviso;
@@ -3326,7 +3274,6 @@ mod tests {
         use rustgraph_teclado::codigo;
         let q = Q64::de_entero;
         let (ancho, alto) = (400u32, 200u32);
-        let area = Rect::new(10, 10, 200, 6 * ALTO_FILA_ARBOL as u32);
         let relaciones = |un_clic: bool| {
             let mut r: Relaciones<1, 0> = Relaciones::nueva();
             r.agregar(widget::ARBOL, "Proyecto", Lugar::En([q(10), q(10), q(200), q(6 * ALTO_FILA_ARBOL as i64)]), "elegir").unwrap();
@@ -3443,15 +3390,10 @@ mod tests {
         ];
         for p in [Paleta::oscura(), Paleta::clara()] {
             for (nombre, un_clic, pasos) in casos {
-                // El de siempre (v) y el de la app (el modelo), armados igual.
-                let (mut n1, mut t1) = (std::vec![NODO_VACIO; 32], std::vec![0u8; 512]);
+                // Los nodos de la app (el modelo).
                 let (mut n2, mut t2) = (std::vec![NODO_VACIO; 32], std::vec![0u8; 512]);
-                let mut v = Arbol::nuevo(&mut n1, &mut t1);
                 let mut m = Arbol::nuevo(&mut n2, &mut t2);
-                armar(&mut v);
                 armar(&mut m);
-                v.icono_de = Some(icono_de);
-                v.un_clic = *un_clic;
                 let r = relaciones(*un_clic);
                 let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
                 let (mut nodos, filas, _) = leer(&m);
@@ -3462,25 +3404,18 @@ mod tests {
                     if let Clic(_, _, ns) = paso {
                         ahora = ns;
                     }
-                    {
-                        let mut px = std::vec![0u32; (ancho * alto) as usize];
-                        // SAFETY: el buffer mide ancho × alto y vive mientras se usa la vista.
-                        let s = unsafe { Surface::new(px.as_mut_ptr(), ancho, alto, ancho, 16, 8, 0) };
-                        v.dibujar(&s, &p, area, ahora);
-                    }
                     let pt = |x: i32, y: i32| Point2D::new(x, y);
-                    let (ev, entrada) = match paso {
-                        Mover(x, y) => (Evento::MouseMove(pt(x, y)), Entrada::en(x as i64, y as i64, Suceso::Movio)),
-                        Clic(x, y, _) => (Evento::MouseClick(pt(x, y)), Entrada::en(x as i64, y as i64, Suceso::Clic)),
-                        Suelto(x, y) => (Evento::MouseSuelto(pt(x, y)), Entrada::en(x as i64, y as i64, Suceso::Suelto)),
-                        Derecho(x, y) => (Evento::MouseAuxClick(pt(x, y)), Entrada::en(x as i64, y as i64, Suceso::ClicDerecho)),
-                        Tecla(k) => (Evento::TeclaPresionada(k), Entrada::en(puntero.0, puntero.1, Suceso::Tecla(k))),
-                        Rueda(k) => (Evento::Rueda(k), Entrada::en(puntero.0, puntero.1, Suceso::Rueda(k))),
+                    let entrada = match paso {
+                        Mover(x, y) => Entrada::en(x as i64, y as i64, Suceso::Movio),
+                        Clic(x, y, _) => Entrada::en(x as i64, y as i64, Suceso::Clic),
+                        Suelto(x, y) => Entrada::en(x as i64, y as i64, Suceso::Suelto),
+                        Derecho(x, y) => Entrada::en(x as i64, y as i64, Suceso::ClicDerecho),
+                        Tecla(k) => Entrada::en(puntero.0, puntero.1, Suceso::Tecla(k)),
+                        Rueda(k) => Entrada::en(puntero.0, puntero.1, Suceso::Rueda(k)),
                     };
                     if let Mover(x, y) | Clic(x, y, _) | Suelto(x, y) | Derecho(x, y) = paso {
                         puntero = (x as i64, y as i64);
                     }
-                    let antes = v.procesar(&ev, area).1;
                     let s = d.vuelta(&entrada.en_momento(ahora), 0);
                     // Lo que pide, con los nodos de las filas de antes.
                     let de_fila = |k: Option<usize>| nodos[k.expect("una fila")];
@@ -3495,7 +3430,7 @@ mod tests {
                         }
                         _ => AccionArbol::Menu { nodo: d.pedido(0).map(|k| nodos[k]), punto: pt(puntero.0 as i32, puntero.1 as i32) },
                     });
-                    assert_eq!(antes, ahora_pide, "{nombre}");
+                    huellas.dato(&ahora_pide);
                     assert!(s.funciones().len() <= 1, "{nombre}: un aviso por vuelta");
                     // La app: lo elegido, abrir o cerrar la carpeta, y otra vez las filas.
                     if let Some(k) = d.elegido(0) {
@@ -3509,14 +3444,7 @@ mod tests {
                     d.poner_filas(0, &filas, m.elegido().and_then(|x| m.fila_de(x)).map(|f| f as usize)).unwrap();
                 }
                 let (_, _, renglones) = leer(&m);
-                let a = pintar(&p, &|s| dibujar_todos_con(s, &p, &d, &[], &renglones));
-                let v = core::cell::RefCell::new(v);
-                let b = pintar(&p, &|s| v.borrow_mut().dibujar(s, &p, area, ahora));
-                if a != b {
-                    let difs: std::vec::Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
-                    std::eprintln!("{nombre}: {} distintos, primero en ({}, {}): {:x} vs {:x}", difs.len(), difs[0] % ancho as usize, difs[0] / ancho as usize, a[difs[0]], b[difs[0]]);
-                }
-                assert!(a == b, "{nombre}");
+                huellas.imagen(&pintar(&p, &|s| dibujar_todos_con(s, &p, &d, &[], &renglones)));
             }
         }
         // Lo que no es un árbol no lleva filas; demasiadas o muy hondas, lo dice.
@@ -3533,15 +3461,15 @@ mod tests {
         let app2 = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(100), q(100)] };
         let mut d2 = Director::cargar(&r2, &app2, [TensorWidget::nuevo()]).unwrap();
         assert!(d2.poner_filas(0, &[], None).is_err());
+        huellas.comprobar(HUELLAS_EL_ARBOL_PIDE_Y_SE_VE_PASO_A_PASO);
     }
 
-    /// El diálogo leído del tensor da los mismos píxeles, y contesta lo mismo, que el Dialogo
-    /// de siempre, paso a paso, en tres clases (mensaje, advertencia de tres botones, pregunta
-    /// de texto largo).
+    /// El diálogo contesta y se ve como se anotó (cuando daba lo mismo que el de antes), paso a
+    /// paso, en tres clases (mensaje, advertencia de tres botones, pregunta de texto largo).
     #[test]
-    fn el_dialogo_del_tensor_es_el_de_siempre() {
-        use crate::dialogo::{Dialogo, Respuesta, TipoDialogo};
-        use motor::Point2D;
+    fn el_dialogo_contesta_y_se_ve_paso_a_paso() {
+        let mut huellas = Huellas::nuevas("el_dialogo_contesta_y_se_ve_paso_a_paso");
+        use crate::dialogo::Respuesta;
         use rustgraph_catalogo::{aviso, icono};
         use rustgraph_logica::dialogo as dl;
         use rustgraph_logica::Suceso;
@@ -3558,10 +3486,11 @@ mod tests {
             f(&s);
             px
         };
-        let clases: &[(TipoDialogo, &str, &str, &[&'static str])] = &[
-            (TipoDialogo::Informacion, "Listo", "El programa se guardó.", &["Aceptar"]),
-            (TipoDialogo::Advertencia, "Cambios sin guardar", "¿Guardar «pieza.nc» antes de cerrar?", &["Guardar", "No guardar", "Cancelar"]),
-            (TipoDialogo::Pregunta, "Borrar", "Se van a borrar las tres trayectorias de la cara de arriba y sus herramientas.\nNo se puede deshacer. ¿Seguro?", &["Sí", "No"]),
+        // (con el ícono de advertencia, título, texto, botones)
+        let clases: &[(bool, &str, &str, &[&'static str])] = &[
+            (false, "Listo", "El programa se guardó.", &["Aceptar"]),
+            (true, "Cambios sin guardar", "¿Guardar «pieza.nc» antes de cerrar?", &["Guardar", "No guardar", "Cancelar"]),
+            (false, "Borrar", "Se van a borrar las tres trayectorias de la cara de arriba y sus herramientas.\nNo se puede deshacer. ¿Seguro?", &["Sí", "No"]),
         ];
         #[derive(Copy, Clone)]
         enum Paso { Boton(i64), Cerrar, Afuera, Caja, Clic(i64), ClicCerrar, ClicAfuera, ClicCaja, Tecla(u32), TabAtras }
@@ -3583,21 +3512,19 @@ mod tests {
             ("otra tecla: nada", &[Tecla(codigo::INICIO)]),
         ];
         for p in [Paleta::oscura(), Paleta::clara()] {
-            for &(tipo, titulo, texto, botones) in clases {
+            for &(advertencia, titulo, texto, botones) in clases {
                 let mut r: Relaciones<1, 3> = Relaciones::nueva();
                 r.agregar(widget::DIALOGO, titulo, Lugar::En([q(0), q(0), q(ancho as i64), q(alto as i64)]), "").unwrap();
                 for (i, b) in botones.iter().enumerate() {
                     r.opcion(Opcion::nueva(b, ["b0", "b1", "b2"][i])).unwrap();
                 }
                 r.al(aviso::CERRAR, "cancelar").unwrap();
-                if tipo == TipoDialogo::Advertencia {
+                if advertencia {
                     r.icono(icono::ADVERTENCIA).unwrap();
                 }
                 let app = Aplicacion { funciones: &["b0", "b1", "b2", "cancelar"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(ancho as i64), q(alto as i64)] };
                 for (nombre, pasos) in casos {
                     let nombre = std::format!("{titulo}: {nombre}");
-                    let mut v = Dialogo::nuevo();
-                    assert!(v.abrir(tipo, titulo, texto, botones));
                     let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
                     assert!(!d.dialogo_abierto(0), "nace escondido");
                     d.abrir_dialogo(0, texto).unwrap();
@@ -3615,48 +3542,31 @@ mod tests {
                             Tecla(_) | TabAtras => puntero,
                         };
                         puntero = (x, y);
-                        let pt = Point2D::new(x as i32, y as i32);
-                        let (ev, entrada) = match paso {
-                            Boton(_) | Cerrar | Afuera | Caja => (Evento::MouseMove(pt), Entrada::en(x, y, Suceso::Movio)),
-                            Clic(_) | ClicCerrar | ClicAfuera | ClicCaja => (Evento::MouseClick(pt), Entrada::en(x, y, Suceso::Clic)),
-                            Tecla(k) => (Evento::TeclaPresionada(k), Entrada::en(x, y, Suceso::Tecla(k))),
-                            TabAtras => (Evento::TeclaPresionada(codigo::TAB), Entrada::en(x, y, Suceso::Tecla(codigo::TAB)).con_mayus(true)),
+                        let entrada = match paso {
+                            Boton(_) | Cerrar | Afuera | Caja => Entrada::en(x, y, Suceso::Movio),
+                            Clic(_) | ClicCerrar | ClicAfuera | ClicCaja => Entrada::en(x, y, Suceso::Clic),
+                            Tecla(k) => Entrada::en(x, y, Suceso::Tecla(k)),
+                            TabAtras => Entrada::en(x, y, Suceso::Tecla(codigo::TAB)).con_mayus(true),
                         };
-                        if let TabAtras = paso {
-                            v.procesar(&Evento::TeclaPresionada(codigo::MAYUS_IZQ), pantalla);
-                        }
-                        let antes = v.procesar(&ev, pantalla).1;
-                        if let TabAtras = paso {
-                            v.procesar(&Evento::TeclaLiberada(codigo::MAYUS_IZQ), pantalla);
-                        }
                         let s = d.vuelta(&entrada, 0);
                         let ahora = s.funciones().first().map(|&f| if f == 3 { Respuesta::Cancelar } else { Respuesta::Boton(f as usize) });
-                        assert_eq!(antes, ahora, "{nombre}");
-                        assert!(s.tomado || !v.abierto() && antes.is_none(), "{nombre}: abierto, todo es suyo");
-                        assert_eq!(v.abierto(), d.dialogo_abierto(0), "{nombre}");
+                        huellas.dato(&(ahora, s.tomado, d.dialogo_abierto(0)));
+                        assert!(s.tomado, "{nombre}: abierto, todo es suyo");
                     }
                     let textos = [texto];
-                    let a = pintar(&p, &|s| dibujar_todos_con(s, &p, &d, &[], &textos.as_slice()));
-                    let v = core::cell::RefCell::new(v);
-                    let b = pintar(&p, &|s| v.borrow_mut().dibujar(s, &p, pantalla, 0));
-                    if a != b {
-                        let difs: std::vec::Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
-                        std::eprintln!("{nombre}: {} distintos, primero en ({}, {}): {:x} vs {:x}", difs.len(), difs[0] % ancho as usize, difs[0] / ancho as usize, a[difs[0]], b[difs[0]]);
-                    }
-                    assert!(a == b, "{nombre}");
+                    huellas.imagen(&pintar(&p, &|s| dibujar_todos_con(s, &p, &d, &[], &textos.as_slice())));
                 }
             }
         }
+        huellas.comprobar(HUELLAS_EL_DIALOGO_CONTESTA_Y_SE_VE_PASO_A_PASO);
     }
 
-    /// Con un diálogo abierto, lo de abajo no ve nada (ni el clic ni Tab); cerrado, todo vuelve.
-    /// Mayús + Tab pasa el foco para atrás. Lo que no entra o no es un diálogo, lo dice.
-    /// El diálogo que pide un texto leído del tensor da los mismos píxeles, lo mismo escrito y
-    /// contesta lo mismo que el Dialogo de siempre (de entrada), paso a paso.
+    /// El diálogo que pide un texto escribe, contesta y se ve como se anotó (cuando daba lo
+    /// mismo que el de antes), paso a paso; «cambiado» avisa solo cuando cambia lo escrito.
     #[test]
-    fn el_dialogo_que_pide_un_texto_del_tensor_es_el_de_siempre() {
-        use crate::dialogo::{Dialogo, Respuesta};
-        use motor::Point2D;
+    fn el_dialogo_que_pide_un_texto_escribe_contesta_y_se_ve() {
+        let mut huellas = Huellas::nuevas("el_dialogo_que_pide_un_texto_escribe_contesta_y_se_ve");
+        use crate::dialogo::Respuesta;
         use rustgraph_catalogo::aviso;
         use rustgraph_logica::dialogo as dl;
         use rustgraph_logica::Suceso;
@@ -3707,18 +3617,10 @@ mod tests {
             r.al(aviso::CERRAR, "cancelar").unwrap();
             let app = Aplicacion { funciones: &["b0", "b1", "cancelar", "cambio"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(ancho as i64), q(alto as i64)] };
             for &(nombre, inicial, pasos) in casos {
-                let mut v = Dialogo::nuevo();
-                assert!(v.entrada(titulo, texto, inicial));
                 let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
                 assert!(!d.dialogo_abierto(0), "nace escondido");
                 d.pedir_texto(0, texto, inicial).unwrap();
                 assert!(d.dialogo_abierto(0));
-                // El de siempre acomoda su campo al dibujar; el del tensor, al abrir y en cada vuelta.
-                let ajustar = |v: &mut Dialogo| {
-                    let v = core::cell::RefCell::new(v);
-                    pintar(&p, &|s| v.borrow_mut().dibujar(s, &p, pantalla, 0));
-                };
-                ajustar(&mut v);
                 let t = d.tensor(0).unwrap();
                 let (caja, rc) = (dl::caja(t), dl::campo(t));
                 let centro = |r: [i64; 4]| (r[0] + r[2] / 2, r[1] + r[3] / 2);
@@ -3731,45 +3633,23 @@ mod tests {
                         Soltar | Tecla(_) | ConMayus(_) => puntero,
                     };
                     puntero = (x, y);
-                    let pt = Point2D::new(x as i32, y as i32);
-                    let (ev, entrada) = match paso {
-                        Mover(..) | Boton(_) => (Evento::MouseMove(pt), Entrada::en(x, y, Suceso::Movio)),
-                        Clic(..) | ClicBoton(_) | ClicCerrar => (Evento::MouseClick(pt), Entrada::en(x, y, Suceso::Clic)),
-                        Soltar => (Evento::MouseSuelto(pt), Entrada::en(x, y, Suceso::Suelto)),
-                        Tecla(k) => (Evento::TeclaPresionada(k), Entrada::en(x, y, Suceso::Tecla(k))),
-                        ConMayus(k) => (Evento::TeclaPresionada(k), Entrada::en(x, y, Suceso::Tecla(k)).con_mayus(true)),
+                    let entrada = match paso {
+                        Mover(..) | Boton(_) => Entrada::en(x, y, Suceso::Movio),
+                        Clic(..) | ClicBoton(_) | ClicCerrar => Entrada::en(x, y, Suceso::Clic),
+                        Soltar => Entrada::en(x, y, Suceso::Suelto),
+                        Tecla(k) => Entrada::en(x, y, Suceso::Tecla(k)),
+                        ConMayus(k) => Entrada::en(x, y, Suceso::Tecla(k)).con_mayus(true),
                     };
-                    if let ConMayus(_) = paso {
-                        v.procesar(&Evento::TeclaPresionada(codigo::MAYUS_IZQ), pantalla);
-                    }
-                    let antes_texto = std::string::String::from(v.texto_escrito());
-                    let antes = v.procesar(&ev, pantalla).1;
-                    if let Tecla(k) | ConMayus(k) = paso {
-                        v.procesar(&Evento::TeclaLiberada(k), pantalla);
-                    }
-                    if let ConMayus(_) = paso {
-                        v.procesar(&Evento::TeclaLiberada(codigo::MAYUS_IZQ), pantalla);
-                    }
-                    ajustar(&mut v);
+                    let antes_texto = std::string::String::from(d.campo(0).unwrap().texto());
                     let s = d.vuelta(&entrada, 0);
-                    let cambio = v.texto_escrito() != antes_texto;
+                    let cambio = d.dialogo_abierto(0) && d.campo(0).unwrap().texto() != antes_texto;
                     let respuesta = s.funciones().iter().find(|&&f| f != 3).map(|&f| if f == 2 { Respuesta::Cancelar } else { Respuesta::Boton(f as usize) });
-                    assert_eq!(antes, respuesta, "{nombre}");
+                    huellas.dato(&(respuesta, s.funciones().contains(&3), s.tomado, d.dialogo_abierto(0), d.campo(0).unwrap().texto()));
                     assert_eq!(cambio, s.funciones().contains(&3), "{nombre}: «cambiado» cuando cambió lo escrito");
-                    assert!(s.tomado || !v.abierto() && antes.is_none(), "{nombre}: abierto, todo es suyo");
-                    assert_eq!(v.abierto(), d.dialogo_abierto(0), "{nombre}");
-                    assert_eq!(d.campo(0).unwrap().texto(), v.texto_escrito(), "{nombre}");
+                    assert!(s.tomado, "{nombre}: abierto, todo es suyo");
                 }
-                assert_eq!(d.campo(0).unwrap().texto(), v.texto_escrito(), "{nombre}");
                 let textos = [texto];
-                let a = pintar(&p, &|s| dibujar_todos_con(s, &p, &d, &[], &textos.as_slice()));
-                let v = core::cell::RefCell::new(v);
-                let b = pintar(&p, &|s| v.borrow_mut().dibujar(s, &p, pantalla, 0));
-                if a != b {
-                    let difs: std::vec::Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
-                    std::eprintln!("{nombre}: {} distintos, primero en ({}, {}): {:x} vs {:x}", difs.len(), difs[0] % ancho as usize, difs[0] / ancho as usize, a[difs[0]], b[difs[0]]);
-                }
-                assert!(a == b, "{nombre}");
+                huellas.imagen(&pintar(&p, &|s| dibujar_todos_con(s, &p, &d, &[], &textos.as_slice())));
             }
             // Lo que no entra lo dice y no abre; abrir_dialogo lo abre vacío.
             let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
@@ -3794,6 +3674,7 @@ mod tests {
         let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
         assert_eq!(d.pedir_texto(0, "x", "y").unwrap_err().tipo, rustgraph_logica::TipoError::NoLlevaRenglones);
         assert!(d.campo(0).is_none());
+        huellas.comprobar(HUELLAS_EL_DIALOGO_QUE_PIDE_UN_TEXTO_ESCRIBE_CONTESTA_Y_SE_VE);
     }
 
     /// El progreso leído del tensor da los mismos píxeles que `dibujar_progreso` de siempre.
@@ -3826,12 +3707,11 @@ mod tests {
         }
     }
 
-    /// El divisor leído del tensor reparte lo mismo, arrastra lo mismo, avisa cuando cambia y
-    /// da los mismos píxeles que el Divisor de siempre.
+    /// El divisor reparte, arrastra, avisa y se ve como se anotó (cuando daba lo mismo que el
+    /// de antes); el suceso es suyo solo con la raya o mientras se arrastra.
     #[test]
-    fn el_divisor_del_tensor_es_el_de_siempre() {
-        use crate::herramientas::Divisor;
-        use motor::Point2D;
+    fn el_divisor_reparte_arrastra_y_se_ve() {
+        let mut huellas = Huellas::nuevas("el_divisor_reparte_arrastra_y_se_ve");
         use rustgraph_logica::divisor as dv;
         use rustgraph_logica::Suceso;
         let q = Q64::de_entero;
@@ -3861,48 +3741,30 @@ mod tests {
                 }
                 let app = Aplicacion { funciones: &["repartir"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(ancho as i64), q(alto as i64)] };
                 let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
-                let area = Rect::new(l[0] as i32, l[1] as i32, l[2] as u32, l[3] as u32);
-                let mut v = Divisor::nuevo(pos as u32, vertical, min as u32);
-                let r4 = |r: Rect| [r.x as i64, r.y as i64, r.w as i64, r.h as i64];
-                let igual = |v: &mut Divisor, d: &Director<[TensorWidget; 1], 1, 1>, donde: &str| {
-                    let (a, b, c) = v.partir(area);
-                    assert_eq!(d.partir_divisor(0).unwrap(), [r4(a), r4(b), r4(c)], "{nombre}: {donde}");
-                    assert_eq!(v.arrastrando(), dv::arrastrando(d.tensor(0).unwrap()), "{nombre}: {donde}");
-                };
                 d.vuelta(&Entrada::en(0, 0, Suceso::Nada), 0);
-                igual(&mut v, &d, "cargado");
+                huellas.dato(&d.partir_divisor(0).unwrap());
                 for (k, &paso) in pasos.iter().enumerate() {
                     let raya = d.partir_divisor(0).unwrap()[1];
                     let a_lo_largo = |c: i64| if vertical { (raya[0] + c, raya[1] + raya[3] / 2) } else { (raya[0] + raya[2] / 2, raya[1] + c) };
-                    let (x, y, ev, su) = match paso {
-                        Mover(c) => { let (x, y) = a_lo_largo(c); (x, y, Evento::MouseMove(Point2D::new(x as i32, y as i32)), Suceso::Movio) }
-                        Clic(c) => { let (x, y) = a_lo_largo(c); (x, y, Evento::MouseClick(Point2D::new(x as i32, y as i32)), Suceso::Clic) }
-                        Soltar => (0, 0, Evento::MouseSuelto(Point2D::new(0, 0)), Suceso::Suelto),
+                    let (x, y, su) = match paso {
+                        Mover(c) => { let (x, y) = a_lo_largo(c); (x, y, Suceso::Movio) }
+                        Clic(c) => { let (x, y) = a_lo_largo(c); (x, y, Suceso::Clic) }
+                        Soltar => (0, 0, Suceso::Suelto),
                     };
-                    let antes = v.arrastrando();
+                    let antes = dv::arrastrando(d.tensor(0).unwrap());
                     let en_la_raya = x >= raya[0] && x < raya[0] + raya[2] && y >= raya[1] && y < raya[1] + raya[3];
-                    let cambio = v.procesar(&ev, area);
                     let s = d.vuelta(&Entrada::en(x, y, su), 0);
-                    assert_eq!(cambio, s.funciones().contains(&0), "{nombre}: paso {k}, «cambiado» cuando cambió");
                     let suyo = match paso { Clic(_) => en_la_raya, Mover(_) | Soltar => antes };
                     assert_eq!(s.tomado, suyo, "{nombre}: paso {k}, el suceso es suyo solo con la raya");
-                    igual(&mut v, &d, &std::format!("paso {k}"));
+                    huellas.dato(&(s.funciones().contains(&0), s.tomado, d.partir_divisor(0).unwrap(), dv::arrastrando(d.tensor(0).unwrap())));
                 }
-                let a = pintar_con(&p, ancho, alto, &|s| dibujar_todos(s, &p, &d, &[]));
-                let v = core::cell::RefCell::new(v);
-                let b = pintar_con(&p, ancho, alto, &|s| v.borrow_mut().dibujar(s, &p, area));
-                assert!(a == b, "{nombre}");
+                huellas.imagen(&pintar_con(&p, ancho, alto, &|s| dibujar_todos(s, &p, &d, &[])));
                 // Mientras se arrastra, la línea es del acento.
                 let mut d2 = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
                 let raya = d2.partir_divisor(0).unwrap()[1];
                 d2.vuelta(&Entrada::en(raya[0] + 1, raya[1] + 1, Suceso::Clic), 0);
-                let mut v2 = Divisor::nuevo(pos as u32, vertical, min as u32);
-                v2.procesar(&Evento::MouseClick(Point2D::new(raya[0] as i32 + 1, raya[1] as i32 + 1)), area);
-                assert!(v2.arrastrando() && dv::arrastrando(d2.tensor(0).unwrap()), "{nombre}");
-                let a = pintar_con(&p, ancho, alto, &|s| dibujar_todos(s, &p, &d2, &[]));
-                let v2 = core::cell::RefCell::new(v2);
-                let b = pintar_con(&p, ancho, alto, &|s| v2.borrow_mut().dibujar(s, &p, area));
-                assert!(a == b, "{nombre}: arrastrando");
+                assert!(dv::arrastrando(d2.tensor(0).unwrap()), "{nombre}");
+                huellas.imagen(&pintar_con(&p, ancho, alto, &|s| dibujar_todos(s, &p, &d2, &[])));
             }
         }
         // Lo que no es un divisor no se parte.
@@ -3910,6 +3772,7 @@ mod tests {
         r.agregar(widget::PROGRESO, "", Lugar::En([q(0), q(0), q(10), q(10)]), "").unwrap();
         let app = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(10), q(10)] };
         assert!(Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap().partir_divisor(0).is_none());
+        huellas.comprobar(HUELLAS_EL_DIVISOR_REPARTE_ARRASTRA_Y_SE_VE);
     }
 
     /// El globo leído del tensor aparece y se va cuando el Reposo de siempre lo dice, da los
@@ -4740,18 +4603,17 @@ mod tests {
         px
     }
 
-    /// El panel, la ventana, la grilla y el desplazable leídos del tensor, con lo de adentro
-    /// acomodado por el director, dan los mismos píxeles que Panel, Ventana, Grid y ScrollArea
-    /// con lo suyo acomodado por ellos, con los dos temas.
+    /// El panel, la ventana, la grilla y el desplazable, con lo de adentro acomodado por el
+    /// director, se ven como se anotó (cuando daban los mismos píxeles que los de antes con lo
+    /// suyo acomodado por ellos), con los dos temas.
     #[test]
-    fn los_contenedores_del_tensor_son_los_de_siempre() {
-        use rustgraph_widgets::{Button, Checkbox, Grid, Label, Panel, ScrollArea, Slider, Theme, Ventana, Widget};
+    fn los_contenedores_se_ven_con_lo_de_adentro() {
+        let mut huellas = Huellas::nuevas("los_contenedores_se_ven_con_lo_de_adentro");
         let q = Q64::de_entero;
         let (w, h) = (420u32, 360u32);
         let app = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(w as i64), q(h as i64)] };
         let dentro = |de| Lugar::Dentro { de, ancho: Q64::CERO, alto: Q64::CERO };
-        for tema in [Theme::plano_oscuro(), Theme::plano_claro()] {
-            let p = tema.paleta;
+        for p in [Paleta::oscura(), Paleta::clara()] {
             // El panel y la ventana, con un botón, una etiqueta, una casilla y un deslizador.
             for ventana in [false, true] {
                 let mut r: Relaciones<5, 0> = Relaciones::nueva();
@@ -4766,24 +4628,7 @@ mod tests {
                 r.agregar(widget::CASILLA, "Rejilla", dentro(0), "").unwrap();
                 r.agregar(widget::DESLIZADOR, "Paso", Lugar::Dentro { de: 0, ancho: q(260), alto: Q64::CERO }, "").unwrap();
                 let d = Director::cargar(&r, &app, core::array::from_fn::<_, 5, _>(|_| TensorWidget::nuevo())).unwrap();
-                let a = pintar_con(&p, w, h, &|s| dibujar_todos(s, &p, &d, &[]));
-                let cero = Rect::new(0, 0, 0, 0);
-                let b = if ventana {
-                    let mut v = Ventana::nuevo("v", Rect::new(20, 20, 360, 300), "Ajustes");
-                    assert!(v.agregar_boton_auto(Button::nuevo("Aplicar", cero)));
-                    assert!(v.agregar_label_auto(Label::nuevo("l", cero, "Medidas en mm")));
-                    assert!(v.agregar_checkbox_auto(Checkbox::nuevo("Rejilla", cero)));
-                    assert!(v.agregar_slider_auto(Slider::nuevo("Paso", Rect::new(0, 0, 260, 0), 0, 100)));
-                    pintar_con(&p, w, h, &|s| v.draw(s, &tema))
-                } else {
-                    let mut v = Panel::nuevo("p", Rect::new(20, 20, 360, 300));
-                    assert!(v.agregar_boton_auto(Button::nuevo("Aplicar", cero)));
-                    assert!(v.agregar_label_auto(Label::nuevo("l", cero, "Medidas en mm")));
-                    assert!(v.agregar_checkbox_auto(Checkbox::nuevo("Rejilla", cero)));
-                    assert!(v.agregar_slider_auto(Slider::nuevo("Paso", Rect::new(0, 0, 260, 0), 0, 100)));
-                    pintar_con(&p, w, h, &|s| v.draw(s, &tema))
-                };
-                assert!(a == b, "ventana {ventana}: no da lo mismo");
+                huellas.imagen(&pintar_con(&p, w, h, &|s| dibujar_todos(s, &p, &d, &[])));
             }
             // La grilla de 2 × 2 con un botón, una casilla y un deslizador.
             let mut r: Relaciones<4, 0> = Relaciones::nueva();
@@ -4793,14 +4638,7 @@ mod tests {
             r.agregar(widget::CASILLA, "Dos", Lugar::Celda { de: 0, fila: 0, columna: 1 }, "").unwrap();
             r.agregar(widget::DESLIZADOR, "Tres", Lugar::Celda { de: 0, fila: 1, columna: 1 }, "").unwrap();
             let d = Director::cargar(&r, &app, core::array::from_fn::<_, 4, _>(|_| TensorWidget::nuevo())).unwrap();
-            let a = pintar_con(&p, w, h, &|s| dibujar_todos(s, &p, &d, &[]));
-            let mut g = Grid::nuevo("g", Rect::new(10, 10, 400, 160), 2, 2).unwrap();
-            let cero = Rect::new(0, 0, 0, 0);
-            assert!(g.poner_boton(0, 0, Button::nuevo("Uno", cero)));
-            assert!(g.poner_checkbox(0, 1, Checkbox::nuevo("Dos", cero)));
-            assert!(g.poner_slider(1, 1, Slider::nuevo("Tres", cero, 0, 100)));
-            let b = pintar_con(&p, w, h, &|s| g.draw(s, &tema));
-            assert!(a == b, "la grilla: no da lo mismo");
+            huellas.imagen(&pintar_con(&p, w, h, &|s| dibujar_todos(s, &p, &d, &[])));
             // El desplazable: sin nada que correr, arriba, en el medio y al fondo.
             for (recorrido, valor) in [(0, 0), (500, 0), (500, 260), (500, 500), (5000, 77)] {
                 let mut r: Relaciones<1, 0> = Relaciones::nueva();
@@ -4808,13 +4646,10 @@ mod tests {
                 r.rango(q(0), q(recorrido)).unwrap();
                 r.valor(q(valor)).unwrap();
                 let d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
-                let a = pintar_con(&p, w, h, &|s| dibujar(s, &p, &d, 0, &[]));
-                let mut sa = ScrollArea::nuevo("s", Rect::new(30, 20, 200, 300), 300 + recorrido as u32);
-                sa.scroll_y = valor as u32;
-                let b = pintar_con(&p, w, h, &|s| sa.draw(s, &tema));
-                assert!(a == b, "el desplazable: recorrido {recorrido}, valor {valor}");
+                huellas.imagen(&pintar_con(&p, w, h, &|s| dibujar(s, &p, &d, 0, &[])));
             }
         }
+        huellas.comprobar(HUELLAS_LOS_CONTENEDORES_SE_VEN_CON_LO_DE_ADENTRO);
     }
 
     /// Lo de adentro que no entra lo dice; el botón de cerrar de la ventana lleva a su función;
@@ -4871,4 +4706,258 @@ mod tests {
         s.fill_rect(Rect::new(0, 0, 1, 1), p.vista);
         px[0]
     }
+
+    // Las huellas anotadas (ver `Huellas`).
+    const HUELLAS_EL_BOTON: &[u64] = &[
+        0xfdfc5778c86d4392, 0x8c32ee584f408094, 0x7f655132ea1a0fad, 0xa2a115a6a587adba, 0x95478d14bfa9eb0c,
+        0xd932ac4e82556bc8, 0x8158be10486fbc2f, 0x5f787439dcabd966, 0x9e980226b3b7fcc8, 0x7a9372fedb2a3d07,
+        0xceacfebefa0040d7, 0x9d7c8de745f1479a, 0x44b06e8106fac42d, 0xc9b5518dea1e4957, 0xf161705511cf5be2,
+        0x5e88e41eb8f97bca, 0x8c32ee584f408094, 0x7f655132ea1a0fad, 0x95478d14bfa9eb0c, 0x8a2a3d709b0373cc,
+        0x794d48d4d4ccbeb5, 0x2bbcf2b63e209730, 0x7e2740bdd3744c9c, 0xa5a95b73622ad355, 0x856744d25e1c11df,
+        0xa1f0460ba35cff56, 0x77b7d663beb2fd35, 0x6232c5cfdb97524f, 0x4d0c78c7f974d646, 0xc1915ca7974f3eda,
+        0x56f565320bbbb414, 0x0f10fc737c0ff9e5, 0x86766a8f04891c22, 0xbaf9e812e43462cc, 0xbb3bbea977f68e1e,
+        0x794d48d4d4ccbeb5, 0x2bbcf2b63e209730, 0xa5a95b73622ad355,
+    ];
+
+    const HUELLAS_EL_CONTEXTUAL_SE_VE_DONDE_SE_ABRE: &[u64] = &[
+        0xb47a4823bb432a46, 0x71b555684bd06388, 0x344a0bf6899db020, 0xd779a30ebf29eb33, 0x62bd826dcdd2d44a,
+        0x15aaca23f9c6132c, 0x62bd826dcdd2d44a, 0x9e62c48c8bec73b7, 0xb8ff155e9c46a8d6, 0x039cfc0f8c9d4600,
+        0xa4197b20bf5ae72c, 0x37a9a8ba38f14c37, 0x5492ca1724abec7a, 0x148c33015d51b8ec, 0x5492ca1724abec7a,
+        0x5df7f6be6f623e7b, 0x497211e79955edc2, 0x707a6644674a2828, 0xbd15167ae254f7dc, 0x644e419b3e1cfbc3,
+        0x9172a608327de146, 0x909452276250780c, 0x9172a608327de146, 0xda880b01cec19617, 0x91059b6ddc56e496,
+        0x9096d0505f191d80, 0x2b8c25e21defda2c, 0x80a280ada15cd377, 0x76915c3d958ec0fa, 0x79d74e704c46a72c,
+        0x76915c3d958ec0fa, 0x8b99cb7c7a3ca67b, 0x2c11e48c9f676618, 0xc5eaa2011db0e908, 0xf23c1a54c9155a20,
+        0x219aa094c3d91cf2, 0xe9927d8f0b98f01c, 0xe059b1ff957f55ac, 0xe9927d8f0b98f01c, 0x4c69ea0f6f8de046,
+        0x1386cbee57e8b8a0, 0x6beaec1dced32ba0, 0xd9f1b6582b63ed18, 0x40e6bd6ecdf94a16, 0xbdda88019dea258c,
+        0x163ea83114d4988c, 0xbdda88019dea258c, 0x3ec76c6b9506bff2, 0xf15b5bdacf286c04, 0x46b54508e30cc780,
+        0xd36b9cd2624e2204, 0xec147e2564ed0576, 0xdc6a67cd4458f374, 0x1572382a788bab88, 0xdc6a67cd4458f374,
+        0x65fb1b5b21382b46, 0x047718c187f3eda0, 0xa6190f970c53b9a0, 0xbf55af4f1c176318, 0x278bf972f2ae6e16,
+        0xa5a2bf1e0ca91e8c, 0x4744b5f39108ea8c, 0xa5a2bf1e0ca91e8c, 0xb2efa921e7ff19f2,
+    ];
+
+    const HUELLAS_EL_ARBOL_PIDE_Y_SE_VE_PASO_A_PASO: &[u64] = &[
+        0x7e683c4b066cd7f4, 0x669b18c6d2d9c95b, 0xa1adb1fb212a966c, 0x669b18c6d2d9c95b, 0x7bc030e9a0879b5f,
+        0x669b18c6d2d9c95b, 0x54777c6ee126b857, 0x6b2714393655df80, 0x669b18c6d2d9c95b, 0x23b0421a931b6aba,
+        0x6b2714393655df80, 0x669b18c6d2d9c95b, 0x7bc030e9a0879b5f, 0x669b18c6d2d9c95b, 0xa4e355cb2a3a20b5,
+        0x2ddb1d39136e1627, 0x669b18c6d2d9c95b, 0x4c140674eda35c83, 0x669b18c6d2d9c95b, 0x2d2bfdb5bf485db1,
+        0x2ddb1d39136e1627, 0x669b18c6d2d9c95b, 0x2ddb1d39136e1627, 0x669b18c6d2d9c95b, 0x2d2bfdb5bf485db1,
+        0x6b2714393655df80, 0x669b18c6d2d9c95b, 0x7bc030e9a0879b5f, 0x61d3ef3930ddf2f9, 0x59314e392bfbd26a,
+        0x515a393927c65323, 0x507763e988051364, 0x4881783922b66cc4, 0x20cb3974d520d488, 0xd6c36a06de54294a,
+        0x6b2714393655df80, 0x669b18c6d2d9c95b, 0x7bc030e9a0879b5f, 0x61d3ef3930ddf2f9, 0x6b2714393655df80,
+        0x7bc030e9a0879b5f, 0x23b0421a931b6aba, 0x3fd0f3391dc83e6d, 0x669b18c6d2d9c95b, 0x3ffe2de97eee4d0e,
+        0x0abbbc4ebbe2d797, 0x6b2714393655df80, 0x669b18c6d2d9c95b, 0x7bc030e9a0879b5f, 0x61d3ef3930ddf2f9,
+        0x7bc030e9a0879b5f, 0x669b18c6d2d9c95b, 0x23b0421a931b6aba, 0x73c9c5393b381b3f, 0x669b18c6d2d9c95b,
+        0x477a8a374103c08f, 0x7c1cebb152f23b38, 0x73c9c5393b381b3f, 0x669b18c6d2d9c95b, 0x477a8a374103c08f,
+        0x73c9c5393b381b3f, 0xf9623dc438157a7c, 0x669b18c6d2d9c95b, 0x7e683c4b066cd7f4, 0x6b2714393655df80,
+        0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b, 0x6d3010539c281ce6, 0x669b18c6d2d9c95b,
+        0x669b18c6d2d9c95b, 0xac2df1acde032f0f, 0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b,
+        0xdf9661e303abf043, 0x669b18c6d2d9c95b, 0x2ab72d81a200e4c3, 0xb8143f2ea757ff0d, 0x2ddb1d39136e1627,
+        0x669b18c6d2d9c95b, 0x2e3413012099c190, 0x2ddb1d39136e1627, 0x669b18c6d2d9c95b, 0xdbb15eae02cbef7c,
+        0x2ddb1d39136e1627, 0x669b18c6d2d9c95b, 0x31106dbbad1b81ee, 0xd3561d58c411f181, 0x73c9c5393b381b3f,
+        0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b, 0xf291b089e52455b4, 0x2ddb1d39136e1627, 0x669b18c6d2d9c95b,
+        0x501e61aff7d68795, 0x2d2bfdb5bf485db1, 0x2ddb1d39136e1627, 0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b,
+        0x2d2bfdb5bf485db1, 0x7bc030e9a0879b5f, 0x669b18c6d2d9c95b, 0xa4e355cb2a3a20b5, 0x4c140674eda35c83,
+        0x669b18c6d2d9c95b, 0x2d2bfdb5bf485db1, 0x7bc030e9a0879b5f, 0x669b18c6d2d9c95b, 0x7bc030e9a0879b5f,
+        0x669b18c6d2d9c95b, 0x23b0421a931b6aba, 0x1a63e64f317149a5, 0x669b18c6d2d9c95b, 0x3a964f367d5c5557,
+        0x669b18c6d2d9c95b, 0x7bc030e9a0879b5f, 0x669b18c6d2d9c95b, 0x07f9e3d08c5436f9, 0x6b2714393655df80,
+        0x669b18c6d2d9c95b, 0xa1e158cc45137e18, 0x6b2714393655df80, 0x669b18c6d2d9c95b, 0x7bc030e9a0879b5f,
+        0x669b18c6d2d9c95b, 0xd119aa6e6f59a07a, 0x2ddb1d39136e1627, 0x669b18c6d2d9c95b, 0x4c140674eda35c83,
+        0x669b18c6d2d9c95b, 0x2adf3b34809053b0, 0x2ddb1d39136e1627, 0x669b18c6d2d9c95b, 0x2ddb1d39136e1627,
+        0x669b18c6d2d9c95b, 0x2adf3b34809053b0, 0x6b2714393655df80, 0x669b18c6d2d9c95b, 0x7bc030e9a0879b5f,
+        0x61d3ef3930ddf2f9, 0x59314e392bfbd26a, 0x515a393927c65323, 0x507763e988051364, 0x4881783922b66cc4,
+        0x20cb3974d520d488, 0x9146e6f8fa60c4be, 0x6b2714393655df80, 0x669b18c6d2d9c95b, 0x7bc030e9a0879b5f,
+        0x61d3ef3930ddf2f9, 0x6b2714393655df80, 0x7bc030e9a0879b5f, 0xa1e158cc45137e18, 0x3fd0f3391dc83e6d,
+        0x669b18c6d2d9c95b, 0x3ffe2de97eee4d0e, 0x8c9d7d5b891e7360, 0x6b2714393655df80, 0x669b18c6d2d9c95b,
+        0x7bc030e9a0879b5f, 0x61d3ef3930ddf2f9, 0x7bc030e9a0879b5f, 0x669b18c6d2d9c95b, 0xa1e158cc45137e18,
+        0x73c9c5393b381b3f, 0x669b18c6d2d9c95b, 0x477a8a374103c08f, 0xc4fd0189ee6ddfcd, 0x73c9c5393b381b3f,
+        0x669b18c6d2d9c95b, 0x477a8a374103c08f, 0x73c9c5393b381b3f, 0xe161c803bc133abc, 0x669b18c6d2d9c95b,
+        0x1a63e64f317149a5, 0x6b2714393655df80, 0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b,
+        0x0b2416eb9f51e038, 0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b, 0x7a19c465ca306907, 0x669b18c6d2d9c95b,
+        0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b, 0x75415da540e88720, 0x669b18c6d2d9c95b, 0x2ab72d81a200e4c3,
+        0xa7798a537ae3fe46, 0x2ddb1d39136e1627, 0x669b18c6d2d9c95b, 0x11811409eb99cae2, 0x2ddb1d39136e1627,
+        0x669b18c6d2d9c95b, 0xac2c38716d3b6d2a, 0x2ddb1d39136e1627, 0x669b18c6d2d9c95b, 0x31106dbbad1b81ee,
+        0x7c5bc5dfa5224e8b, 0x73c9c5393b381b3f, 0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b, 0x0c1404c2a6a9d9de,
+        0x2ddb1d39136e1627, 0x669b18c6d2d9c95b, 0x501e61aff7d68795, 0x2adf3b34809053b0, 0x2ddb1d39136e1627,
+        0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b, 0x2adf3b34809053b0, 0x7bc030e9a0879b5f, 0x669b18c6d2d9c95b,
+        0xd119aa6e6f59a07a, 0x4c140674eda35c83, 0x669b18c6d2d9c95b, 0x2adf3b34809053b0, 0x7bc030e9a0879b5f,
+        0x669b18c6d2d9c95b, 0x7bc030e9a0879b5f, 0x669b18c6d2d9c95b, 0xa1e158cc45137e18,
+    ];
+
+    const HUELLAS_EL_DIALOGO_CONTESTA_Y_SE_VE_PASO_A_PASO: &[u64] = &[
+        0xdbb979ec89356130, 0xb5b7ce1c719ab9e8, 0xdbb979ec89356130, 0xb5b7ce1c719ab9e8, 0x774a14eede739de8,
+        0xb5b7ce1c719ab9e8, 0xb5b7ce1c719ab9e8, 0xdbb979ec89356130, 0xb5b7ce1c719ab9e8, 0xb5b7ce1c719ab9e8,
+        0xdbb979ec89356130, 0xb5b7ce1c719ab9e8, 0xdbb979ec89356130, 0xb5b7ce1c719ab9e8, 0xb5b7ce1c719ab9e8,
+        0xb5b7ce1c719ab9e8, 0xdbb979ec89356130, 0xb5b7ce1c719ab9e8, 0x89afeba6c4b5493b, 0x6d6d7abcd26defa5,
+        0x88a9341f04701d6d, 0x6d6d7abcd26defa5, 0xb5b7ce1c719ab9e8, 0x89afeba6c4b5493b, 0x6d6d7abcd26defa5,
+        0x88a9341f04701d6d, 0x6d6d7abcd26defa5, 0xb5b7ce1c719ab9e8, 0xdbb979ec89356130, 0xb5b7ce1c719ab9e8,
+        0xb5b7ce1c719ab9e8, 0xdbb979ec89356130, 0xb5b7ce1c719ab9e8, 0xdbb979ec89356130, 0xe9350b7f35df3512,
+        0xb5b7ce1c719ab9e8, 0x54f7a969ca44cf8b, 0xb5b7ce1c719ab9e8, 0x4f13bb4642f408ba, 0xb5b7ce1c719ab9e8,
+        0xb5b7ce1c719ab9e8, 0xe9350b7f35df3512, 0xb5b7ce1c719ab9e8, 0xb5b7ce1c719ab9e8, 0xefb4519a86de161d,
+        0xb5b7ce1c719ab9e8, 0xefb4519a86de161d, 0xb5b7ce1c719ab9e8, 0xb5b7ce1c719ab9e8, 0xb5b7ce1c719ab9e8,
+        0xb25de4035224ca50, 0xb5b7ce1c719ab9e8, 0x4db366964ee57258, 0x6d6d7abcd26defa5, 0x88a9341f04701d6d,
+        0x6d6d7abcd26defa5, 0xb5b7ce1c719ab9e8, 0x2bfea057fd547fbd, 0x6d6d7abcd26defa5, 0x88a9341f04701d6d,
+        0x6d6d7abcd26defa5, 0xb5b7ce1c719ab9e8, 0xe9350b7f35df3512, 0xb5b7ce1c719ab9e8, 0xb5b7ce1c719ab9e8,
+        0xe9350b7f35df3512, 0xb5b7ce1c719ab9e8, 0xe9350b7f35df3512, 0x5c8835e9b4ca1808, 0xb5b7ce1c719ab9e8,
+        0xf617fc4b0c72dce5, 0xb5b7ce1c719ab9e8, 0x6543540ca301f330, 0xb5b7ce1c719ab9e8, 0xb5b7ce1c719ab9e8,
+        0x5c8835e9b4ca1808, 0xb5b7ce1c719ab9e8, 0xb5b7ce1c719ab9e8, 0x5c8835e9b4ca1808, 0xb5b7ce1c719ab9e8,
+        0x5142da9548337472, 0xb5b7ce1c719ab9e8, 0xb5b7ce1c719ab9e8, 0xb5b7ce1c719ab9e8, 0x5c8835e9b4ca1808,
+        0xb5b7ce1c719ab9e8, 0x4db366964ee57258, 0x6d6d7abcd26defa5, 0x88a9341f04701d6d, 0x6d6d7abcd26defa5,
+        0xb5b7ce1c719ab9e8, 0x4db366964ee57258, 0x6d6d7abcd26defa5, 0x88a9341f04701d6d, 0x6d6d7abcd26defa5,
+        0xb5b7ce1c719ab9e8, 0x5c8835e9b4ca1808, 0xb5b7ce1c719ab9e8, 0xb5b7ce1c719ab9e8, 0x5c8835e9b4ca1808,
+        0xb5b7ce1c719ab9e8, 0x5c8835e9b4ca1808, 0x1c258cc569a50811, 0xb5b7ce1c719ab9e8, 0x1c258cc569a50811,
+        0xb5b7ce1c719ab9e8, 0x5a21895d296a5731, 0xb5b7ce1c719ab9e8, 0xb5b7ce1c719ab9e8, 0x1c258cc569a50811,
+        0xb5b7ce1c719ab9e8, 0xb5b7ce1c719ab9e8, 0x1c258cc569a50811, 0xb5b7ce1c719ab9e8, 0x1c258cc569a50811,
+        0xb5b7ce1c719ab9e8, 0xb5b7ce1c719ab9e8, 0xb5b7ce1c719ab9e8, 0x1c258cc569a50811, 0xb5b7ce1c719ab9e8,
+        0x89afeba6c4b5493b, 0x076717e4d70fbd25, 0x88a9341f04701d6d, 0x076717e4d70fbd25, 0xb5b7ce1c719ab9e8,
+        0x89afeba6c4b5493b, 0x076717e4d70fbd25, 0x88a9341f04701d6d, 0x076717e4d70fbd25, 0xb5b7ce1c719ab9e8,
+        0x1c258cc569a50811, 0xb5b7ce1c719ab9e8, 0xb5b7ce1c719ab9e8, 0x1c258cc569a50811, 0xb5b7ce1c719ab9e8,
+        0x1c258cc569a50811, 0xbf281b804c5e3c27, 0xb5b7ce1c719ab9e8, 0xaf4f933dc410d698, 0xb5b7ce1c719ab9e8,
+        0xdb3ccb77b348725f, 0xb5b7ce1c719ab9e8, 0xb5b7ce1c719ab9e8, 0xbf281b804c5e3c27, 0xb5b7ce1c719ab9e8,
+        0xb5b7ce1c719ab9e8, 0xf3873f76b532ade6, 0xb5b7ce1c719ab9e8, 0xf3873f76b532ade6, 0xb5b7ce1c719ab9e8,
+        0xb5b7ce1c719ab9e8, 0xb5b7ce1c719ab9e8, 0xaf448980f398ca38, 0xb5b7ce1c719ab9e8, 0x4db366964ee57258,
+        0x076717e4d70fbd25, 0x88a9341f04701d6d, 0x076717e4d70fbd25, 0xb5b7ce1c719ab9e8, 0x2bfea057fd547fbd,
+        0x076717e4d70fbd25, 0x88a9341f04701d6d, 0x076717e4d70fbd25, 0xb5b7ce1c719ab9e8, 0xbf281b804c5e3c27,
+        0xb5b7ce1c719ab9e8, 0xb5b7ce1c719ab9e8, 0xbf281b804c5e3c27, 0xb5b7ce1c719ab9e8, 0xbf281b804c5e3c27,
+        0x38159ca5d057928b, 0xb5b7ce1c719ab9e8, 0x973fdacd1c5dc179, 0xb5b7ce1c719ab9e8, 0xcdbd4c74f9a6d82b,
+        0xb5b7ce1c719ab9e8, 0xb5b7ce1c719ab9e8, 0x38159ca5d057928b, 0xb5b7ce1c719ab9e8, 0xb5b7ce1c719ab9e8,
+        0x38159ca5d057928b, 0xb5b7ce1c719ab9e8, 0xecb87165eecd0721, 0xb5b7ce1c719ab9e8, 0xb5b7ce1c719ab9e8,
+        0xb5b7ce1c719ab9e8, 0x38159ca5d057928b, 0xb5b7ce1c719ab9e8, 0x4db366964ee57258, 0x076717e4d70fbd25,
+        0x88a9341f04701d6d, 0x076717e4d70fbd25, 0xb5b7ce1c719ab9e8, 0x4db366964ee57258, 0x076717e4d70fbd25,
+        0x88a9341f04701d6d, 0x076717e4d70fbd25, 0xb5b7ce1c719ab9e8, 0x38159ca5d057928b, 0xb5b7ce1c719ab9e8,
+        0xb5b7ce1c719ab9e8, 0x38159ca5d057928b, 0xb5b7ce1c719ab9e8, 0x38159ca5d057928b,
+    ];
+
+    const HUELLAS_EL_DIVISOR_REPARTE_ARRASTRA_Y_SE_VE: &[u64] = &[
+        0x73795594ab52e5c6, 0x1b2ca97eb6ac1b38, 0x300643f610cdb9f0, 0xe0e0d555be194063, 0x6531e270c99b1691,
+        0xeea003d60a83bcf9, 0x64832fa28b62d44e, 0xfae9f52738fb7f95, 0xdfdae51708f6a962, 0xdfdae51708f6a962,
+        0x2c03e9ecd3c328e5, 0xd21b41176a734ca5, 0x48997a658a51f61a, 0x5623c00d623b8a0c, 0x1b4a40315db3f35c,
+        0xf6d3ac04bfe37aeb, 0xdc3ae2db975b4c6d, 0x6fa9ef3ce7da77e8, 0x4715b1c36aece369, 0xd13437ad8305d6cc,
+        0x8853cd9b8f90fc79, 0x8853cd9b8f90fc79, 0xc7fc4a6967c38225, 0x3bebf7927f30ce55, 0x252e56f664f262a0,
+        0xdfdae51708f6a962, 0x64832fa28b62d44e, 0x64832fa28b62d44e, 0x6531e270c99b1691, 0xeea003d60a83bcf9,
+        0x64832fa28b62d44e, 0xfae9f52738fb7f95, 0xdfdae51708f6a962, 0xdfdae51708f6a962, 0x2c03e9ecd3c328e5,
+        0xf01f326dd55b5ca5, 0x79fecd39636a49aa, 0x0bbe9714d44847fc, 0x79e6626e6c386b04, 0x79e6626e6c386b04,
+        0x79e6626e6c386b04, 0x79e6626e6c386b04, 0x79e6626e6c386b04, 0xa2f506fdf36ac343, 0x0bbe9714d44847fc,
+        0x0bbe9714d44847fc, 0xca055431035128e5, 0x04ece46d67807ea5, 0x4ce1f1ede0ad72b3, 0xf08f956c53a6afcd,
+        0x6c398793b6e64f11, 0x18713522a1615042, 0xe2bf050bdb3f7454, 0x7daf1235879297e5, 0xb8cab03624ea3aec,
+        0x0a9c8278ab76388b, 0xa60134d1d47b143a, 0xa60134d1d47b143a, 0x4998aa8f6b5ef265, 0x4fe6e8b463069e2d,
+        0x73795594ab52e5c6, 0x1b2ca97eb6ac1b38, 0x300643f610cdb9f0, 0xe0e0d555be194063, 0x6531e270c99b1691,
+        0xeea003d60a83bcf9, 0x64832fa28b62d44e, 0xfae9f52738fb7f95, 0xdfdae51708f6a962, 0xdfdae51708f6a962,
+        0x13679286f4cf2e85, 0x40e5de35a2b705a5, 0x48997a658a51f61a, 0x5623c00d623b8a0c, 0x1b4a40315db3f35c,
+        0xf6d3ac04bfe37aeb, 0xdc3ae2db975b4c6d, 0x6fa9ef3ce7da77e8, 0x4715b1c36aece369, 0xd13437ad8305d6cc,
+        0x8853cd9b8f90fc79, 0x8853cd9b8f90fc79, 0xa24e70e5e60824a5, 0xecbe72c38fde4725, 0x252e56f664f262a0,
+        0xdfdae51708f6a962, 0x64832fa28b62d44e, 0x64832fa28b62d44e, 0x6531e270c99b1691, 0xeea003d60a83bcf9,
+        0x64832fa28b62d44e, 0xfae9f52738fb7f95, 0xdfdae51708f6a962, 0xdfdae51708f6a962, 0x13679286f4cf2e85,
+        0x1524a6d18ee565a5, 0x79fecd39636a49aa, 0x0bbe9714d44847fc, 0x79e6626e6c386b04, 0x79e6626e6c386b04,
+        0x79e6626e6c386b04, 0x79e6626e6c386b04, 0x79e6626e6c386b04, 0xa2f506fdf36ac343, 0x0bbe9714d44847fc,
+        0x0bbe9714d44847fc, 0xcd204e284d000e85, 0x08e40a23805ae5a5, 0x4ce1f1ede0ad72b3, 0xf08f956c53a6afcd,
+        0x6c398793b6e64f11, 0x18713522a1615042, 0xe2bf050bdb3f7454, 0x7daf1235879297e5, 0xb8cab03624ea3aec,
+        0x0a9c8278ab76388b, 0xa60134d1d47b143a, 0xa60134d1d47b143a, 0xec8af18cba32f865, 0xe64f09cdb9902fa5,
+    ];
+
+    const HUELLAS_LA_BARRA_SE_VE_CERRADA_ABIERTA_Y_PASANDO: &[u64] = &[
+        0x188b510e76811b6d, 0x4b448d65bb7f54f9, 0x0374154e7a3e5d7d, 0x2e9575be2874a870, 0x91d7caf2b4aafdc9,
+        0xec7af41e55474cef, 0xdcbd73407990017b, 0xbd163501b67884a6, 0xec7af41e55474cef, 0x0c44f38018a0f494,
+        0x4d6042e27d1097c3, 0x3c0007850a5bebc2, 0xde5d9df3fa4b3162, 0x5af515a64154549c, 0x38b2e508206f28c0,
+        0xc397cdbea502dd37, 0xbce0737b3c575fdc, 0x38b2e508206f28c0,
+    ];
+
+    const HUELLAS_LA_DESPLEGABLE_Y_EL_MENU_SE_VEN_CERRADOS_Y_ABIERTOS: &[u64] = &[
+        0x39eec6d67a4bc3eb, 0xe63f0933601fdec0, 0xe21b38532c8f6351, 0xb0ae23e8f9f7ca57, 0x73f0a8de2f2d8a18,
+        0x219bd3df5160c983, 0x8eb2e31037ecb820, 0x3044bd3492d043ee, 0x6c942d3d204f93f9, 0x3044bd3492d043ee,
+        0x1e57a606f8c47681, 0xbe6b9f4aec6b3995, 0x23c2eef62c8777d5, 0x097dc1ce496c8791, 0x93dd13599f9c02d1,
+        0xb2343b883fe515b2, 0x4b0db32e2c5080bd, 0x4fb1262351b6ee1f, 0xa9c785a067b1ca1b, 0x4fb1262351b6ee1f,
+    ];
+
+    const HUELLAS_LA_ETIQUETA_LA_CASILLA_Y_EL_DESLIZADOR: &[u64] = &[
+        0x3ec8eb00c9667fee, 0x776c961058ba698c, 0x5a35bf349244c5dc, 0x71d084724bb7d49e, 0x3921e4c79d76cade,
+        0xa25d3511ef8823c4, 0xe52030de5466f396, 0x5935932ec0fbbd0c, 0xe1e0f8ffc82a001b, 0xa9807d2d129934a5,
+        0xe1e0f8ffc82a001b, 0xda871eed637421e0, 0xe1e0f8ffc82a001b, 0x9134c9267790515f, 0xe1e0f8ffc82a001b,
+        0xf24b8770596bebbe, 0xe1e0f8ffc82a001b, 0x2ab46d75a2e7dc58, 0x1b7e122f9f32df95, 0x549b361ae5aa2c95,
+        0x1008bad7c3cb1e26, 0x6dfe8cdf7ef7c627, 0x936ddbc0f8c4b5e5, 0x2ac7481a64c27697, 0xdd7da4ba83137a4e,
+        0xe1e0f8ffc82a001b, 0xe35c6391a677bbbd, 0xe1e0f8ffc82a001b, 0xd4a88f2ce012eaee, 0xe1e0f8ffc82a001b,
+        0xf0dffeea53de55de, 0xe1e0f8ffc82a001b, 0xe7b55c18ab37c897, 0xe1e0f8ffc82a001b,
+    ];
+
+    const HUELLAS_LA_LISTA_PIDE_Y_SE_VE_EN_CADA_CASO: &[u64] = &[
+        0x8e17e31a9855bd2a, 0x669b18c6d2d9c95b, 0x942375b7dff96ff4, 0x669b18c6d2d9c95b, 0x6b2714393655df80,
+        0x5fb9c1215ff05f3b, 0x6b2714393655df80, 0xfefefd74c239f5ac, 0x5fb9c1215ff05f3b, 0x6b2714393655df80,
+        0x6b2714393655df80, 0x5fb9c1215ff05f3b, 0x6b2714393655df80, 0xfefefd74c239f5ac, 0x6b2714393655df80,
+        0x5fb9c1215ff05f3b, 0x6b2714393655df80, 0x669b18c6d2d9c95b, 0xc96fd389afc3f0e8, 0x6b2714393655df80,
+        0xdeaf1637056ab4bb, 0x40d48ef12ebf225d, 0x6b2714393655df80, 0xdeaf1637056ab4bb, 0x3dfe59373b68ba90,
+        0x86d4d308a6036557, 0x6b2714393655df80, 0x61d3ef3930ddf2f9, 0x6b2714393655df80, 0x3fd0f3391dc83e6d,
+        0x17e49474d004e061, 0xde62965acc610abf, 0x669b18c6d2d9c95b, 0x8e17e31a9855bd2a, 0x669b18c6d2d9c95b,
+        0x669b18c6d2d9c95b, 0xcb4dd5a6543b9947, 0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b,
+        0x994654caa96d0cc0, 0x669b18c6d2d9c95b, 0xe5cef8f9eeace91d, 0x8f6bc1f6951994ff, 0x32d464f967d4d130,
+        0x54fafd132b538ec5, 0x669b18c6d2d9c95b, 0x73c9c5393b381b3f, 0x5bed830f2b1f0c11, 0xc898c0170a82c476,
+        0x669b18c6d2d9c95b, 0x63295998c67dc245, 0x669b18c6d2d9c95b, 0x6b2714393655df80, 0xc8c9da00d8f7eccc,
+        0x6b2714393655df80, 0xfefefd74c239f5ac, 0xc8c9da00d8f7eccc, 0x6b2714393655df80, 0x6b2714393655df80,
+        0xc8c9da00d8f7eccc, 0x6b2714393655df80, 0xfefefd74c239f5ac, 0x6b2714393655df80, 0xc8c9da00d8f7eccc,
+        0x6b2714393655df80, 0x669b18c6d2d9c95b, 0xca73c63bcfbe8b8f, 0x6b2714393655df80, 0xdeaf1637056ab4bb,
+        0xe5aedf0d03c3e0ab, 0x6b2714393655df80, 0xdeaf1637056ab4bb, 0x3dfe59373b68ba90, 0x632517f7963ca11d,
+        0x6b2714393655df80, 0x61d3ef3930ddf2f9, 0x6b2714393655df80, 0x3fd0f3391dc83e6d, 0x17e49474d004e061,
+        0xaa9e1032d8d8f387, 0x669b18c6d2d9c95b, 0xc898c0170a82c476, 0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b,
+        0xda732c1d25518a8d, 0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b, 0x0cfb242790182e04,
+        0x669b18c6d2d9c95b, 0xe5cef8f9eeace91d, 0x9e4ef605bd60d1b8, 0x32d464f967d4d130, 0xda0c7b18120e75e5,
+        0x669b18c6d2d9c95b, 0x73c9c5393b381b3f, 0x89cc9781366c4373,
+    ];
+
+    const HUELLAS_LAS_HERRAMIENTAS_SE_VEN_EN_CADA_ESTADO: &[u64] = &[
+        0x31e621a473eb8271, 0x97880316d2550f66, 0xe7415c1b73b35a4a, 0x97880316d2550f66, 0xe7415c1b73b35a4a,
+        0x61fead3c307eae65, 0x410e9fa997a8552d, 0x5c47e2312d4795a1, 0x1666af6ec6808cd8, 0x1666af6ec6808cd8,
+        0x31e621a473eb8271, 0x00870bc1eb37e362, 0x1666af6ec6808cd8, 0x28d31a15a27be0df, 0xff14188d03ca1a0e,
+        0xf8698597f8aa0926, 0xff14188d03ca1a0e, 0xf8698597f8aa0926, 0xc84eb1c12c433038, 0xabd9a13197618d13,
+        0x03a74af5ca2fa15f, 0xfd377dd47e1a6e13, 0xfd377dd47e1a6e13, 0x28d31a15a27be0df, 0xfdc29245e9b22add,
+        0xfd377dd47e1a6e13,
+    ];
+
+    const HUELLAS_EL_DIALOGO_QUE_PIDE_UN_TEXTO_ESCRIBE_CONTESTA_Y_SE_VE: &[u64] = &[
+        0x34606e63086f908d, 0x340c3224a341b72d, 0x5123c2c7a306a416, 0xe7709938e2e58093, 0x0756fea856372d96,
+        0x5a7762092d5a5249, 0x9899c4df543c1c8c, 0xc4eb92d4e9661208, 0x340c3224a341b72d, 0x78a6f6af73addb23,
+        0x78a6f6af73addb23, 0x78a6f6af73addb23, 0x8bafaaa4bea0cf45, 0x78a6f6af73addb23, 0x78a6f6af73addb23,
+        0x34606e63086f908d, 0x78a6f6af73addb23, 0x78a6f6af73addb23, 0xd7fa8892ecff75e1, 0x78a6f6af73addb23,
+        0x78a6f6af73addb23, 0x78a6f6af73addb23, 0xaa770eef99140a00, 0x78a6f6af73addb23, 0x78a6f6af73addb23,
+        0x78a6f6af73addb23, 0x78a6f6af73addb23, 0x0f4467cbabb79224, 0x78a6f6af73addb23, 0x1041ac89e841f2b8,
+        0x78a6f6af73addb23, 0x702a056f2abd481f, 0x78a6f6af73addb23, 0x702a056f2abd481f, 0x5123c2c7a306a416,
+        0x107e5ee42a73c5e0, 0x6d6d7abcd26defa5, 0x78a6f6af73addb23, 0x7e749d0c9e8b7fd7, 0x6d6d7abcd26defa5,
+        0xc08f921c9adad1f0, 0x6d6d7abcd26defa5, 0x78a6f6af73addb23, 0x7e749d0c9e8b7fd7, 0x6d6d7abcd26defa5,
+        0xc08f921c9adad1f0, 0x6d6d7abcd26defa5, 0xb62e3746ca6f1606, 0xad2158c07abab5f6, 0xad2158c07abab5f6,
+        0xad2158c07abab5f6, 0xcb294c20352ffe49, 0xf0e1fcf5732e169c, 0x47194b1a2e89bbcf, 0x5123c2c7a306a416,
+        0xe7709938e2e58093, 0x0756fea856372d96, 0x5a7762092d5a5249, 0x1f87e94c1e9fdbff, 0xc4eb92d4e9661208,
+        0x47194b1a2e89bbcf, 0x78a6f6af73addb23, 0x78a6f6af73addb23, 0x78a6f6af73addb23, 0xdd26dd99321d4075,
+        0x78a6f6af73addb23, 0x78a6f6af73addb23, 0xf0e1fcf5732e169c, 0x78a6f6af73addb23, 0x78a6f6af73addb23,
+        0xd57b3aa13ffac61f, 0x78a6f6af73addb23, 0x78a6f6af73addb23, 0x78a6f6af73addb23, 0x422440f362b8251f,
+        0x78a6f6af73addb23, 0x78a6f6af73addb23, 0x78a6f6af73addb23, 0x78a6f6af73addb23, 0xbc878cef737e4392,
+        0x78a6f6af73addb23, 0x93ee073d37fc8d9f, 0x78a6f6af73addb23, 0x056490706b101889, 0x78a6f6af73addb23,
+        0x056490706b101889, 0x5123c2c7a306a416, 0x107e5ee42a73c5e0, 0x076717e4d70fbd25, 0x78a6f6af73addb23,
+        0x7e749d0c9e8b7fd7, 0x076717e4d70fbd25, 0xc08f921c9adad1f0, 0x076717e4d70fbd25, 0x78a6f6af73addb23,
+        0x7e749d0c9e8b7fd7, 0x076717e4d70fbd25, 0xc08f921c9adad1f0, 0x076717e4d70fbd25, 0x43f1e84f966a7a25,
+        0xad2158c07abab5f6, 0xad2158c07abab5f6, 0xad2158c07abab5f6, 0x64494033ff6958da,
+    ];
+
+    const HUELLAS_LAS_PESTANAS_PIDEN_Y_SE_VEN_EN_CADA_CASO: &[u64] = &[
+        0x0b873da4ef8d64d2, 0x669b18c6d2d9c95b, 0x12b7289fc2b1215b, 0x669b18c6d2d9c95b, 0x0b873da4ef8d64d2,
+        0x669b18c6d2d9c95b, 0x73c9c5393b381b3f, 0x669b18c6d2d9c95b, 0x693ac0e050df9471, 0x669b18c6d2d9c95b,
+        0x61d3ef3930ddf2f9, 0x0b873da4ef8d64d2, 0x669b18c6d2d9c95b, 0x738cedcb07144e65, 0x669b18c6d2d9c95b,
+        0xd3b274b80c06aaa1, 0x669b18c6d2d9c95b, 0x73c9c5393b381b3f, 0x669b18c6d2d9c95b, 0x43781c34163db847,
+        0xacb2e9edf258d6ad, 0x669b18c6d2d9c95b, 0x73c9c5393b381b3f, 0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b,
+        0x693ac0e050df9471, 0x04fc67a62ec9eb6e, 0x4b09701a3a0619de, 0x0b873da4ef8d64d2, 0xce3d755bd4eb7558,
+        0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b, 0xe1156c5babd76a6f, 0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b,
+        0x61815b25d7010e85, 0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b,
+        0x669b18c6d2d9c95b, 0xe1156c5babd76a6f, 0xfc284170e8a1f303, 0x669b18c6d2d9c95b, 0xce5b420b87de46c8,
+        0x669b18c6d2d9c95b, 0xfc284170e8a1f303, 0x669b18c6d2d9c95b, 0x73c9c5393b381b3f, 0x669b18c6d2d9c95b,
+        0x9e6bb281247a666d, 0x669b18c6d2d9c95b, 0x61d3ef3930ddf2f9, 0xfc284170e8a1f303, 0x669b18c6d2d9c95b,
+        0x2316a69a28de54fa, 0x669b18c6d2d9c95b, 0xfc7188eeb62fc31d, 0x669b18c6d2d9c95b, 0x73c9c5393b381b3f,
+        0x669b18c6d2d9c95b, 0x43781c34163db847, 0x5b60a7d4868043c1, 0x669b18c6d2d9c95b, 0x73c9c5393b381b3f,
+        0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b, 0x9e6bb281247a666d, 0x04fc67a62ec9eb6e, 0x4b09701a3a0619de,
+        0xfc284170e8a1f303, 0xe0f6cfecf74aa0d5, 0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b, 0xdebadc165dda434c,
+        0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b, 0x690dfb2843856b73, 0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b,
+        0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b, 0x669b18c6d2d9c95b, 0xdebadc165dda434c,
+    ];
+
+    const HUELLAS_LOS_CONTENEDORES_SE_VEN_CON_LO_DE_ADENTRO: &[u64] = &[
+        0x6d52b1fb06d61122, 0x03cc5bd920618c2b, 0x52c0c5e8a398e820, 0x4dcbb11ce80b330b, 0xd600b7b62a7c4741,
+        0x8a99b2bfba7e394b, 0x4fa2246c6b3ade91, 0x773093fdb774bf2b, 0x54cb85fbc3051f07, 0xe5da0b019b8b9599,
+        0xbf81bd6e33ba1334, 0x54fbb188663a8bff, 0x6fb0957caf734ec3, 0xdfb9d8c01317c3ff, 0x4e50547340fc5dcf,
+        0xa00a2b78a2758f7f,
+    ];
 }

@@ -161,8 +161,6 @@ dependencies = [
  "rustgraph-teclado",
  "rustgraph-terminal",
  "rustgraph-texto",
- "rustgraph-ui",
- "rustgraph-widgets",
 ]
 
 [[package]]
@@ -305,7 +303,6 @@ dependencies = [
  "rustgraph-teclado",
  "rustgraph-terminal",
  "rustgraph-texto",
- "rustgraph-widgets",
 ]
 
 [[package]]
@@ -377,32 +374,6 @@ dependencies = [
  "rustgraph-aspecto",
  "rustgraph-png",
  "rustgraph-render",
-]
-
-[[package]]
-name = "rustgraph-ui"
-version = "0.1.0"
-dependencies = [
- "bus",
- "motor",
- "rustgraph-aspecto",
- "rustgraph-entrada-texto",
- "rustgraph-render",
- "rustgraph-texto",
- "rustgraph-widgets",
-]
-
-[[package]]
-name = "rustgraph-widgets"
-version = "0.1.0"
-dependencies = [
- "bus",
- "motor",
- "rustgraph-aspecto",
- "rustgraph-dialecto",
- "rustgraph-render",
- "rustgraph-teclado",
- "rustgraph-texto",
 ]
 
 [[package]]
