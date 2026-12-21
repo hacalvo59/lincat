@@ -422,7 +422,7 @@ impl<'a> VentanaCapas<'a> {
     /// La lista sabe cuántas filas hay y cuál va elegida.
     fn sincronizar_lista(&mut self) {
         let n = self.lista.filas().len();
-        let _ = self.d.poner_cuantos(fila::LISTA, n, (n > 0).then_some(self.elegida.min(n - 1)));
+        let _ = self.d.poner_cuantos(fila::LISTA, n, (n > 0).then(|| self.elegida.min(n - 1)));
     }
 
     /// La capa de la fila en las capas del dibujo (`None`: no está).

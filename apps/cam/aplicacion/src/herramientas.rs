@@ -528,7 +528,7 @@ impl<'a> VentanaHerramientas<'a> {
     /// La lista sabe cuántas hay y cuál va elegida.
     fn sincronizar_lista(&mut self) {
         let n = self.biblioteca.len();
-        let _ = self.d.poner_cuantos(fila::LISTA, n, (n > 0).then_some(self.elegida.min(n - 1)));
+        let _ = self.d.poner_cuantos(fila::LISTA, n, (n > 0).then(|| self.elegida.min(n - 1)));
     }
 
     /// Lo que dice el renglón de abajo sin error.

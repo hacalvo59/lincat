@@ -460,7 +460,7 @@ impl<'a> VentanaProceso<'a> {
     /// La lista sabe cuántas operaciones hay y cuál va elegida.
     fn sincronizar_lista(&mut self) {
         let n = self.proceso.operaciones.len();
-        let _ = self.d.poner_cuantos(fila::LISTA, n, (n > 0).then_some(self.elegida.min(n - 1)));
+        let _ = self.d.poner_cuantos(fila::LISTA, n, (n > 0).then(|| self.elegida.min(n - 1)));
     }
 
     /// La capa de la operación en las opciones (0 = todas; `None`: no está en el dibujo).

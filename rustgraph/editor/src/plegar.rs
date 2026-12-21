@@ -106,7 +106,7 @@ impl Editor<'_> {
         }
         let j = mejor?;
         let linea_cierre = l + cuenta_saltos(&self.buf[ini..j]);
-        (linea_cierre >= l + 2).then_some(linea_cierre - 1)
+        (linea_cierre >= l + 2).then(|| linea_cierre - 1)
     }
 
     /// Pliega el bloque que abre en la línea `linea` (desde 1). `false` si no hay bloque, si ya
