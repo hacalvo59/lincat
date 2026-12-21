@@ -7,7 +7,7 @@ use componentes::dialogo::{DialogoArchivo, ModoDialogo};
 use componentes::editor::Editor;
 use componentes::herramientas::{BarraHerramientas, BotonHerramienta, Divisor, ALTO_HERRAMIENTAS};
 use componentes::menu::{BarraMenu, ItemMenu, Menu, ALTO_BARRA};
-use componentes::reproduccion::{Reproduccion, ALTO_REPRODUCCION};
+use componentes::reproduccion::ALTO_REPRODUCCION;
 use componentes::vista::VistaTrayectoria;
 use motor::Rect;
 use rustgraph_render::Surface;
@@ -142,13 +142,6 @@ fn main() {
     editor.resaltar_linea(linea);
     editor.poner_foco(true);
     editor.dibujar(&s, &paleta, area_editor, 0);
-
-    let mut rep = Reproduccion::nueva();
-    rep.fijar_total(total);
-    rep.fijar_tiempo(t);
-    rep.reproducir();
-    let y_rep = (h - ALTO_REPRODUCCION - 28) as i32;
-    rep.dibujar(&s, &paleta, Rect::new(0, y_rep, w, ALTO_REPRODUCCION));
 
     // Barra de estado.
     let y_estado = (h - 28) as i32;

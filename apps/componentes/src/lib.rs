@@ -8,8 +8,8 @@
 //!   reexportan acá para que las apps los sigan encontrando en el mismo lugar.
 //! - `menu` y `herramientas` (barra de menús; barra de herramientas y divisor): son de RustGraph
 //!   (`rustgraph-interfaz`); se reexportan acá.
-//! - `reproduccion`: controles de simulación (reloj, velocidad, barra).
-//! - `selector`: elegir una opción entre varias (◀ ▶).
+//! - `reproduccion`: el reloj de la simulación (tiempo, velocidad); los controles son de la app,
+//!   con las piezas del catálogo.
 //! - `campo` y `dialogo` (campo de una línea; abrir, guardar como y elegir carpeta): son de
 //!   RustGraph (`rustgraph-interfaz`); se reexportan acá.
 //! - `vista`: cámara 3D y vista de trayectorias de G-code con simulación.
@@ -21,6 +21,5 @@ pub use rustgraph_editor as editor;
 pub use rustgraph_interfaz::herramientas;
 pub use rustgraph_interfaz::menu;
 pub mod reproduccion;
-pub mod selector;
 pub use rustgraph_teclado as teclado;
 pub mod vista;

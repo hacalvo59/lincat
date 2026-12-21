@@ -10,6 +10,7 @@
 #![cfg_attr(not(test), no_std)]
 
 mod abajo;
+mod carteles;
 mod divisor;
 mod inicio;
 mod capas;
@@ -329,7 +330,7 @@ pub struct Memoria<'a> {
 
 /// Cuántos tensores del catálogo (unos 4 KB cada uno) llevan la cinta, las barras chicas, la
 /// reproducción y los campos de texto de los diálogos.
-pub const CAMPOS: usize = cinta::TENSORES + barras::TENSORES + reproduccion::TENSORES + propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS + dialogo_operacion::CAMPOS + paneles::TENSORES + trayectorias::TENSORES + abajo::TENSORES + inicio::TENSORES + divisor::TENSORES + 2 * diseno::TENSORES_PANEL;
+pub const CAMPOS: usize = cinta::TENSORES + barras::TENSORES + reproduccion::TENSORES + propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS + dialogo_operacion::CAMPOS + paneles::TENSORES + trayectorias::TENSORES + abajo::TENSORES + inicio::TENSORES + divisor::TENSORES + carteles::TENSORES + 2 * diseno::TENSORES_PANEL;
 
 /// Corta los primeros `n` tensores de `resto` (lo que queda sigue en `resto`).
 fn tomar<'a>(resto: &mut &'a mut [rustgraph_logica::TensorWidget], n: usize) -> &'a mut [rustgraph_logica::TensorWidget] {
@@ -444,6 +445,9 @@ pub struct App<'a> {
     pub reproduccion: Reproduccion,
     /// La barra de la reproducción (del catálogo); el reloj es `reproduccion`.
     pub barra_reproduccion: BarraReproduccion<'a>,
+    /// Los carteles de la vista del programa: la ventana de acercar, arriba; el error del
+    /// G-code (o que la capa no alcanza), abajo en rojo.
+    carteles_programa: carteles::Carteles<'a>,
     /// El material que va cortando el programa.
     pub sim: material::SimMaterial<'a>,
     /// Programa: ver el material (o el recorrido en líneas).
@@ -630,6 +634,7 @@ impl<'a> App<'a> {
             camara_previa: None,
             reproduccion: Reproduccion::nueva(),
             barra_reproduccion: BarraReproduccion::nueva(tomar(&mut campos, reproduccion::TENSORES)),
+            carteles_programa: carteles::Carteles::nuevo(tomar(&mut campos, carteles::TENSORES)),
             sim: material::SimMaterial::nueva(m.material, m.material_color),
             ver_material: true,
             bloque_del_proceso: false,
@@ -3487,6 +3492,15 @@ impl<'a> App<'a> {
                 let punta = tiempo.and(self.vista.estado()).map(|e| e.posicion);
                 self.sim.dibujar(s, &p, area_vista, &self.vista.camara, punta, self.reproduccion.reproduciendo());
             }
+            // Los avisos de la vista, en carteles del catálogo.
+            let mut rojo = TextoFijo::<200>::de("");
+            if !self.vista.capa_alcanza(area_vista) {
+                rojo.agregar(componentes::vista::CAPA_CHICA);
+            } else if let Some(e) = self.vista.error() {
+                let _ = core::fmt::Write::write_fmt(&mut rojo, format_args!("{e}"));
+            }
+            let rojo = (!rojo.como_str().is_empty()).then_some(rojo.como_str());
+            self.carteles_programa.dibujar(s, &p, area_vista, None, self.vista.esperando_ventana(), rojo);
             if simulando {
                 self.editor.resaltar_linea(self.vista.estado().map(|e| e.linea));
             }

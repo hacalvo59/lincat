@@ -50,7 +50,7 @@ const SELECCION_MAX: usize = MAX_ENTIDADES;
 mod fuentes;
 mod herr_maquinado;
 pub use fuentes::{FuenteMaquinado, MAX_FUENTES};
-mod carteles;
+use crate::carteles;
 mod panel;
 mod trabajo;
 pub use herr_maquinado::HerrCorta;

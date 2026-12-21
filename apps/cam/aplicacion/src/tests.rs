@@ -4390,6 +4390,36 @@ fn f1_zoom_ventana_en_el_programa() {
     assert_eq!(a.vista.camara.escala, e1);
 }
 
+/// La vista del programa muestra sus avisos con los carteles del catálogo: el error del G-code
+/// abajo en rojo y, con F1, la indicación de la ventana arriba en el acento.
+#[test]
+fn la_vista_del_programa_avisa_con_carteles() {
+    const F1: u32 = 59;
+    let mut a = app(Config::default());
+    a.editor.insertar(b"G1 X1 F100\nG2 X5 Y0 I1 J0\n");
+    let mut pant = Pantalla_::nueva();
+    a.frame(&pant.s(), 0);
+    a.dibujar(&pant.s(), 0);
+    assert!(a.vista.error().is_some(), "el arco no cierra: error en la línea 2");
+    let (_, area) = a.areas();
+    let color = |c: rustgraph_render::Rgb| {
+        let mut v = [0u32; 1];
+        let s1 = unsafe { Surface::new(v.as_mut_ptr(), 1, 1, 1, 16, 8, 0) };
+        s1.fill_rect(Rect::new(0, 0, 1, 1), c);
+        v[0]
+    };
+    let cuenta = |px: &[u32], c: u32, y0: i32, y1: i32| (y0..y1).flat_map(|y| (area.x..area.right() as i32).map(move |x| (x, y))).filter(|&(x, y)| px[(y * W as i32 + x) as usize] == c).count();
+    let (rojo, acento) = (color(a.paleta().destructivo), color(a.paleta().acento));
+    let abajo = area.bottom() as i32;
+    assert!(cuenta(&pant.px, rojo, abajo - 80, abajo - 40) > 2000, "el cartel rojo del error");
+    tecla(&mut a, F1);
+    a.dibujar(&pant.s(), 0);
+    assert!(cuenta(&pant.px, acento, area.y + 50, area.y + 95) > 2000, "el cartel de la ventana");
+    if let Ok(dir) = std::env::var("CAPTURAS") {
+        rustgraph_png::guardar_surface_png(&format!("{dir}/carteles_programa.png"), &pant.s()).ok();
+    }
+}
+
 #[test]
 fn f9_ejes_alt_f9_gnomones_y_barra_de_estado() {
     const F1: u32 = 59;

@@ -286,6 +286,9 @@ impl ZoomVentana {
 }
 
 /// Indicación del gesto de la ventana para la barra o el lienzo.
+/// Lo que dice la app si la capa no alcanza para el área de la vista.
+pub const CAPA_CHICA: &str = "La capa de la vista es más chica que el área";
+
 pub const INDICACION_VENTANA: &str = "Zoom ventana: arrastrá o marcá dos esquinas  (Esc cancela)";
 
 // ── Recorte de segmentos (Cohen–Sutherland) ──────────────────────────
@@ -798,14 +801,24 @@ impl<'a> VistaTrayectoria<'a> {
         })
     }
 
+    /// ¿La capa alcanza para dibujar en `area`? Si no, la vista queda lisa y la app lo dice
+    /// ([`CAPA_CHICA`]).
+    pub fn capa_alcanza(&self, area: Rect) -> bool {
+        (area.w as usize) * (area.h as usize) <= self.capa.len()
+    }
+
     /// Dibuja la vista. `tiempo_ms`: instante de la simulación (None = solo el
-    /// recorrido). Si la capa no alcanza para el área, dibuja un aviso.
+    /// recorrido). Si la capa no alcanza para el área, la deja lisa ([`capa_alcanza`]).
+    ///
+    /// Los avisos (la indicación de la ventana de acercar, el error del programa, la capa
+    /// chica) no los escribe: la app los muestra con las piezas del catálogo, leyendo
+    /// [`esperando_ventana`](Self::esperando_ventana), [`error`](Self::error) y
+    /// [`capa_alcanza`](Self::capa_alcanza).
     pub fn dibujar(&mut self, s: &Surface, p: &Paleta, area: Rect, texto: &[u8], tiempo_ms: Option<u64>) {
         self.area = area;
         let c = ColoresVista::de_paleta(p);
-        if (area.w as usize) * (area.h as usize) > self.capa.len() {
+        if !self.capa_alcanza(area) {
             s.fill_rect(area, c.fondo);
-            dibujar_texto_con(s, area.x + 12, area.y + 12, "La capa de la vista es más chica que el área", &Fuente::NORMAL, c.error);
             return;
         }
         if !self.capa_valida || self.capa_area.w != area.w || self.capa_area.h != area.h {
@@ -856,44 +869,7 @@ impl<'a> VistaTrayectoria<'a> {
         }
         if self.ventana.activo() {
             self.ventana.dibujar(&sv, self.raton, c.herramienta);
-            dibujar_texto_con(&sv, area.x + 12, area.bottom() as i32 - 24, INDICACION_VENTANA, &Fuente::PEQUENA, c.texto);
         }
-        // Error del programa, si hay.
-        if let Some(e) = self.error {
-            let mut buf = Escritor::new();
-            let _ = core::fmt::write(&mut buf, format_args!("{e}"));
-            dibujar_texto_con(&sv, area.x + 12, area.y + 10, buf.como_str(), &Fuente::NORMAL, c.error);
-        }
-    }
-}
-
-/// Buffer fijo para formatear mensajes sin alloc.
-struct Escritor {
-    b: [u8; 160],
-    n: usize,
-}
-
-impl Escritor {
-    const fn new() -> Self {
-        Self { b: [0; 160], n: 0 }
-    }
-    fn como_str(&self) -> &str {
-        core::str::from_utf8(&self.b[..self.n]).unwrap_or("")
-    }
-}
-
-impl core::fmt::Write for Escritor {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        for ch in s.chars() {
-            let mut t = [0u8; 4];
-            let e = ch.encode_utf8(&mut t).as_bytes();
-            if self.n + e.len() > self.b.len() {
-                break;
-            }
-            self.b[self.n..self.n + e.len()].copy_from_slice(e);
-            self.n += e.len();
-        }
-        Ok(())
     }
 }
 
