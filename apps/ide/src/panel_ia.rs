@@ -1,11 +1,15 @@
 //! **El panel de la IA** (abajo, junto a la terminal): la pregunta y la conversación. Las
 //! opciones (preguntar o parar, explicar o revisar el código, insertar el de la respuesta,
 //! empezar de nuevo, cambiar de modelo) no ocupan lugar: aparecen en una caja al acercar el
-//! ratón al borde derecho y se esconden al salir. La caja y la pregunta están **declaradas**
-//! ([`CAJA_IA`]): el director de RustGraph las lleva solas (la pregunta vive en su tensor, con
-//! acentos y teclas muertas) y devuelve qué función correr (La norma, 7 bis). El texto se ajusta al ancho; los bloques de código (entre ```) van
-//! en letra de ancho fijo sobre un fondo apenas distinto. Mientras llega la respuesta, la vista la
-//! sigue (salvo que se suba con la rueda).
+//! ratón al borde derecho y se esconden al salir.
+//!
+//! Es del catálogo ([`CAJA_IA`]): el fondo, la conversación (una vista: su contenido lo dibuja
+//! este módulo, como el editor o la terminal), lo que se muestra sin conversación (una
+//! etiqueta), la pregunta (una línea: vive en su tensor, con acentos y teclas muertas) y la
+//! caja. El director las lleva y devuelve qué función correr (La norma, 7 bis); los tensores
+//! los da la reserva de `main`. El texto se ajusta al ancho; los bloques de código (entre ```)
+//! van en letra de ancho fijo sobre un fondo apenas distinto. Mientras llega la respuesta, la
+//! vista la sigue (salvo que se suba con la rueda).
 
 use crate::conversacion::Conversacion;
 use crate::ia::Rol;
@@ -15,9 +19,10 @@ use rustgraph_aspecto::{mezclar, Paleta};
 use rustgraph_interfaz::campo::ALTO_CAMPO;
 use motor::q64::Q64;
 use motor::Point2D;
-use rustgraph_catalogo::{aviso, widget};
+use rustgraph_catalogo::{aviso, capa, variante, widget};
 use rustgraph_logica::director::medida;
-use rustgraph_logica::{declarar, Aplicacion, Director, Entrada, Lugar, Opcion, Relaciones, TensorWidget};
+use rustgraph_interfaz::capas::{dibujar_uno_con, Renglones};
+use rustgraph_logica::{declarar, Aplicacion, Director, Entrada, Lugar, Opcion, Relaciones, Suceso, TensorWidget};
 use rustgraph_render::Surface;
 use rustgraph_teclado::{codigo, Teclado};
 use rustgraph_texto::{ancho_texto_con, dibujar_texto_con, x_columna, Fuente};
@@ -131,6 +136,21 @@ pub fn renglones<'a>(c: &'a Conversacion, ancho: i32, f: &mut dyn FnMut(Renglon<
     }
 }
 
+/// Lo de abajo del panel, que solo se dibuja (no toma sucesos: el ratón sigue para el panel):
+/// el fondo, la conversación (una vista) y lo que se ve sin ella.
+pub static FONDO_IA: Relaciones<3, 0> = {
+    let mut r = Relaciones::nueva();
+    let q = Q64::de_entero;
+    let cero = Lugar::En([q(0), q(0), q(30), q(30)]);
+    declarar(r.agregar(widget::PANEL, "", cero, ""));
+    declarar(r.agregar(widget::VISTA, "", cero, ""));
+    declarar(r.agregar(widget::ETIQUETA, "", cero, ""));
+    declarar(r.titulo_de("estado"));
+    declarar(r.variante(variante::TENUE));
+    declarar(r.ver("vacia"));
+    r
+};
+
 /// La pregunta (un campo de una línea; su lugar lo da el panel al acomodarse: arranca en el
 /// rincón) y la caja de las opciones, declaradas. Si tuvieran un error, no compilaría. La caja va
 /// después: queda encima de la pregunta y toma el ratón primero.
@@ -159,9 +179,18 @@ const CONDICIONES: [&str; 4] = ["hay_pregunta", "libre", "puede_insertar", "corr
 /// El texto que cambia: el modelo elegido, a la derecha de «Cambiar de modelo».
 const TEXTOS: [&str; 1] = ["modelo"];
 
-/// La pregunta y la caja, ya cargadas por el director (sus tensores, adentro).
-pub type CajaIa = Director<'static, [TensorWidget; 2], 2, 6>;
+/// Los tensores que toma de la reserva de `main`: los de lo de abajo y los de la caja.
+pub const TENSORES: usize = 5;
 
+/// La pregunta y la caja, ya cargadas por el director (sus tensores, de la reserva de `main`).
+pub type CajaIa = Director<'static, &'static mut [TensorWidget], 2, 6>;
+/// Lo de abajo, ya cargado.
+type FondoIa = Director<'static, &'static mut [TensorWidget], 3, 0>;
+
+/// Las entidades de lo de abajo: el fondo, la conversación y el estado.
+pub const FONDO: u8 = 0;
+pub const CONVERSACION: u8 = 1;
+pub const ESTADO: u8 = 2;
 /// La entidad de la pregunta y la de la caja.
 pub const PREGUNTA: u8 = 0;
 pub const CAJA: u8 = 1;
@@ -179,11 +208,12 @@ pub struct EnLaCaja {
     pub enfoco: bool,
 }
 
-/// Carga la caja con el panel en toda la pantalla (se acomoda al panel de verdad al dibujar).
-pub fn cargar_caja(pantalla: Rect) -> CajaIa {
+/// Carga la caja con el panel en toda la pantalla (se acomoda al panel de verdad al dibujar), en
+/// `tensores` (al menos [`TENSORES`]).
+pub fn cargar_caja(pantalla: Rect, tensores: &'static mut [TensorWidget]) -> CajaIa {
     let r = [Q64::de_entero(pantalla.x as i64), Q64::de_entero(pantalla.y as i64), Q64::de_entero(pantalla.w as i64), Q64::de_entero(pantalla.h as i64)];
     let app = Aplicacion { funciones: &FUNCIONES, condiciones: &CONDICIONES, textos: &TEXTOS, paneles: &[("IA", r)], pantalla: [r[2], r[3]] };
-    match Director::cargar(&CAJA_IA, &app, [TensorWidget::nuevo(), TensorWidget::nuevo()]) {
+    match Director::cargar(&CAJA_IA, &app, tensores) {
         Ok(d) => d,
         // La declaración es fija y la prueban las pruebas: si falla acá es una falla del IDE.
         Err(e) => {
@@ -198,9 +228,31 @@ fn q4(r: Rect) -> [Q64; 4] {
     [Q64::de_entero(r.x as i64), Q64::de_entero(r.y as i64), Q64::de_entero(r.w as i64), Q64::de_entero(r.h as i64)]
 }
 
+/// Carga lo de abajo en `tensores` (al menos 3).
+fn cargar_fondo(tensores: &'static mut [TensorWidget]) -> FondoIa {
+    let grande = Q64::de_entero(1 << 14);
+    let app = Aplicacion { funciones: &[], condiciones: &["vacia"], textos: &["estado"], paneles: &[], pantalla: [grande, grande] };
+    match Director::cargar(&FONDO_IA, &app, tensores) {
+        Ok(mut d) => {
+            // El fondo liso; la conversación sin borde.
+            let _ = d.encender(FONDO, capa::SOMBRA, false);
+            let _ = d.encender(FONDO, capa::BORDE, false);
+            let _ = d.encender(CONVERSACION, capa::BORDE, false);
+            d
+        }
+        Err(e) => {
+            let mut b = [0u8; rustgraph_logica::LARGO_MENSAJE];
+            let (Ok(t) | Err(t)) = e.escribir(&mut b);
+            panic!("el fondo del panel de la IA no se pudo cargar: {t}")
+        }
+    }
+}
+
 pub struct PanelIa {
     /// La pregunta y las opciones (en la caja del borde derecho): las lleva el director.
     pub caja: CajaIa,
+    /// El fondo, la conversación y el estado (solo se dibujan).
+    fondo: FondoIa,
     /// El panel donde está la caja ahora (para acomodarla solo si cambia).
     area_caja: Rect,
     /// Desde dónde se ve la conversación (píxeles desde arriba) y si sigue al final.
@@ -210,16 +262,20 @@ pub struct PanelIa {
     no_entra: bool,
     /// Pasó a no entrar y todavía no se avisó.
     avisar_no_entra: bool,
+    /// No hay conversación (se ve el estado).
+    vacia: bool,
 }
 
 impl PanelIa {
-    pub fn nuevo(pantalla: Rect) -> Self {
-        let mut caja = cargar_caja(pantalla);
+    pub fn nuevo(pantalla: Rect, tensores: &'static mut [TensorWidget]) -> Self {
+        let (abajo, arriba) = tensores.split_at_mut(3);
+        let fondo = cargar_fondo(abajo);
+        let mut caja = cargar_caja(pantalla, arriba);
         let mut c = rustgraph_interfaz::campo::CampoLinea::nuevo();
         c.con_barra = true;
         // El campo vacío siempre entra.
         let _ = caja.poner_linea(PREGUNTA, &c);
-        let mut pi = PanelIa { caja, area_caja: Rect::new(0, 0, 0, 0), desde: 0, seguir: true, no_entra: false, avisar_no_entra: false };
+        let mut pi = PanelIa { caja, fondo, area_caja: Rect::new(0, 0, 0, 0), desde: 0, seguir: true, no_entra: false, avisar_no_entra: false, vacia: true };
         pi.acomodar_caja(pantalla, "");
         pi
     }
@@ -256,7 +312,12 @@ impl PanelIa {
         let mut entra = true;
         if area != self.area_caja {
             self.area_caja = area;
-            // La pregunta es de lugar fijo: siempre se puede poner.
+            // El fondo, la conversación, el estado y la pregunta son de lugar fijo: siempre se
+            // pueden poner.
+            let zona = Self::rect_conversacion(area);
+            let _ = self.fondo.poner_lugar(FONDO, q4(area));
+            let _ = self.fondo.poner_lugar(CONVERSACION, q4(zona));
+            let _ = self.fondo.poner_lugar(ESTADO, q4(Rect::new(zona.x + MARGEN + 8, zona.y + 6, zona.w.saturating_sub(2 * MARGEN as u32 + 8), ALTO_RENGLON as u32)));
             let _ = self.caja.poner_lugar(PREGUNTA, q4(Self::rect_pregunta(area)));
             entra &= self.caja.poner_panel("IA", q4(area)).is_ok();
         }
@@ -332,23 +393,21 @@ impl PanelIa {
     #[allow(clippy::too_many_arguments)]
     pub fn dibujar(&mut self, s: &Surface, p: &Paleta, area: Rect, c: &Conversacion, corriendo: bool, estado: &str, con_foco: bool, modelo: &str) {
         let s = &s.con_recorte(area);
-        s.fill_rect(area, p.vista);
         self.acomodar_caja(area, modelo);
         self.enfocar(con_foco);
-        rustgraph_interfaz::capas::dibujar(s, p, &self.caja, PREGUNTA, &[modelo]);
+        self.vacia = c.cantidad() == 0;
+        self.fondo.vuelta(&Entrada::en(-1, -1, Suceso::Nada), self.vacia as u128);
+        // Hasta dónde se corre la conversación: de a renglones enteros (arriba nunca queda
+        // medio renglón cortado), siguiendo el final si hace falta.
         let zona = Self::rect_conversacion(area);
-        let s = &s.con_recorte(zona);
-        if c.cantidad() == 0 {
-            dibujar_texto_con(s, zona.x + MARGEN + 8, zona.y + 6, estado, &Fuente::NORMAL, p.texto_tenue);
-            return;
-        }
         let ancho = zona.w as i32 - 2 * MARGEN - 12;
         let mut total = 0;
-        renglones(c, ancho, &mut |_| total += ALTO_RENGLON);
-        if corriendo {
-            total += ALTO_RENGLON;
+        if !self.vacia {
+            renglones(c, ancho, &mut |_| total += ALTO_RENGLON);
+            if corriendo {
+                total += ALTO_RENGLON;
+            }
         }
-        // De a renglones enteros: arriba nunca queda medio renglón cortado.
         let sobra = (total - zona.h as i32 + 8).max(0);
         let maximo = (sobra + ALTO_RENGLON - 1) / ALTO_RENGLON * ALTO_RENGLON;
         if self.seguir {
@@ -358,12 +417,42 @@ impl PanelIa {
         if self.desde == maximo {
             self.seguir = true;
         }
+        let de = DeLaIa { c, ancho, total, maximo, desde: self.desde, corriendo };
+        for e in [FONDO, CONVERSACION, ESTADO] {
+            dibujar_uno_con(s, p, &self.fondo, e, &[estado], &de);
+        }
+        rustgraph_interfaz::capas::dibujar(s, p, &self.caja, PREGUNTA, &[modelo]);
+    }
+}
+
+/// Lo que da el panel al dibujar: el contenido de la vista de la conversación.
+struct DeLaIa<'c> {
+    c: &'c Conversacion,
+    ancho: i32,
+    total: i32,
+    maximo: i32,
+    desde: i32,
+    corriendo: bool,
+}
+
+impl Renglones for DeLaIa<'_> {
+    fn texto(&self, _e: u8, _k: usize) -> &str {
+        ""
+    }
+    /// La conversación: cada renglón (el código sobre su fondo, en letra de ancho fijo; lo del
+    /// usuario en el acento, con su raya), los «…» mientras llega y la barrita si no entra.
+    fn dibujar_vista(&self, e: u8, s: &Surface, p: &Paleta, zona: Rect) {
+        if e != CONVERSACION || self.c.cantidad() == 0 {
+            return;
+        }
+        let s = &s.con_recorte(zona);
         let mut y = zona.y + 4 - self.desde;
         let dy_n = (ALTO_RENGLON - Fuente::NORMAL.alto as i32) / 2;
         let dy_m = (ALTO_RENGLON - Fuente::MONO.alto as i32) / 2;
         let x0 = zona.x + MARGEN;
         let fondo_codigo = mezclar(p.texto, p.vista, 16);
-        renglones(c, ancho, &mut |r| {
+        let ancho = self.ancho;
+        renglones(self.c, ancho, &mut |r| {
             if y >= zona.y && y < zona.bottom() as i32 {
                 match (r.rol, r.codigo) {
                     (_, true) => {
@@ -379,13 +468,13 @@ impl PanelIa {
             }
             y += ALTO_RENGLON;
         });
-        if corriendo {
+        if self.corriendo {
             dibujar_texto_con(s, x0, y + dy_n, "…", &Fuente::NORMAL, p.texto_tenue);
         }
-        if maximo > 0 {
+        if self.maximo > 0 {
             let h = zona.h as i32;
-            let alto = (h as i64 * h as i64 / total.max(1) as i64).max(16) as i32;
-            let yb = zona.y + ((h - alto) as i64 * self.desde as i64 / maximo as i64) as i32;
+            let alto = (h as i64 * h as i64 / self.total.max(1) as i64).max(16) as i32;
+            let yb = zona.y + ((h - alto) as i64 * self.desde as i64 / self.maximo as i64) as i32;
             s.fill_rect(Rect::new(zona.right() as i32 - 6, yb, 3, alto as u32), mezclar(p.texto, p.vista, 70));
         }
     }
@@ -401,6 +490,33 @@ mod tests {
     use std::string::String;
     use std::vec;
     use std::vec::Vec;
+
+    #[test]
+    fn el_estado_sin_conversacion_y_la_conversacion_en_su_vista() {
+        let mut pi = PanelIa::nuevo(Rect::new(0, 0, 800, 300), std::vec![TensorWidget::nuevo(); TENSORES].leak());
+        let mut c = Conversacion::nueva(Vec::leak(vec![0u8; 4096]));
+        let area = Rect::new(0, 0, 800, 300);
+        let mut px = vec![0u32; 800 * 300];
+        // SAFETY: el buffer mide 800 × 300 y vive mientras se usa la vista.
+        let s = unsafe { Surface::new(px.as_mut_ptr(), 800, 300, 800, 16, 8, 0) };
+        let p = Paleta::oscura();
+        pi.dibujar(&s, &p, area, &c, false, "Sin conexión con el modelo", false, "qwen 7b");
+        assert!(pi.fondo.tensor(ESTADO).unwrap().visible(), "sin conversación, el estado");
+        c.preguntar("¿Qué hace?".as_bytes());
+        c.sumar(b"Suma.\n```rust\nfn suma() {}\n```");
+        pi.dibujar(&s, &p, area, &c, true, "", false, "qwen 7b");
+        assert!(!pi.fondo.tensor(ESTADO).unwrap().visible(), "con ella, no");
+        // La raya del acento de la pregunta, en su renglón (el primero de la vista).
+        let z = PanelIa::rect_conversacion(area);
+        let mut v = [0u32; 1];
+        // SAFETY: un píxel, vivo mientras se usa la vista.
+        let s1 = unsafe { Surface::new(v.as_mut_ptr(), 1, 1, 1, 16, 8, 0) };
+        s1.fill_rect(Rect::new(0, 0, 1, 1), p.acento);
+        assert_eq!(px[((z.y + 4 + 10) * 800 + z.x + MARGEN + 1) as usize], v[0]);
+        if let Ok(d) = std::env::var("CAPTURAS") {
+            rustgraph_png::guardar_surface_png(&std::format!("{d}/ia-ide.png"), &s).ok();
+        }
+    }
 
     #[test]
     fn ajusta_por_palabras_y_el_codigo_aparte() {
@@ -424,7 +540,7 @@ mod tests {
 
     #[test]
     fn opciones_y_teclas() {
-        let mut pi = PanelIa::nuevo(Rect::new(0, 0, 1280, 760));
+        let mut pi = PanelIa::nuevo(Rect::new(0, 0, 1280, 760), std::vec![TensorWidget::nuevo(); TENSORES].leak());
         let t = Teclado::nuevo(Distribucion::Us);
         let area = Rect::new(280, 500, 1000, 230);
         let m = "qwen2.5:7b";
@@ -502,7 +618,7 @@ mod tests {
     #[test]
     fn si_la_caja_no_entra_se_avisa_una_vez() {
         let grande = Rect::new(0, 0, 900, 600);
-        let mut pi = PanelIa::nuevo(grande);
+        let mut pi = PanelIa::nuevo(grande, std::vec![TensorWidget::nuevo(); TENSORES].leak());
         let p = Point2D::new(10, 10);
         pi.caja_evento(&Evento::MouseMove(p), p, &Teclado::nuevo(Distribucion::Us), false, grande, false, false, "qwen 7b");
         assert!(!pi.tomar_no_entra());
