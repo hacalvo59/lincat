@@ -21,7 +21,7 @@ use rustgraph_aspecto::{Icono, Paleta};
 use rustgraph_editor::{lenguaje, Editor};
 use rustgraph_interfaz::menu::{ItemMenu, Menu, ALTO_BARRA};
 use rustgraph_interfaz::{AccionLanzador, Lanzador};
-use rustgraph_interfaz::{AccionArbol, AccionPestana, Arbol, Distribucion, Marca, ModoDialogo, NodoArbol, Respuesta, RespuestaDialogo, ALTO_PESTANAS};
+use rustgraph_interfaz::{AccionArbol, AccionPestana, Arbol, Marca, ModoDialogo, NodoArbol, Respuesta, RespuestaDialogo, ALTO_PESTANAS};
 use rustgraph_render::{Rgb, Surface};
 use rustgraph_teclado::{codigo, Teclado};
 use rustgraph_terminal::{medida_para, Celda, Terminal};
@@ -91,7 +91,7 @@ pub struct Memoria {
 }
 
 /// Cuántos tensores toman las piezas del catálogo de la reserva de `main`.
-pub const CAMPOS: usize = marco::TENSORES + bienvenida::TENSORES + nuevo::TENSORES + form_git::TENSORES + panel_buscar::TENSORES + panel_ia::TENSORES + rustgraph_interfaz::lanzador::TENSORES;
+pub const CAMPOS: usize = marco::TENSORES + bienvenida::TENSORES + nuevo::TENSORES + form_git::TENSORES + panel_buscar::TENSORES + panel_ia::TENSORES + rustgraph_interfaz::lanzador::TENSORES + reparto::TENSORES;
 
 /// Toma `n` tensores del principio de `resto`.
 fn tomar(resto: &mut &'static mut [rustgraph_logica::TensorWidget], n: usize) -> &'static mut [rustgraph_logica::TensorWidget] {
@@ -187,9 +187,7 @@ const LENGUAJES: &[&lenguaje::Lenguaje] = &[&indice::RUST_LINCAT, &lenguaje::TOM
 
 // ── Paneles de la ventana de trabajo ────────────────────────────────
 
-const EXPLORADOR: u16 = 1;
-const EDITOR: u16 = 2;
-const TERMINAL: u16 = 3;
+use reparto::{EDITOR, EXPLORADOR, TERMINAL};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Pantalla {
@@ -268,7 +266,8 @@ pub struct App {
     marco: marco::Marco<'static>,
     /// Lo que se ve sin proyecto: los dos botones y los recientes.
     bienvenida: bienvenida::Bienvenida<'static>,
-    dist: Distribucion,
+    /// El reparto del trabajo: las rayas entre el explorador, el editor y la terminal.
+    dist: reparto::Reparto<'static>,
     ver_explorador: bool,
     ver_terminal: bool,
     arbol: Arbol<'static>,
@@ -478,9 +477,7 @@ impl App {
         archivos.agregar_lugar("Raíz", b"/");
         let mut terminal = Terminal::nueva(m.celdas, 80, 24).unwrap_or_else(|_| panic!("la terminal necesita al menos 80 × 24 celdas"));
         terminal.foco = false;
-        let mut dist = Distribucion::con_panel(EDITOR);
-        dist.dividir(EDITOR, EXPLORADOR, true, 220, false);
-        dist.dividir(EDITOR, TERMINAL, false, 700, true);
+        let dist = reparto::Reparto::nuevo(tomar(&mut campos, reparto::TENSORES));
         App {
             w,
             h,
@@ -1916,9 +1913,9 @@ impl App {
             id::VER_EXPLORADOR => {
                 self.ver_explorador = !self.ver_explorador;
                 if self.ver_explorador {
-                    self.dist.dividir(EDITOR, EXPLORADOR, true, 220, false);
+                    self.dist.mostrar(EXPLORADOR, true);
                 } else {
-                    self.dist.quitar(EXPLORADOR);
+                    self.dist.mostrar(EXPLORADOR, false);
                     if self.foco == Foco::Explorador {
                         self.foco = Foco::Editor;
                     }
@@ -1927,10 +1924,10 @@ impl App {
             id::VER_TERMINAL => {
                 self.ver_terminal = !self.ver_terminal;
                 if self.ver_terminal {
-                    self.dist.dividir(EDITOR, TERMINAL, false, 700, true);
+                    self.dist.mostrar(TERMINAL, true);
                     self.foco = Foco::Terminal;
                 } else {
-                    self.dist.quitar(TERMINAL);
+                    self.dist.mostrar(TERMINAL, false);
                     if self.foco == Foco::Terminal {
                         self.foco = Foco::Editor;
                     }
@@ -3022,6 +3019,7 @@ pub mod panel_ia;
 pub mod panel_buscar;
 pub mod pestanas;
 pub mod recorrer;
+pub mod reparto;
 pub mod ubicacion;
 pub mod usuario;
 pub mod vigilancia;
