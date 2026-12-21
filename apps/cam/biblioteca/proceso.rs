@@ -72,6 +72,17 @@ pub struct Setup {
     pub z_seguro: Q64,
     /// Cuánto pasa por debajo del material en los cortes pasantes.
     pub sobrepasada: Q64,
+    /// El origen de trabajo del control: 1 = G54 … 6 = G59. Cada cara (cada vez que se da
+    /// vuelta la pieza) puede ir con el suyo; el CAM lo escribe y no lo mueve.
+    pub origen_trabajo: u8,
+}
+
+/// El origen de trabajo escrito («G55» o «55»): 1 = G54 … 6 = G59.
+pub fn origen_de(v: &str) -> Option<u8> {
+    let v = v.trim();
+    let v = v.strip_prefix('G').or_else(|| v.strip_prefix('g')).unwrap_or(v);
+    let n: u8 = v.parse().ok()?;
+    (54..=59).contains(&n).then(|| n - 53)
 }
 
 /// Cara de la pieza que se mecaniza (la que queda arriba en la máquina).
@@ -494,7 +505,7 @@ impl Default for Proceso {
     fn default() -> Self {
         Self {
             material: Material { nombre: Nombre::nuevo("MDF"), largo: Q64::de_entero(600), ancho: Q64::de_entero(400), espesor: Q64::de_entero(18) },
-            setup: Setup { origen: Origen::Esquina, cara: CaraMecanizado::Arriba, lateral: false, z_seguro: Q64::de_entero(5), sobrepasada: Q64::de_fraccion(1, 2) },
+            setup: Setup { origen: Origen::Esquina, cara: CaraMecanizado::Arriba, lateral: false, z_seguro: Q64::de_entero(5), sobrepasada: Q64::de_fraccion(1, 2), origen_trabajo: 1 },
             operaciones: ListaFija::nueva(),
             ciclos_fijos: false,
         }
@@ -855,7 +866,7 @@ fn generar_trasladado(
         w.con_trama(proceso.setup.cara.trama_desde_arriba(proceso.setup.cara.medidas_mundo([m.largo, m.ancho, m.espesor])));
     }
     let mut r = ResumenProceso::default();
-    w.encabezado(proceso.setup.z_seguro);
+    w.encabezado(proceso.setup.z_seguro, proceso.setup.origen_trabajo);
     {
         // "(MATERIAL MDF 600 x 400 x 18)"
         let m = &proceso.material;
@@ -1255,6 +1266,7 @@ impl Proceso {
                 "setup.lateral" => p.setup.lateral = matches!(v, "si" | "sí"),
                 "setup.z_seguro" => p.setup.z_seguro = dec()?,
                 "setup.sobrepasada" => p.setup.sobrepasada = dec()?,
+                "setup.origen_trabajo" => p.setup.origen_trabajo = origen_de(v).ok_or(inval)?,
                 "ciclos_fijos" => {
                     p.ciclos_fijos = match v {
                         "si" | "sí" => true,
@@ -1480,6 +1492,9 @@ impl Proceso {
         for (clave, v) in [("setup.z_seguro = ", self.setup.z_seguro), ("setup.sobrepasada = ", self.setup.sobrepasada)] {
             let n = q(v, &mut t);
             linea(&[clave, core::str::from_utf8(&t[..n]).unwrap_or("0")]);
+        }
+        if self.setup.origen_trabajo != 1 {
+            linea(&["setup.origen_trabajo = ", crate::generador::codigo_origen(self.setup.origen_trabajo)]);
         }
         if self.ciclos_fijos {
             linea(&["ciclos_fijos = si"]);

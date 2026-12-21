@@ -5,7 +5,7 @@
 //! (el error se ve en la ventana, nunca se acepta a medias).
 //!
 //! Es una tabla del catálogo: el fondo, el título (dice la máquina), las tres pestañas, los
-//! catorce controles (campos de una línea, casillas y listas desplegables, con su nombre al
+//! quince controles (campos de una línea, casillas y listas desplegables, con su nombre al
 //! lado; cada uno se ve solo en su pestaña), la línea del material (en Stock), el error y los
 //! botones Cancelar y Aceptar. El foco pasa con Tab; Enter acepta y Esc cancela.
 
@@ -31,6 +31,8 @@ const AVANCE_UI: &[&str] = &["De la herramienta", "Del material", "Por defecto",
 const ORIGEN_UI: &[&str] = &["Esquina del material", "Centro del material"];
 const CARA_UI: &[&str] = &["Arriba", "Abajo", "Frente", "Atrás", "Izquierda", "Derecha"];
 const _: () = assert!(CARA_UI.len() == CARAS_MECANIZADO.len());
+/// Los orígenes de trabajo del control (1 = G54 … 6 = G59).
+const ORIGEN_TRABAJO_UI: &[&str] = &cam_biblioteca::generador::ORIGENES;
 
 /// Un control del formulario, en orden de tabulación.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -47,6 +49,7 @@ enum Control {
     SecuenciaPaso,
     Origen,
     Cara,
+    OrigenTrabajo,
     ZSeguro,
     Sobrepasada,
 }
@@ -56,7 +59,7 @@ impl Control {
         match self {
             Control::NombreNc | Control::Extension | Control::Post | Control::CiclosFijos => 0,
             Control::Avance | Control::Secuencial | Control::Repetidas | Control::Programa | Control::SecuenciaInicio | Control::SecuenciaPaso => 1,
-            Control::Origen | Control::Cara | Control::ZSeguro | Control::Sobrepasada => 2,
+            Control::Origen | Control::Cara | Control::OrigenTrabajo | Control::ZSeguro | Control::Sobrepasada => 2,
         }
     }
     /// Índice del campo de texto, si es uno.
@@ -83,6 +86,7 @@ impl Control {
             Control::Avance => AVANCE_UI,
             Control::Origen => ORIGEN_UI,
             Control::Cara => CARA_UI,
+            Control::OrigenTrabajo => ORIGEN_TRABAJO_UI,
             _ => &[],
         }
     }
@@ -100,6 +104,7 @@ impl Control {
             Control::SecuenciaPaso => "Secuencia: paso",
             Control::Origen => "Cero de pieza",
             Control::Cara => "Cara a mecanizar",
+            Control::OrigenTrabajo => "Origen de trabajo",
             Control::ZSeguro => "Z seguro (mm)",
             Control::Sobrepasada => "Sobrepasada (mm)",
         }
@@ -113,7 +118,7 @@ impl Control {
     }
 }
 
-const CONTROLES: [Control; 14] = [
+const CONTROLES: [Control; 15] = [
     Control::NombreNc,
     Control::Extension,
     Control::Post,
@@ -126,6 +131,7 @@ const CONTROLES: [Control; 14] = [
     Control::SecuenciaPaso,
     Control::Origen,
     Control::Cara,
+    Control::OrigenTrabajo,
     Control::ZSeguro,
     Control::Sobrepasada,
 ];
@@ -144,21 +150,21 @@ mod fila {
     pub const PESTANAS: u8 = 2;
     #[cfg(test)]
     pub const PESTANA: u8 = 3;
-    /// Los catorce controles, en el orden de `CONTROLES`.
+    /// Los quince controles, en el orden de `CONTROLES`.
     pub const CONTROLES: u8 = 6;
     /// Sus nombres, en el mismo orden.
-    pub const NOMBRES: u8 = 20;
-    pub const MATERIAL: u8 = 34;
-    pub const ERROR: u8 = 35;
-    pub const CANCELAR: u8 = 36;
-    pub const ACEPTAR: u8 = 37;
+    pub const NOMBRES: u8 = CONTROLES + super::CONTROLES.len() as u8;
+    pub const MATERIAL: u8 = NOMBRES + super::CONTROLES.len() as u8;
+    pub const ERROR: u8 = MATERIAL + 1;
+    pub const CANCELAR: u8 = ERROR + 1;
+    pub const ACEPTAR: u8 = CANCELAR + 1;
 }
 
 /// Cuántos tensores lleva (los da `main`).
-pub const CAMPOS: usize = 38;
+pub const CAMPOS: usize = fila::ACEPTAR as usize + 1;
 const N: usize = CAMPOS;
-/// Las opciones de las tres listas desplegables.
-const O: usize = AVANCE_UI.len() + ORIGEN_UI.len() + CARA_UI.len();
+/// Las opciones de las cuatro listas desplegables.
+const O: usize = AVANCE_UI.len() + ORIGEN_UI.len() + CARA_UI.len() + ORIGEN_TRABAJO_UI.len();
 
 const FUNCIONES: [&str; 6] = ["pestana_0", "pestana_1", "pestana_2", "cancelar", "aceptar", "cambio"];
 const CONDICIONES: [&str; 5] = ["pestana_0", "pestana_1", "pestana_2", "sin_error", "hay_error"];
@@ -293,6 +299,7 @@ impl<'a> VentanaPropiedades<'a> {
         self.poner_valor(Control::Avance, AVANCES.iter().position(|a| *a == g.herramientas.avance).unwrap_or(0));
         self.poner_valor(Control::Origen, (g.stock.origen == Origen::Centro) as usize);
         self.poner_valor(Control::Cara, CARAS_MECANIZADO.iter().position(|c| *c == g.stock.cara).unwrap_or(0));
+        self.poner_valor(Control::OrigenTrabajo, g.stock.origen_trabajo.clamp(1, 6) as usize - 1);
         self.d.sin_foco();
         self.refrescar();
     }
@@ -344,6 +351,7 @@ impl<'a> VentanaPropiedades<'a> {
         let avance = AVANCES[self.valor(Control::Avance).min(AVANCES.len() - 1)];
         let origen = if self.valor(Control::Origen) == 1 { Origen::Centro } else { Origen::Esquina };
         let cara = CARAS_MECANIZADO[self.valor(Control::Cara).min(CARAS_MECANIZADO.len() - 1)];
+        let origen_trabajo = self.valor(Control::OrigenTrabajo).min(5) as u8 + 1;
         let g = &mut self.grupo;
         g.archivos.ciclos_fijos = ciclos;
         g.herramientas.secuencial = secuencial;
@@ -351,6 +359,7 @@ impl<'a> VentanaPropiedades<'a> {
         g.herramientas.avance = avance;
         g.stock.origen = origen;
         g.stock.cara = cara;
+        g.stock.origen_trabajo = origen_trabajo;
     }
 
     /// ¿Hay una lista desplegable abierta? (Escape y Enter son de ella, no de la ventana.)
@@ -480,7 +489,7 @@ impl<'a> VentanaPropiedades<'a> {
         }
         let b = self.rect_boton(true);
         let resto = [
-            (fila::MATERIAL, Rect::new(area.x + 24, area.y + 110 + 4 * 40 + 8, area.w.saturating_sub(48), Fuente::PEQUENA.alto)),
+            (fila::MATERIAL, Rect::new(area.x + 24, area.y + 110 + 5 * 40 + 8, area.w.saturating_sub(48), Fuente::PEQUENA.alto)),
             (fila::ERROR, Rect::new(area.x + 32, b.y - 37, area.w.saturating_sub(64), Fuente::NORMAL.alto)),
             (fila::CANCELAR, self.rect_boton(false)),
             (fila::ACEPTAR, b),

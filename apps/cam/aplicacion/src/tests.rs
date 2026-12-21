@@ -251,7 +251,7 @@ fn importar_dxf_genera_gcode() {
     assert!(matches!(a.modal, Modal::Proceso), "importar abre la ventana de proceso");
     tecla(&mut a, 67); // F9: generar
     let texto = core::str::from_utf8(a.editor.texto()).unwrap();
-    assert!(texto.starts_with("%\n(generado por RustGraph CAM)\nG21 G90 G17\n"), "{texto}");
+    assert!(texto.starts_with("%\n(generado por RustGraph CAM)\nG21 G90 G17 G54\n"), "{texto}");
     assert!(a.editor.modificado(), "es un documento nuevo sin guardar");
     assert_eq!(a.archivo(), None);
     let m = a.texto_modal().unwrap();
@@ -4699,9 +4699,9 @@ fn propiedades_del_grupo_de_maquina() {
     // Proceso, con un trabajo y su gestor, abre las propiedades en Stock.
     a.ejecutar(id::PROCESO);
     assert_eq!(a.modal, Modal::PropiedadesGrupo);
-    // Z seguro: Tab hasta el campo (Stock tiene el cero, la cara, Z seguro y Sobrepasada),
-    // borrar y escribir 12.
-    for _ in 0..3 {
+    // Z seguro: Tab hasta el campo (Stock tiene el cero, la cara, el origen de trabajo, Z
+    // seguro y Sobrepasada), borrar y escribir 12.
+    for _ in 0..4 {
         tecla(&mut a, codigo::TAB);
     }
     for _ in 0..8 {
@@ -4714,7 +4714,7 @@ fn propiedades_del_grupo_de_maquina() {
     assert!(a.sucias()[0], "cambió el stock: la operación queda sucia");
     // Un valor inválido no se acepta: la ventana sigue abierta y lo dice.
     a.accion_trayectorias(AccionTray::Propiedades(2));
-    for _ in 0..3 {
+    for _ in 0..4 {
         tecla(&mut a, codigo::TAB);
     }
     for _ in 0..8 {
@@ -4733,6 +4733,59 @@ fn propiedades_del_grupo_de_maquina() {
     a.accion_trayectorias(AccionTray::Post);
     assert!(matches!(a.modal, Modal::Dialogo(_)));
     assert_eq!(a.nombre_programa_post().como_str(), "tapa.tap");
+}
+
+#[test]
+fn el_origen_de_trabajo_se_elige_y_va_al_programa() {
+    use crate::trayectorias::AccionTray;
+    let mut a = app_trabajo(120, 80, 18);
+    assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
+    let r = rect_en_sketch(&mut a, 20, 20, 60, 50);
+    assert!(maquinar(&mut a, &[r], TipoExtrusion::Corte, 5));
+    a.ejecutar(id::MAQUINA_FRESADORA);
+    a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
+    a.modal = Modal::Ninguno;
+    assert!(String::from_utf8_lossy(a.editor.texto()).contains("\nG21 G90 G17 G54\n"), "de fábrica, G54");
+    assert!(a.gestor.as_ref().unwrap().titulo(0).como_str().contains("[Cero: Arriba · G54]"));
+    // En las propiedades del grupo (Stock): el origen va tras la cara. Dos abajo: G56.
+    a.fijar_modo(Modo::Diseno);
+    a.accion_trayectorias(AccionTray::Propiedades(2));
+    {
+        let capturas = std::env::var("CAPTURAS").unwrap_or_else(|_| "/tmp".into());
+        let mut pant = Pantalla_::nueva();
+        a.dibujar(&pant.s(), 0);
+        rustgraph_png::guardar_surface_png(&format!("{capturas}/propiedades_stock.png"), &pant.s()).ok();
+    }
+    for _ in 0..3 {
+        tecla(&mut a, codigo::TAB);
+    }
+    tecla(&mut a, codigo::ABAJO);
+    tecla(&mut a, codigo::ABAJO);
+    tecla(&mut a, codigo::ENTER);
+    assert_eq!(a.modal, Modal::Ninguno, "{:?}", a.ventana_propiedades_error());
+    assert_eq!(a.gestor.as_ref().unwrap().stock.origen_trabajo, 3);
+    assert!(a.sucias()[0], "otro origen: la operación queda sucia");
+    // El título de la operación (el del diálogo) lo dice junto a la cara.
+    assert!(a.gestor.as_ref().unwrap().titulo(0).como_str().contains("[Cero: Arriba · G56]"));
+    a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
+    a.modal = Modal::Ninguno;
+    let g = String::from_utf8_lossy(a.editor.texto()).into_owned();
+    assert!(g.contains("\nG21 G90 G17 G56\n"), "{g}");
+    assert!(!a.sucias()[0]);
+    // Se guarda y se lee, en el gestor y en el proceso.
+    let mut texto = Vec::new();
+    a.gestor.as_ref().unwrap().escribir(|b| texto.extend_from_slice(b));
+    let t = core::str::from_utf8(&texto).unwrap();
+    assert!(t.contains("stock.origen_trabajo = G56\n"), "{t}");
+    assert_eq!(crate::gestor::GrupoMaquina::leer(t).unwrap().stock.origen_trabajo, 3);
+    let mut p = Vec::new();
+    a.proceso.escribir(|l| p.extend_from_slice(l));
+    assert_eq!(cam_biblioteca::proceso::Proceso::leer(&p).unwrap().setup.origen_trabajo, 3);
+    // La simulación lo corre (G56 no mueve nada: el CAM simula desde el cero de pieza).
+    a.ejecutar(id::VERIFICAR);
+    assert_eq!(a.sim.choques(), crate::material::Choques::default());
+    assert_eq!(cam_biblioteca::proceso::origen_de("g59"), Some(6));
+    assert_eq!(cam_biblioteca::proceso::origen_de("G53"), None);
 }
 
 #[test]

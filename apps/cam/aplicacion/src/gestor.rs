@@ -698,6 +698,10 @@ impl GrupoMaquina {
         }
         h.u64((self.stock.origen == Origen::Centro) as u64);
         h.u64(CARAS_MECANIZADO.iter().position(|c| *c == self.stock.cara).unwrap_or(0) as u64);
+        // El origen de trabajo, solo si no es G54 (así las huellas de antes siguen valiendo).
+        if self.stock.origen_trabajo != 1 {
+            h.u64(0x6f72_6967_656e | (self.stock.origen_trabajo as u64) << 56);
+        }
         // Lo del contorno solo si no es lo de fábrica (las demás conservan su huella).
         if o.op.contorno != ParamContorno::DE_FABRICA {
             let c = &o.op.contorno;
@@ -857,12 +861,13 @@ impl GrupoMaquina {
         (0..self.n_ops).filter(move |&i| mascara >> i & 1 == 1 && self.ops[i].op.activa && !self.ops[i].huerfana)
     }
 
-    /// Título en el árbol: «1 - Vaciado - [Cero: Arriba] - [Plano herr.: Arriba] - comentario».
+    /// Título en el árbol: «1 - Vaciado - [Cero: Arriba · G54] - [Plano herr.: Arriba] - comentario».
     pub fn titulo(&self, i: usize) -> TextoFijo<128> {
         let o = &self.ops[i];
         let mut t: TextoFijo<128> = TextoFijo::vacio();
         let cara = self.stock.cara.nombre();
-        let _ = write!(t, "{} - {} - [Cero: {cara}] - [Plano herr.: {cara}]", i + 1, nombre_tipo(o.op.tipo));
+        let origen = cam_biblioteca::generador::codigo_origen(self.stock.origen_trabajo);
+        let _ = write!(t, "{} - {} - [Cero: {cara} · {origen}] - [Plano herr.: {cara}]", i + 1, nombre_tipo(o.op.tipo));
         if !o.comentario.esta_vacio() {
             let _ = write!(t, " - {}", o.comentario.como_str());
         }
@@ -1018,6 +1023,9 @@ impl GrupoMaquina {
         linea(format_args!("stock.cara = {}", clave_cara(self.stock.cara)));
         linea(format_args!("stock.z_seguro = {}", q(self.stock.z_seguro).como_str()));
         linea(format_args!("stock.sobrepasada = {}", q(self.stock.sobrepasada).como_str()));
+        if self.stock.origen_trabajo != 1 {
+            linea(format_args!("stock.origen_trabajo = {}", cam_biblioteca::generador::codigo_origen(self.stock.origen_trabajo)));
+        }
         for g in self.grupos() {
             linea(format_args!("grupo = {}", g.como_str()));
         }
@@ -1213,6 +1221,7 @@ impl GrupoMaquina {
                     "stock.cara" => g.stock.cara = CARAS_MECANIZADO.iter().copied().find(|c| clave_cara(*c) == valor).ok_or(error("cara desconocida"))?,
                     "stock.z_seguro" => g.stock.z_seguro = medida(valor)?,
                     "stock.sobrepasada" => g.stock.sobrepasada = medida(valor)?,
+                    "stock.origen_trabajo" => g.stock.origen_trabajo = cam_biblioteca::proceso::origen_de(valor).ok_or(error("origen de trabajo: de G54 a G59"))?,
                     "grupo" => {
                         if g.n_grupos == MAX_GRUPOS {
                             return Err(error("demasiados grupos"));
@@ -1483,7 +1492,7 @@ mod tests {
         assert_eq!(g.insercion, 3, "la flecha queda al final");
         g.sincronizar(&[pieza, rebaje, agujeros], &b).unwrap();
         assert_eq!(g.ops().len(), 3, "sincronizar otra vez no duplica");
-        assert_eq!(g.titulo(1).como_str(), "2 - Vaciado - [Cero: Arriba] - [Plano herr.: Arriba] - CORTE 5");
+        assert_eq!(g.titulo(1).como_str(), "2 - Vaciado - [Cero: Arriba · G54] - [Plano herr.: Arriba] - CORTE 5");
     }
 
     #[test]

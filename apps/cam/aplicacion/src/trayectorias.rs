@@ -7,7 +7,7 @@
 //!     ⚙ Propiedades - Fresadora
 //!        Archivos · Herramientas · Stock
 //!     ▭ Grupo de trayectorias-1
-//!        ✓ 1 - Vaciado - [Cero: Arriba] - [Plano herr.: Arriba] - Rebaje prof. 6
+//!        ✓ 1 - Vaciado - [Cero: Arriba · G54] - [Plano herr.: Arriba] - Rebaje prof. 6
 //!        ✗ 2 - Contorno exterior - …                     (sucia)
 //!     ▶──────────────  (flecha de inserción)
 //! ```

@@ -398,6 +398,14 @@ impl Trama {
     }
 }
 
+/// Los orígenes de trabajo: 1 = G54 … 6 = G59.
+pub const ORIGENES: [&str; 6] = ["G54", "G55", "G56", "G57", "G58", "G59"];
+
+/// El código del origen de trabajo `n` (1 = G54 … 6 = G59; fuera de eso, G54).
+pub const fn codigo_origen(n: u8) -> &'static str {
+    if n >= 1 && n <= 6 { ORIGENES[n as usize - 1] } else { ORIGENES[0] }
+}
+
 pub struct Escritor<F: FnMut(&[u8])> {
     trama: Option<Trama>,
     salida: F,
@@ -582,11 +590,12 @@ pub fn escritor<F: FnMut(&[u8])>(salida: F, decimales: u32) -> Escritor<F> {
 }
 
 impl<F: FnMut(&[u8])> Escritor<F> {
-    pub fn encabezado(&mut self, z_seguro: Q64) {
+    /// `origen`: el origen de trabajo, 1 = G54 … 6 = G59 (fuera de eso, G54).
+    pub fn encabezado(&mut self, z_seguro: Q64, origen: u8) {
         self.texto("%").fin();
         self.texto("(generado por RustGraph CAM)").fin();
         let plano = self.trama.map_or("G17", |t| t.plano());
-        self.texto("G21 G90 ").texto(plano).fin();
+        self.texto("G21 G90 ").texto(plano).texto(" ").texto(codigo_origen(origen)).fin();
         self.texto("G0").palabra('Z', z_seguro).fin();
     }
 
@@ -1418,7 +1427,7 @@ pub fn generar(
 ) -> Result<ResumenGenerado, ErrorGenerar> {
     validar(p)?;
     let mut w = escritor(salida, p.decimales);
-    w.encabezado(p.z_seguro);
+    w.encabezado(p.z_seguro, 1);
     w.herramienta(p);
     let c = cortar(elementos, contornos, puntos, p, &mut w)?;
     w.pie();
@@ -1491,7 +1500,7 @@ mod tests {
         let baja = cortes[primer_arco].tramo;
         assert!(baja.fin().z < baja.inicio().z, "entra en rampa, no en vertical:\n{g}");
         assert!(g.contains("G0 X90 Y40"), "perforación del punto");
-        assert!(g.starts_with("%\n(generado por RustGraph CAM)\nG21 G90 G17\n"));
+        assert!(g.starts_with("%\n(generado por RustGraph CAM)\nG21 G90 G17 G54\n"));
         assert!(g.ends_with("M5\nM30\n%\n"));
     }
 
@@ -1540,7 +1549,7 @@ mod tests {
         let mut c = [Contorno { ini: 0, n: 0, cerrado: false, profundidad: 0 }; 16];
         let mut g = String::new();
         let mut w = escritor(|l: &[u8]| g.push_str(core::str::from_utf8(l).unwrap()), p.decimales);
-        w.encabezado(p.z_seguro);
+        w.encabezado(p.z_seguro, 1);
         w.herramienta(&p);
         let regiones = vaciar(&mut e, &mut c, &p, &mut w).unwrap().contornos;
         w.pie();
@@ -1811,7 +1820,7 @@ mod tests {
         let mut c = [Contorno { ini: 0, n: 0, cerrado: false, profundidad: 0 }; 16];
         let mut g = String::new();
         let mut w = escritor(|l: &[u8]| g.push_str(core::str::from_utf8(l).unwrap()), p.decimales);
-        w.encabezado(p.z_seguro);
+        w.encabezado(p.z_seguro, 1);
         vaciar(&mut e, &mut c, &p, &mut w).unwrap();
         w.pie();
         drop(w);
