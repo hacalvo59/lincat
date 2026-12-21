@@ -9,6 +9,7 @@
 //! ejecución resaltada; exportar a USB o enviar por red a la CNC.
 #![cfg_attr(not(test), no_std)]
 
+mod abajo;
 mod capas;
 mod cubo;
 pub mod avisos;
@@ -327,7 +328,7 @@ pub struct Memoria<'a> {
 
 /// Cuántos tensores del catálogo (unos 4 KB cada uno) llevan la cinta, las barras chicas, la
 /// reproducción y los campos de texto de los diálogos.
-pub const CAMPOS: usize = cinta::TENSORES + barras::TENSORES + reproduccion::TENSORES + propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS + dialogo_operacion::CAMPOS + paneles::TENSORES + trayectorias::TENSORES;
+pub const CAMPOS: usize = cinta::TENSORES + barras::TENSORES + reproduccion::TENSORES + propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS + dialogo_operacion::CAMPOS + paneles::TENSORES + trayectorias::TENSORES + abajo::TENSORES;
 
 /// Corta los primeros `n` tensores de `resto` (lo que queda sigue en `resto`).
 fn tomar<'a>(resto: &mut &'a mut [rustgraph_logica::TensorWidget], n: usize) -> &'a mut [rustgraph_logica::TensorWidget] {
@@ -497,6 +498,8 @@ pub struct App<'a> {
     pub gestor: Option<gestor::GrupoMaquina>,
     /// El panel Trayectorias (lo elegido y el desplazamiento).
     pub panel_tray: trayectorias::PanelTrayectorias<'a>,
+    /// Las pestañas del trabajo y la barra de estado.
+    abajo: abajo::Abajo<'a>,
     /// Armando el dibujo para el gestor: sin ventana Proceso ni `.proceso` suelto.
     armando_gestor: bool,
     /// Huella del trabajo con que se armó el dibujo del gestor por última vez.
@@ -662,6 +665,7 @@ impl<'a> App<'a> {
             proceso: Proceso::default(),
             gestor: None,
             panel_tray: trayectorias::PanelTrayectorias::nuevo(tomar(&mut campos, trayectorias::TENSORES)),
+            abajo: abajo::Abajo::nuevo(tomar(&mut campos, abajo::TENSORES)),
             armando_gestor: false,
             huella_armada: None,
             ventana_proceso: VentanaProceso::nueva(Teclado::nuevo(config.teclado), tomar(&mut campos, proceso_ui::CAMPOS)),
@@ -760,15 +764,6 @@ impl<'a> App<'a> {
     /// Fila de pestañas de abajo (encima de la barra de estado).
     fn area_pestanas(&self) -> Rect {
         Rect::new(0, (self.alto - self.alto_estado() - ALTO_PESTANAS) as i32, self.ancho, ALTO_PESTANAS)
-    }
-    fn rect_pestana(&self, m: Modo) -> Rect {
-        let a = self.area_pestanas();
-        let x = match m {
-            Modo::Diseno => 8,
-            Modo::Programa => 8 + 112,
-            Modo::Ensamble => 8 + 224,
-        };
-        Rect::new(x, a.y, 108, ALTO_PESTANAS - 4)
     }
     /// ¿El panel tiene sentido en esta parte del trabajo? Los de uso
     /// continuo, siempre; Restricciones, en el sketch.
@@ -3296,13 +3291,17 @@ impl<'a> App<'a> {
                 return;
             }
         }
-        if let Evento::MouseClick(p) = *ev {
-            for m in [Modo::Diseno, Modo::Programa] {
-                if self.rect_pestana(m).contains(p) {
-                    self.fijar_modo(m);
-                    return;
-                }
-            }
+        let (pestanas, estado) = (self.area_pestanas(), self.area_estado());
+        self.abajo.ubicar(pestanas, estado);
+        let (c, pedido) = self.abajo.procesar(ev, self.modo);
+        self.sucio |= c;
+        if let Some(m) = pedido {
+            self.fijar_modo(m);
+            return;
+        }
+        // Un clic en las pestañas o en la barra de estado es de ellas.
+        if matches!(*ev, Evento::MouseClick(p) if pestanas.contains(p) || estado.contains(p)) {
+            return;
         }
         if self.modo == Modo::Diseno {
             self.diseno.hay_gestor = self.gestor.is_some();
@@ -3490,8 +3489,7 @@ impl<'a> App<'a> {
             let area = self.area_reproduccion();
             self.barra_reproduccion.dibujar(s, &p, area, &self.reproduccion);
         }
-        self.dibujar_pestanas(s, &p);
-        self.dibujar_estado(s, &p);
+        self.dibujar_abajo(s, &p);
         self.paneles.dibujar_flotantes(s, &p);
         // Encima de todo.
         self.cinta.dibujar_ayuda(s, &p);
@@ -3592,25 +3590,6 @@ impl<'a> App<'a> {
         centrado(s, pie + 20, "Pulsá una tecla o hacé clic para continuar", &Fuente::PEQUENA, p.texto_tenue);
     }
 
-    /// Pestañas de abajo: Modelo y Programa (la activa se une con lo de arriba).
-    fn dibujar_pestanas(&self, s: &Surface, p: &Paleta) {
-        let a = self.area_pestanas();
-        s.fill_rect(a, p.cabecera);
-        s.fill_rect(Rect::new(a.x, a.y, a.w, 1), p.borde());
-        for (m, t) in [(Modo::Diseno, "Trabajo  F2"), (Modo::Programa, "Programa  F3")] {
-            let r = self.rect_pestana(m);
-            let activa = self.modo == m;
-            if activa {
-                s.fill_rect(r, if m == Modo::Diseno { p.vista } else { p.fondo });
-                s.fill_rect(Rect::new(r.x, r.bottom() as i32 - 2, r.w, 2), p.acento);
-            } else if r.contains(self.raton) {
-                s.fill_rect(r, p.control_hover());
-            }
-            let w = ancho_texto_con(t, &Fuente::PEQUENA) as i32;
-            dibujar_texto_con(s, r.x + (r.w as i32 - w) / 2, r.y + 3, t, &Fuente::PEQUENA, if activa { p.texto } else { p.texto_tenue });
-        }
-    }
-
     /// Nombre de la pieza para el árbol (el archivo sin la extensión).
     fn nombre_pieza(&self) -> TextoFijo<64> {
         if !self.tiene_archivo_diseno {
@@ -3643,20 +3622,18 @@ impl<'a> App<'a> {
         dibujar_texto_con(s, x, (ALTO_BARRA as i32 - Fuente::PEQUENA.alto as i32) / 2, t.como_str(), &Fuente::PEQUENA, p.texto_tenue);
     }
 
-    fn dibujar_estado(&self, s: &Surface, p: &Paleta) {
-        let a = self.area_estado();
-        s.fill_rect(a, p.cabecera);
-        s.fill_rect(Rect::new(a.x, a.y, a.w, 1), p.borde());
-        let y = a.y + (a.h as i32 - Fuente::PEQUENA.alto as i32) / 2;
-        if self.modo == Modo::Ensamble {
+    /// Las pestañas del trabajo y la barra de estado: los textos y su color los arma la app.
+    fn dibujar_abajo(&mut self, s: &Surface, p: &Paleta) {
+        let (pestanas, estado) = (self.area_pestanas(), self.area_estado());
+        self.abajo.ubicar(pestanas, estado);
+        let modo = self.modo;
+        if modo == Modo::Ensamble {
             let mut d: TextoFijo<64> = TextoFijo::vacio();
             let _ = write!(d, "{} componente(s)      mm", self.ensamble.componentes().len());
-            let w = ancho_texto_con(d.como_str(), &Fuente::PEQUENA) as i32;
-            dibujar_texto_con(s, a.right() as i32 - 12 - w, y, d.como_str(), &Fuente::PEQUENA, p.texto_tenue);
-            dibujar_texto_con(s, 12, y, self.ensamble.indicacion(), &Fuente::PEQUENA, p.texto_tenue);
+            self.abajo.dibujar(s, p, modo, (self.ensamble.indicacion(), None), (d.como_str(), None));
             return;
         }
-        if self.modo == Modo::Diseno {
+        if modo == Modo::Diseno {
             // Izquierda: qué hacer (o el último aviso). Derecha: cursor, estado, unidades.
             let (ind, error) = self.diseno.indicacion();
             let mut d: TextoFijo<200> = TextoFijo::vacio();
@@ -3666,10 +3643,8 @@ impl<'a> App<'a> {
             let problema = self.diseno.estado(&mut e);
             d.agregar(e.como_str());
             d.agregar("      mm");
-            let w = ancho_texto_con(d.como_str(), &Fuente::PEQUENA) as i32;
-            dibujar_texto_con(s, a.right() as i32 - 12 - w, y, d.como_str(), &Fuente::PEQUENA, if problema { p.destructivo } else { p.texto_tenue });
-            let sl = s.con_recorte(Rect::new(0, a.y, (a.right() as i32 - w - 32).max(0) as u32, a.h));
-            dibujar_texto_con(&sl, 12, y, ind, &Fuente::PEQUENA, if error { p.destructivo } else { p.texto_tenue });
+            let rojo = |si: bool| si.then_some(p.destructivo);
+            self.abajo.dibujar(s, p, modo, (ind, rojo(error)), (d.como_str(), rojo(problema)));
             return;
         }
         let mut t: TextoFijo<200> = TextoFijo::vacio();
@@ -3681,13 +3656,12 @@ impl<'a> App<'a> {
             }
             None => t.agregar("   sin herramienta activa"),
         }
-        dibujar_texto_con(s, 12, y, t.como_str(), &Fuente::PEQUENA, p.texto_tenue);
         // Derecha: resumen del programa o el error.
         let mut d: TextoFijo<200> = TextoFijo::vacio();
         let color = if let Some(e) = self.vista.error() {
             let _ = write!(d, "{e}");
             let _ = linea_de_error(e);
-            p.destructivo
+            Some(p.destructivo)
         } else if let Some(r) = self.vista.resumen() {
             let mut b1 = [0u8; 48];
             let total_s = r.tiempo_total.redondear().max(0) as u64;
@@ -3699,12 +3673,11 @@ impl<'a> App<'a> {
                 total_s / 60,
                 total_s % 60
             );
-            p.texto_tenue
+            None
         } else {
-            p.texto_tenue
+            None
         };
-        let w = ancho_texto_con(d.como_str(), &Fuente::PEQUENA) as i32;
-        dibujar_texto_con(s, a.right() as i32 - 12 - w, y, d.como_str(), &Fuente::PEQUENA, color);
+        self.abajo.dibujar(s, p, modo, (t.como_str(), None), (d.como_str(), color));
     }
 
     /// Puntero (no hay compositor: lo dibuja la app).

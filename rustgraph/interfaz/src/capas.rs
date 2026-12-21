@@ -83,6 +83,12 @@ pub trait Renglones {
     fn nota(&self, _e: u8, _k: usize) -> &str {
         ""
     }
+    /// La etiqueta `e`: el color de su texto, si la app lo elige (un aviso en rojo, lo que está
+    /// en marcha en el acento); `None`: el de su variante. La letra sigue siendo la de la
+    /// variante.
+    fn color(&self, _e: u8) -> Option<Rgb> {
+        None
+    }
     /// El contenido de la vista `e` (el editor, la terminal), en su lugar `r`: lo dibuja su
     /// módulo, que es de la app (`editor.dibujar(s, p, r, ahora)`). Se llama en su turno, en el
     /// orden de la tabla, así lo que va encima (un menú, un diálogo) la tapa.
@@ -252,6 +258,7 @@ where
             (Some(widget::CONTEXTUAL), _) => {}
             (Some(widget::HERRAMIENTA), _) => dibujar_herramienta(s, p, d, e, renglones),
             (Some(widget::TITULO), _) => dibujar_titulo_partes(s, p, d, e, textos, true, false),
+            (Some(widget::ETIQUETA), _) => dibujar_etiqueta_con_color(s, p, d, e, textos, renglones.color(e)),
             _ => dibujar(s, p, d, e, textos),
         },
         Pase::Listas => match (w, t) {
@@ -1078,6 +1085,15 @@ pub fn dibujar_etiqueta<S, const R: usize, const O: usize>(s: &Surface, p: &Pale
 where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
 {
+    dibujar_etiqueta_con_color(s, p, d, e, textos, None);
+}
+
+/// Como [`dibujar_etiqueta`], con el color del texto que elige la app (`Renglones::color`);
+/// `None`: el de la variante.
+pub fn dibujar_etiqueta_con_color<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, textos: &[&str], propio: Option<Rgb>)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
     let Some(t) = d.tensor(e) else { return };
     let Some(r) = lugar_visible(t) else { return };
     if t.encendida(capa::CONTENIDO) {
@@ -1090,7 +1106,7 @@ where
             variante::DESTRUCTIVO => (Fuente::NORMAL, p.destructivo),
             _ => (Fuente::NORMAL, p.texto),
         };
-        dibujar_texto_con(s, r.x, r.y, texto, &fuente, color);
+        dibujar_texto_con(s, r.x, r.y, texto, &fuente, propio.unwrap_or(color));
     }
 }
 
@@ -2657,6 +2673,45 @@ mod tests {
         let y = alto_fila + alto_fila / 2;
         assert!((200 - 9..200).all(|x| en(x, y) == color(p.vista)), "y después, hasta el borde: el texto largo no asoma");
         assert!((xn..200 - 10).any(|x| (alto_fila..2 * alto_fila).any(|y| en(x, y) != color(p.vista))), "la nota se escribe");
+    }
+
+    /// La etiqueta con el color que elige la app (`Renglones::color`): la letra sigue siendo la
+    /// de su variante; sin color de la app, el de la variante.
+    #[test]
+    fn la_etiqueta_con_el_color_de_la_app() {
+        struct Rojo(bool);
+        impl Renglones for Rojo {
+            fn texto(&self, _e: u8, _k: usize) -> &str {
+                ""
+            }
+            fn color(&self, _e: u8) -> Option<Rgb> {
+                self.0.then_some(Rgb::new(255, 0, 0))
+            }
+        }
+        let q = Q64::de_entero;
+        let mut r: Relaciones<1, 0> = Relaciones::nueva();
+        r.agregar(widget::ETIQUETA, "Aviso", Lugar::En([q(0), q(0), q(100), q(20)]), "").unwrap();
+        r.variante(variante::TENUE).unwrap();
+        let app = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(100), q(20)] };
+        let d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+        let p = Paleta::oscura();
+        let pintar = |rojo: bool| {
+            let mut px = std::vec![0u32; 100 * 20];
+            // SAFETY: el buffer mide 100 × 20 y vive mientras se usa la vista.
+            let s = unsafe { Surface::new(px.as_mut_ptr(), 100, 20, 100, 16, 8, 0) };
+            s.fill_rect(Rect::new(0, 0, 100, 20), p.vista);
+            dibujar_todos_con(&s, &p, &d, &[], &Rojo(rojo));
+            px
+        };
+        let (tenue, roja) = (pintar(false), pintar(true));
+        let fondo = tenue[0];
+        let dibujados = |px: &[u32]| px.iter().filter(|&&c| c != fondo).count();
+        assert!(dibujados(&tenue) > 0 && dibujados(&tenue) == dibujados(&roja), "la misma letra");
+        let mut v = [0u32; 1];
+        // SAFETY: un píxel, vivo mientras se usa la vista.
+        let s1 = unsafe { Surface::new(v.as_mut_ptr(), 1, 1, 1, 16, 8, 0) };
+        s1.fill_rect(Rect::new(0, 0, 1, 1), Rgb::new(255, 0, 0));
+        assert!(roja.contains(&v[0]) && !tenue.contains(&v[0]), "en rojo solo con el color de la app");
     }
 
     /// La barra de herramientas: en fila, con 2 píxeles entre una y otra; clic y soltar encima
