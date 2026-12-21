@@ -105,6 +105,11 @@ pub(crate) fn elegir_fila(t: &mut TensorWidget, e: &Entrada) {
     }
     let Some(f) = fila_en(t, e.x.piso(), e.y.piso()) else { return };
     t.poner_entero(c0::ELEGIDO, f);
+    // De un clic (`r.un_clic()`: los resultados de una búsqueda), abre enseguida.
+    if t.entero_cn(cn::UN_CLIC) != 0 {
+        t.con_bits(c0::AVISO, 1 << aviso::ABRIR, true);
+        return;
+    }
     let (u, antes) = (t.entero_cn(cn::ULTIMO), t.entero_cn(cn::ULTIMO_NS) as u64);
     if u == f && e.ns.saturating_sub(antes) <= DOBLE_CLIC_NS {
         t.poner_entero_cn(cn::ULTIMO, NINGUNO);

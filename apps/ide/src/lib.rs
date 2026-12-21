@@ -91,7 +91,7 @@ pub struct Memoria {
 }
 
 /// Cuántos tensores toman las piezas del catálogo de la reserva de `main`.
-pub const CAMPOS: usize = marco::TENSORES + bienvenida::TENSORES + nuevo::TENSORES + form_git::TENSORES;
+pub const CAMPOS: usize = marco::TENSORES + bienvenida::TENSORES + nuevo::TENSORES + form_git::TENSORES + panel_buscar::TENSORES;
 
 /// Toma `n` tensores del principio de `resto`.
 fn tomar(resto: &mut &'static mut [rustgraph_logica::TensorWidget], n: usize) -> &'static mut [rustgraph_logica::TensorWidget] {
@@ -308,7 +308,7 @@ pub struct App {
     /// El panel de la izquierda: el explorador o la búsqueda en el proyecto.
     pub lateral: Lateral,
     busqueda: busqueda::Busqueda,
-    panel_buscar: panel_buscar::PanelBuscar,
+    panel_buscar: panel_buscar::PanelBuscar<'static>,
     /// Las carpetas vigiladas (lo hecho afuera aparece solo).
     vigilancia: vigilancia::Vigilancia,
     /// El panel de abajo: la terminal o la IA.
@@ -490,7 +490,7 @@ impl App {
             indice_pedido: false,
             lateral: Lateral::Explorador,
             busqueda: busqueda::Busqueda::nueva(m.busqueda_filas, m.busqueda_banco),
-            panel_buscar: panel_buscar::PanelBuscar::nuevo(),
+            panel_buscar: panel_buscar::PanelBuscar::nuevo(tomar(&mut campos, panel_buscar::TENSORES)),
             vigilancia: vigilancia::Vigilancia::nueva(),
             abajo: Abajo::Terminal,
             panel_ia: panel_ia::PanelIa::nuevo(Rect::new(0, 0, w, h)),

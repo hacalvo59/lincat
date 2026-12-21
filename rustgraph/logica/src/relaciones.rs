@@ -464,9 +464,6 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
         Ok(())
     }
 
-    /// En el último widget declarado (el árbol), un clic alcanza para abrir: la carpeta se
-    /// abre o se cierra y el archivo avisa «abrir», sin doble clic (como en los exploradores
-    /// de proyectos): `declarar(r.un_clic())`.
     /// El último widget declarado (un menú contextual) lleva arriba un título: el valor del
     /// texto de la app con ese nombre (lo que está elegido): `declarar(r.titulo_de("elegido"))`.
     /// En una etiqueta, lo que dice es ese texto de la app (el tiempo de la reproducción; desde
@@ -547,6 +544,10 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
         Ok(())
     }
 
+    /// En el último widget declarado (el árbol o la lista), un clic alcanza para abrir, sin
+    /// doble clic: en el árbol la carpeta se abre o se cierra y el archivo avisa «abrir» (como en
+    /// los exploradores de proyectos); en la lista la fila avisa «abrir» (los resultados de una
+    /// búsqueda): `declarar(r.un_clic())`.
     pub const fn un_clic(&mut self) -> Result<(), ErrorRelacion> {
         let mut f = match self.ultima() {
             Ok(f) => f,

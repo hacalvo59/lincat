@@ -83,6 +83,17 @@ pub trait Renglones {
     fn nota(&self, _e: u8, _k: usize) -> &str {
         ""
     }
+    /// La lista: un texto corto antes del de la fila, tenue, en una columna de
+    /// [`ANCHO_ANTES`] píxeles con una sangría (el número de la línea de un resultado). Las filas
+    /// sin él empiezan en el borde.
+    fn antes(&self, _e: u8, _k: usize) -> &str {
+        ""
+    }
+    /// La lista: los bytes del texto de la fila que van marcados, sobre una caja del acento (lo
+    /// encontrado en una búsqueda). `None`: nada marcado.
+    fn marcado(&self, _e: u8, _k: usize) -> Option<(usize, usize)> {
+        None
+    }
     /// La etiqueta `e`: el color de su texto, si la app lo elige (un aviso en rojo, lo que está
     /// en marcha en el acento); `None`: el de su variante. La letra sigue siendo la de la
     /// variante. En el cartel es el color del fondo (un aviso en rojo), y el texto va blanco o
@@ -495,7 +506,9 @@ fn raya_de(s: &Surface, p: &Paleta, t: &TensorWidget, caja: Rect, r: Rect, k: us
 /// La lista de la entidad `e`, leída del tensor; los textos de las filas los da la app
 /// (`renglones`). Contenido: el fondo, la fila elegida (del color de la selección con el foco;
 /// sin él, tenue), los textos y, si no entran todas, la barrita que dice cuánto se corrió.
-/// Resaltado: la fila bajo el puntero (si no es la elegida).
+/// Resaltado: la fila bajo el puntero (si no es la elegida). De cada fila, la app puede dar
+/// además lo de antes (`Renglones::antes`: tenue, en su columna), lo marcado
+/// (`Renglones::marcado`, sobre el acento) y el color del texto (`Renglones::marca`).
 pub fn dibujar_lista_app<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, renglones: &dyn Renglones)
 where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
@@ -519,10 +532,27 @@ where
         let y = area.y + (i - desde) as i32 * alto;
         let r = Rect::new(area.x, y, area.w, alto as u32);
         if contenido {
+            let k = i as usize;
             if elegida == i {
                 s.fill_rect(r, if foco { p.seleccion() } else { mezclar(p.texto, p.vista, 30) });
             }
-            dibujar_texto_con(s, area.x + 8, y + dy, renglones.texto(e, i as usize), &fuente, p.texto);
+            // Lo de antes (tenue, en su columna) corre el texto; lo marcado va sobre el acento.
+            let antes = renglones.antes(e, k);
+            let mut x = area.x + 8;
+            if !antes.is_empty() {
+                x += SANGRIA_ANTES;
+                dibujar_texto_con(s, x, y + dy, antes, &fuente, p.texto_tenue);
+                x += ANCHO_ANTES;
+            }
+            let texto = renglones.texto(e, k);
+            if let Some((a, z)) = renglones.marcado(e, k) {
+                if let (Some(previo), Some(m)) = (texto.get(..a), texto.get(a..z)) {
+                    let xm = x + ancho_texto_con(previo, &fuente) as i32;
+                    let caja = Rect::new(xm - 1, y + 2, ancho_texto_con(m, &fuente) + 2, (alto - 4).max(0) as u32);
+                    s.fill_rounded_rect(caja, 3, mezclar(p.acento, p.vista, 90));
+                }
+            }
+            dibujar_texto_con(s, x, y + dy, texto, &fuente, renglones.marca(e, k).color.unwrap_or(p.texto));
         }
         if resaltado && elegida != i && marcada == i {
             p.resaltar(s, r, 0);
@@ -658,6 +688,11 @@ where
         dibujar_texto_con(s, r.x + 6, r.y + dy, texto, &fuente, p.texto);
     }
 }
+
+/// La lista: la sangría y el ancho de la columna de lo que va antes del texto
+/// (`Renglones::antes`).
+pub const SANGRIA_ANTES: i32 = 8;
+pub const ANCHO_ANTES: i32 = 48;
 
 /// Desde este alto de fila (en píxeles), el árbol escribe la nota debajo del texto.
 pub const DOS_RENGLONES: i32 = 40;
@@ -2768,6 +2803,59 @@ mod tests {
         let y = alto_fila + alto_fila / 2;
         assert!((200 - 9..200).all(|x| en(x, y) == color(p.vista)), "y después, hasta el borde: el texto largo no asoma");
         assert!((xn..200 - 10).any(|x| (alto_fila..2 * alto_fila).any(|y| en(x, y) != color(p.vista))), "la nota se escribe");
+    }
+
+    /// La lista con lo que da la app: el color de la fila, lo de antes en su columna y lo
+    /// marcado sobre el acento; de un clic, abre.
+    #[test]
+    fn la_lista_con_columna_marcado_y_color_de_un_clic() {
+        struct Resultados;
+        impl Renglones for Resultados {
+            fn texto(&self, _e: u8, k: usize) -> &str {
+                ["src/lib.rs", "pub fn resaltar()"][k]
+            }
+            fn antes(&self, _e: u8, k: usize) -> &str {
+                if k == 1 { "162" } else { "" }
+            }
+            fn marcado(&self, _e: u8, k: usize) -> Option<(usize, usize)> {
+                (k == 1).then_some((7, 15))
+            }
+            fn marca(&self, _e: u8, k: usize) -> crate::arbol::Marca {
+                crate::arbol::Marca { letra: '\0', color: (k == 0).then_some(Rgb::new(255, 0, 0)) }
+            }
+        }
+        let q = Q64::de_entero;
+        let mut r: Relaciones<1, 1> = Relaciones::nueva();
+        r.agregar(widget::LISTA, "", Lugar::En([q(0), q(0), q(300), q(48)]), "abrir").unwrap();
+        r.al(rustgraph_catalogo::aviso::ABRIR, "abrir").unwrap();
+        r.un_clic().unwrap();
+        let app = Aplicacion { funciones: &["abrir"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(300), q(48)] };
+        let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+        d.poner_cuantos(0, 2, None).unwrap();
+        let p = Paleta::oscura();
+        let mut px = std::vec![0u32; 300 * 48];
+        // SAFETY: el buffer mide 300 × 48 y vive mientras se usa la vista.
+        let s = unsafe { Surface::new(px.as_mut_ptr(), 300, 48, 300, 16, 8, 0) };
+        dibujar_todos_con(&s, &p, &d, &[], &Resultados);
+        let color = |c: Rgb| {
+            let mut v = [0u32; 1];
+            // SAFETY: un píxel, vivo mientras se usa la vista.
+            let s1 = unsafe { Surface::new(v.as_mut_ptr(), 1, 1, 1, 16, 8, 0) };
+            s1.fill_rect(Rect::new(0, 0, 1, 1), c);
+            v[0]
+        };
+        let fila = |y0: usize, y1: usize| (y0..y1).flat_map(|y| (0..300).map(move |x| (x, y)));
+        assert!(fila(0, 24).any(|(x, y)| px[y * 300 + x] == color(Rgb::new(255, 0, 0))), "la primera, del color de la app");
+        // La segunda: el texto empieza después de la columna; lo marcado, sobre el acento.
+        let xt = 8 + SANGRIA_ANTES + ANCHO_ANTES;
+        let xm = xt + ancho_texto_con("pub fn ", &Fuente::NORMAL) as i32;
+        let caja = color(mezclar(p.acento, p.vista, 90));
+        assert_eq!(px[26 * 300 + xm as usize + 2], caja, "lo marcado");
+        assert_ne!(px[26 * 300 + xt as usize - 4], caja);
+        // Un clic abre (sin doble clic).
+        let f = d.vuelta(&Entrada::en(50, 30, rustgraph_logica::Suceso::Clic), 0);
+        assert_eq!(f.funciones(), &[0]);
+        assert_eq!(d.elegido(0), Some(1));
     }
 
     /// Con filas de dos renglones (`poner_alto_fila`), la nota va debajo del texto y no a la

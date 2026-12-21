@@ -660,6 +660,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             t.poner_entero_cn(cn::ULTIMO, tensor::NINGUNO);
             t.poner_entero_cn(cn::PUNTERO_X, tensor::SIN_PUNTERO);
             t.poner_entero_cn(cn::PUNTERO_Y, tensor::SIN_PUNTERO);
+            t.poner_entero_cn(cn::UN_CLIC, fila.un_clic as i64);
             assert!(t.escribir(Dir::c0(c0::ALTO_RENGLON), Q64::de_entero(crate::lista::ALTO_FILA)));
         }
         if fila.widget == widget::ARBOL {
