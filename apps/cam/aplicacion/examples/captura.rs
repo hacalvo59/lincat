@@ -55,6 +55,7 @@ fn main() {
         archivos_nombres: Vec::leak(vec![0u8; componentes::dialogo::BANCO_NOMBRES]),
         archivos_entradas: Vec::leak(vec![Default::default(); componentes::dialogo::MAX_ENTRADAS]),
         campos: Vec::leak(vec![rustgraph_logica::TensorWidget::nuevo(); cam::CAMPOS]),
+        previa: Vec::leak(vec![cam::previa::Trazo::VACIO; cam::previa::MAX_TRAMOS]),
     };
     let mut app = App::nueva(w, h, cfg, m, logo, 0);
     let mut px = vec![0u32; (w * h) as usize];

@@ -212,7 +212,7 @@ fn geometria_del_perforado_a_mano_y_de_otra_operacion() {
     let circulo = |x: i64, capa: &str| Elemento { figura: Figura::Arco { c: Punto2::de_enteros(x, 10), r: Q64::de_entero(2), ang: Q64::CERO, barrido: Q64::TAU }, capa: Nombre::nuevo(capa), entidad: 0 };
     let elementos = [circulo(0, "A"), circulo(50, "A"), circulo(100, "A")];
     let puntos = [PuntoCapa { p: Punto2::de_enteros(30, 30), capa: Nombre::nuevo("B") }];
-    let dib = Dibujo { elementos: &elementos, puntos: &puntos, material: (Q64::de_entero(120), Q64::de_entero(60)) };
+    let dib = Dibujo { elementos: &elementos, puntos: &puntos, material: (Q64::de_entero(120), Q64::de_entero(60)), ..Dibujo::VACIO };
     let mut v = VentanaOperacion::nueva(Teclado::default(), g, tensores());
     v.abrir(&g, 0, Pagina::Geometria);
     let area = Rect::new(0, 0, 1000, 640);

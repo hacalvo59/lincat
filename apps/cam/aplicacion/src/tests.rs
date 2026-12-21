@@ -59,6 +59,7 @@ fn memoria() -> Memoria<'static> {
         archivos_nombres: reserva(vec![0u8; componentes::dialogo::BANCO_NOMBRES]),
         archivos_entradas: reserva(vec![Default::default(); componentes::dialogo::MAX_ENTRADAS]),
         campos: reserva(vec![rustgraph_logica::TensorWidget::nuevo(); crate::CAMPOS]),
+        previa: reserva(vec![crate::previa::Trazo::VACIO; crate::previa::MAX_TRAMOS]),
     }
 }
 
@@ -5893,4 +5894,101 @@ fn los_avisos_son_del_catalogo_y_tapan_todo() {
     a.evento(&Evento::MouseClick(barra));
     assert!(a.menu.abierto(), "cerrado, la barra vuelve a ver el clic");
     tecla(&mut a, codigo::ESC);
+}
+
+#[test]
+fn la_vista_previa_muestra_el_recorrido_sin_ensuciar() {
+    use crate::dialogo_operacion::Pagina;
+    use crate::trayectorias::AccionTray;
+    let mut a = app_trabajo(120, 80, 18);
+    let mut pant = Pantalla_::nueva();
+    assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
+    let r = rect_en_sketch(&mut a, 20, 20, 60, 50);
+    assert!(maquinar(&mut a, &[r], TipoExtrusion::Corte, 5));
+    a.ejecutar(id::MAQUINA_FRESADORA);
+    a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
+    a.modal = Modal::Ninguno;
+    let programa = a.editor.texto().to_vec();
+    a.fijar_modo(Modo::Diseno);
+    // Abrir la página arma el recorrido: cortes dentro del rectángulo (más el radio), algún rápido.
+    a.accion_trayectorias(AccionTray::Editar(0, Pagina::Vista));
+    assert_eq!(a.modal, Modal::Operacion);
+    let t = a.previa.trazos();
+    assert!(!t.is_empty(), "{}", a.previa.aviso());
+    assert!(a.previa.aviso().is_empty(), "{}", a.previa.aviso());
+    assert!(t.iter().any(|t| t.rapido) && t.iter().any(|t| !t.rapido));
+    let margen = Q64::de_entero(10);
+    for c in t.iter().filter(|t| !t.rapido) {
+        for p in [c.a, c.b] {
+            assert!(p.x > Q64::de_entero(20) - margen && p.x < Q64::de_entero(60) + margen, "{p:?}");
+            assert!(p.y > Q64::de_entero(20) - margen && p.y < Q64::de_entero(50) + margen, "{p:?}");
+        }
+    }
+    let n = t.len();
+    a.dibujar(&pant.s(), 0);
+    let capturas = std::env::var("CAPTURAS").unwrap_or_else(|_| "/tmp".into());
+    rustgraph_png::guardar_surface_png(&format!("{capturas}/dialogo_vista.png"), &pant.s()).ok();
+    // Volver a dibujar no la rearma.
+    assert!(!a.armar_previa());
+    // Mirarla no ensucia la operación ni cambia el programa.
+    tecla(&mut a, codigo::ESC);
+    assert_eq!(a.modal, Modal::Ninguno);
+    assert!(!a.sucias()[0], "la vista previa no toca el dibujo");
+    a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
+    a.modal = Modal::Ninguno;
+    assert_eq!(a.editor.texto(), &programa[..]);
+    // Un cambio en el diálogo la rearma: más profundo, más pasadas (los mismos XY, más tramos).
+    a.accion_trayectorias(AccionTray::Editar(0, Pagina::Vista));
+    assert_eq!(a.previa.trazos().len(), n);
+    a.ventana_operacion.grupo.op_mut(0).unwrap().op.profundidad = cam_biblioteca::proceso::Profundidad::Fija(Q64::de_entero(15));
+    assert!(a.armar_previa());
+    assert!(a.previa.trazos().len() > n, "{} > {n}", a.previa.trazos().len());
+    tecla(&mut a, codigo::ESC);
+}
+
+#[test]
+fn la_vista_previa_de_agujeros_elegidos() {
+    use crate::dialogo_operacion::Pagina;
+    use crate::gestor::huella_punto;
+    use crate::trayectorias::AccionTray;
+    let mut a = app_trabajo(120, 80, 18);
+    assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
+    let hondos = agujeros_en_sketch(&mut a, &[(20, 20), (60, 20), (100, 20)], 50);
+    assert!(maquinar(&mut a, &hondos, TipoExtrusion::Corte, 12));
+    elegir_herramienta(&mut a, &hondos, "T4 Broca 5");
+    tecla(&mut a, codigo::ENTER);
+    a.ejecutar(id::MAQUINA_ROUTER);
+    a.modal = Modal::Ninguno;
+    a.fijar_modo(Modo::Diseno);
+    {
+        let o = a.gestor.as_mut().unwrap().op_mut(0).unwrap();
+        o.agujeros.alternar(huella_punto(motor::q64::Punto2::de_enteros(100, 20)));
+        o.agujeros.alternar(huella_punto(motor::q64::Punto2::de_enteros(20, 20)));
+    }
+    a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
+    a.modal = Modal::Ninguno;
+    let programa = a.editor.texto().to_vec();
+    assert!(!a.sucias()[0], "un perforado con agujeros elegidos queda al día al generarlo");
+    a.accion_trayectorias(AccionTray::Editar(0, Pagina::Vista));
+    assert_eq!(a.modal, Modal::Operacion);
+    let puntos_op = a.dxf_n_puntos_op;
+    a.previa.olvidar();
+    assert!(a.armar_previa());
+    assert!(a.previa.aviso().is_empty(), "{}", a.previa.aviso());
+    // Los rápidos llegan a los dos elegidos, en ese orden, y nunca al del medio.
+    let llegadas: Vec<(i64, i64)> = a.previa.trazos().iter().filter(|t| t.rapido).map(|t| (t.b.x.redondear(), t.b.y.redondear())).filter(|&p| p != (0, 0)).collect();
+    assert!(!llegadas.contains(&(60, 20)), "{llegadas:?}");
+    let i100 = llegadas.iter().position(|&p| p == (100, 20)).expect("llega al de la derecha");
+    let i20 = llegadas.iter().position(|&p| p == (20, 20)).expect("llega al de la izquierda");
+    assert!(i100 < i20, "{llegadas:?}");
+    assert_eq!(a.dxf_n_puntos_op, puntos_op, "los agujeros de la vista previa no se suman a los del programa");
+    // Elegir también el del medio (en el diálogo) la rearma.
+    a.ventana_operacion.grupo.op_mut(0).unwrap().agujeros.alternar(huella_punto(motor::q64::Punto2::de_enteros(60, 20)));
+    assert!(a.armar_previa());
+    assert!(a.previa.trazos().iter().any(|t| t.rapido && t.b.x.redondear() == 60 && t.b.y.redondear() == 20));
+    tecla(&mut a, codigo::ESC);
+    assert!(!a.sucias()[0], "Esc no se lleva lo elegido en el diálogo");
+    a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
+    a.modal = Modal::Ninguno;
+    assert_eq!(a.editor.texto(), &programa[..], "el programa no cambia por mirar la vista previa");
 }

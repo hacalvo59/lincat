@@ -1,6 +1,7 @@
 //! Lo que el diálogo dibuja encima de sus hojas: es dibujo de la operación, no son controles. El
 //! esquema en vivo de la entrada y la salida, los agujeros sobre la pieza (con su orden: se
-//! eligen con un clic) y el dibujo de las alturas de enlace; y las marcas del árbol de páginas.
+//! eligen con un clic), el dibujo de las alturas de enlace y la vista previa del recorrido; y las
+//! marcas del árbol de páginas.
 
 use super::{a_pantalla, q, Dibujo, Pagina, VentanaOperacion, PAGINAS};
 use crate::config::TextoFijo;
@@ -38,6 +39,7 @@ impl VentanaOperacion<'_> {
             Pagina::EntradaSalida => self.dibujar_esquema_guias(s, p, &self.op().op.contorno.entrada_salida),
             Pagina::Geometria => self.dibujar_agujeros(s, p, dib),
             Pagina::Enlace => self.dibujar_alturas(s, p),
+            Pagina::Vista => self.dibujar_recorrido(s, p, dib),
             _ => {}
         }
     }
@@ -181,6 +183,41 @@ impl VentanaOperacion<'_> {
             let mut t: TextoFijo<96> = TextoFijo::vacio();
             let _ = write!(t, "Se ven los primeros {n} de {total}.");
             dibujar_texto_con(&sp, plano.x + 12, plano.bottom() as i32 - 24, t.como_str(), &Fuente::PEQUENA, p.texto_tenue);
+        }
+    }
+
+    /// La vista previa: el material y el recorrido desde arriba, los cortes en el acento y los
+    /// rápidos tenues; debajo, el error o que no entró todo.
+    fn dibujar_recorrido(&self, s: &Surface, p: &Paleta, dib: &Dibujo) {
+        let plano = self.rect_previa();
+        s.fill_rounded_rect(plano, 8, p.vista);
+        let sp = s.con_recorte(plano);
+        let mut caja = (Q64::CERO, Q64::CERO, Q64::UNO, Q64::UNO);
+        for (k, t) in dib.recorrido.iter().enumerate() {
+            let c = super::caja_de(&[t.a, t.b]);
+            caja = if k == 0 { c } else { (caja.0.min(c.0), caja.1.min(c.1), caja.2.max(c.2), caja.3.max(c.3)) };
+        }
+        if dib.material.0 > Q64::CERO && dib.material.1 > Q64::CERO {
+            let m = (Q64::CERO, Q64::CERO, dib.material.0, dib.material.1);
+            caja = if dib.recorrido.is_empty() { m } else { (caja.0.min(m.0), caja.1.min(m.1), caja.2.max(m.2), caja.3.max(m.3)) };
+            let a = a_pantalla(plano, caja, Punto2::new(Q64::CERO, dib.material.1));
+            let b = a_pantalla(plano, caja, Punto2::new(dib.material.0, Q64::CERO));
+            let r = Rect::new(a.x, a.y, (b.x - a.x).max(1) as u32, (b.y - a.y).max(1) as u32);
+            sp.fill_rect(r, mezclar(p.texto_tenue, p.vista, 40));
+            sp.stroke_rect(r, 1, mezclar(p.texto_tenue, p.vista, 140));
+        }
+        let rapido = mezclar(p.texto_tenue, p.vista, 120);
+        // Primero los rápidos, así los cortes quedan encima.
+        for corte in [false, true] {
+            for t in dib.recorrido.iter().filter(|t| t.rapido != corte) {
+                let (a, b) = (a_pantalla(plano, caja, t.a), a_pantalla(plano, caja, t.b));
+                sp.draw_line(a.x, a.y, b.x, b.y, if corte { p.acento } else { rapido });
+            }
+        }
+        let aviso = if dib.recorrido.is_empty() && dib.aviso_recorrido.is_empty() { "Esta operación no tiene recorrido." } else { dib.aviso_recorrido };
+        if !aviso.is_empty() {
+            let color = if dib.recorrido.is_empty() { p.destructivo } else { p.texto_tenue };
+            dibujar_texto_con(&sp, plano.x + 12, plano.bottom() as i32 - 24, aviso, &Fuente::PEQUENA, color);
         }
     }
 

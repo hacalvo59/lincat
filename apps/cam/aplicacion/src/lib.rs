@@ -34,6 +34,7 @@ pub mod render3d;
 pub mod trayectorias;
 pub mod paneles;
 pub mod proceso_ui;
+pub mod previa;
 pub mod propiedades_grupo;
 
 use barras::{BarraChica, BarraEnsamble, BarraRapida};
@@ -326,6 +327,9 @@ pub struct Memoria<'a> {
     pub archivos_entradas: &'a mut [componentes::dialogo::Entrada],
     /// Los tensores de la cinta y de los campos de texto de los diálogos (al menos [`CAMPOS`]).
     pub campos: &'a mut [rustgraph_logica::TensorWidget],
+    /// La vista previa del recorrido en el diálogo de operación (hasta [`previa::MAX_TRAMOS`]
+    /// tramos; con menos, se ve hasta donde entra y lo dice).
+    pub previa: &'a mut [previa::Trazo],
 }
 
 /// Cuántos tensores del catálogo (unos 4 KB cada uno) llevan la cinta, las barras chicas, la
@@ -463,6 +467,8 @@ pub struct App<'a> {
     /// Propiedades del grupo de máquina (Archivos, Herramientas, Stock).
     ventana_propiedades: propiedades_grupo::VentanaPropiedades<'a>,
     ventana_operacion: dialogo_operacion::VentanaOperacion<'a>,
+    /// El recorrido de la operación del diálogo, con lo que se está editando.
+    previa: previa::Previa<'a>,
     dxf_texto: &'a mut [u8],
     dxf_elementos: &'a mut [Elemento],
     dxf_contornos: &'a mut [Contorno],
@@ -488,6 +494,9 @@ pub struct App<'a> {
     /// Puntos agregados después de los del dibujo: los agujeros elegidos a mano
     /// de cada perforado del gestor (una capa «#AGUJEROS k» por operación).
     dxf_n_puntos_op: usize,
+    /// Las operaciones del gestor (un bit cada una) que van al proceso con su capa
+    /// «#AGUJEROS k»: al generar quedan al día aunque su capa ya no se llame igual.
+    ops_con_elegidos: u32,
     /// La tabla de radios del control (registro D = número T) para simular G41/G42.
     radios: [Q64; cam_biblioteca::trayectoria::MAX_REGISTROS_D],
     dxf_ignoradas: u32,
@@ -643,6 +652,7 @@ impl<'a> App<'a> {
             biblioteca: Biblioteca::de_fabrica(),
             ventana_herramientas: VentanaHerramientas::nueva(Teclado::nuevo(config.teclado), tomar(&mut campos, herramientas::CAMPOS)),
             ventana_operacion: dialogo_operacion::VentanaOperacion::nueva(Teclado::nuevo(config.teclado), gestor::GrupoMaquina::nuevo(gestor::TipoMaquina::Fresadora, Proceso::default().setup), tomar(&mut campos, dialogo_operacion::CAMPOS)),
+            previa: previa::Previa::nueva(m.previa),
             ventana_propiedades: propiedades_grupo::VentanaPropiedades::nueva(Teclado::nuevo(config.teclado), gestor::GrupoMaquina::nuevo(gestor::TipoMaquina::Fresadora, Proceso::default().setup), Proceso::default().material, tomar(&mut campos, propiedades_grupo::CAMPOS)),
             dxf_texto: m.dxf_texto,
             dxf_elementos: m.dxf_elementos,
@@ -665,6 +675,7 @@ impl<'a> App<'a> {
             dxf_n_elementos: 0,
             dxf_n_puntos: 0,
             dxf_n_puntos_op: 0,
+            ops_con_elegidos: 0,
             radios: [Q64::CERO; cam_biblioteca::trayectoria::MAX_REGISTROS_D],
             dxf_ignoradas: 0,
             dxf_ruta: Ruta::vacia(),
@@ -1138,6 +1149,7 @@ impl<'a> App<'a> {
         self.dxf_n_elementos = ne;
         self.dxf_n_puntos = np;
         self.dxf_n_puntos_op = 0;
+        self.ops_con_elegidos = 0;
         self.dxf_ignoradas = ignoradas;
         self.dxf_ruta = ruta;
         self.dxf_cargado = true;
@@ -1398,6 +1410,8 @@ impl<'a> App<'a> {
         }
         self.ventana_operacion.abrir(&g, i, pagina);
         self.modal = Modal::Operacion;
+        self.previa.olvidar();
+        self.armar_previa();
         self.sucio = true;
     }
 
@@ -1578,7 +1592,17 @@ impl<'a> App<'a> {
     /// elegido, van a una capa propia después de los puntos del dibujo.
     fn agujeros_elegidos(&mut self, proceso: &mut Proceso, mascara: u32) -> Result<(), TextoFijo<160>> {
         self.dxf_n_puntos_op = 0;
+        self.ops_con_elegidos = 0;
         let Some(g) = self.gestor else { return Ok(()) };
+        (self.dxf_n_puntos_op, self.ops_con_elegidos) = self.poner_agujeros_elegidos(&g, proceso, mascara, 0, "#AGUJEROS")?;
+        Ok(())
+    }
+
+    /// Lo de `agujeros_elegidos` con el grupo `g`: los puntos van desde `desde` después de los
+    /// del dibujo, en capas «`prefijo` k». Devuelve cuántos puso y qué operaciones (un bit cada una) cambiaron de capa.
+    fn poner_agujeros_elegidos(&mut self, g: &gestor::GrupoMaquina, proceso: &mut Proceso, mascara: u32, desde: usize, prefijo: &str) -> Result<(usize, u32), TextoFijo<160>> {
+        let mut puestos = 0usize;
+        let mut ops = 0u32;
         let (ne, np) = (self.dxf_n_elementos, self.dxf_n_puntos);
         for (k, i) in g.indices_en_proceso(mascara).enumerate() {
             let o = &g.ops()[i];
@@ -1587,7 +1611,7 @@ impl<'a> App<'a> {
                 continue;
             }
             let mut nombre: TextoFijo<32> = TextoFijo::vacio();
-            let _ = write!(nombre, "#AGUJEROS {k}");
+            let _ = write!(nombre, "{prefijo} {k}");
             let nombre = cam_biblioteca::nombre::Nombre::nuevo(nombre.como_str());
             let mut faltan = 0;
             for &h in elegidos {
@@ -1601,12 +1625,12 @@ impl<'a> App<'a> {
                     faltan += 1;
                     continue;
                 };
-                let j = np + self.dxf_n_puntos_op;
+                let j = np + desde + puestos;
                 if j >= self.dxf_puntos.len() {
                     return Err(TextoFijo::de("No entran todos los agujeros elegidos en la memoria de puntos."));
                 }
                 self.dxf_puntos[j] = PuntoCapa { p, capa: nombre };
-                self.dxf_n_puntos_op += 1;
+                puestos += 1;
             }
             if faltan > 0 {
                 let mut t: TextoFijo<160> = TextoFijo::vacio();
@@ -1616,9 +1640,53 @@ impl<'a> App<'a> {
             // «Como en el dibujo» = en el orden en que se eligieron.
             if let Some(op) = proceso.operacion_mut(k) {
                 op.capa = nombre;
+                ops |= 1 << i;
             }
         }
-        Ok(())
+        Ok((puestos, ops))
+    }
+
+    /// Arma la vista previa del recorrido de la operación del diálogo, si se ve su página y
+    /// cambió algo (sus parámetros, su geometría o el material). Se genera como el programa de
+    /// verdad, solo esa operación (aunque esté desactivada), con los agujeros elegidos en el
+    /// diálogo puestos después de los del gestor. Dice si la volvió a armar.
+    fn armar_previa(&mut self) -> bool {
+        if !matches!(self.modal, Modal::Operacion) || self.ventana_operacion.pagina() != dialogo_operacion::Pagina::Vista {
+            return false;
+        }
+        let i = self.ventana_operacion.indice;
+        let mut g = self.ventana_operacion.grupo;
+        let Some(o) = g.op_mut(i) else { return false };
+        o.op.activa = true;
+        let o = g.ops()[i];
+        let (ne, np) = (self.dxf_n_elementos, self.dxf_n_puntos);
+        let geometria = gestor::huella_capa(&self.dxf_elementos[..ne], &self.dxf_puntos[..np], &g.agujeros_de(&o).0);
+        let material = self.proceso.material;
+        let huella = g.huella(i, geometria, &material);
+        if self.previa.vigente(huella) {
+            return false;
+        }
+        if o.huerfana {
+            self.previa.fallo(huella, "La geometría de esta operación ya no está en el trabajo.");
+            return true;
+        }
+        let mascara = 1u32 << i;
+        let mut proceso = g.a_proceso_de(material, mascara);
+        let desde = self.dxf_n_puntos_op;
+        let extra = match self.poner_agujeros_elegidos(&g, &mut proceso, mascara, desde, "#PREVIA") {
+            Ok((n, _)) => n,
+            Err(t) => {
+                self.previa.fallo(huella, t.como_str());
+                return true;
+            }
+        };
+        let radios = g.radios(&self.biblioteca, mascara).unwrap_or([Q64::CERO; cam_biblioteca::trayectoria::MAX_REGISTROS_D]);
+        let biblioteca = self.biblioteca;
+        let decimales = self.config.corte.decimales;
+        let corrimiento = proceso.desplazamiento();
+        let (elementos, contornos, puntos) = (&mut self.dxf_elementos[..ne], &mut *self.dxf_contornos, &mut self.dxf_puntos[..np + desde + extra]);
+        self.previa.armar(huella, &radios, corrimiento, |salida| generar_proceso(elementos, contornos, puntos, &proceso, &biblioteca, decimales, salida).map(|_| ()));
+        true
     }
 
     /// ¿La operación `i` del gestor está sucia respecto del último dibujo
@@ -2257,7 +2325,7 @@ impl<'a> App<'a> {
                 if self.dxf_del_diseno {
                     if let Some(g) = self.gestor.as_mut() {
                         let ops = g.ops();
-                        let entro: [bool; gestor::MAX_OPS] = core::array::from_fn(|i| ops.get(i).is_some_and(|o| o.op.activa && proceso.operaciones.iter().any(|c| c.capa.como_str().eq_ignore_ascii_case(o.op.capa.como_str()))));
+                        let entro: [bool; gestor::MAX_OPS] = core::array::from_fn(|i| ops.get(i).is_some_and(|o| o.op.activa && (proceso.operaciones.iter().any(|c| c.capa.como_str().eq_ignore_ascii_case(o.op.capa.como_str())) || usa_elegidos && self.ops_con_elegidos >> i & 1 == 1)));
                         g.marcar_generadas(&proceso.material, |i| huellas[i], |i| entro[i]);
                     }
                 }
@@ -3157,7 +3225,7 @@ impl<'a> App<'a> {
                 return;
             }
             Modal::Operacion => {
-                let (c, r) = self.ventana_operacion.procesar(ev, self.area_herramientas_ventana(), &self.biblioteca, &dialogo_operacion::Dibujo { elementos: &self.dxf_elementos[..self.dxf_n_elementos], puntos: &self.dxf_puntos[..self.dxf_n_puntos], material: (self.proceso.material.largo, self.proceso.material.ancho) });
+                let (c, r) = self.ventana_operacion.procesar(ev, self.area_herramientas_ventana(), &self.biblioteca, &dialogo_operacion::Dibujo { elementos: &self.dxf_elementos[..self.dxf_n_elementos], puntos: &self.dxf_puntos[..self.dxf_n_puntos], material: (self.proceso.material.largo, self.proceso.material.ancho), recorrido: self.previa.trazos(), aviso_recorrido: self.previa.aviso() });
                 self.sucio |= c;
                 match r {
                     Some(dialogo_operacion::RespuestaOperacion::Aceptar) => {
@@ -3168,6 +3236,7 @@ impl<'a> App<'a> {
                     Some(dialogo_operacion::RespuestaOperacion::Cancelar) => self.modal = Modal::Ninguno,
                     None => {}
                 }
+                self.sucio |= self.armar_previa();
                 self.editor_modificadores(ev);
                 return;
             }
@@ -3532,7 +3601,7 @@ impl<'a> App<'a> {
             }
             Modal::Operacion => {
                 let a = self.area_herramientas_ventana();
-                self.ventana_operacion.dibujar(s, &p, a, &self.biblioteca, &dialogo_operacion::Dibujo { elementos: &self.dxf_elementos[..self.dxf_n_elementos], puntos: &self.dxf_puntos[..self.dxf_n_puntos], material: (self.proceso.material.largo, self.proceso.material.ancho) });
+                self.ventana_operacion.dibujar(s, &p, a, &self.biblioteca, &dialogo_operacion::Dibujo { elementos: &self.dxf_elementos[..self.dxf_n_elementos], puntos: &self.dxf_puntos[..self.dxf_n_puntos], material: (self.proceso.material.largo, self.proceso.material.ancho), recorrido: self.previa.trazos(), aviso_recorrido: self.previa.aviso() });
             }
             Modal::Proceso => {
                 let a = self.area_herramientas_ventana();

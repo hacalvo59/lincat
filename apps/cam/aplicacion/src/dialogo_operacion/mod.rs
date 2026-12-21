@@ -57,9 +57,11 @@ pub enum Pagina {
     Refrigerante,
     /// Los agujeros del perforado: de qué operación salen y cuáles (a mano).
     Geometria,
+    /// El recorrido con lo que se está editando, visto desde arriba.
+    Vista,
 }
 
-const PAGINAS: [(Pagina, &str); 7] = [
+const PAGINAS: [(Pagina, &str); 8] = [
     (Pagina::Tipo, "Tipo de trayectoria"),
     (Pagina::Herramienta, "Herramienta"),
     (Pagina::Corte, "Parámetros de corte"),
@@ -67,6 +69,7 @@ const PAGINAS: [(Pagina, &str); 7] = [
     (Pagina::Enlace, "Parámetros de enlace"),
     (Pagina::Refrigerante, "Refrigerante"),
     (Pagina::Geometria, "Geometría"),
+    (Pagina::Vista, "Vista previa"),
 ];
 
 /// Dónde está la página en el árbol.
@@ -83,10 +86,14 @@ pub struct Dibujo<'a> {
     /// Largo y ancho del material (el cero del dibujo en su esquina), para
     /// dibujar los agujeros sobre la pieza.
     pub material: (Q64, Q64),
+    /// El recorrido de la operación con lo que se está editando (la página Vista previa) y lo
+    /// que hay que decir de él (un error, o que no entró todo).
+    pub recorrido: &'a [crate::previa::Trazo],
+    pub aviso_recorrido: &'a str,
 }
 
 impl Dibujo<'_> {
-    pub const VACIO: Dibujo<'static> = Dibujo { elementos: &[], puntos: &[], material: (Q64::CERO, Q64::CERO) };
+    pub const VACIO: Dibujo<'static> = Dibujo { elementos: &[], puntos: &[], material: (Q64::CERO, Q64::CERO), recorrido: &[], aviso_recorrido: "" };
 
     /// La caja que se dibuja: el material y los agujeros.
     fn caja(&self, v: &[Punto2]) -> (Q64, Q64, Q64, Q64) {
@@ -526,6 +533,11 @@ impl<'a> VentanaOperacion<'a> {
         self.sin_foco();
     }
 
+    /// La página que se ve.
+    pub fn pagina(&self) -> Pagina {
+        self.pagina
+    }
+
     pub fn error(&self) -> &str {
         self.error.como_str()
     }
@@ -631,6 +643,7 @@ impl<'a> VentanaOperacion<'a> {
             Pagina::Refrigerante => a.op.refrigerante != b.op.refrigerante,
             Pagina::Geometria => a.agujeros != b.agujeros,
             Pagina::EntradaSalida => a.op.contorno.entrada_salida != b.op.contorno.entrada_salida,
+            Pagina::Vista => false,
         }
     }
 
@@ -1014,11 +1027,11 @@ impl<'a> VentanaOperacion<'a> {
 
     /// La hoja de la página elegida (ninguna si la página no aplica a esta operación).
     fn hoja_activa(&self) -> Option<Id> {
-        if !self.aplica(self.pagina) {
+        if !self.aplica(self.pagina) || self.pagina == Pagina::Vista {
             return None;
         }
         Some(match self.pagina {
-            Pagina::Tipo | Pagina::Herramienta | Pagina::Refrigerante | Pagina::Geometria => Id::General,
+            Pagina::Tipo | Pagina::Herramienta | Pagina::Refrigerante | Pagina::Geometria | Pagina::Vista => Id::General,
             Pagina::EntradaSalida => Id::Guias,
             Pagina::Enlace => Id::Enlace,
             Pagina::Corte => match self.op().op.tipo {
@@ -1443,6 +1456,13 @@ impl<'a> VentanaOperacion<'a> {
     fn rect_comp_punta(&self) -> Rect {
         Rect::new(self.x_derecha() + 170, self.area.y + 307, 20, 20)
     }
+    /// Donde se dibuja la vista previa del recorrido: todo lo de la derecha.
+    fn rect_previa(&self) -> Rect {
+        let x = self.x_derecha();
+        let y = self.area.y + 70;
+        Rect::new(x, y, (self.area.right() as i32 - 16 - x).max(40) as u32, (self.area.bottom() as i32 - 120 - y).max(40) as u32)
+    }
+
     fn rect_plano(&self) -> Rect {
         let x = self.x_derecha();
         let y = self.area.y + 186;
