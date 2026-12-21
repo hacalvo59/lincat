@@ -152,7 +152,7 @@ pub(super) fn textos(v: &VentanaOperacion, n_agujeros: usize) -> [TextoFijo<160>
 
 /// Las opciones y las filas de la hoja.
 pub(super) struct Opciones {
-    herramientas: [TextoFijo<96>; MAX_LISTA],
+    pub(super) herramientas: [TextoFijo<160>; MAX_LISTA],
     agujeros: [TextoFijo<128>; MAX_OPS + 2],
 }
 
@@ -178,6 +178,21 @@ pub(super) fn opciones(v: &VentanaOperacion, bib: &Biblioteca) -> Opciones {
         let mut b = [0u8; 48];
         let _ = write!(o.herramientas[k], "T{}   {}   Ø{}   ·   ", h.numero_t, h.herramienta.nombre.como_str(), h.herramienta.diametro.escribir_corto(3, &mut b));
         let _ = write!(o.herramientas[k], "{} mm/min   {} rpm", h.corte.avance.escribir_corto(3, &mut b), h.corte.rpm);
+        // Lo del taller: de dónde salen las rpm y el avance, y su comentario.
+        if let Some(vc) = h.corte.vc {
+            let _ = write!(o.herramientas[k], "   (Vc {}", vc.escribir_corto(3, &mut b));
+            match h.corte.fz {
+                Some(fz) => {
+                    let _ = write!(o.herramientas[k], ", fz {})", fz.escribir_corto(3, &mut b));
+                }
+                None => o.herramientas[k].agregar(")"),
+            }
+        } else if let Some(fz) = h.corte.fz {
+            let _ = write!(o.herramientas[k], "   (fz {})", fz.escribir_corto(3, &mut b));
+        }
+        if !h.comentario.esta_en_blanco() {
+            let _ = write!(o.herramientas[k], "   ·   {}", h.comentario.como_str());
+        }
     }
     let (cand, m, _, no_esta) = v.origenes_de_agujeros();
     o.agujeros[0] = TextoFijo::de("Esta operación");

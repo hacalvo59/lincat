@@ -578,3 +578,21 @@ fn tab_recorre_los_campos_de_la_pagina() {
     tecla(&mut v, 2); // «1»
     assert_eq!(v.texto(f).como_str(), "1");
 }
+
+#[test]
+fn la_lista_de_herramientas_dice_vc_fz_y_comentario() {
+    let v = ventana();
+    let mut b = Biblioteca::de_fabrica();
+    let mut f = *b.buscar(1).unwrap();
+    f.corte.vc = Some(Q64::de_entero(226));
+    f.corte.fz = Some(Q64::de_fraccion(33, 1000));
+    f.comentario = cam_biblioteca::nombre::Nombre::nuevo("metal duro");
+    b.reemplazar(1, f).unwrap();
+    let o = super::general::opciones(&v, &b);
+    let (l, _) = v.lista(&b);
+    let k = l.iter().position(|&t| t == 1).unwrap();
+    assert_eq!(o.herramientas[k].como_str(), "T1   Fresa plana 6   Ø6   ·   791.34 mm/min   11990 rpm   (Vc 226, fz 0.033)   ·   metal duro");
+    // Sin Vc, fz ni comentario, como siempre.
+    let k2 = l.iter().position(|&t| t == 2).unwrap();
+    assert_eq!(o.herramientas[k2].como_str(), "T2   Fresa plana 3   Ø3   ·   600 mm/min   18000 rpm");
+}

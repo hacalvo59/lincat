@@ -887,6 +887,7 @@ fn generar_trasladado(
             rpm: f.corte.rpm,
             decimales,
             herramienta: Some((f.numero_t, f.herramienta.nombre)),
+            comentario_herramienta: f.comentario,
             rampa: f.herramienta.entrada != crate::herramienta::Entrada::Directa,
             puentes: if matches!(op.tipo, TipoOperacion::ContornoExterior | TipoOperacion::ContornoInterior) { op.puentes.min(MAX_PUENTES) } else { 0 },
             espesor: proceso.material.espesor,
@@ -1725,6 +1726,20 @@ mod tests {
         let primero: Vec<&str> = g[ini..fin].lines().skip_while(|l| !l.starts_with("G0 X")).skip(1).take_while(|l| !l.starts_with("G0 X")).collect();
         // Broca de paso 2 y punta 1,5: 5 + 1,5 = 6,5 en tres pasos y medio.
         assert_eq!(primero, ["G1 Z-2 F120", "G0 Z1", "G0 Z-1.5", "G1 Z-4", "G0 Z1", "G0 Z-3.5", "G1 Z-6", "G0 Z1", "G0 Z-5.5", "G1 Z-6.5", "G0 Z5"], "{}", &g[ini..fin]);
+    }
+
+    #[test]
+    fn el_comentario_y_los_datos_del_taller_van_al_programa() {
+        let (e, p) = dibujo();
+        let mut b = Biblioteca::de_fabrica();
+        let mut f = *b.buscar(4).unwrap();
+        f.comentario = Nombre::nuevo("metal duro");
+        f.corte.vc = Some(Q64::de_entero(47));
+        b.reemplazar(4, f).unwrap();
+        let pr = Proceso::proponer(&e, &p, &b);
+        let (g, _) = generar(&pr, &b).unwrap();
+        // Vc 47 con la broca de 5: 47000 / (π · 5) = 2992 rpm.
+        assert!(g.contains("(T4 Broca 5 - metal duro)\nT4 M6\nM3 S2992\n"), "{g}");
     }
 
     #[test]

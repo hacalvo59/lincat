@@ -60,6 +60,8 @@ pub struct ParametrosCorte {
     pub decimales: u32,
     /// Herramienta (número T y nombre): emite el cambio "T… M6" y un comentario.
     pub herramienta: Option<(u32, fijos::nombre::Nombre)>,
+    /// Lo que el taller anota de la herramienta: va en el comentario del cambio, tras el nombre.
+    pub comentario_herramienta: fijos::nombre::Nombre,
     /// Bajar en rampa a lo largo del camino (no en vertical).
     pub rampa: bool,
     /// Puentes por contorno de pieza en los cortes que la sueltan (0 = ninguno).
@@ -310,6 +312,7 @@ impl Default for ParametrosCorte {
             rpm: 12_000,
             decimales: 3,
             herramienta: None,
+            comentario_herramienta: fijos::nombre::Nombre::nuevo(""),
             rampa: true,
             puentes: 0,
             espesor: Q64::CERO,
@@ -603,9 +606,10 @@ impl<F: FnMut(&[u8])> Escritor<F> {
             let mut b = [0u8; 12];
             let n = codigo_g::trayectoria::escribir_entero(t, &mut b);
             let num = core::str::from_utf8(&b[..n]).unwrap_or("0");
-            let mut linea = [0u8; 64];
+            let mut linea = [0u8; 96];
             let mut k = 0;
-            for parte in ["T", num, " ", nombre.como_str()] {
+            let (guion, comentario) = if p.comentario_herramienta.esta_en_blanco() { ("", "") } else { (" - ", p.comentario_herramienta.como_str()) };
+            for parte in ["T", num, " ", nombre.como_str(), guion, comentario] {
                 let bytes = parte.as_bytes();
                 let m = bytes.len().min(linea.len() - k);
                 linea[k..k + m].copy_from_slice(&bytes[..m]);
@@ -1502,6 +1506,10 @@ mod tests {
         assert!(g.contains("\n(T3 Fresa -plana- 6)\nT3 M6\nM3 S12000\n"), "{g}");
         // El intérprete lo acepta (T y M no mueven nada).
         resumir(g.as_bytes(), ConfiguracionSimulacion::default(), Punto3::ORIGEN, Q64::CERO).unwrap();
+        // El comentario del taller va tras el nombre.
+        let p = ParametrosCorte { comentario_herramienta: fijos::nombre::Nombre::nuevo("metal duro"), ..p };
+        let (g, _) = generar_texto(&mut e, &[], &p).unwrap();
+        assert!(g.contains("\n(T3 Fresa -plana- 6 - metal duro)\nT3 M6\n"), "{g}");
     }
 
     #[test]

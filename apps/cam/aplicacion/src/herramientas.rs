@@ -6,10 +6,13 @@
 //! muestra el motivo y la ficha queda como estaba.
 //!
 //! Es una tabla del catálogo: el fondo, el título, los seis botones (los que no tienen sentido
-//! se apagan), la lista de la biblioteca (sus filas las da la ventana), los diecisiete
+//! se apagan), la lista de la biblioteca (sus filas las da la ventana), los veintiún
 //! controles (campos de una línea y listas desplegables, con su nombre al lado; las medidas de
 //! la punta se ven según el tipo de punta) y el renglón de abajo (la ayuda o el error). El foco
 //! pasa con Tab; Enter en un campo pasa al siguiente.
+//!
+//! Vc y fz son optativos (vacíos, no se usan): con Vc las rpm salen solas y con fz el avance;
+//! sus campos muestran lo calculado. No hay topes ni avisos: son datos del taller.
 
 use crate::config::TextoFijo;
 use core::fmt::Write;
@@ -53,9 +56,13 @@ enum Control {
     PasoZ,
     CorrectorH,
     CorrectorD,
+    Filos,
+    Vc,
+    Fz,
+    Comentario,
 }
 
-const CONTROLES: [Control; 17] = [
+const CONTROLES: [Control; 21] = [
     Control::Numero,
     Control::Nombre,
     Control::Tipo,
@@ -73,6 +80,10 @@ const CONTROLES: [Control; 17] = [
     Control::PasoZ,
     Control::CorrectorH,
     Control::CorrectorD,
+    Control::Filos,
+    Control::Vc,
+    Control::Fz,
+    Control::Comentario,
 ];
 
 impl Control {
@@ -95,6 +106,10 @@ impl Control {
             Control::PasoZ => "Paso Z (mm)",
             Control::CorrectorH => "Corrector H",
             Control::CorrectorD => "Corrector D",
+            Control::Filos => "Filos",
+            Control::Vc => "Vc (m/min)",
+            Control::Fz => "fz (mm/filo)",
+            Control::Comentario => "Comentario",
         }
     }
 
@@ -114,6 +129,10 @@ impl Control {
             Control::PasoZ => 10,
             Control::CorrectorH => 11,
             Control::CorrectorD => 12,
+            Control::Filos => 13,
+            Control::Vc => 14,
+            Control::Fz => 15,
+            Control::Comentario => 16,
             _ => return None,
         })
     }
@@ -190,16 +209,16 @@ mod fila {
     /// Cancelar, Guardar, Nueva, Duplicar, Borrar, Usar.
     pub const BOTONES: u8 = 2;
     pub const LISTA: u8 = 8;
-    /// Los diecisiete controles, en el orden de `CONTROLES`.
+    /// Los veintiún controles, en el orden de `CONTROLES`.
     pub const CONTROLES: u8 = 9;
     /// Sus nombres, en el mismo orden.
-    pub const NOMBRES: u8 = 26;
-    pub const AYUDA: u8 = 43;
-    pub const ERROR: u8 = 44;
+    pub const NOMBRES: u8 = CONTROLES + super::CONTROLES.len() as u8;
+    pub const AYUDA: u8 = NOMBRES + super::CONTROLES.len() as u8;
+    pub const ERROR: u8 = AYUDA + 1;
 }
 
 /// Cuántos tensores lleva (los da `main`).
-pub const CAMPOS: usize = 45;
+pub const CAMPOS: usize = fila::ERROR as usize + 1;
 const N: usize = CAMPOS;
 /// Las opciones de las cuatro listas desplegables.
 const O: usize = TIPOS_UI.len() + PUNTAS_UI.len() + LATERAL_UI.len() + ENTRADA_UI.len();
@@ -416,8 +435,8 @@ impl<'a> VentanaHerramientas<'a> {
     fn cargar_controles(&mut self) {
         self.error = TextoFijo::vacio();
         let Some(f) = self.ficha() else {
-            for e in 0..CAMPOS as u8 {
-                self.poner_texto(e, "");
+            for e in CONTROLES.iter().filter_map(|c| c.campo()) {
+                self.poner_texto(e as u8, "");
             }
             return;
         };
@@ -427,7 +446,8 @@ impl<'a> VentanaHerramientas<'a> {
             TipoPunta::Esferica { radio } => (radio, Q64::de_entero(90), Q64::UNO),
             TipoPunta::Pasante { angulo, longitud } => (h.diametro.mul(Q64::MEDIO), angulo, longitud),
         };
-        let textos: [TextoFijo<32>; 13] = [
+        let opcional = |v: Option<Q64>| v.map_or(TextoFijo::vacio(), texto_q);
+        let textos: [TextoFijo<32>; 17] = [
             texto_u(f.numero_t),
             TextoFijo::de(h.nombre.como_str()),
             texto_q(h.diametro),
@@ -441,12 +461,17 @@ impl<'a> VentanaHerramientas<'a> {
             texto_q(f.corte.paso_z),
             texto_u(f.corrector_h),
             texto_u(f.corrector_d),
+            texto_u(f.corte.filos),
+            opcional(f.corte.vc),
+            opcional(f.corte.fz),
+            TextoFijo::de(f.comentario.como_str()),
         ];
         for (e, t) in textos.iter().enumerate() {
             self.poner_texto(e as u8, t.como_str());
         }
-        // El nombre puede ser más largo que 32: se toma entero.
+        // El nombre y el comentario pueden ser más largos que 32: se toman enteros.
         self.poner_texto(1, h.nombre.como_str());
+        self.poner_texto(16, f.comentario.como_str());
         self.poner_indice(Control::Tipo, TIPOS.iter().position(|(t, _)| *t == h.tipo).unwrap_or(0));
         self.poner_indice(Control::Punta, match h.tipo_punta {
             TipoPunta::Plana => 0,
@@ -470,6 +495,12 @@ impl<'a> VentanaHerramientas<'a> {
         };
         let dec = |c: Control| leer_decimal(self.linea(c.campo().unwrap_or(0) as u8).texto().trim()).ok_or_else(|| mal(c));
         let ent = |c: Control| self.linea(c.campo().unwrap_or(0) as u8).texto().trim().parse::<u32>().map_err(|_| mal(c));
+        // Vacío: no se usa.
+        let opcional = |c: Control| {
+            let t = self.linea(c.campo().unwrap_or(0) as u8);
+            let t = t.texto().trim();
+            if t.is_empty() { Ok(None) } else { leer_decimal(t).map(Some).ok_or_else(|| mal(c)) }
+        };
         let tipo_punta = match self.indice(Control::Punta) {
             0 => TipoPunta::Plana,
             1 => TipoPunta::Esferica { radio: dec(Control::PuntaRadio)? },
@@ -487,9 +518,18 @@ impl<'a> VentanaHerramientas<'a> {
         Ok(Ficha {
             numero_t: ent(Control::Numero)?,
             herramienta,
-            corte: DatosCorte { avance: dec(Control::Avance)?, avance_z: dec(Control::AvanceZ)?, rpm: ent(Control::Rpm)?, paso_z: dec(Control::PasoZ)? },
+            corte: DatosCorte {
+                avance: dec(Control::Avance)?,
+                avance_z: dec(Control::AvanceZ)?,
+                rpm: ent(Control::Rpm)?,
+                paso_z: dec(Control::PasoZ)?,
+                filos: ent(Control::Filos)?,
+                vc: opcional(Control::Vc)?,
+                fz: opcional(Control::Fz)?,
+            },
             corrector_h: ent(Control::CorrectorH)?,
             corrector_d: ent(Control::CorrectorD)?,
+            comentario: Nombre::nuevo(self.linea(16).texto().trim()),
         })
     }
 
@@ -501,6 +541,15 @@ impl<'a> VentanaHerramientas<'a> {
                 Ok(()) => {
                     self.error = TextoFijo::vacio();
                     self.elegida = self.biblioteca.posicion(f.numero_t).unwrap_or(0);
+                    // Lo que sale de Vc y fz se ve en su campo.
+                    if let Some(g) = self.ficha() {
+                        if g.corte.vc.is_some() {
+                            self.poner_texto(Control::Rpm.campo().unwrap_or(0) as u8, texto_u(g.corte.rpm).como_str());
+                        }
+                        if g.corte.fz.is_some() {
+                            self.poner_texto(Control::Avance.campo().unwrap_or(0) as u8, texto_q(g.corte.avance).como_str());
+                        }
+                    }
                 }
                 Err(e) => {
                     let mut t: TextoFijo<200> = TextoFijo::vacio();
@@ -586,6 +635,10 @@ impl<'a> VentanaHerramientas<'a> {
             Control::PasoZ => (1, 5),
             Control::CorrectorH => (1, 6),
             Control::CorrectorD => (1, 7),
+            Control::Filos => (0, 8),
+            Control::Comentario => (0, 9),
+            Control::Vc => (1, 8),
+            Control::Fz => (1, 9),
         };
         let etiqueta = 150;
         let x = x0 + col * (ancho_col + 12) + etiqueta;
@@ -608,12 +661,12 @@ impl<'a> VentanaHerramientas<'a> {
         lugares[8] = (fila::LISTA, self.rect_lista());
         for (k, c) in CONTROLES.into_iter().enumerate() {
             let r = self.rect_control(c);
-            lugares[9 + k] = (c.fila(), r);
-            lugares[26 + k] = (c.fila_nombre(), Rect::new(r.x - 150, r.y + 7, 145, Fuente::PEQUENA.alto));
+            lugares[fila::CONTROLES as usize + k] = (c.fila(), r);
+            lugares[fila::NOMBRES as usize + k] = (c.fila_nombre(), Rect::new(r.x - 150, r.y + 7, 145, Fuente::PEQUENA.alto));
         }
         let abajo = Rect::new(area.x + ANCHO_LISTA + 24, area.bottom() as i32 - 40, (area.w as i32 - ANCHO_LISTA - 36).max(0) as u32, Fuente::NORMAL.alto);
-        lugares[43] = (fila::AYUDA, abajo);
-        lugares[44] = (fila::ERROR, abajo);
+        lugares[fila::AYUDA as usize] = (fila::AYUDA, abajo);
+        lugares[fila::ERROR as usize] = (fila::ERROR, abajo);
         for (e, r) in lugares {
             // Cada uno va suelto: siempre entra (la lista de una desplegable, si no cabe hasta
             // el pie, queda donde estaba).
@@ -828,6 +881,43 @@ mod tests {
     }
 
     #[test]
+    fn vc_y_fz_ponen_las_rpm_y_el_avance() {
+        let mut v = ventana();
+        let rpm = |v: &VentanaHerramientas| std::string::String::from(v.linea(Control::Rpm.campo().unwrap() as u8).texto());
+        let avance = |v: &VentanaHerramientas| std::string::String::from(v.linea(Control::Avance.campo().unwrap() as u8).texto());
+        assert_eq!(rpm(&v), "12000");
+        // Vc 226 con la fresa de 6: 11990 rpm, y se ve en su campo.
+        escribir(&mut v, Control::Vc, &[3, 3, 7]);
+        assert_eq!(v.error(), "");
+        assert_eq!(v.ficha().unwrap().corte.vc, Some(Q64::de_entero(226)));
+        assert_eq!(v.ficha().unwrap().corte.rpm, 11_990);
+        assert_eq!(rpm(&v), "11990");
+        // fz 0,033 con 2 filos: 0,033 · 2 · 11990 = 791,34 mm/min.
+        escribir(&mut v, Control::Fz, &[11, 51, 11, 4, 4]);
+        assert_eq!(v.error(), "");
+        assert_eq!(avance(&v), "791.34");
+        // Con 3 filos, más avance; con otro diámetro, otras rpm.
+        escribir(&mut v, Control::Filos, &[4]);
+        assert_eq!(avance(&v), "1187.01");
+        escribir(&mut v, Control::Diametro, &[2, 3]);
+        assert_eq!(rpm(&v), "5995");
+        // Vacío: no se usa (las rpm quedan las últimas calculadas: con Vc 2, 53).
+        escribir(&mut v, Control::Vc, &[3, codigo::RETROCESO]);
+        assert_eq!(v.ficha().unwrap().corte.vc, None);
+        assert_eq!(v.ficha().unwrap().corte.rpm, 53);
+        assert_eq!(rpm(&v), "53");
+        // Cero filos no: se dice y la ficha queda.
+        escribir(&mut v, Control::Filos, &[11]);
+        assert!(v.error().contains("filo"), "{}", v.error());
+        assert_eq!(v.ficha().unwrap().corte.filos, 3);
+        escribir(&mut v, Control::Filos, &[3]);
+        // El comentario va a la ficha.
+        escribir(&mut v, Control::Comentario, &[2, 3]);
+        assert_eq!(v.ficha().unwrap().comentario.como_str(), "12");
+        assert_eq!(apretar(&mut v, Boton::Guardar), Some(RespuestaHerramientas::Guardar));
+    }
+
+    #[test]
     fn punta_cambia_los_campos_visibles() {
         let mut v = ventana();
         assert!(!v.visible(Control::PuntaRadio));
@@ -885,9 +975,11 @@ mod tests {
         let mut px = std::vec![0u32; (w * h) as usize];
         // SAFETY: el buffer mide w × h y vive mientras se usa la vista.
         let s = unsafe { Surface::new(px.as_mut_ptr(), w, h, w, 16, 8, 0) };
-        for pa in [Paleta::oscura(), Paleta::clara()] {
+        for pa in [Paleta::clara(), Paleta::oscura()] {
             v.dibujar(&s, &pa, AREA);
         }
+        let capturas = std::env::var("CAPTURAS").unwrap_or_else(|_| "/tmp".into());
+        rustgraph_png::guardar_surface_png(&std::format!("{capturas}/ventana_herramientas.png"), &s).ok();
         // El puntero quieto en el fondo no pide dibujar.
         v.procesar(&Evento::MouseMove(Point2D::new(AREA.x + 500, AREA.bottom() as i32 - 60)), AREA);
         assert!(!v.procesar(&Evento::MouseMove(Point2D::new(AREA.x + 501, AREA.bottom() as i32 - 60)), AREA).0);

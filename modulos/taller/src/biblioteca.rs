@@ -18,7 +18,15 @@
 //! avance_z = 200
 //! rpm = 12000
 //! paso_z = 1
+//! filos = 2
+//! vc = 226                 # opcional, m/min: las rpm salen de acá
+//! fz = 0,033               # opcional, mm por filo: el avance sale de acá
+//! comentario = de metal duro
 //! ```
+//!
+//! Con `vc` las rpm se calculan (rpm = vc · 1000 / (π · Ø)); con `fz`, el avance (avance =
+//! fz · filos · rpm). Sin ellos, rpm y avance son los escritos. No hay topes ni avisos: son
+//! datos del taller y los usa quien maquina.
 //!
 //! Registros fijos, Q64.32, sin alloc. Los decimales aceptan coma o punto.
 
@@ -39,11 +47,36 @@ pub struct DatosCorte {
     pub rpm: u32,
     /// Profundidad por pasada (mm).
     pub paso_z: Q64,
+    /// Cantidad de filos (dientes) de la herramienta.
+    pub filos: u32,
+    /// Velocidad de corte (m/min). Si está, las rpm salen de ella.
+    pub vc: Option<Q64>,
+    /// Avance por filo (mm). Si está, el avance sale de él.
+    pub fz: Option<Q64>,
 }
 
 impl Default for DatosCorte {
     fn default() -> Self {
-        Self { avance: Q64::de_entero(800), avance_z: Q64::de_entero(200), rpm: 12_000, paso_z: Q64::UNO }
+        Self { avance: Q64::de_entero(800), avance_z: Q64::de_entero(200), rpm: 12_000, paso_z: Q64::UNO, filos: 2, vc: None, fz: None }
+    }
+}
+
+impl DatosCorte {
+    /// Pone las rpm (si hay `vc`) y el avance (si hay `fz`) para el diámetro `diametro`. Las
+    /// rpm van redondeadas al entero; si el diámetro no sirve, quedan como estaban.
+    pub fn calcular(&mut self, diametro: Q64) {
+        if let Some(vc) = self.vc {
+            let vuelta = Q64::PI.mul(diametro);
+            if let Some(rpm) = vc.mul(Q64::de_entero(1000)).dividir(vuelta) {
+                let r = rpm.redondear();
+                if r > 0 && r <= u32::MAX as i64 {
+                    self.rpm = r as u32;
+                }
+            }
+        }
+        if let Some(fz) = self.fz {
+            self.avance = fz.mul(Q64::de_entero(self.filos as i64)).mul(Q64::de_entero(self.rpm as i64));
+        }
     }
 }
 
@@ -55,11 +88,19 @@ pub struct Ficha {
     pub corte: DatosCorte,
     pub corrector_h: u32,
     pub corrector_d: u32,
+    /// Lo que el taller anota de la herramienta; va en el programa junto a su nombre.
+    pub comentario: Nombre,
 }
 
 impl Ficha {
     pub fn nueva(numero_t: u32, herramienta: Herramienta) -> Self {
-        Self { numero_t, herramienta, corte: DatosCorte::default(), corrector_h: numero_t, corrector_d: numero_t }
+        Self { numero_t, herramienta, corte: DatosCorte::default(), corrector_h: numero_t, corrector_d: numero_t, comentario: Nombre::nuevo("") }
+    }
+
+    /// La ficha con sus rpm y su avance puestos desde Vc y fz (si los tiene).
+    pub fn calculada(mut self) -> Self {
+        self.corte.calcular(self.herramienta.diametro);
+        self
     }
 
     pub fn validar(&self) -> Result<(), ErrorFicha> {
@@ -67,6 +108,16 @@ impl Ficha {
             return Err(ErrorFicha::NumeroT);
         }
         self.herramienta.validar().map_err(ErrorFicha::Herramienta)?;
+        // Primero Vc y fz: de ellos salen las rpm y el avance.
+        if self.corte.filos == 0 {
+            return Err(ErrorFicha::Filos);
+        }
+        if self.corte.vc.is_some_and(|v| v <= Q64::CERO) {
+            return Err(ErrorFicha::Vc);
+        }
+        if self.corte.fz.is_some_and(|v| v <= Q64::CERO) {
+            return Err(ErrorFicha::Fz);
+        }
         if self.corte.avance <= Q64::CERO || self.corte.avance_z <= Q64::CERO {
             return Err(ErrorFicha::Avance);
         }
@@ -87,6 +138,9 @@ pub enum ErrorFicha {
     Avance,
     Rpm,
     PasoZ,
+    Filos,
+    Vc,
+    Fz,
 }
 
 impl fmt::Display for ErrorFicha {
@@ -97,6 +151,9 @@ impl fmt::Display for ErrorFicha {
             ErrorFicha::Avance => write!(f, "los avances deben ser mayores que cero"),
             ErrorFicha::Rpm => write!(f, "las RPM deben ser mayores que cero"),
             ErrorFicha::PasoZ => write!(f, "el paso en Z no puede ser negativo"),
+            ErrorFicha::Filos => write!(f, "la herramienta tiene que tener al menos un filo"),
+            ErrorFicha::Vc => write!(f, "la velocidad de corte debe ser mayor que cero"),
+            ErrorFicha::Fz => write!(f, "el avance por filo debe ser mayor que cero"),
         }
     }
 }
@@ -171,10 +228,10 @@ impl Biblioteca {
         let v = Herramienta::nueva("Grabador V 90°", TipoHerramienta::Grabador, q(6), q(6), TipoPunta::Pasante { angulo: q(90), longitud: q(3) }, CorteLateral::Si, Entrada::Directa);
         for (t, h, corte) in [
             (1, fresa, DatosCorte::default()),
-            (2, fresa3, DatosCorte { avance: q(600), avance_z: q(150), rpm: 18_000, paso_z: Q64::de_fraccion(1, 2) }),
-            (3, bola, DatosCorte { avance: q(700), avance_z: q(150), rpm: 15_000, paso_z: Q64::de_fraccion(1, 2) }),
-            (4, broca, DatosCorte { avance: q(300), avance_z: q(120), rpm: 3_000, paso_z: q(2) }),
-            (5, v, DatosCorte { avance: q(500), avance_z: q(100), rpm: 18_000, paso_z: Q64::de_fraccion(1, 2) }),
+            (2, fresa3, DatosCorte { avance: q(600), avance_z: q(150), rpm: 18_000, paso_z: Q64::de_fraccion(1, 2), ..DatosCorte::default() }),
+            (3, bola, DatosCorte { avance: q(700), avance_z: q(150), rpm: 15_000, paso_z: Q64::de_fraccion(1, 2), ..DatosCorte::default() }),
+            (4, broca, DatosCorte { avance: q(300), avance_z: q(120), rpm: 3_000, paso_z: q(2), ..DatosCorte::default() }),
+            (5, v, DatosCorte { avance: q(500), avance_z: q(100), rpm: 18_000, paso_z: Q64::de_fraccion(1, 2), ..DatosCorte::default() }),
         ] {
             let _ = b.agregar(Ficha { corte, ..Ficha::nueva(t, h) });
         }
@@ -227,8 +284,10 @@ impl Biblioteca {
         }
     }
 
-    /// Agrega una ficha válida con T no repetido. Queda ordenada por T.
+    /// Agrega una ficha válida con T no repetido (con sus rpm y avance desde Vc y fz). Queda
+    /// ordenada por T.
     pub fn agregar(&mut self, f: Ficha) -> Result<(), TipoErrorBiblioteca> {
+        let f = f.calculada();
         f.validar().map_err(|error| TipoErrorBiblioteca::Ficha { t: f.numero_t, error })?;
         if self.buscar(f.numero_t).is_some() {
             return Err(TipoErrorBiblioteca::TRepetido(f.numero_t));
@@ -244,6 +303,7 @@ impl Biblioteca {
 
     /// Reemplaza la ficha de número `t` (puede cambiar su número si no choca).
     pub fn reemplazar(&mut self, t: u32, f: Ficha) -> Result<(), TipoErrorBiblioteca> {
+        let f = f.calculada();
         f.validar().map_err(|error| TipoErrorBiblioteca::Ficha { t: f.numero_t, error })?;
         if f.numero_t != t && self.buscar(f.numero_t).is_some() {
             return Err(TipoErrorBiblioteca::TRepetido(f.numero_t));
@@ -379,6 +439,21 @@ impl Biblioteca {
             l.push("corrector_d = ");
             l.num(f.corrector_d);
             emitir(&mut l);
+            l.push("filos = ");
+            l.num(f.corte.filos);
+            emitir(&mut l);
+            if let Some(vc) = f.corte.vc {
+                l.par_q("vc", vc);
+                emitir(&mut l);
+            }
+            if let Some(fz) = f.corte.fz {
+                l.par_q("fz", fz);
+                emitir(&mut l);
+            }
+            if !f.comentario.esta_en_blanco() {
+                l.par("comentario", f.comentario.como_str());
+                emitir(&mut l);
+            }
         }
     }
 }
@@ -462,6 +537,10 @@ fn aplicar(f: &mut Ficha, clave: &str, v: &str) -> Result<(), TipoErrorBibliotec
         "paso_z" => f.corte.paso_z = dec()?,
         "corrector_h" => f.corrector_h = entero()?,
         "corrector_d" => f.corrector_d = entero()?,
+        "filos" => f.corte.filos = entero()?,
+        "vc" => f.corte.vc = Some(dec()?),
+        "fz" => f.corte.fz = Some(dec()?),
+        "comentario" => f.comentario = Nombre::nuevo(v),
         _ => return Err(TipoErrorBiblioteca::ClaveDesconocida),
     }
     Ok(())
@@ -553,6 +632,34 @@ mod tests {
         assert!(matches!(e.tipo, TipoErrorBiblioteca::Ficha { t: 5, .. }));
         extern crate std;
         assert_eq!(std::format!("{e}"), "herramientas, línea 1: T5: herramienta: el radio de la punta esférica no puede superar el radio de la herramienta");
+    }
+
+    #[test]
+    fn vc_y_fz_dan_las_rpm_y_el_avance() {
+        // Ø6, Vc 226 m/min: 226000 / (π · 6) = 11989,6 → 11990 rpm; fz 0,033 · 2 filos.
+        let t = "[T1]\nnombre = Fresa 6\ndiametro = 6\nrpm = 1\navance = 1\nfilos = 2\nvc = 226\nfz = 0,033\ncomentario = metal duro, 2 filos\n";
+        let b = Biblioteca::leer(t.as_bytes()).unwrap();
+        let f = b.buscar(1).unwrap();
+        assert_eq!(f.corte.rpm, 11_990);
+        assert_eq!(f.corte.avance, Q64::de_fraccion(33, 1000).mul(Q64::de_entero(2 * 11_990)));
+        assert_eq!(f.comentario.como_str(), "metal duro, 2 filos");
+        // Ida y vuelta: se escriben Vc, fz y el comentario (y las rpm ya calculadas).
+        let escrito = texto(&b);
+        assert!(escrito.contains("rpm = 11990\n") && escrito.contains("filos = 2\nvc = 226\nfz = 0.033\ncomentario = metal duro, 2 filos\n"), "{escrito}");
+        assert_eq!(Biblioteca::leer(escrito.as_bytes()).unwrap(), b);
+        // Sin Vc ni fz, quedan los escritos; con el diámetro cambiado, las rpm se recalculan.
+        let mut b2 = Biblioteca::de_fabrica();
+        assert_eq!(b2.buscar(1).unwrap().corte.rpm, 12_000);
+        let mut g = *f;
+        g.herramienta.diametro = Q64::de_entero(12);
+        b2.reemplazar(1, g).unwrap();
+        assert_eq!(b2.buscar(1).unwrap().corte.rpm, 5_995);
+        // Lo que no sirve se dice.
+        for (malo, error) in [("filos = 0", ErrorFicha::Filos), ("vc = 0", ErrorFicha::Vc), ("fz = -1", ErrorFicha::Fz)] {
+            let t = std::format!("[T1]\nnombre = A\n{malo}\n");
+            let e = Biblioteca::leer(t.as_bytes()).unwrap_err();
+            assert_eq!(e.tipo, TipoErrorBiblioteca::Ficha { t: 1, error }, "{malo}");
+        }
     }
 
     #[test]
