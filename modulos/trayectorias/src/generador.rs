@@ -590,6 +590,23 @@ impl<F: FnMut(&[u8])> Escritor<F> {
         self.texto("G0").palabra('Z', z_seguro).fin();
     }
 
+    /// Una línea que escribió el usuario (el texto en el programa de una operación), tal cual.
+    /// Puede cambiar el avance: después se vuelve a escribir el F.
+    pub fn linea_del_usuario(&mut self, t: &str) {
+        let t = t.trim();
+        if t.is_empty() {
+            return;
+        }
+        for &b in t.as_bytes() {
+            if self.n < self.buf.len() {
+                self.buf[self.n] = b;
+                self.n += 1;
+            }
+        }
+        self.fin();
+        self.avance = None;
+    }
+
     /// Comentario libre (los paréntesis internos se cambian por guiones).
     pub fn comentario(&mut self, t: &str) {
         self.texto("(");

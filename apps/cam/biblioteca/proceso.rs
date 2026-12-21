@@ -377,6 +377,25 @@ pub struct Operacion {
     /// Un maquinado en una pared: su figura va en la trama de la pared y se escribe en la de
     /// la cara (de costado). `None`: en la de la cara.
     pub trama: Option<crate::generador::Trama>,
+    /// Texto en el programa: una línea de G-code que va antes de la operación (tras su
+    /// comentario) y otra después (vacías, nada). Se escriben tal cual.
+    pub texto_antes: TextoPrograma,
+    pub texto_despues: TextoPrograma,
+}
+
+/// Una línea de G-code del usuario (64 bytes).
+pub type TextoPrograma = fijos::nombre::Texto<64>;
+
+/// ¿La línea sirve como G-code? (Vacía sirve: no se escribe.) Si no, el motivo.
+pub fn validar_texto_programa(t: &str) -> Result<(), &'static str> {
+    let t = t.trim();
+    if t.is_empty() {
+        return Ok(());
+    }
+    if t.contains('\n') || t.contains('\r') {
+        return Err("una sola línea");
+    }
+    crate::gcode::parsear_linea(t.as_bytes(), 1).map(|_| ()).map_err(|_| "no es una línea de G-code válida")
 }
 
 impl Operacion {
@@ -400,6 +419,8 @@ impl Operacion {
             planeado: ParamPlaneado::DE_FABRICA,
             agujeros: crate::agujeros::ParamAgujeros::DE_FABRICA,
             grabado_ancho: Q64::CERO,
+            texto_antes: TextoPrograma::VACIO,
+            texto_despues: TextoPrograma::VACIO,
             trama: None,
         }
     }
@@ -958,6 +979,10 @@ fn generar_trasladado(
             return Err(ErrorProceso::Operacion { operacion: i, error: crate::generador::ErrorGenerar::Parametro("el despeje debe estar a la altura del retiro o más arriba") });
         }
         w.comentario(op.nombre.como_str());
+        for t in [&op.texto_antes, &op.texto_despues] {
+            validar_texto_programa(t.como_str()).map_err(|m| ErrorProceso::Operacion { operacion: i, error: ErrorGenerar::Parametro(if m == "una sola línea" { "el texto en el programa tiene que ser una sola línea" } else { "el texto en el programa no es una línea de G-code válida" }) })?;
+        }
+        w.linea_del_usuario(op.texto_antes.como_str());
         if t_actual != Some(f.numero_t) {
             if t_actual.is_some() {
                 if refrigerante != Refrigerante::Ninguno {
@@ -1105,6 +1130,7 @@ fn generar_trasladado(
         if let Some(d) = op.enlace.despeje {
             w.texto("G0").palabra('Z', d).fin();
         }
+        w.linea_del_usuario(op.texto_despues.como_str());
         r.operaciones += 1;
     }
     if refrigerante != Refrigerante::Ninguno {
@@ -1283,6 +1309,8 @@ impl Proceso {
                             }
                         }
                         "grabado.ancho" => o.grabado_ancho = dec()?,
+                        "texto.antes" => o.texto_antes = TextoPrograma::nuevo(v),
+                        "texto.despues" => o.texto_despues = TextoPrograma::nuevo(v),
                         "trama" => {
                             // «eje signo corrimiento» para x, y, z de la figura: «0 1 0 2 1 10 1 -1 60».
                             let mut it = v.split_whitespace();
@@ -1533,6 +1561,11 @@ impl Proceso {
             if ag.rosca_izquierda {
                 linea(&["agujeros.rosca_izquierda = si"]);
             }
+            for (clave, t) in [("texto.antes = ", &o.texto_antes), ("texto.despues = ", &o.texto_despues)] {
+                if !t.esta_en_blanco() {
+                    linea(&[clave, t.como_str().trim()]);
+                }
+            }
             // Planeado: solo lo que no es de fábrica.
             let pl = &o.planeado;
             for (clave, v) in [("planeado.paso = ", pl.paso), ("planeado.sobrepaso = ", pl.sobrepaso), ("planeado.extension = ", pl.extension)] {
@@ -1740,6 +1773,22 @@ mod tests {
         let (g, _) = generar(&pr, &b).unwrap();
         // Vc 47 con la broca de 5: 47000 / (π · 5) = 2992 rpm.
         assert!(g.contains("(T4 Broca 5 - metal duro)\nT4 M6\nM3 S2992\n"), "{g}");
+    }
+
+    #[test]
+    fn el_texto_en_el_programa_se_valida_al_generar() {
+        let (e, p) = dibujo();
+        let b = Biblioteca::de_fabrica();
+        let mut pr = Proceso::proponer(&e, &p, &b);
+        pr.operacion_mut(0).unwrap().texto_antes = TextoPrograma::nuevo("G4 P1");
+        let (g, _) = generar(&pr, &b).unwrap();
+        assert!(g.contains("\nG4 P1\n"), "{g}");
+        // Lo que no es G-code (un archivo tocado a mano) no se escribe: se dice.
+        pr.operacion_mut(0).unwrap().texto_despues = TextoPrograma::nuevo("hola mundo");
+        let e2 = generar(&pr, &b).unwrap_err();
+        assert!(std::format!("{e2}").contains("texto en el programa"), "{e2}");
+        assert_eq!(validar_texto_programa("  "), Ok(()));
+        assert!(validar_texto_programa("M0\nM1").is_err());
     }
 
     #[test]

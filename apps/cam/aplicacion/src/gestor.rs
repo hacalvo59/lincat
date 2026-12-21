@@ -333,6 +333,8 @@ pub const OP_VACIA: OperacionCam = OperacionCam {
         agujeros: cam_biblioteca::agujeros::ParamAgujeros::DE_FABRICA,
         grabado_ancho: Q64::CERO,
         trama: None,
+        texto_antes: cam_biblioteca::proceso::TextoPrograma::VACIO,
+        texto_despues: cam_biblioteca::proceso::TextoPrograma::VACIO,
     },
     origen: OrigenOp::Manual,
     enlace: Enlace::de_fabrica(Q64::CERO),
@@ -664,6 +666,11 @@ impl GrupoMaquina {
         h.q64(o.op.paso_lateral);
         h.q64(o.op.sobremetal);
         h.u64(o.op.refrigerante as u64);
+        // El texto en el programa, solo si hay (así las huellas de antes siguen valiendo).
+        if !o.op.texto_antes.esta_en_blanco() || !o.op.texto_despues.esta_en_blanco() {
+            h.bytes(o.op.texto_antes.como_str().trim().as_bytes());
+            h.bytes(o.op.texto_despues.como_str().trim().as_bytes());
+        }
         for a in [Some(o.enlace.retiro), Some(o.enlace.plano_avance), Some(o.enlace.tope), Some(o.enlace.profundidad), o.enlace.despeje] {
             match a {
                 Some(a) => {
@@ -1110,6 +1117,11 @@ impl GrupoMaquina {
                 linea(format_args!("agujeros.elegidos ={}", t.como_str()));
             }
             linea(format_args!("comentario = {}", o.comentario.como_str()));
+            for (clave, t) in [("texto.antes", &o.op.texto_antes), ("texto.despues", &o.op.texto_despues)] {
+                if !t.esta_en_blanco() {
+                    linea(format_args!("{clave} = {}", t.como_str().trim()));
+                }
+            }
             linea(format_args!("visible = {}", si(o.visible)));
             linea(format_args!("bloqueada = {}", si(o.bloqueada)));
             if o.huerfana {
@@ -1363,6 +1375,8 @@ impl GrupoMaquina {
                     }
                 }
                 "comentario" => o.comentario = TextoFijo::de(valor),
+                "texto.antes" => o.op.texto_antes = cam_biblioteca::proceso::TextoPrograma::nuevo(valor),
+                "texto.despues" => o.op.texto_despues = cam_biblioteca::proceso::TextoPrograma::nuevo(valor),
                 "visible" => o.visible = sino(valor)?,
                 "bloqueada" => o.bloqueada = sino(valor)?,
                 "huerfana" => o.huerfana = sino(valor)?,

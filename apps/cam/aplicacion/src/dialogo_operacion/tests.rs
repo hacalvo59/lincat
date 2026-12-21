@@ -596,3 +596,34 @@ fn la_lista_de_herramientas_dice_vc_fz_y_comentario() {
     let k2 = l.iter().position(|&t| t == 2).unwrap();
     assert_eq!(o.herramientas[k2].como_str(), "T2   Fresa plana 3   Ø3   ·   600 mm/min   18000 rpm");
 }
+
+#[test]
+fn pagina_de_texto_en_el_programa() {
+    let mut v = ventana();
+    let t = v.rect_pagina(indice_de(Pagina::Texto)).centro();
+    clic(&mut v, t);
+    assert_eq!(v.pagina, Pagina::Texto);
+    assert!(!v.editada(Pagina::Texto));
+    // Un clic en el campo «Antes» le da el foco (está donde se dibuja).
+    let c = v.rect_campo_texto(48).centro();
+    clic(&mut v, c);
+    assert_eq!(v.foco(), Some(48));
+    v.poner(48, "M0 (dar vuelta la pieza)");
+    v.poner(49, "  M1 ");
+    assert!(v.aplicar(), "{}", v.error());
+    assert_eq!(v.op().op.texto_antes.como_str(), "M0 (dar vuelta la pieza)");
+    assert_eq!(v.op().op.texto_despues.como_str(), "M1", "sin los espacios de los costados");
+    assert!(v.editada(Pagina::Texto));
+    // Lo que no es G-code se dice y no se toma.
+    v.poner(49, "hola mundo");
+    assert!(!v.aplicar());
+    assert!(v.error().contains("Después de la operación") && v.error().contains("G-code"), "{}", v.error());
+    assert_eq!(v.op().op.texto_despues.como_str(), "M1");
+    // Más de 64 letras tampoco (no se corta callado).
+    v.poner(49, &std::format!("({})", "a".repeat(70)));
+    assert!(!v.aplicar() && v.error().contains("64"), "{}", v.error());
+    // Vacío: nada.
+    v.poner(49, "");
+    assert!(v.aplicar(), "{}", v.error());
+    assert!(v.op().op.texto_despues.esta_en_blanco());
+}

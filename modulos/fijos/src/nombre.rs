@@ -1,36 +1,45 @@
-//! Nombre de tamaño fijo (registro de 32 bytes, sin alloc), para herramientas,
-//! grupos y zonas.
+//! Textos de tamaño fijo (sin alloc): `Texto<N>` guarda hasta N bytes (N ≤ 255) y `Nombre`
+//! es el de 32, para herramientas, grupos y zonas.
 
 use core::fmt;
 
 /// Capacidad en bytes (UTF-8).
 pub const CAP_NOMBRE: usize = 32;
 
-/// Texto UTF-8 de hasta `CAP_NOMBRE` bytes. Lo que no entra se corta en un
-/// límite de carácter (nunca queda un UTF-8 roto).
+/// Texto UTF-8 de hasta `N` bytes (N ≤ 255). Lo que no entra se corta en un límite de
+/// carácter (nunca queda un UTF-8 roto).
 #[derive(Copy, Clone, PartialEq, Eq, Hash)]
-pub struct Nombre {
-    bytes: [u8; CAP_NOMBRE],
+pub struct Texto<const N: usize> {
+    bytes: [u8; N],
     largo: u8,
 }
 
-impl Nombre {
-    pub const VACIO: Nombre = Nombre { bytes: [0; CAP_NOMBRE], largo: 0 };
+/// El nombre de 32 bytes. (El largo va escrito y no como `CAP_NOMBRE`: con la constante,
+/// rustc 1.93 se cae compilando algunas pruebas, «broken MIR»; abajo se comprueba que son iguales.)
+pub type Nombre = Texto<32>;
+const _: () = assert!(CAP_NOMBRE == 32);
 
-    pub const fn nuevo(texto: &str) -> Nombre {
+impl<const N: usize> Texto<N> {
+    pub const VACIO: Texto<N> = {
+        assert!(N <= 255, "el largo va en un byte");
+        Texto { bytes: [0; N], largo: 0 }
+    };
+
+    pub const fn nuevo(texto: &str) -> Texto<N> {
         let fuente = texto.as_bytes();
-        let mut largo = if fuente.len() < CAP_NOMBRE { fuente.len() } else { CAP_NOMBRE };
+        let mut largo = if fuente.len() < N { fuente.len() } else { N };
         // Retroceder hasta un límite de carácter (los bytes 10xxxxxx continúan uno).
         while largo < fuente.len() && largo > 0 && (fuente[largo] & 0xC0) == 0x80 {
             largo -= 1;
         }
-        let mut bytes = [0u8; CAP_NOMBRE];
+        let mut bytes = [0u8; N];
         let mut i = 0;
         while i < largo {
             bytes[i] = fuente[i];
             i += 1;
         }
-        Nombre { bytes, largo: largo as u8 }
+        let _ = Self::VACIO; // comprueba N ≤ 255 al compilar
+        Texto { bytes, largo: largo as u8 }
     }
 
     pub fn como_str(&self) -> &str {
@@ -44,19 +53,19 @@ impl Nombre {
     }
 }
 
-impl Default for Nombre {
+impl<const N: usize> Default for Texto<N> {
     fn default() -> Self {
-        Nombre::VACIO
+        Self::VACIO
     }
 }
 
-impl fmt::Debug for Nombre {
+impl<const N: usize> fmt::Debug for Texto<N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:?}", self.como_str())
     }
 }
 
-impl fmt::Display for Nombre {
+impl<const N: usize> fmt::Display for Texto<N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.como_str())
     }
@@ -74,5 +83,8 @@ mod tests {
         assert_eq!(Nombre::nuevo(largo).como_str(), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
         assert!(Nombre::nuevo("   ").esta_en_blanco());
         assert!(!Nombre::nuevo(" T1 ").esta_en_blanco());
+        // Otro largo: el mismo corte.
+        assert_eq!(Texto::<4>::nuevo("añoz").como_str(), "año");
+        assert_eq!(Texto::<64>::nuevo("M0 (dar vuelta la pieza)").como_str(), "M0 (dar vuelta la pieza)");
     }
 }

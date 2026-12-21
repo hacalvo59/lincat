@@ -5992,3 +5992,47 @@ fn la_vista_previa_de_agujeros_elegidos() {
     a.modal = Modal::Ninguno;
     assert_eq!(a.editor.texto(), &programa[..], "el programa no cambia por mirar la vista previa");
 }
+
+#[test]
+fn el_texto_en_el_programa_va_antes_y_despues_de_la_operacion() {
+    use crate::trayectorias::AccionTray;
+    let mut a = app_trabajo(120, 80, 18);
+    assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
+    let r = rect_en_sketch(&mut a, 20, 20, 60, 50);
+    assert!(maquinar(&mut a, &[r], TipoExtrusion::Corte, 5));
+    a.ejecutar(id::MAQUINA_FRESADORA);
+    a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
+    a.modal = Modal::Ninguno;
+    assert!(!a.sucias()[0]);
+    {
+        let o = a.gestor.as_mut().unwrap().op_mut(0).unwrap();
+        o.op.texto_antes = cam_biblioteca::proceso::TextoPrograma::nuevo("M0 (revisar la sujecion)");
+        o.op.texto_despues = cam_biblioteca::proceso::TextoPrograma::nuevo("M1");
+    }
+    assert!(a.sucias()[0], "cambiar el texto ensucia la operación");
+    a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
+    a.modal = Modal::Ninguno;
+    assert!(!a.sucias()[0]);
+    let g = String::from_utf8_lossy(a.editor.texto()).into_owned();
+    let antes = g.find("\nM0 (revisar la sujecion)\n").expect("la línea de antes");
+    let cambio = g.find(" M6\n").unwrap();
+    assert!(antes < cambio, "antes va tras el comentario de la operación y antes del cambio:\n{g}");
+    let despues = g.find("\nM1\n").expect("la línea de después");
+    assert!(despues > cambio && despues < g.find("\nM30").unwrap(), "{g}");
+    // El gestor la guarda y la lee.
+    let mut texto = Vec::new();
+    a.gestor.as_ref().unwrap().escribir(|b| texto.extend_from_slice(b));
+    let t = core::str::from_utf8(&texto).unwrap();
+    assert!(t.contains("texto.antes = M0 (revisar la sujecion)\ntexto.despues = M1\n"), "{t}");
+    let leido = crate::gestor::GrupoMaquina::leer(t).unwrap();
+    assert_eq!(leido.ops()[0].op.texto_antes, a.gestor.as_ref().unwrap().ops()[0].op.texto_antes);
+    assert_eq!(leido.ops()[0].op.texto_despues.como_str(), "M1");
+    // Y el proceso junto al dibujo también.
+    let mut p = Vec::new();
+    a.proceso.escribir(|l| p.extend_from_slice(l));
+    let pr = cam_biblioteca::proceso::Proceso::leer(&p).unwrap();
+    assert_eq!(pr.operaciones.iter().next().unwrap().texto_despues.como_str(), "M1");
+    // La simulación lo corre (M0 y M1 no mueven nada).
+    a.ejecutar(id::VERIFICAR);
+    assert_eq!(a.sim.choques(), crate::material::Choques::default());
+}

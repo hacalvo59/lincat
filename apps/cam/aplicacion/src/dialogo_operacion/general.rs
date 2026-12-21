@@ -1,5 +1,6 @@
 //! La hoja general del diálogo: las páginas Tipo (el tipo, de dónde sale y el comentario),
-//! Herramienta (el filtro y la lista), Refrigerante y Geometría (de qué operación salen los
+//! Herramienta (el filtro y la lista), Refrigerante, Texto en el programa (una línea antes y
+//! otra después) y Geometría (de qué operación salen los
 //! agujeros y los botones para elegirlos; los agujeros sobre la pieza los dibuja el diálogo).
 
 use super::hoja::{boton, chico, desplegable, etiqueta, lista, linea, renglon, texto_app, Hoja};
@@ -14,7 +15,7 @@ use rustgraph_interfaz::capas::Renglones;
 use rustgraph_logica::{Relaciones, TensorWidget};
 use motor::Rect;
 
-pub(super) const N: usize = 18;
+pub(super) const N: usize = 23;
 
 pub(super) mod fila {
     pub const TIPO_NOMBRE: u8 = 0;
@@ -35,13 +36,18 @@ pub(super) mod fila {
     pub const TODOS: u8 = 15;
     pub const EN_ORDEN: u8 = 16;
     pub const ESTADO: u8 = 17;
+    pub const ANTES_NOMBRE: u8 = 18;
+    pub const ANTES: u8 = 19;
+    pub const DESPUES_NOMBRE: u8 = 20;
+    pub const DESPUES: u8 = 21;
+    pub const TEXTO_AYUDA: u8 = 22;
 }
 
 /// Los campos de texto de la hoja: (campo del diálogo, fila).
-pub(super) const CAMPOS_HOJA: [(usize, u8); 1] = [(0, fila::COMENTARIO)];
+pub(super) const CAMPOS_HOJA: [(usize, u8); 3] = [(0, fila::COMENTARIO), (48, fila::ANTES), (49, fila::DESPUES)];
 
 const FUNCIONES: [&str; 7] = ["tipo", "filtro", "elegir_herramienta", "refrigerante", "agujeros_de", "todos", "en_orden"];
-const CONDICIONES: [&str; 9] = ["tipo", "tipo_elegible", "tipo_fijo", "tipo_manual", "herramienta", "sin_herramientas", "refrigerante", "geometria", "agujeros_propios"];
+const CONDICIONES: [&str; 10] = ["tipo", "tipo_elegible", "tipo_fijo", "tipo_manual", "herramienta", "sin_herramientas", "refrigerante", "geometria", "agujeros_propios", "texto"];
 const TEXTOS: [&str; 3] = ["tipo", "origen", "estado"];
 
 const REFRIGERANTES: [(Refrigerante, &str); 3] = [(Refrigerante::Ninguno, "Sin refrigerante"), (Refrigerante::Inundacion, "Inundación (M8)"), (Refrigerante::Niebla, "Niebla (M7)")];
@@ -66,6 +72,11 @@ static TABLA: Relaciones<N, 0> = {
     assert!(boton(&mut r, "Todos", "todos", variante::NORMAL, "agujeros_propios") == fila::TODOS);
     assert!(boton(&mut r, "Elegir todos para quitar", "en_orden", variante::NORMAL, "agujeros_propios") == fila::EN_ORDEN);
     assert!(texto_app(&mut r, "estado", variante::TENUE, "geometria") == fila::ESTADO);
+    assert!(etiqueta(&mut r, "Antes", variante::TENUE, "texto") == fila::ANTES_NOMBRE);
+    assert!(linea(&mut r, "texto") == fila::ANTES);
+    assert!(etiqueta(&mut r, "Después", variante::TENUE, "texto") == fila::DESPUES_NOMBRE);
+    assert!(linea(&mut r, "texto") == fila::DESPUES);
+    assert!(etiqueta(&mut r, "Una línea de G-code cada una, tal cual (por ejemplo M0 para parar). Vacías, nada.", variante::TENUE, "texto") == fila::TEXTO_AYUDA);
     r
 };
 
@@ -88,6 +99,7 @@ pub(super) fn condiciones(v: &VentanaOperacion, bib: &Biblioteca) -> u128 {
         p == Pagina::Refrigerante,
         geo,
         geo && v.op().agujeros.de.is_none(),
+        p == Pagina::Texto,
     ];
     c.iter().enumerate().fold(0, |b, (k, &si)| b | (si as u128) << k)
 }
@@ -103,6 +115,11 @@ pub(super) fn lugares(v: &VentanaOperacion) -> [(u8, Rect); N] {
     let l = v.rect_lista();
     let s = v.rect_selector();
     let g = v.rect_agujeros_de();
+    let ancho = |mut r: Rect| {
+        r.w = (derecha - r.x).max(80) as u32;
+        r
+    };
+    let (an, de) = (ancho(v.rect_campo_texto(48)), ancho(v.rect_campo_texto(49)));
     [
         (fila::TIPO_NOMBRE, chico(x, y0, "Tipo")),
         (fila::TIPO, t),
@@ -122,6 +139,11 @@ pub(super) fn lugares(v: &VentanaOperacion) -> [(u8, Rect); N] {
         (fila::TODOS, v.rect_agujeros_todos()),
         (fila::EN_ORDEN, v.rect_agujeros_en_orden()),
         (fila::ESTADO, renglon(x, a.y + 158, derecha)),
+        (fila::ANTES_NOMBRE, chico(x, an.y + 6, "Antes")),
+        (fila::ANTES, an),
+        (fila::DESPUES_NOMBRE, chico(x, de.y + 6, "Después")),
+        (fila::DESPUES, de),
+        (fila::TEXTO_AYUDA, renglon(x, a.y + 70, derecha)),
     ]
 }
 

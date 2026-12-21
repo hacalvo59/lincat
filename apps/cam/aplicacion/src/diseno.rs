@@ -8100,6 +8100,13 @@ impl Fnv {
         self.u64(v.0 as u64);
         self.u64((v.0 >> 64) as u64);
     }
+    /// Unos bytes y su largo (así «ab» + «c» no da lo mismo que «a» + «bc»).
+    pub fn bytes(&mut self, b: &[u8]) {
+        self.u64(b.len() as u64);
+        for &x in b {
+            self.0 = (self.0 ^ x as u64).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
 }
 
 /// Parte `t` en renglones de hasta `ancho` px, por palabras: `f(renglón)`.

@@ -55,19 +55,22 @@ pub enum Pagina {
     EntradaSalida,
     Enlace,
     Refrigerante,
+    /// Una línea de G-code antes de la operación y otra después.
+    Texto,
     /// Los agujeros del perforado: de qué operación salen y cuáles (a mano).
     Geometria,
     /// El recorrido con lo que se está editando, visto desde arriba.
     Vista,
 }
 
-const PAGINAS: [(Pagina, &str); 8] = [
+const PAGINAS: [(Pagina, &str); 9] = [
     (Pagina::Tipo, "Tipo de trayectoria"),
     (Pagina::Herramienta, "Herramienta"),
     (Pagina::Corte, "Parámetros de corte"),
     (Pagina::EntradaSalida, "Entrada / salida"),
     (Pagina::Enlace, "Parámetros de enlace"),
     (Pagina::Refrigerante, "Refrigerante"),
+    (Pagina::Texto, "Texto en el programa"),
     (Pagina::Geometria, "Geometría"),
     (Pagina::Vista, "Vista previa"),
 ];
@@ -529,6 +532,8 @@ impl<'a> VentanaOperacion<'a> {
         self.poner(28, q(ch.punta).como_str());
         self.poner(9, q(o.op.perforado.picoteo).como_str());
         self.poner(10, q(o.op.perforado.espera).como_str());
+        self.poner(48, o.op.texto_antes.como_str());
+        self.poner(49, o.op.texto_despues.como_str());
         self.refrescar_alturas();
         self.sin_foco();
     }
@@ -641,6 +646,7 @@ impl<'a> VentanaOperacion<'a> {
             }
             Pagina::Enlace => a.enlace != b.enlace,
             Pagina::Refrigerante => a.op.refrigerante != b.op.refrigerante,
+            Pagina::Texto => a.op.texto_antes != b.op.texto_antes || a.op.texto_despues != b.op.texto_despues,
             Pagina::Geometria => a.agujeros != b.agujeros,
             Pagina::EntradaSalida => a.op.contorno.entrada_salida != b.op.contorno.entrada_salida,
             Pagina::Vista => false,
@@ -664,6 +670,7 @@ impl<'a> VentanaOperacion<'a> {
             },
             Pagina::Enlace => &[4, 5, 6, 7, 8],
             Pagina::EntradaSalida => &[20, 21, 22, 23, 24, 25, 26],
+            Pagina::Texto => &[48, 49],
             _ => &[],
         }
     }
@@ -825,10 +832,26 @@ impl<'a> VentanaOperacion<'a> {
             return false;
         }
         let comentario = TextoFijo::de(self.texto(0).como_str());
+        // El texto en el programa: una línea de G-code cada uno (vacío, nada).
+        let mut textos = [cam_biblioteca::proceso::TextoPrograma::VACIO; 2];
+        for (k, nombre) in [(0, "Antes de la operación"), (1, "Después de la operación")] {
+            let t = self.texto(48 + k);
+            let t = t.como_str().trim();
+            if t.len() > 64 {
+                let _ = write!(self.error, "{nombre}: como mucho 64 letras.");
+                return false;
+            }
+            if let Err(m) = cam_biblioteca::proceso::validar_texto_programa(t) {
+                let _ = write!(self.error, "{nombre}: {m}.");
+                return false;
+            }
+            textos[k] = cam_biblioteca::proceso::TextoPrograma::nuevo(t);
+        }
         let editable: [bool; 5] = core::array::from_fn(|k| self.editable(4 + k));
         {
             let o = self.op_mut();
             o.comentario = comentario;
+            (o.op.texto_antes, o.op.texto_despues) = (textos[0], textos[1]);
             o.op.puentes = puentes;
             o.op.paso_lateral = leer[2];
             o.op.sobremetal = leer[3];
@@ -1031,7 +1054,7 @@ impl<'a> VentanaOperacion<'a> {
             return None;
         }
         Some(match self.pagina {
-            Pagina::Tipo | Pagina::Herramienta | Pagina::Refrigerante | Pagina::Geometria | Pagina::Vista => Id::General,
+            Pagina::Tipo | Pagina::Herramienta | Pagina::Refrigerante | Pagina::Texto | Pagina::Geometria | Pagina::Vista => Id::General,
             Pagina::EntradaSalida => Id::Guias,
             Pagina::Enlace => Id::Enlace,
             Pagina::Corte => match self.op().op.tipo {
@@ -1399,6 +1422,8 @@ impl<'a> VentanaOperacion<'a> {
             26 => self.area.y + 104 + 4 * 46 + 16,
             38..=40 => self.area.y + 164 + (campo - 38) as i32 * 46,
             47 => self.area.y + 164,
+            48 => self.area.y + 104,
+            49 => self.area.y + 168,
             43..=46 => {
                 // En el orden en que la página los muestra.
                 let fila = self.campos_de(Pagina::Corte).iter().position(|&c| c == campo).unwrap_or(0) as i32;
