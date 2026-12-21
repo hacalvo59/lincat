@@ -24,7 +24,7 @@
 
 /// La versión de todos los catálogos juntos. Sube cuando se agrega un número; nunca se cambia
 /// lo que un número ya significa.
-pub const VERSION: u16 = 20;
+pub const VERSION: u16 = 21;
 
 /// Los catálogos.
 pub mod cat {

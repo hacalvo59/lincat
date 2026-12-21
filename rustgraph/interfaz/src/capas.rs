@@ -245,7 +245,7 @@ where
             (Some(widget::DESPLEGABLE), Some(t)) => dibujar_desplegable_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), false, true, renglones),
             (Some(widget::MENU), Some(t)) => dibujar_menu_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), false, true),
             (Some(widget::TITULO), _) => dibujar_titulo_partes(s, p, d, e, textos, false, true),
-            (Some(widget::HERRAMIENTA), _) => dibujar_ayuda(s, p, d, e),
+            (Some(widget::HERRAMIENTA), _) => dibujar_ayuda(s, p, d, e, renglones),
             _ => {}
         },
         Pase::Contextuales => {
@@ -781,8 +781,10 @@ where
 const LADO_GRANDE: u32 = 28;
 
 /// La ayuda de la herramienta `e`, si tiene el puntero encima y no está hundida: una caja con
-/// el texto (su etiqueta) en su zona de la capa Contenido, debajo del botón.
-pub fn dibujar_ayuda<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8)
+/// el texto (su etiqueta) en su zona de la capa Contenido, debajo del botón. Con
+/// `ayuda_de_la_app`, el texto es el que da la app (`renglones.texto(e, 0)`) y la caja mide lo
+/// que él. Cerca del borde de la pantalla, la caja se corre para adentro.
+pub fn dibujar_ayuda<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, renglones: &dyn Renglones)
 where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
 {
@@ -791,11 +793,18 @@ where
         return;
     }
     let est = t.bits(c0::ESTADO);
-    let texto = d.ayuda(e).unwrap_or("");
+    let de_la_app = d.ayuda_de_la_app(e);
+    let texto = if de_la_app { renglones.texto(e, 0) } else { d.ayuda(e).unwrap_or("") };
     if est & estado::ENCIMA == 0 || est & estado::PRESIONADO != 0 || texto.is_empty() || t.variante(capa::CONTENIDO) == variante::PESTANA {
         return;
     }
-    let caja = rect_de(t.rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X)));
+    let mut caja = rect_de(t.rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X)));
+    if de_la_app {
+        caja.w = ancho_texto_con(texto, &Fuente::PEQUENA) + 2 * medida::RELLENO_AYUDA as u32;
+    }
+    // Cerca del borde de la pantalla se corre para adentro: entra entera.
+    let sb = s.bounds();
+    caja.x = caja.x.min(sb.right() as i32 - caja.w as i32 - 4).max(sb.x + 4);
     s.fill_rounded_rect(caja, RADIO_AYUDA, mezclar(p.texto, p.fondo, 230));
     dibujar_texto_con(s, caja.x + medida::RELLENO_AYUDA as i32, caja.y + medida::ARRIBA_AYUDA as i32, texto, &Fuente::PEQUENA, p.fondo);
 }
@@ -2516,6 +2525,48 @@ mod tests {
                 assert!(a == v, "{nombre}");
             }
         }
+    }
+
+    /// La ayuda que da la app (`ayuda_de_la_app`): con el puntero encima se ve su texto, en una
+    /// caja que mide lo que él (otro texto, otra caja); en otro widget, lo dice.
+    #[test]
+    fn la_ayuda_puede_darla_la_app() {
+        use rustgraph_logica::Suceso;
+        struct Ayudas(&'static str);
+        impl Renglones for Ayudas {
+            fn texto(&self, _e: u8, _k: usize) -> &str {
+                self.0
+            }
+        }
+        let q = Q64::de_entero;
+        let mut r: Relaciones<2, 0> = Relaciones::nueva();
+        r.agregar(widget::HERRAMIENTAS, "", Lugar::En([q(0), q(0), q(300), q(44)]), "").unwrap();
+        r.agregar(widget::HERRAMIENTA, "", Lugar::Dentro { de: 0, ancho: Q64::CERO, alto: Q64::CERO }, "quitar").unwrap();
+        r.icono(rustgraph_catalogo::icono::CARPETA).unwrap();
+        r.ayuda_de_la_app().unwrap();
+        let app = Aplicacion { funciones: &["quitar"], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(300), q(120)] };
+        let mut d = Director::cargar(&r, &app, core::array::from_fn::<_, 2, _>(|_| TensorWidget::nuevo())).unwrap();
+        assert!(d.ayuda_de_la_app(1) && !d.ayuda_de_la_app(0));
+        let (ancho, alto) = (300u32, 120u32);
+        let pintar = |d: &Director<[TensorWidget; 2], 2, 0>, texto: &'static str| {
+            let p = Paleta::oscura();
+            let mut px = std::vec![0u32; (ancho * alto) as usize];
+            // SAFETY: el buffer mide ancho × alto y vive mientras se usa la vista.
+            let s = unsafe { Surface::new(px.as_mut_ptr(), ancho, alto, ancho, 16, 8, 0) };
+            s.fill_rect(Rect::new(0, 0, ancho, alto), p.vista);
+            dibujar_todos_con(&s, &p, d, &[], &Ayudas(texto));
+            // Hasta dónde llega la caja de la ayuda, en la fila del medio de ella.
+            let y = 46 + 12;
+            (0..ancho as usize).rev().find(|&x| px[y * ancho as usize + x] != px[y * ancho as usize + ancho as usize - 1]).unwrap_or(0)
+        };
+        assert_eq!(pintar(&d, "Quitar: Horizontal"), 0, "sin el puntero encima no hay ayuda");
+        d.vuelta(&Entrada::en(20, 20, Suceso::Movio), 0);
+        let corta = pintar(&d, "Quitar: Horizontal");
+        let larga = pintar(&d, "Quitar: Horizontal entre la línea 1 y la 2");
+        assert!(corta > 40 && larga > corta, "la caja mide lo del texto: {corta} {larga}");
+        let mut r: Relaciones<1, 0> = Relaciones::nueva();
+        r.agregar(widget::BOTON, "Ir", Lugar::En([q(0), q(0), q(50), q(30)]), "").unwrap();
+        assert_eq!(r.ayuda_de_la_app(), Err(rustgraph_logica::ErrorRelacion::SoloHerramienta));
     }
 
     /// La barra de herramientas: en fila, con 2 píxeles entre una y otra; clic y soltar encima

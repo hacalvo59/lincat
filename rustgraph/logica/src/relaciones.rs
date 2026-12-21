@@ -84,6 +84,9 @@ pub struct Relacion {
     /// La ayuda que aparece con el puntero encima del botón con ícono ("" = su etiqueta;
     /// `r.ayuda("Línea (L)")`). Desde la versión 17.
     pub ayuda: &'static str,
+    /// La ayuda del botón con ícono la da la app al dibujar (`Renglones::texto(e, 0)`): cambia
+    /// con lo que muestra el botón (`r.ayuda_de_la_app()`). Desde la versión 21.
+    pub ayuda_de_la_app: bool,
     /// La condición de la app sin la cual no se ve, con todo lo que lleva adentro ("" =
     /// siempre; `r.ver("pestana_sketch")`). Desde la versión 17.
     pub ver: &'static str,
@@ -348,7 +351,7 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
             Some(DefWidget { valor: Valor::Fijo { min, max } | Valor::Libre { min, max }, .. }) => (Q64::de_entero(min), Q64::de_entero(max)),
             _ => (Q64::CERO, Q64::CERO),
         };
-        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max, filas: 1, columnas: 1, icono: 0, si: "", activo_si: "", un_clic: false, al: [""; AVISOS_AL], titulo_de: "", iconos: false, ayuda: "", ver: "" });
+        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max, filas: 1, columnas: 1, icono: 0, si: "", activo_si: "", un_clic: false, al: [""; AVISOS_AL], titulo_de: "", iconos: false, ayuda: "", ayuda_de_la_app: false, ver: "" });
         self.n += 1;
         Ok((self.n - 1) as u8)
     }
@@ -507,6 +510,22 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
             return Err(ErrorRelacion::SoloHerramienta);
         }
         f.ayuda = texto;
+        self.filas[self.n - 1] = Some(f);
+        Ok(())
+    }
+
+    /// La ayuda del último widget declarado (un botón con ícono) la da la app al dibujar, como
+    /// sus renglones (`Renglones::texto(e, 0)`): para los botones que cambian con lo que se
+    /// elige (las relaciones de un croquis). `declarar(r.ayuda_de_la_app())`.
+    pub const fn ayuda_de_la_app(&mut self) -> Result<(), ErrorRelacion> {
+        let mut f = match self.ultima() {
+            Ok(f) => f,
+            Err(e) => return Err(e),
+        };
+        if f.widget != widget::HERRAMIENTA {
+            return Err(ErrorRelacion::SoloHerramienta);
+        }
+        f.ayuda_de_la_app = true;
         self.filas[self.n - 1] = Some(f);
         Ok(())
     }

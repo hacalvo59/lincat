@@ -1873,6 +1873,11 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         self.rel.fila(entidad).map(|f| if f.ayuda.is_empty() { f.etiqueta } else { f.ayuda })
     }
 
+    /// ¿La ayuda del botón con ícono `entidad` la da la app al dibujar? (`ayuda_de_la_app`.)
+    pub fn ayuda_de_la_app(&self, entidad: u8) -> bool {
+        self.rel.fila(entidad).is_some_and(|f| f.ayuda_de_la_app)
+    }
+
     /// Qué widget es una entidad (su número en el catálogo Widgets).
     pub fn widget(&self, entidad: u8) -> Option<u8> {
         self.rel.fila(entidad).map(|f| f.widget)
