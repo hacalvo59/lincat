@@ -22,11 +22,16 @@
 //! vc = 226                 # opcional, m/min: las rpm salen de acá
 //! fz = 0,033               # opcional, mm por filo: el avance sale de acá
 //! comentario = de metal duro
+//! material = metal_duro    # opcional: metal_duro | hss | cobalto | diamante | ceramica
+//! porta.diametro = 25      # opcional, el portaherramientas: los tres juntos
+//! porta.largo = 40
+//! porta.voladizo = 30      # lo que la herramienta sale del porta
 //! ```
 //!
 //! Con `vc` las rpm se calculan (rpm = vc · 1000 / (π · Ø)); con `fz`, el avance (avance =
 //! fz · filos · rpm). Sin ellos, rpm y avance son los escritos. No hay topes ni avisos: son
-//! datos del taller y los usa quien maquina.
+//! datos del taller y los usa quien maquina. El portaherramientas sirve para ver choques en el
+//! simulador; el material de la herramienta y el [`Filtro`], para buscarla en la lista.
 //!
 //! Registros fijos, Q64.32, sin alloc. Los decimales aceptan coma o punto.
 
@@ -80,6 +85,37 @@ impl DatosCorte {
     }
 }
 
+/// De qué está hecha la herramienta (para buscarla; no cambia ninguna cuenta).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MaterialHerramienta {
+    /// No se dijo.
+    #[default]
+    SinDato,
+    MetalDuro,
+    Hss,
+    Cobalto,
+    Diamante,
+    Ceramica,
+}
+
+/// Los materiales con su nombre en el archivo, en el orden del enum (sin `SinDato`).
+pub const MATERIALES: [(MaterialHerramienta, &str); 5] = [
+    (MaterialHerramienta::MetalDuro, "metal_duro"),
+    (MaterialHerramienta::Hss, "hss"),
+    (MaterialHerramienta::Cobalto, "cobalto"),
+    (MaterialHerramienta::Diamante, "diamante"),
+    (MaterialHerramienta::Ceramica, "ceramica"),
+];
+
+/// El portaherramientas: un cilindro de `diametro` × `largo` que empieza a `voladizo` de la
+/// punta (lo que la herramienta sale de él). Con él el simulador muestra si toca el material.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Porta {
+    pub diametro: Q64,
+    pub largo: Q64,
+    pub voladizo: Q64,
+}
+
 /// Una herramienta de la biblioteca.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ficha {
@@ -90,11 +126,13 @@ pub struct Ficha {
     pub corrector_d: u32,
     /// Lo que el taller anota de la herramienta; va en el programa junto a su nombre.
     pub comentario: Nombre,
+    pub material: MaterialHerramienta,
+    pub porta: Option<Porta>,
 }
 
 impl Ficha {
     pub fn nueva(numero_t: u32, herramienta: Herramienta) -> Self {
-        Self { numero_t, herramienta, corte: DatosCorte::default(), corrector_h: numero_t, corrector_d: numero_t, comentario: Nombre::nuevo("") }
+        Self { numero_t, herramienta, corte: DatosCorte::default(), corrector_h: numero_t, corrector_d: numero_t, comentario: Nombre::nuevo(""), material: MaterialHerramienta::SinDato, porta: None }
     }
 
     /// La ficha con sus rpm y su avance puestos desde Vc y fz (si los tiene).
@@ -127,6 +165,9 @@ impl Ficha {
         if self.corte.paso_z < Q64::CERO {
             return Err(ErrorFicha::PasoZ);
         }
+        if self.porta.is_some_and(|p| p.diametro <= Q64::CERO || p.largo <= Q64::CERO || p.voladizo <= Q64::CERO) {
+            return Err(ErrorFicha::Porta);
+        }
         Ok(())
     }
 }
@@ -141,6 +182,7 @@ pub enum ErrorFicha {
     Filos,
     Vc,
     Fz,
+    Porta,
 }
 
 impl fmt::Display for ErrorFicha {
@@ -154,6 +196,7 @@ impl fmt::Display for ErrorFicha {
             ErrorFicha::Filos => write!(f, "la herramienta tiene que tener al menos un filo"),
             ErrorFicha::Vc => write!(f, "la velocidad de corte debe ser mayor que cero"),
             ErrorFicha::Fz => write!(f, "el avance por filo debe ser mayor que cero"),
+            ErrorFicha::Porta => write!(f, "el portaherramientas lleva diámetro, largo y voladizo, mayores que cero"),
         }
     }
 }
@@ -454,7 +497,65 @@ impl Biblioteca {
                 l.par("comentario", f.comentario.como_str());
                 emitir(&mut l);
             }
+            if let Some((_, m)) = MATERIALES.iter().find(|(m, _)| *m == f.material) {
+                l.par("material", m);
+                emitir(&mut l);
+            }
+            if let Some(p) = f.porta {
+                l.par_q("porta.diametro", p.diametro);
+                emitir(&mut l);
+                l.par_q("porta.largo", p.largo);
+                emitir(&mut l);
+                l.par_q("porta.voladizo", p.voladizo);
+                emitir(&mut l);
+            }
         }
+    }
+}
+
+/// La clase de punta, para el filtro.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClasePunta {
+    Plana,
+    Esferica,
+    Conica,
+}
+
+impl ClasePunta {
+    pub fn de(p: TipoPunta) -> ClasePunta {
+        match p {
+            TipoPunta::Plana => ClasePunta::Plana,
+            TipoPunta::Esferica { .. } => ClasePunta::Esferica,
+            TipoPunta::Pasante { .. } => ClasePunta::Conica,
+        }
+    }
+}
+
+/// Para buscar en la lista: lo que no está puesto deja pasar todo. El diámetro va de `desde`
+/// a `hasta`, los dos incluidos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Filtro {
+    pub tipo: Option<TipoHerramienta>,
+    pub punta: Option<ClasePunta>,
+    pub material: Option<MaterialHerramienta>,
+    pub desde: Option<Q64>,
+    pub hasta: Option<Q64>,
+}
+
+impl Filtro {
+    /// ¿Deja pasar la ficha?
+    pub fn deja(&self, f: &Ficha) -> bool {
+        let h = &f.herramienta;
+        self.tipo.is_none_or(|t| t == h.tipo)
+            && self.punta.is_none_or(|p| p == ClasePunta::de(h.tipo_punta))
+            && self.material.is_none_or(|m| m == f.material)
+            && self.desde.is_none_or(|d| h.diametro >= d)
+            && self.hasta.is_none_or(|d| h.diametro <= d)
+    }
+
+    /// ¿No filtra nada?
+    pub fn vacio(&self) -> bool {
+        *self == Filtro::default()
     }
 }
 
@@ -541,6 +642,17 @@ fn aplicar(f: &mut Ficha, clave: &str, v: &str) -> Result<(), TipoErrorBibliotec
         "vc" => f.corte.vc = Some(dec()?),
         "fz" => f.corte.fz = Some(dec()?),
         "comentario" => f.comentario = Nombre::nuevo(v),
+        "material" => f.material = MATERIALES.iter().find(|(_, s)| *s == v).map(|(m, _)| *m).ok_or(inval)?,
+        // Un porta a medias queda con ceros: la ficha no valida y se dice.
+        "porta.diametro" | "porta.largo" | "porta.voladizo" => {
+            let p = f.porta.get_or_insert(Porta { diametro: Q64::CERO, largo: Q64::CERO, voladizo: Q64::CERO });
+            let x = dec()?;
+            match clave {
+                "porta.diametro" => p.diametro = x,
+                "porta.largo" => p.largo = x,
+                _ => p.voladizo = x,
+            }
+        }
         _ => return Err(TipoErrorBiblioteca::ClaveDesconocida),
     }
     Ok(())
@@ -660,6 +772,50 @@ mod tests {
             let e = Biblioteca::leer(t.as_bytes()).unwrap_err();
             assert_eq!(e.tipo, TipoErrorBiblioteca::Ficha { t: 1, error }, "{malo}");
         }
+    }
+
+    #[test]
+    fn material_y_portaherramientas() {
+        let t = "[T1]\nnombre = Fresa 6\ndiametro = 6\nmaterial = hss\nporta.diametro = 25\nporta.largo = 40\nporta.voladizo = 30,5\n";
+        let b = Biblioteca::leer(t.as_bytes()).unwrap();
+        let f = b.buscar(1).unwrap();
+        assert_eq!(f.material, MaterialHerramienta::Hss);
+        assert_eq!(f.porta, Some(Porta { diametro: q(25), largo: q(40), voladizo: Q64::de_fraccion(61, 2) }));
+        let escrito = texto(&b);
+        assert!(escrito.contains("material = hss\nporta.diametro = 25\nporta.largo = 40\nporta.voladizo = 30.5\n"), "{escrito}");
+        assert_eq!(Biblioteca::leer(escrito.as_bytes()).unwrap(), b, "ida y vuelta");
+        // Sin ellos (los archivos de antes), no se escriben y valen lo de siempre.
+        let fabrica = texto(&Biblioteca::de_fabrica());
+        assert!(!fabrica.contains("material") && !fabrica.contains("porta"), "{fabrica}");
+        assert_eq!(Biblioteca::de_fabrica().buscar(1).unwrap().material, MaterialHerramienta::SinDato);
+        // Un porta a medias o un material que no existe se dicen.
+        let e = Biblioteca::leer(b"[T1]\nnombre = A\nporta.diametro = 25\n").unwrap_err();
+        assert_eq!(e.tipo, TipoErrorBiblioteca::Ficha { t: 1, error: ErrorFicha::Porta });
+        let e = Biblioteca::leer(b"[T1]\nnombre = A\nporta.diametro = 25\nporta.largo = 0\nporta.voladizo = 3\n").unwrap_err();
+        assert_eq!(e.tipo, TipoErrorBiblioteca::Ficha { t: 1, error: ErrorFicha::Porta });
+        let e = Biblioteca::leer(b"[T1]\nnombre = A\nmaterial = madera\n").unwrap_err();
+        assert_eq!(e, ErrorBiblioteca { linea: 3, tipo: TipoErrorBiblioteca::ValorInvalido });
+    }
+
+    #[test]
+    fn el_filtro_deja_pasar_lo_pedido() {
+        let mut b = Biblioteca::de_fabrica();
+        let mut f = *b.buscar(2).unwrap();
+        f.material = MaterialHerramienta::MetalDuro;
+        b.reemplazar(2, f).unwrap();
+        let pasan = |filtro: Filtro| b.iter().filter(|f| filtro.deja(f)).map(|f| f.numero_t).collect::<std::vec::Vec<_>>();
+        assert!(Filtro::default().vacio());
+        assert_eq!(pasan(Filtro::default()), [1, 2, 3, 4, 5], "sin nada puesto, todas");
+        assert_eq!(pasan(Filtro { tipo: Some(TipoHerramienta::Fresa), ..Filtro::default() }), [1, 2, 3]);
+        assert_eq!(pasan(Filtro { punta: Some(ClasePunta::Esferica), ..Filtro::default() }), [3]);
+        assert_eq!(pasan(Filtro { punta: Some(ClasePunta::Conica), ..Filtro::default() }), [4, 5]);
+        assert_eq!(pasan(Filtro { material: Some(MaterialHerramienta::MetalDuro), ..Filtro::default() }), [2]);
+        // El diámetro, con los bordes incluidos: de 5 a 6 entran la broca de 5 y las de 6.
+        assert_eq!(pasan(Filtro { desde: Some(q(5)), hasta: Some(q(6)), ..Filtro::default() }), [1, 3, 4, 5]);
+        assert_eq!(pasan(Filtro { hasta: Some(q(3)), ..Filtro::default() }), [2]);
+        // Juntos: fresas de 6 o más.
+        assert_eq!(pasan(Filtro { tipo: Some(TipoHerramienta::Fresa), desde: Some(q(6)), ..Filtro::default() }), [1, 3]);
+        assert_eq!(pasan(Filtro { desde: Some(q(7)), ..Filtro::default() }), [] as [u32; 0]);
     }
 
     #[test]

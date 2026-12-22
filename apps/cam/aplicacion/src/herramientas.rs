@@ -12,13 +12,20 @@
 //! pasa con Tab; Enter en un campo pasa al siguiente.
 //!
 //! Vc y fz son optativos (vacíos, no se usan): con Vc las rpm salen solas y con fz el avance;
-//! sus campos muestran lo calculado. No hay topes ni avisos: son datos del taller.
+//! sus campos muestran lo calculado. No hay topes ni avisos: son datos del taller. El material
+//! de la herramienta y el portaherramientas (Ø, largo y voladizo, los tres o ninguno) también
+//! son optativos; el porta sirve para ver choques en el simulador.
+//!
+//! Arriba de la lista va el filtro (tipo, punta, material y Ø desde… a…): la lista muestra las
+//! que lo cumplen y, siempre, la que se está editando (para que no desaparezca mientras se le
+//! cambia el diámetro). Al cambiar el filtro, si la elegida no lo cumple, se elige la primera
+//! que sí. Un Ø que no se entiende no filtra.
 
 use crate::config::TextoFijo;
 use core::fmt::Write;
 use rustgraph_aspecto::Paleta;
 use bus::Evento;
-use cam_biblioteca::biblioteca::{leer_decimal, Biblioteca, DatosCorte, Ficha, TIPOS};
+use cam_biblioteca::biblioteca::{leer_decimal, Biblioteca, ClasePunta, DatosCorte, Ficha, Filtro, MaterialHerramienta, Porta, MATERIALES, TIPOS};
 use cam_biblioteca::herramienta::{CorteLateral, Entrada, Herramienta, TipoHerramienta, TipoPunta};
 use cam_biblioteca::nombre::Nombre;
 use rustgraph_catalogo::{aviso, variante, widget};
@@ -35,6 +42,12 @@ const TIPOS_UI: &[&str] = &["Fresa", "Broca", "Sierra", "Agregado", "Macho", "Ma
 const PUNTAS_UI: &[&str] = &["Plana", "Esférica", "Cónica"];
 const LATERAL_UI: &[&str] = &["Sí", "No"];
 const ENTRADA_UI: &[&str] = &["Directa", "Rampa", "Helicoidal"];
+/// El material: «Sin decir» y después los de `MATERIALES`, en su orden.
+const MATERIAL_UI: &[&str] = &["Sin decir", "Metal duro", "HSS", "Cobalto", "Diamante", "Cerámica"];
+/// Las listas del filtro: la primera opción deja pasar todo; después, las de la ficha.
+const F_TIPO_UI: &[&str] = &["Todos los tipos", "Fresa", "Broca", "Sierra", "Agregado", "Macho", "Mandrinador", "Avellanador", "Grabador"];
+const F_PUNTA_UI: &[&str] = &["Toda punta", "Plana", "Esférica", "Cónica"];
+const F_MATERIAL_UI: &[&str] = &["Todo material", "Metal duro", "HSS", "Cobalto", "Diamante", "Cerámica"];
 
 /// Controles del formulario, en orden de tabulación.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -60,9 +73,19 @@ enum Control {
     Vc,
     Fz,
     Comentario,
+    Material,
+    PortaDiametro,
+    PortaLargo,
+    Voladizo,
+    // El filtro de la lista.
+    FTipo,
+    FPunta,
+    FMaterial,
+    FDesde,
+    FHasta,
 }
 
-const CONTROLES: [Control; 21] = [
+const CONTROLES: [Control; 30] = [
     Control::Numero,
     Control::Nombre,
     Control::Tipo,
@@ -84,6 +107,15 @@ const CONTROLES: [Control; 21] = [
     Control::Vc,
     Control::Fz,
     Control::Comentario,
+    Control::Material,
+    Control::PortaDiametro,
+    Control::PortaLargo,
+    Control::Voladizo,
+    Control::FTipo,
+    Control::FPunta,
+    Control::FMaterial,
+    Control::FDesde,
+    Control::FHasta,
 ];
 
 impl Control {
@@ -110,7 +142,21 @@ impl Control {
             Control::Vc => "Vc (m/min)",
             Control::Fz => "fz (mm/filo)",
             Control::Comentario => "Comentario",
+            Control::Material => "Material",
+            Control::PortaDiametro => "Porta Ø (mm)",
+            Control::PortaLargo => "Porta largo (mm)",
+            Control::Voladizo => "Voladizo (mm)",
+            Control::FTipo => "Filtrar por tipo",
+            Control::FPunta => "Filtrar por punta",
+            Control::FMaterial => "Filtrar por material",
+            Control::FDesde => "Ø",
+            Control::FHasta => "a",
         }
+    }
+
+    /// ¿Es del filtro de la lista (no de la ficha)?
+    const fn es_filtro(self) -> bool {
+        matches!(self, Control::FTipo | Control::FPunta | Control::FMaterial | Control::FDesde | Control::FHasta)
     }
 
     /// Índice del campo de texto (las listas desplegables no tienen).
@@ -133,6 +179,11 @@ impl Control {
             Control::Vc => 14,
             Control::Fz => 15,
             Control::Comentario => 16,
+            Control::PortaDiametro => 17,
+            Control::PortaLargo => 18,
+            Control::Voladizo => 19,
+            Control::FDesde => 20,
+            Control::FHasta => 21,
             _ => return None,
         })
     }
@@ -144,6 +195,10 @@ impl Control {
             Control::Punta => PUNTAS_UI,
             Control::Lateral => LATERAL_UI,
             Control::Entrada => ENTRADA_UI,
+            Control::Material => MATERIAL_UI,
+            Control::FTipo => F_TIPO_UI,
+            Control::FPunta => F_PUNTA_UI,
+            Control::FMaterial => F_MATERIAL_UI,
             _ => &[],
         }
     }
@@ -154,6 +209,15 @@ impl Control {
             Control::PuntaRadio => "punta_esferica",
             Control::PuntaAngulo | Control::PuntaLargo => "punta_conica",
             _ => "",
+        }
+    }
+
+    /// La condición del nombre al lado: las listas del filtro no lo llevan (dicen lo suyo
+    /// adentro: «Todos los tipos»).
+    const fn ver_nombre(self) -> &'static str {
+        match self {
+            Control::FTipo | Control::FPunta | Control::FMaterial => "nunca",
+            _ => self.ver(),
         }
     }
 
@@ -199,7 +263,7 @@ pub enum RespuestaHerramientas {
     Cancelar,
 }
 
-const ALTO_FILA: i32 = 42;
+const ALTO_FILA: i32 = 40;
 const ANCHO_LISTA: i32 = 290;
 
 /// Las filas de la tabla.
@@ -209,7 +273,7 @@ mod fila {
     /// Cancelar, Guardar, Nueva, Duplicar, Borrar, Usar.
     pub const BOTONES: u8 = 2;
     pub const LISTA: u8 = 8;
-    /// Los veintiún controles, en el orden de `CONTROLES`.
+    /// Los treinta controles (los de la ficha y los del filtro), en el orden de `CONTROLES`.
     pub const CONTROLES: u8 = 9;
     /// Sus nombres, en el mismo orden.
     pub const NOMBRES: u8 = CONTROLES + super::CONTROLES.len() as u8;
@@ -220,11 +284,19 @@ mod fila {
 /// Cuántos tensores lleva (los da `main`).
 pub const CAMPOS: usize = fila::ERROR as usize + 1;
 const N: usize = CAMPOS;
-/// Las opciones de las cuatro listas desplegables.
-const O: usize = TIPOS_UI.len() + PUNTAS_UI.len() + LATERAL_UI.len() + ENTRADA_UI.len();
+/// Las opciones de todas las listas desplegables.
+const O: usize = {
+    let (mut n, mut i) = (0, 0);
+    while i < CONTROLES.len() {
+        n += CONTROLES[i].opciones().len();
+        i += 1;
+    }
+    n
+};
 
-const FUNCIONES: [&str; 9] = ["cancelar", "guardar", "nueva", "duplicar", "borrar", "usar", "elegir", "cambio", "siguiente"];
-const CONDICIONES: [&str; 5] = ["sin_error", "hay", "punta_esferica", "punta_conica", "hay_error"];
+const FUNCIONES: [&str; 10] = ["cancelar", "guardar", "nueva", "duplicar", "borrar", "usar", "elegir", "cambio", "siguiente", "filtrar"];
+/// «nunca» no se cumple nunca: esconde los nombres de las listas del filtro.
+const CONDICIONES: [&str; 6] = ["sin_error", "hay", "punta_esferica", "punta_conica", "hay_error", "nunca"];
 const TEXTOS: [&str; 2] = ["ayuda", "error"];
 
 const fn q(v: i64) -> Q64 {
@@ -259,7 +331,7 @@ static TABLA: Relaciones<N, O> = {
             declarar(r.agregar(widget::LINEA, "", CERO, ""));
             declarar(r.al(aviso::ACEPTAR, "siguiente"));
         } else {
-            declarar(r.agregar(widget::DESPLEGABLE, c.etiqueta(), CERO, "cambio"));
+            declarar(r.agregar(widget::DESPLEGABLE, c.etiqueta(), CERO, if c.es_filtro() { "filtrar" } else { "cambio" }));
             let ops = c.opciones();
             let mut k = 0;
             while k < ops.len() {
@@ -277,8 +349,8 @@ static TABLA: Relaciones<N, O> = {
         let c = CONTROLES[i];
         declarar(r.agregar(widget::ETIQUETA, c.etiqueta(), CERO, ""));
         declarar(r.variante(variante::TENUE));
-        if !c.ver().is_empty() {
-            declarar(r.ver(c.ver()));
+        if !c.ver_nombre().is_empty() {
+            declarar(r.ver(c.ver_nombre()));
         }
         i += 1;
     }
@@ -296,7 +368,13 @@ static TABLA: Relaciones<N, O> = {
 pub struct VentanaHerramientas<'a> {
     /// Copia en edición.
     pub biblioteca: Biblioteca,
+    /// La elegida: su lugar en la biblioteca.
     elegida: usize,
+    /// Lo que muestra la lista: lugares en la biblioteca (las que pasan el filtro y la elegida).
+    vista: [u8; cam_biblioteca::biblioteca::MAX_HERRAMIENTAS],
+    n_vista: usize,
+    /// El último filtro con que se eligió.
+    filtro_aplicado: Filtro,
     d: Director<'static, &'a mut [TensorWidget], N, O>,
     error: TextoFijo<200>,
     pub teclado: Teclado,
@@ -331,10 +409,11 @@ struct Filas {
 }
 
 impl Filas {
-    fn de(b: &Biblioteca) -> Filas {
+    /// Las de `vista` (lugares en `b`), en su orden.
+    fn de(b: &Biblioteca, vista: &[u8]) -> Filas {
         let mut textos = [TextoFijo::vacio(); cam_biblioteca::biblioteca::MAX_HERRAMIENTAS];
-        for (i, t) in textos.iter_mut().enumerate() {
-            let Some(f) = b.en(i) else { break };
+        for (t, &i) in textos.iter_mut().zip(vista) {
+            let Some(f) = b.en(i as usize) else { break };
             let _ = write!(t, "T{}   {}", f.numero_t, f.herramienta.nombre.como_str());
             if b.activa == Some(f.numero_t) {
                 t.agregar("   (activa)");
@@ -363,7 +442,7 @@ impl<'a> VentanaHerramientas<'a> {
                 panic!("la ventana de herramientas no se pudo cargar: {t}")
             }
         };
-        Self { biblioteca: Biblioteca::vacia(), elegida: 0, d, error: TextoFijo::vacio(), teclado, area: Rect::new(0, 0, 0, 0), puntero: Point2D::new(-1, -1) }
+        Self { biblioteca: Biblioteca::vacia(), elegida: 0, vista: [0; cam_biblioteca::biblioteca::MAX_HERRAMIENTAS], n_vista: 0, filtro_aplicado: Filtro { tipo: None, punta: None, material: None, desde: None, hasta: None }, d, error: TextoFijo::vacio(), teclado, area: Rect::new(0, 0, 0, 0), puntero: Point2D::new(-1, -1) }
     }
 
     /// Abre con una copia de `b`, elegida la herramienta activa (la lista con el foco).
@@ -435,7 +514,7 @@ impl<'a> VentanaHerramientas<'a> {
     fn cargar_controles(&mut self) {
         self.error = TextoFijo::vacio();
         let Some(f) = self.ficha() else {
-            for e in CONTROLES.iter().filter_map(|c| c.campo()) {
+            for e in CONTROLES.iter().filter(|c| !c.es_filtro()).filter_map(|c| c.campo()) {
                 self.poner_texto(e as u8, "");
             }
             return;
@@ -447,7 +526,8 @@ impl<'a> VentanaHerramientas<'a> {
             TipoPunta::Pasante { angulo, longitud } => (h.diametro.mul(Q64::MEDIO), angulo, longitud),
         };
         let opcional = |v: Option<Q64>| v.map_or(TextoFijo::vacio(), texto_q);
-        let textos: [TextoFijo<32>; 17] = [
+        let porta = |m: fn(&Porta) -> Q64| f.porta.as_ref().map_or(TextoFijo::vacio(), |p| texto_q(m(p)));
+        let textos: [TextoFijo<32>; 20] = [
             texto_u(f.numero_t),
             TextoFijo::de(h.nombre.como_str()),
             texto_q(h.diametro),
@@ -465,6 +545,9 @@ impl<'a> VentanaHerramientas<'a> {
             opcional(f.corte.vc),
             opcional(f.corte.fz),
             TextoFijo::de(f.comentario.como_str()),
+            porta(|p| p.diametro),
+            porta(|p| p.largo),
+            porta(|p| p.voladizo),
         ];
         for (e, t) in textos.iter().enumerate() {
             self.poner_texto(e as u8, t.como_str());
@@ -478,6 +561,7 @@ impl<'a> VentanaHerramientas<'a> {
             TipoPunta::Esferica { .. } => 1,
             TipoPunta::Pasante { .. } => 2,
         });
+        self.poner_indice(Control::Material, MATERIALES.iter().position(|(m, _)| *m == f.material).map_or(0, |i| i + 1));
         self.poner_indice(Control::Lateral, if h.corte_lateral == CorteLateral::Si { 0 } else { 1 });
         self.poner_indice(Control::Entrada, match h.entrada {
             Entrada::Directa => 0,
@@ -530,6 +614,12 @@ impl<'a> VentanaHerramientas<'a> {
             corrector_h: ent(Control::CorrectorH)?,
             corrector_d: ent(Control::CorrectorD)?,
             comentario: Nombre::nuevo(self.linea(16).texto().trim()),
+            material: self.indice(Control::Material).checked_sub(1).and_then(|i| MATERIALES.get(i)).map_or(MaterialHerramienta::SinDato, |(m, _)| *m),
+            // Los tres vacíos: sin porta. Uno solo vacío queda en cero y la ficha lo dice.
+            porta: match (opcional(Control::PortaDiametro)?, opcional(Control::PortaLargo)?, opcional(Control::Voladizo)?) {
+                (None, None, None) => None,
+                (d, l, v) => Some(Porta { diametro: d.unwrap_or(Q64::CERO), largo: l.unwrap_or(Q64::CERO), voladizo: v.unwrap_or(Q64::CERO) }),
+            },
         })
     }
 
@@ -574,15 +664,64 @@ impl<'a> VentanaHerramientas<'a> {
         CONTROLES.into_iter().any(|c| c.campo().is_none() && self.d.tensor(c.fila()).is_some_and(|t| t.bits(rustgraph_logica::tensor::c0::ESTADO) & rustgraph_logica::tensor::estado::ABIERTO != 0))
     }
 
-    /// La lista sabe cuántas hay y cuál va elegida.
+    /// El filtro de la lista, como está escrito arriba de ella.
+    fn filtro(&self) -> Filtro {
+        let dec = |c: Control| leer_decimal(self.linea(c.campo().unwrap_or(0) as u8).texto().trim());
+        Filtro {
+            tipo: self.indice(Control::FTipo).checked_sub(1).and_then(|i| TIPOS.get(i)).map(|(t, _)| *t),
+            punta: [None, Some(ClasePunta::Plana), Some(ClasePunta::Esferica), Some(ClasePunta::Conica)][self.indice(Control::FPunta).min(3)],
+            material: self.indice(Control::FMaterial).checked_sub(1).and_then(|i| MATERIALES.get(i)).map(|(m, _)| *m),
+            desde: dec(Control::FDesde),
+            hasta: dec(Control::FHasta),
+        }
+    }
+
+    /// Cambió el filtro: si la elegida no lo cumple, se elige la primera que sí.
+    fn filtrar(&mut self) {
+        let filtro = self.filtro();
+        // Solo si cambió de verdad: un campo del filtro avisa también al soltarlo, y la ficha
+        // que se está editando no tiene que saltar por eso.
+        if filtro == self.filtro_aplicado {
+            return;
+        }
+        self.filtro_aplicado = filtro;
+        if self.ficha().is_some_and(|f| !filtro.deja(&f)) {
+            if let Some(i) = (0..self.biblioteca.len()).find(|&i| self.biblioteca.en(i).is_some_and(|f| filtro.deja(f))) {
+                self.elegida = i;
+                self.cargar_controles();
+            }
+        }
+    }
+
+    /// La lista sabe cuáles muestra (las que pasan el filtro y la elegida) y cuál va elegida.
     fn sincronizar_lista(&mut self) {
-        let n = self.biblioteca.len();
-        let _ = self.d.poner_cuantos(fila::LISTA, n, (n > 0).then(|| self.elegida.min(n - 1)));
+        let filtro = self.filtro();
+        self.n_vista = 0;
+        for i in 0..self.biblioteca.len() {
+            if i == self.elegida || self.biblioteca.en(i).is_some_and(|f| filtro.deja(f)) {
+                self.vista[self.n_vista] = i as u8;
+                self.n_vista += 1;
+            }
+        }
+        let k = self.vista[..self.n_vista].iter().position(|&i| i as usize == self.elegida);
+        let _ = self.d.poner_cuantos(fila::LISTA, self.n_vista, k);
     }
 
     /// Lo que dice el renglón de abajo sin error.
     fn ayuda(&self) -> TextoFijo<120> {
         let mut t: TextoFijo<120> = TextoFijo::vacio();
+        let filtro = self.filtro();
+        if !filtro.vacio() {
+            let pasan = self.biblioteca.iter().filter(|f| filtro.deja(f)).count();
+            if pasan == 0 {
+                t.agregar("Ninguna herramienta cumple el filtro (se ve la elegida).");
+            } else {
+                let _ = write!(t, "Filtro: {pasan} de {}. ", self.biblioteca.len());
+            }
+            if pasan == 0 {
+                return t;
+            }
+        }
         match self.biblioteca.ficha_activa().map(|f| f.numero_t) {
             Some(n) => {
                 let _ = write!(t, "Herramienta activa: T{n}. Tab pasa al campo siguiente; Esc cancela.");
@@ -608,14 +747,25 @@ impl<'a> VentanaHerramientas<'a> {
         }
     }
 
+    /// La lista, debajo de las dos filas del filtro.
     fn rect_lista(&self) -> Rect {
         let a = self.area;
-        Rect::new(a.x + 12, a.y + 56, (ANCHO_LISTA - 12) as u32, (a.h as i32 - 56 - 108).max(0) as u32)
+        Rect::new(a.x + 12, a.y + 132, (ANCHO_LISTA - 12) as u32, (a.h as i32 - 132 - 108).max(0) as u32)
     }
 
     /// Rect del control (su nombre a la izquierda, el control a la derecha), en dos columnas.
     fn rect_control(&self, c: Control) -> Rect {
         let a = self.area;
+        // El filtro: dos filas arriba de la lista.
+        let (fx, f1, f2) = (a.x + 12, a.y + 56, a.y + 94);
+        match c {
+            Control::FTipo => return Rect::new(fx, f1, 135, 32),
+            Control::FPunta => return Rect::new(fx + 143, f1, 135, 32),
+            Control::FMaterial => return Rect::new(fx, f2, 135, 32),
+            Control::FDesde => return Rect::new(fx + 163, f2, 48, 32),
+            Control::FHasta => return Rect::new(fx + 230, f2, 48, 32),
+            _ => {}
+        }
         let x0 = a.x + ANCHO_LISTA + 24;
         let ancho_col = ((a.w as i32 - ANCHO_LISTA - 48) / 2).max(200);
         let (col, fila) = match c {
@@ -639,6 +789,11 @@ impl<'a> VentanaHerramientas<'a> {
             Control::Comentario => (0, 9),
             Control::Vc => (1, 8),
             Control::Fz => (1, 9),
+            Control::Material => (0, 10),
+            Control::PortaDiametro => (0, 11),
+            Control::PortaLargo => (1, 10),
+            Control::Voladizo => (1, 11),
+            Control::FTipo | Control::FPunta | Control::FMaterial | Control::FDesde | Control::FHasta => (0, 0),
         };
         let etiqueta = 150;
         let x = x0 + col * (ancho_col + 12) + etiqueta;
@@ -662,7 +817,14 @@ impl<'a> VentanaHerramientas<'a> {
         for (k, c) in CONTROLES.into_iter().enumerate() {
             let r = self.rect_control(c);
             lugares[fila::CONTROLES as usize + k] = (c.fila(), r);
-            lugares[fila::NOMBRES as usize + k] = (c.fila_nombre(), Rect::new(r.x - 150, r.y + 7, 145, Fuente::PEQUENA.alto));
+            let nombre = if c.es_filtro() {
+                // «Ø» y «a», chicos, pegados a su campo.
+                let w = ancho_texto_con(c.etiqueta(), &Fuente::PEQUENA) as i32;
+                Rect::new(r.x - w - 5, r.y + 7, w as u32, Fuente::PEQUENA.alto)
+            } else {
+                Rect::new(r.x - 150, r.y + 7, 145, Fuente::PEQUENA.alto)
+            };
+            lugares[fila::NOMBRES as usize + k] = (c.fila_nombre(), nombre);
         }
         let abajo = Rect::new(area.x + ANCHO_LISTA + 24, area.bottom() as i32 - 40, (area.w as i32 - ANCHO_LISTA - 36).max(0) as u32, Fuente::NORMAL.alto);
         lugares[fila::AYUDA as usize] = (fila::AYUDA, abajo);
@@ -708,7 +870,7 @@ impl<'a> VentanaHerramientas<'a> {
         self.sincronizar_lista();
         let antes = self.foto();
         let s = self.d.vuelta(&rustgraph_logica::Entrada::de_evento(ev, self.puntero).con_teclado(self.teclado), self.condiciones());
-        let (mut respuesta, mut aplicar, mut siguiente) = (None, false, false);
+        let (mut respuesta, mut aplicar, mut siguiente, mut filtrar) = (None, false, false, false);
         let mut corrio = [0u16; 8];
         let n = s.funciones().len().min(corrio.len());
         corrio[..n].copy_from_slice(&s.funciones()[..n]);
@@ -721,14 +883,15 @@ impl<'a> VentanaHerramientas<'a> {
                 Some("borrar") => respuesta = self.boton(Boton::Borrar),
                 Some("usar") => respuesta = self.boton(Boton::Usar),
                 Some("elegir") => {
-                    if let Some(k) = self.d.elegido(fila::LISTA).filter(|&k| k < self.biblioteca.len()) {
-                        if k != self.elegida {
-                            self.elegida = k;
+                    if let Some(i) = self.d.elegido(fila::LISTA).filter(|&k| k < self.n_vista).map(|k| self.vista[k] as usize) {
+                        if i != self.elegida {
+                            self.elegida = i;
                             self.cargar_controles();
                         }
                     }
                 }
                 Some("cambio") => aplicar = true,
+                Some("filtrar") => filtrar = true,
                 Some("siguiente") => siguiente = true,
                 _ => {}
             }
@@ -736,11 +899,18 @@ impl<'a> VentanaHerramientas<'a> {
         // Lo escrito en un campo se valida al instante.
         for c in CONTROLES {
             if c.campo().is_some() && self.d.tomar_cambios(c.fila()) != 0 {
-                aplicar = true;
+                if c.es_filtro() {
+                    filtrar = true;
+                } else {
+                    aplicar = true;
+                }
             }
         }
         if aplicar {
             self.aplicar();
+        }
+        if filtrar {
+            self.filtrar();
         }
         if siguiente {
             // Enter en un campo: al siguiente, como Tab.
@@ -806,7 +976,7 @@ impl<'a> VentanaHerramientas<'a> {
         self.sincronizar_lista();
         self.refrescar();
         let ayuda = self.ayuda();
-        let filas = Filas::de(&self.biblioteca);
+        let filas = Filas::de(&self.biblioteca, &self.vista[..self.n_vista]);
         let textos = [ayuda.como_str(), self.error.como_str()];
         rustgraph_interfaz::capas::dibujar_widgets_con(s, p, &self.d, &textos, &filas);
         // La raya bajo el título.
@@ -958,6 +1128,105 @@ mod tests {
         w.abrir(&Biblioteca::vacia());
         apretar(&mut w, Boton::Duplicar);
         assert!(w.biblioteca.esta_vacia());
+    }
+
+    /// Elige la opción `i` de la lista desplegable `c` con el teclado (desde la primera).
+    fn elegir_opcion(v: &mut VentanaHerramientas, c: Control, i: usize) {
+        v.enfocar(Some(c));
+        for _ in 0..c.opciones().len() {
+            tecla(v, codigo::ARRIBA);
+        }
+        for _ in 0..i {
+            tecla(v, codigo::ABAJO);
+        }
+    }
+
+    /// Los números T que muestra la lista.
+    fn en_lista(v: &VentanaHerramientas) -> std::vec::Vec<u32> {
+        v.vista[..v.n_vista].iter().map(|&i| v.biblioteca.en(i as usize).unwrap().numero_t).collect()
+    }
+
+    #[test]
+    fn el_filtro_achica_la_lista() {
+        let mut v = ventana();
+        assert_eq!(en_lista(&v), [1, 2, 3, 4, 5]);
+        // Brocas: la elegida (T1, fresa) no cumple: se elige la broca.
+        elegir_opcion(&mut v, Control::FTipo, 2);
+        assert_eq!(v.indice(Control::FTipo), 2);
+        assert_eq!(en_lista(&v), [4]);
+        assert_eq!(v.ficha().unwrap().numero_t, 4, "salta a la primera que cumple");
+        assert_eq!(v.linea(1).texto(), "Broca 5", "y la muestra");
+        assert!(v.ayuda().como_str().starts_with("Filtro: 1 de 5."), "{}", v.ayuda().como_str());
+        // Todos los tipos (con la flecha pasa por «Fresa»: la broca no cumple y se elige la T1),
+        // y Ø de 5 a 6.
+        elegir_opcion(&mut v, Control::FTipo, 0);
+        assert_eq!(v.ficha().unwrap().numero_t, 1);
+        escribir(&mut v, Control::FDesde, &[6]);
+        escribir(&mut v, Control::FHasta, &[7]);
+        assert_eq!(en_lista(&v), [1, 3, 4, 5]);
+        assert_eq!(v.error(), "", "el filtro no es un error de la ficha");
+        // La elegida no desaparece mientras se le cambia el diámetro.
+        escribir(&mut v, Control::Diametro, &[9]); // 8
+        assert_eq!(v.ficha().unwrap().herramienta.diametro, Q64::de_entero(8));
+        assert_eq!(en_lista(&v), [1, 3, 4, 5], "la fresa de 8 sigue: es la que se edita");
+        // Elegida otra (la fila 2 es la T4), la de 8 ya no cumple y se va.
+        let l = v.rect_lista();
+        let alto = rustgraph_logica::lista::ALTO_FILA as i32;
+        clic(&mut v, Point2D::new(l.x + 40, l.y + 2 * alto + 10));
+        assert_eq!(v.ficha().unwrap().numero_t, 4);
+        assert_eq!(en_lista(&v), [3, 4, 5]);
+        // Con la flecha, la siguiente de la lista filtrada es la T5.
+        tecla(&mut v, codigo::ABAJO);
+        assert_eq!(v.ficha().unwrap().numero_t, 5);
+        // Nada cumple: se ve la elegida y se dice.
+        escribir(&mut v, Control::FDesde, &[2, 11, 11]); // 100
+        assert_eq!(en_lista(&v), [5]);
+        assert!(v.ayuda().como_str().contains("Ninguna"), "{}", v.ayuda().como_str());
+        // Nueva: aparece aunque no cumpla (es la que se edita).
+        apretar(&mut v, Boton::Nueva);
+        assert_eq!(v.ficha().unwrap().numero_t, 6);
+        assert!(en_lista(&v).contains(&6));
+        // Sin filtro, todas; el filtro no se borra al cargar otra ficha.
+        escribir(&mut v, Control::FDesde, &[codigo::RETROCESO]);
+        escribir(&mut v, Control::FHasta, &[codigo::RETROCESO]);
+        assert!(v.filtro().vacio());
+        assert_eq!(en_lista(&v), [1, 2, 3, 4, 5, 6]);
+        elegir_opcion(&mut v, Control::FPunta, 2);
+        assert_eq!(en_lista(&v), [3], "esférica: salta a la T3");
+        elegir_opcion(&mut v, Control::FPunta, 0);
+        elegir_opcion(&mut v, Control::FMaterial, 1);
+        assert!(v.ayuda().como_str().contains("Ninguna"), "ninguna dice su material");
+    }
+
+    #[test]
+    fn material_y_portaherramientas() {
+        let mut v = ventana();
+        elegir_opcion(&mut v, Control::Material, 2);
+        assert_eq!(v.ficha().unwrap().material, MaterialHerramienta::Hss);
+        // El porta: con uno solo se dice; con los tres va a la ficha.
+        escribir(&mut v, Control::PortaDiametro, &[3, 6]); // 25
+        assert!(v.error().contains("portaherramientas"), "{}", v.error());
+        assert_eq!(v.ficha().unwrap().porta, None);
+        escribir(&mut v, Control::PortaLargo, &[5, 11]); // 40
+        escribir(&mut v, Control::Voladizo, &[4, 11]); // 30
+        assert_eq!(v.error(), "");
+        assert_eq!(v.ficha().unwrap().porta, Some(Porta { diametro: Q64::de_entero(25), largo: Q64::de_entero(40), voladizo: Q64::de_entero(30) }));
+        // Otra y de vuelta: se carga lo guardado.
+        let l = v.rect_lista();
+        let alto = rustgraph_logica::lista::ALTO_FILA as i32;
+        clic(&mut v, Point2D::new(l.x + 40, l.y + alto + 10));
+        assert_eq!(v.linea(Control::PortaDiametro.campo().unwrap() as u8).texto(), "");
+        assert_eq!(v.indice(Control::Material), 0);
+        clic(&mut v, Point2D::new(l.x + 40, l.y + 10));
+        assert_eq!(v.linea(Control::Voladizo.campo().unwrap() as u8).texto(), "30");
+        assert_eq!(v.indice(Control::Material), 2);
+        // Los tres vacíos: sin porta.
+        for c in [Control::PortaDiametro, Control::PortaLargo, Control::Voladizo] {
+            escribir(&mut v, c, &[]);
+            tecla(&mut v, codigo::RETROCESO);
+        }
+        assert_eq!(v.error(), "");
+        assert_eq!(v.ficha().unwrap().porta, None);
     }
 
     #[test]
