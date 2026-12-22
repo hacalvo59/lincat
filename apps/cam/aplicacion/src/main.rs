@@ -265,6 +265,12 @@ fn run() -> i32 {
                 huella: reservar::<motor::q64::Q64>(cam::tallado::LARGO_HUELLA)?,
                 z: reservar::<motor::q64::Q64>(cam::tallado::CELDAS)?,
             },
+            en_v: cam::tallado::MemoriaV {
+                dist: reservar::<i64>(cam::tallado::CELDAS)?,
+                rasgo: reservar::<u32>(cam::tallado::CELDAS)?,
+                marca: reservar::<u8>(cam::tallado::CELDAS)?,
+                trabajo: reservar::<i64>(cam::tallado::LARGO_TRABAJO_V)?,
+            },
         })
     })();
     let Some(memoria) = memoria else {

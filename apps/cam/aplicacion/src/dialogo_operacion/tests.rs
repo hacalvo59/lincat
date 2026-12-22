@@ -491,6 +491,30 @@ fn pagina_de_corte_del_planeado() {
 }
 
 #[test]
+fn pagina_de_corte_del_tallado_en_v() {
+    let mut v = ventana();
+    let i = v.indice;
+    v.grupo.op_mut(i).unwrap().op.tipo = TipoOperacion::TalladoV;
+    v.original.op.tipo = TipoOperacion::TalladoV;
+    let t = v.rect_pagina(indice_de(Pagina::Corte)).centro();
+    clic(&mut v, t);
+    // Solo el paso lateral (de las vueltas del fondo plano), arriba de todo.
+    assert_eq!(v.campos_de(Pagina::Corte), [2]);
+    assert_eq!(v.rect_campo_texto(2).y, AREA.y + 118);
+    let c = v.rect_campo_texto(2).centro();
+    clic(&mut v, c);
+    assert_eq!(v.foco(), Some(2));
+    v.poner(2, "0,5");
+    assert!(v.aplicar(), "{}", v.error());
+    assert_eq!(v.op().op.paso_lateral, Q64::MEDIO);
+    assert!(v.editada(Pagina::Corte));
+    v.poner(2, "medio");
+    assert!(!v.aplicar() && v.error().contains("Paso lateral"));
+    // Se elige como tipo en la página Tipo.
+    assert!(TIPOS_ELEGIBLES.contains(&TipoOperacion::TalladoV));
+}
+
+#[test]
 fn remecanizado_toma_el_diametro_de_la_anterior() {
     let b = Biblioteca::de_fabrica();
     let mut g = ventana().grupo;
@@ -560,7 +584,7 @@ fn todas_las_paginas_se_ubican_y_se_dibujan() {
     let mut px = std::vec![0u32; (w * h) as usize];
     // SAFETY: el buffer mide w × h y vive mientras se usa la vista.
     let s = unsafe { Surface::new(px.as_mut_ptr(), w, h, w, 16, 8, 0) };
-    let tipos = [TipoOperacion::Vaciado, TipoOperacion::Perforado, TipoOperacion::ContornoExterior, TipoOperacion::Grabado, TipoOperacion::Planeado, TipoOperacion::FresadoRosca, TipoOperacion::FresadoCircular];
+    let tipos = [TipoOperacion::Vaciado, TipoOperacion::Perforado, TipoOperacion::ContornoExterior, TipoOperacion::Grabado, TipoOperacion::Planeado, TipoOperacion::FresadoRosca, TipoOperacion::FresadoCircular, TipoOperacion::Relieve, TipoOperacion::TalladoV];
     for tipo in tipos {
         let mut v = ventana();
         let i = v.indice;

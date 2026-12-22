@@ -69,6 +69,12 @@ fn memoria() -> Memoria<'static> {
             huella: q64_en_cero(crate::tallado::LARGO_HUELLA),
             z: q64_en_cero(crate::tallado::CELDAS),
         },
+        en_v: crate::tallado::MemoriaV {
+            dist: reserva(vec![0i64; crate::tallado::CELDAS]),
+            rasgo: reserva(vec![0u32; crate::tallado::CELDAS]),
+            marca: reserva(vec![0u8; crate::tallado::CELDAS]),
+            trabajo: reserva(vec![0i64; crate::tallado::LARGO_TRABAJO_V]),
+        },
     }
 }
 
@@ -273,6 +279,51 @@ fn importar_dxf_genera_gcode() {
     tecla(&mut a, codigo::ENTER);
     assert!(!a.importar_dxf(ruta.as_bytes()));
     assert!(a.texto_modal().unwrap().contains("número inválido"));
+}
+
+#[test]
+fn importar_dxf_con_tallado_en_v() {
+    // Una tabla de 80 × 50 con una «L» (trazo 6) y una «O» (radios 8 y 4) en la capa «TALLADO V».
+    let t = Tmp::nueva("dxf_v");
+    let ruta = t.ruta("cartel.dxf");
+    std::fs::write(
+        &ruta,
+        "  0\nSECTION\n  2\nENTITIES\n\
+          0\nLWPOLYLINE\n  8\nCORTE\n 70\n1\n 10\n0\n 20\n0\n 10\n80\n 20\n0\n 10\n80\n 20\n50\n 10\n0\n 20\n50\n\
+          0\nLWPOLYLINE\n  8\nTALLADO V\n 70\n1\n 10\n10\n 20\n10\n 10\n30\n 20\n10\n 10\n30\n 20\n16\n 10\n16\n 20\n16\n 10\n16\n 20\n40\n 10\n10\n 20\n40\n\
+          0\nCIRCLE\n  8\nTALLADO V\n 10\n55\n 20\n25\n 40\n8\n\
+          0\nCIRCLE\n  8\nTALLADO V\n 10\n55\n 20\n25\n 40\n4\n\
+          0\nENDSEC\n  0\nEOF\n",
+    )
+    .unwrap();
+    let mut a = app(Config::default());
+    assert!(a.importar_dxf(ruta.as_bytes()));
+    let tipos: Vec<_> = a.proceso.operaciones.iter().map(|o| o.tipo).collect();
+    assert_eq!(tipos, [cam_biblioteca::proceso::TipoOperacion::TalladoV, cam_biblioteca::proceso::TipoOperacion::ContornoExterior]);
+    tecla(&mut a, 67); // F9: generar
+    let g = String::from(core::str::from_utf8(a.editor.texto()).unwrap());
+    assert!(g.contains("(Tallado en V"), "{}", &g[..g.len().min(600)]);
+    let tallado = &g[g.find("(Tallado en V").unwrap()..g.find("(Contorno exterior").unwrap()];
+    let zs: Vec<f64> = tallado.lines().filter(|l| l.starts_with("G1")).filter_map(|l| l.split(' ').find(|w| w.starts_with('Z'))).map(|w| w[1..].parse().unwrap()).collect();
+    assert!(zs.iter().all(|&z| (-3.0 - 1e-9..=0.0).contains(&z)), "entre la superficie y el cono del grabador");
+    // El simulador: sin choques; el medio de la «L» queda a 3 de hondo, el de la «O» a 2, y
+    // al lado de las letras no se tocó.
+    a.modal = Modal::Ninguno;
+    a.ejecutar(id::VERIFICAR);
+    let c = a.sim.choques();
+    assert_eq!(c.rapidos, 0, "{c:?}");
+    let z = |x: f64, y: f64| a.sim.altura(x, y).unwrap();
+    assert!((z(13.0, 28.0) + 3.0).abs() < 0.3, "el medio de la L: {}", z(13.0, 28.0));
+    assert!((z(55.0, 31.0) + 2.0).abs() < 0.3, "el medio de la O: {}", z(55.0, 31.0));
+    assert!(z(55.0, 25.0).abs() < 0.01 && z(40.0, 30.0).abs() < 0.01, "el hueco de la O y entre letras, sin tocar");
+    // De costado la «L» es una V: baja 1 por cada 1 desde el borde (fresa de 90°).
+    assert!((z(11.0, 28.0) + 1.0).abs() < 0.2 && (z(15.0, 28.0) + 1.0).abs() < 0.2, "{} {}", z(11.0, 28.0), z(15.0, 28.0));
+    if let Ok(dir) = std::env::var("CAPTURAS") {
+        let mut pant = Pantalla_::nueva();
+        a.vista.camara.isometrica();
+        a.dibujar(&pant.s(), 0);
+        rustgraph_png::guardar_surface_png(&format!("{dir}/tallado_en_v.png"), &pant.s()).ok();
+    }
 }
 
 #[test]

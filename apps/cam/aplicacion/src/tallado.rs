@@ -26,6 +26,13 @@ pub const CAPA_ACABADO: &str = "#RELIEVE ACABADO";
 pub const LARGO_TRABAJO: usize = relieve::largo_trabajo(relieve::MAX_LADO);
 pub const LARGO_HUELLA: usize = relieve::fresa::largo_huella(relieve::fresa::MAX_RADIO_CELDAS);
 
+/// El trabajo de una fila del tallado en V (para `main`).
+pub const LARGO_TRABAJO_V: usize = relieve::en_v::largo_trabajo(relieve::MAX_LADO);
+
+/// La memoria del tallado en V (la misma cantidad de celdas que el relieve; se toca solo al
+/// tallar en V).
+pub type MemoriaV<'a> = cam_biblioteca::generador_en_v::MemoriaV<'a>;
+
 /// La memoria del relieve.
 pub struct MemoriaRelieve<'a> {
     pub alturas: &'a mut [Q64],

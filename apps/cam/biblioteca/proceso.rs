@@ -189,6 +189,10 @@ pub enum TipoOperacion {
     /// Tallado de superficies: el relieve de la cara (del diseño), en desbaste por niveles o
     /// acabado en filas.
     Relieve,
+    /// Tallado en V: la fresa en V sigue la línea del medio de los contornos cerrados de la capa
+    /// (letras, filetes) y baja según su ancho; la profundidad es el tope (más ancho, fondo
+    /// plano).
+    TalladoV,
 }
 
 /// Cómo se talla el relieve (el paso lateral y el sobremetal son los de la operación).
@@ -486,6 +490,9 @@ pub const fn puentes_de(t: TipoOperacion) -> u8 {
 /// Lo más que se aceptan por contorno.
 pub const MAX_PUENTES: u8 = 32;
 
+/// La profundidad (el tope) que se propone para el tallado en V (mm).
+pub const PROFUNDIDAD_EN_V: i64 = 3;
+
 /// Nombres de los tipos (para la UI y el archivo).
 pub const fn nombre_tipo(t: TipoOperacion) -> &'static str {
     match t {
@@ -500,12 +507,13 @@ pub const fn nombre_tipo(t: TipoOperacion) -> &'static str {
         TipoOperacion::FresadoRosca => "Fresado de rosca",
         TipoOperacion::Ranura => "Ranura",
         TipoOperacion::Relieve => "Relieve",
+        TipoOperacion::TalladoV => "Tallado en V",
     }
 }
 
 /// Los tipos. El orden es el de la huella de las operaciones del gestor: lo nuevo
 /// va al final para que las huellas de siempre no cambien.
-pub const TIPOS_OPERACION: [TipoOperacion; 11] = [
+pub const TIPOS_OPERACION: [TipoOperacion; 12] = [
     TipoOperacion::Perforado,
     TipoOperacion::Grabado,
     TipoOperacion::Vaciado,
@@ -517,12 +525,18 @@ pub const TIPOS_OPERACION: [TipoOperacion; 11] = [
     TipoOperacion::FresadoRosca,
     TipoOperacion::Ranura,
     TipoOperacion::Relieve,
+    TipoOperacion::TalladoV,
 ];
 
 /// El lugar de un tipo en el orden recomendado de las operaciones: el de [`TIPOS_OPERACION`],
-/// salvo el relieve, que va con los vaciados (antes de los contornos que sueltan la pieza).
+/// salvo el relieve, que va con los vaciados (antes de los contornos que sueltan la pieza), y el
+/// tallado en V, que va con los grabados.
 pub fn orden_recomendado(t: TipoOperacion) -> usize {
-    let t = if t == TipoOperacion::Relieve { TipoOperacion::Vaciado } else { t };
+    let t = match t {
+        TipoOperacion::Relieve => TipoOperacion::Vaciado,
+        TipoOperacion::TalladoV => TipoOperacion::Grabado,
+        t => t,
+    };
     TIPOS_OPERACION.iter().position(|x| *x == t).unwrap_or(0)
 }
 
@@ -649,6 +663,8 @@ impl Proceso {
         }
         let activa = biblioteca.activa.or(biblioteca.en(0).map(|f| f.numero_t)).unwrap_or(1);
         let de_tipo = |t: TipoHerramienta| biblioteca.iter().find(|f| f.herramienta.tipo == t).map(|f| f.numero_t);
+        // La fresa en V: corta de costado y tiene punta cónica.
+        let en_v = biblioteca.iter().find(|f| f.herramienta.corte_lateral == CorteLateral::Si && f.herramienta.tan_medio_angulo_punta().is_some_and(|t| t > Q64::CERO)).map(|f| f.numero_t);
         let capas = capas_del_dibujo(elementos, puntos);
         // Caja de cada capa.
         let caja_capa = |c: &InfoCapa| -> Option<(Punto2, Punto2)> {
@@ -676,6 +692,8 @@ impl Proceso {
             let solo_agujeros = c.figuras == c.circulos && c.figuras + c.puntos > 0;
             if contiene_palabra(&c.nombre, &["AGUJ", "PERF", "TALAD", "DRILL", "HOLE"]) || solo_agujeros {
                 TipoOperacion::Perforado
+            } else if contiene_palabra(&c.nombre, &["TALLA", "EN V", "EN_V", "VCARV", "V-CARV", "V CARV"]) {
+                TipoOperacion::TalladoV
             } else if contiene_palabra(&c.nombre, &["GRAB", "ENGRAV", "TEXT", "MARC"]) {
                 TipoOperacion::Grabado
             } else if contiene_palabra(&c.nombre, &["VACI", "BOLS", "CAJA", "POCKET", "REBAJ"]) {
@@ -695,7 +713,7 @@ impl Proceso {
         }
         let clave = |i: usize| {
             let c = capas.iter().nth(i).copied();
-            c.map_or((4, Q64::MAX), |c| (TIPOS_OPERACION.iter().position(|t| *t == tipo_de(&c)).unwrap_or(4), area(&c)))
+            c.map_or((4, Q64::MAX), |c| (orden_recomendado(tipo_de(&c)), area(&c)))
         };
         for i in 1..n {
             let mut j = i;
@@ -710,11 +728,15 @@ impl Proceso {
             let herramienta = match tipo {
                 TipoOperacion::Perforado => de_tipo(TipoHerramienta::Broca).unwrap_or(activa),
                 TipoOperacion::Grabado => de_tipo(TipoHerramienta::Grabador).unwrap_or(activa),
+                TipoOperacion::TalladoV => en_v.or(de_tipo(TipoHerramienta::Grabador)).unwrap_or(activa),
                 _ => activa,
             };
             let mut op = Operacion::nueva(tipo, c.nombre, herramienta);
             if tipo == TipoOperacion::Grabado {
                 op.profundidad = Profundidad::Fija(Q64::UNO);
+            }
+            if tipo == TipoOperacion::TalladoV {
+                op.profundidad = Profundidad::Fija(Q64::de_entero(PROFUNDIDAD_EN_V));
             }
             if !c.nombre.esta_en_blanco() {
                 // "Perforado · AGUJEROS"
@@ -861,7 +883,7 @@ pub fn generar_proceso(
     decimales: u32,
     salida: impl FnMut(&[u8]),
 ) -> Result<ResumenProceso, ErrorProceso> {
-    generar_proceso_con(elementos, contornos, puntos, proceso, biblioteca, decimales, None, salida)
+    generar_proceso_con(elementos, contornos, puntos, proceso, biblioteca, decimales, None, None, salida)
 }
 
 /// El relieve de la cara para las operaciones de relieve: la tabla de alturas (en el plano del
@@ -887,7 +909,7 @@ pub fn fresa_relieve(h: &crate::herramienta::Herramienta) -> relieve::fresa::Fre
 }
 
 /// Como [`generar_proceso`], con el relieve de la cara (si el proceso tiene operaciones de
-/// relieve, sin él no se puede).
+/// relieve, sin él no se puede) y la memoria del tallado en V (lo mismo).
 #[allow(clippy::too_many_arguments)]
 pub fn generar_proceso_con(
     elementos: &mut [Elemento],
@@ -897,6 +919,7 @@ pub fn generar_proceso_con(
     biblioteca: &Biblioteca,
     decimales: u32,
     mut relieve: Option<&mut RelieveCara>,
+    mut en_v: Option<&mut crate::generador_en_v::MemoriaV>,
     salida: impl FnMut(&[u8]),
 ) -> Result<ResumenProceso, ErrorProceso> {
     let m = &proceso.material;
@@ -917,7 +940,7 @@ pub fn generar_proceso_con(
     }
     let d = proceso.desplazamiento();
     trasladar(elementos, puntos, d);
-    let r = generar_trasladado(elementos, contornos, puntos, proceso, biblioteca, decimales, relieve.as_deref_mut(), salida);
+    let r = generar_trasladado(elementos, contornos, puntos, proceso, biblioteca, decimales, relieve.as_deref_mut(), en_v.as_deref_mut(), salida);
     trasladar(elementos, puntos, -d);
     r
 }
@@ -930,6 +953,7 @@ fn generar_trasladado(
     biblioteca: &Biblioteca,
     decimales: u32,
     mut relieve: Option<&mut RelieveCara>,
+    mut en_v: Option<&mut crate::generador_en_v::MemoriaV>,
     salida: impl FnMut(&[u8]),
 ) -> Result<ResumenProceso, ErrorProceso> {
     let mut w = escritor(salida, decimales);
@@ -997,7 +1021,8 @@ fn generar_trasladado(
                 | TipoOperacion::MandrinadoHelicoidal
                 | TipoOperacion::FresadoRosca
                 | TipoOperacion::Ranura
-                | TipoOperacion::Relieve => Lado::Centro,
+                | TipoOperacion::Relieve
+                | TipoOperacion::TalladoV => Lado::Centro,
                 TipoOperacion::Vaciado => Lado::Interior,
             },
             sentido: op.sentido,
@@ -1189,6 +1214,21 @@ fn generar_trasladado(
             }
             let t = crate::generador_relieve::tallar(&rc.tabla.rejilla, rc.z, proceso.desplazamiento(), &o, &p, &mut w).map_err(err)?;
             r.contornos += t.niveles;
+        } else if op.tipo == TipoOperacion::TalladoV {
+            // Los contornos cerrados de la capa, por la línea del medio con la fresa en V.
+            let mem = en_v.as_deref_mut().ok_or(err(ErrorGenerar::Parametro("el tallado en V necesita su memoria de trabajo")))?;
+            let tan = f.herramienta.tan_medio_angulo_punta().filter(|t| *t > Q64::CERO).ok_or(err(ErrorGenerar::Parametro("el tallado en V necesita una fresa con punta cónica (en V)")))?;
+            let nc = crate::contorno::encadenar(&mut elementos[..k], contornos, crate::contorno::TOLERANCIA_UNION);
+            if nc > contornos.len() {
+                return Err(err(ErrorGenerar::DemasiadosContornos { necesarios: nc }));
+            }
+            // «Pasante» es lo que dé la fresa, sin pasar el espesor del material.
+            let mut p = p;
+            if op.profundidad == Profundidad::Pasante {
+                p.profundidad = proceso.material.espesor;
+            }
+            let t = crate::generador_en_v::tallar_v(&elementos[..k], &contornos[..nc], tan, op.paso_lateral, &p, mem, &mut w).map_err(err)?;
+            r.contornos += t.caminos + t.vueltas;
         } else if op.tipo == TipoOperacion::Planeado {
             // El rectángulo del material, en coordenadas de máquina (con el corrimiento del cero).
             let d = proceso.desplazamiento();
@@ -1318,6 +1358,7 @@ fn texto_tipo(t: TipoOperacion) -> &'static str {
         TipoOperacion::FresadoRosca => "rosca",
         TipoOperacion::Ranura => "ranura",
         TipoOperacion::Relieve => "relieve",
+        TipoOperacion::TalladoV => "en_v",
     }
 }
 
@@ -1632,6 +1673,10 @@ impl Proceso {
                     linea(&[clave, core::str::from_utf8(&t[..n]).unwrap_or("0")]);
                 }
             }
+            if o.tipo == TipoOperacion::TalladoV {
+                let n = q(o.paso_lateral, &mut t);
+                linea(&["paso_lateral = ", core::str::from_utf8(&t[..n]).unwrap_or("0")]);
+            }
             if matches!(o.tipo, TipoOperacion::ContornoExterior | TipoOperacion::ContornoInterior) {
                 let n = crate::trayectoria::escribir_entero(o.puentes as u32, &mut nb);
                 linea(&["puentes = ", core::str::from_utf8(&nb[..n]).unwrap_or("0")]);
@@ -1877,6 +1922,51 @@ mod tests {
         assert_eq!(ops, [(TipoOperacion::Perforado, "AGUJEROS", 4), (TipoOperacion::Grabado, "GRABADO", 5), (TipoOperacion::ContornoExterior, "CORTE", 1)]);
         assert_eq!(pr.operaciones.iter().next().unwrap().nombre.como_str(), "Perforado · AGUJEROS");
         assert_eq!((pr.material.largo, pr.material.ancho), (Q64::de_entero(110), Q64::de_entero(70)));
+    }
+
+    #[test]
+    fn tallado_en_v_de_una_capa() {
+        // Una «L» (trazo 6) y una «O» (radios 8 y 4) en la capa «TALLADO V», sobre una pieza.
+        let t = "  0\nSECTION\n  2\nENTITIES\n\
+              0\nLWPOLYLINE\n  8\nCORTE\n 70\n1\n 10\n0\n 20\n0\n 10\n80\n 20\n0\n 10\n80\n 20\n50\n 10\n0\n 20\n50\n\
+              0\nLWPOLYLINE\n  8\nTALLADO V\n 70\n1\n 10\n10\n 20\n10\n 10\n30\n 20\n10\n 10\n30\n 20\n16\n 10\n16\n 20\n16\n 10\n16\n 20\n40\n 10\n10\n 20\n40\n\
+              0\nCIRCLE\n  8\nTALLADO V\n 10\n55\n 20\n25\n 40\n8\n\
+              0\nCIRCLE\n  8\nTALLADO V\n 10\n55\n 20\n25\n 40\n4\n\
+              0\nENDSEC\n  0\nEOF\n";
+        let mut e = Vec::new();
+        leer(t.as_bytes(), |i| if let ItemDxf::Figura(f) = i { e.push(f) }).unwrap();
+        let b = Biblioteca::de_fabrica();
+        let mut pr = Proceso::proponer(&e, &[], &b);
+        let ops: Vec<(TipoOperacion, &str, u32, Profundidad)> = pr.operaciones.iter().map(|o| (o.tipo, o.capa.como_str(), o.herramienta, o.profundidad)).collect();
+        assert_eq!(ops[0], (TipoOperacion::TalladoV, "TALLADO V", 5, Profundidad::Fija(Q64::de_entero(PROFUNDIDAD_EN_V))), "con el grabador en V, antes del corte");
+        assert_eq!(nombre_tipo(TipoOperacion::TalladoV), "Tallado en V");
+        // El archivo lo guarda con su paso lateral y lo devuelve igual.
+        pr.operacion_mut(0).unwrap().paso_lateral = Q64::de_fraccion(1, 2);
+        let mut a = String::new();
+        pr.escribir(|l| a.push_str(core::str::from_utf8(l).unwrap()));
+        assert!(a.contains("tipo = en_v\n") && a.contains("paso_lateral = 0.5\n"), "{a}");
+        assert_eq!(Proceso::leer(a.as_bytes()).unwrap(), pr);
+        // Sin la memoria del tallado en V no se puede.
+        let mut sin = pr;
+        sin.operacion_mut(1).unwrap().activa = false;
+        assert!(matches!(generar_con(&sin, &b, &e, &mut []), Err(ErrorProceso::Operacion { operacion: 0, .. })));
+        // Con la memoria: la fresa de 90° y Ø6 baja como mucho 3 (su cono), por el medio de la
+        // «L» (3 de hondo) y de la «O» (2 de hondo).
+        let celdas = 1 << 18;
+        let (mut d, mut g, mut m, mut w) = (std::vec![0i64; celdas], std::vec![0u32; celdas], std::vec![0u8; celdas], std::vec![0i64; relieve::en_v::largo_trabajo(relieve::MAX_LADO)]);
+        let mut mem = crate::generador_en_v::MemoriaV { dist: &mut d, rasgo: &mut g, marca: &mut m, trabajo: &mut w };
+        let mut e2 = e.clone();
+        let mut c = [Contorno { ini: 0, n: 0, cerrado: false, profundidad: 0 }; 32];
+        let mut s = String::new();
+        let r = generar_proceso_con(&mut e2, &mut c, &mut [], &pr, &b, 3, None, Some(&mut mem), |l| s.push_str(core::str::from_utf8(l).unwrap())).unwrap();
+        assert!(r.contornos >= 2, "{r:?}");
+        let corte = &s[..s.find("(Contorno exterior").unwrap_or(s.len())];
+        let zs: Vec<f64> = corte.lines().filter(|l| l.starts_with("G1")).filter_map(|l| l.split(' ').find(|w| w.starts_with('Z'))).map(|w| w[1..].parse().unwrap()).collect();
+        assert!(zs.iter().all(|&z| z >= -3.0 - 1e-9), "nada debajo del cono");
+        assert!(zs.iter().any(|&z| z < -2.9), "el medio de la L");
+        assert!(zs.iter().any(|&z| (z + 2.0).abs() < 0.05), "el medio de la O");
+        // Corrido al cero de pieza (la esquina): la «O» está en (55, 25).
+        resumir(s.as_bytes(), ConfiguracionSimulacion::default(), Punto3::ORIGEN, Q64::CERO).unwrap();
     }
 
     #[test]

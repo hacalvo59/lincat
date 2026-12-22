@@ -18,6 +18,7 @@
 
 use motor::q64::{Punto2, Q64};
 
+pub mod en_v;
 pub mod fresa;
 pub mod pasadas;
 
@@ -105,9 +106,10 @@ pub const fn bytes_memoria(nx: usize, ny: usize) -> usize {
     nx * ny * (core::mem::size_of::<Q64>() + core::mem::size_of::<i64>()) + largo_trabajo(n) * core::mem::size_of::<i64>()
 }
 
-/// El trabajo de una pasada de `n` celdas: f, d, v, y los bordes z (numerador y denominador).
+/// El trabajo de una pasada de `n` celdas: f, d, v, los bordes z (numerador y denominador) y
+/// de qué celda sale cada distancia.
 pub const fn largo_trabajo(n: usize) -> usize {
-    5 * n + 2
+    6 * n + 2
 }
 
 /// Cómo se levanta la forma sobre su contorno (d = distancia al borde).
@@ -264,48 +266,10 @@ impl<'a> Tabla<'a> {
     /// Marca las celdas de adentro del polígono (regla par-impar por los centros): `dist` =
     /// LEJOS adentro, 0 afuera. Devuelve cuántas quedaron adentro.
     fn marcar(&mut self, poligono: &[Punto2]) -> Result<usize, ErrorRelieve> {
-        let n = poligono.len();
-        if n < 3 {
-            return Err(ErrorRelieve::Contorno);
-        }
         let r = self.rejilla;
         self.dist.fill(0);
-        let mut xs = [Q64::CERO; MAX_CRUCES];
-        let mut adentro = 0usize;
-        for j in 0..r.ny {
-            let y = r.centro(0, j).y;
-            let mut m = 0usize;
-            for k in 0..n {
-                let (a, b) = (poligono[k], poligono[(k + 1) % n]);
-                if (a.y > y) != (b.y > y) {
-                    if m == xs.len() {
-                        return Err(ErrorRelieve::Contorno);
-                    }
-                    let x = a.x + (b.x - a.x).mul_div(y - a.y, b.y - a.y);
-                    let mut i = m;
-                    while i > 0 && xs[i - 1] > x {
-                        xs[i] = xs[i - 1];
-                        i -= 1;
-                    }
-                    xs[i] = x;
-                    m += 1;
-                }
-            }
-            // Las celdas cuyo centro cae en [x0, x1): de techo((x0 − o)/paso − ½) en adelante.
-            let celda = |x: Q64| {
-                let t = (x - r.origen.x) / r.paso - Q64::MEDIO;
-                (-(-t).piso()).clamp(0, r.nx as i64) as usize
-            };
-            let fila = &mut self.dist[j * r.nx..(j + 1) * r.nx];
-            let mut k = 0;
-            while k + 1 < m {
-                let (i0, i1) = (celda(xs[k]), celda(xs[k + 1]));
-                fila[i0..i1].fill(LEJOS);
-                adentro += i1 - i0;
-                k += 2;
-            }
-        }
-        Ok(adentro)
+        let dist = &mut *self.dist;
+        filas_adentro(&r, poligono, |j, i0, i1| dist[j * r.nx + i0..j * r.nx + i1].fill(LEJOS))
     }
 
     /// La distancia² (en celdas) de cada celda a la de afuera más cercana: por filas y después
@@ -316,18 +280,19 @@ impl<'a> Tabla<'a> {
         let (f, resto) = self.trabajo.split_at_mut(n);
         let (d, resto) = resto.split_at_mut(n);
         let (v, resto) = resto.split_at_mut(n);
-        let (zn, zd) = resto.split_at_mut(n + 1);
+        let (zn, resto) = resto.split_at_mut(n + 1);
+        let (zd, arg) = resto.split_at_mut(n + 1);
         for j in 0..r.ny {
             let fila = &mut self.dist[j * r.nx..(j + 1) * r.nx];
             f[..r.nx].copy_from_slice(fila);
-            parabolas(&f[..r.nx], &mut d[..r.nx], v, zn, zd);
+            parabolas(&f[..r.nx], &mut d[..r.nx], v, zn, zd, arg);
             fila.copy_from_slice(&d[..r.nx]);
         }
         for i in 0..r.nx {
             for j in 0..r.ny {
                 f[j] = self.dist[j * r.nx + i];
             }
-            parabolas(&f[..r.ny], &mut d[..r.ny], v, zn, zd);
+            parabolas(&f[..r.ny], &mut d[..r.ny], v, zn, zd, arg);
             for j in 0..r.ny {
                 self.dist[j * r.nx + i] = d[j];
             }
@@ -346,9 +311,56 @@ impl<'a> Tabla<'a> {
     }
 }
 
-/// La envolvente inferior de las parábolas (q − p)² + f(p): d(q) = mín_p. Los bordes entre
-/// parábolas son fracciones (zn / zd, con zd = 0 para ±∞) y se comparan en cruz: exacto.
-fn parabolas(f: &[i64], d: &mut [i64], v: &mut [i64], zn: &mut [i64], zd: &mut [i64]) {
+/// Las celdas de adentro del polígono, fila por fila (regla par-impar por los centros):
+/// `tramo(j, i0, i1)` por cada tramo de celdas `i0..i1` de la fila `j`. Devuelve cuántas son.
+pub(crate) fn filas_adentro(r: &Rejilla, poligono: &[Punto2], mut tramo: impl FnMut(usize, usize, usize)) -> Result<usize, ErrorRelieve> {
+    let n = poligono.len();
+    if n < 3 {
+        return Err(ErrorRelieve::Contorno);
+    }
+    let mut xs = [Q64::CERO; MAX_CRUCES];
+    let mut adentro = 0usize;
+    for j in 0..r.ny {
+        let y = r.centro(0, j).y;
+        let mut m = 0usize;
+        for k in 0..n {
+            let (a, b) = (poligono[k], poligono[(k + 1) % n]);
+            if (a.y > y) != (b.y > y) {
+                if m == xs.len() {
+                    return Err(ErrorRelieve::Contorno);
+                }
+                let x = a.x + (b.x - a.x).mul_div(y - a.y, b.y - a.y);
+                let mut i = m;
+                while i > 0 && xs[i - 1] > x {
+                    xs[i] = xs[i - 1];
+                    i -= 1;
+                }
+                xs[i] = x;
+                m += 1;
+            }
+        }
+        // Las celdas cuyo centro cae en [x0, x1): de techo((x0 − o)/paso − ½) en adelante.
+        let celda = |x: Q64| {
+            let t = (x - r.origen.x) / r.paso - Q64::MEDIO;
+            (-(-t).piso()).clamp(0, r.nx as i64) as usize
+        };
+        let mut k = 0;
+        while k + 1 < m {
+            let (i0, i1) = (celda(xs[k]), celda(xs[k + 1]));
+            if i1 > i0 {
+                tramo(j, i0, i1);
+                adentro += i1 - i0;
+            }
+            k += 2;
+        }
+    }
+    Ok(adentro)
+}
+
+/// La envolvente inferior de las parábolas (q − p)² + f(p): d(q) = mín_p, y `arg(q)` = el p
+/// que da el mínimo. Los bordes entre parábolas son fracciones (zn / zd, con zd = 0 para ±∞)
+/// y se comparan en cruz: exacto.
+pub(crate) fn parabolas(f: &[i64], d: &mut [i64], v: &mut [i64], zn: &mut [i64], zd: &mut [i64], arg: &mut [i64]) {
     let n = f.len();
     if n == 0 {
         return;
@@ -379,6 +391,7 @@ fn parabolas(f: &[i64], d: &mut [i64], v: &mut [i64], zn: &mut [i64], zd: &mut [
         }
         let p = v[k];
         d[q as usize] = (q - p) * (q - p) + f[p as usize];
+        arg[q as usize] = p;
     }
 }
 
@@ -497,7 +510,7 @@ mod tests {
         assert_eq!(Rejilla::cubrir(Punto2::ORIGEN, Punto2::de_enteros(10, 10), Q64::CERO), Err(ErrorRelieve::Rejilla));
         assert_eq!(Rejilla::cubrir(Punto2::ORIGEN, Punto2::de_enteros(1000, 10), Q64::de_fraccion(1, 10)), Err(ErrorRelieve::Rejilla), "más de 8192 por lado");
         let r = Rejilla::cubrir(Punto2::ORIGEN, Punto2::de_enteros(10, 10), Q64::UNO).unwrap();
-        let (mut a, mut d, mut t) = (vec![Q64::CERO; 99], vec![0i64; 100], vec![0i64; 52]);
+        let (mut a, mut d, mut t) = (vec![Q64::CERO; 99], vec![0i64; 100], vec![0i64; largo_trabajo(10)]);
         assert!(matches!(Tabla::nueva(r, &mut a, &mut d, &mut t), Err(ErrorRelieve::Memoria)));
         let mut a = vec![Q64::CERO; 100];
         let mut tabla = Tabla::nueva(r, &mut a, &mut d, &mut t).unwrap();
@@ -507,7 +520,7 @@ mod tests {
         assert_eq!(tabla.aplicar(&tri, &mala(Forma::Plano, -Q64::UNO)), Err(ErrorRelieve::Forma));
         assert_eq!(tabla.aplicar(&tri, &mala(Forma::Angulo(Q64::de_entero(90)), Q64::UNO)), Err(ErrorRelieve::Forma));
         assert!(tabla.aplicar(&tri, &mala(Forma::Plano, Q64::UNO)).unwrap() > 20);
-        assert_eq!(bytes_memoria(10, 10), 100 * 24 + 52 * 8);
+        assert_eq!(bytes_memoria(10, 10), 100 * 24 + 62 * 8);
     }
 
     #[test]

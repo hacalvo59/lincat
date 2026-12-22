@@ -345,6 +345,8 @@ pub struct Memoria<'a> {
     pub hoja_renglones: &'a mut [u32],
     /// La tabla del relieve (tallado de superficies) y su trabajo.
     pub relieve: tallado::MemoriaRelieve<'a>,
+    /// La línea del medio del tallado en V.
+    pub en_v: tallado::MemoriaV<'a>,
 }
 
 /// Cuántos tensores del catálogo (unos 4 KB cada uno) llevan la cinta, las barras chicas, la
@@ -492,6 +494,8 @@ pub struct App<'a> {
     hoja: informe::Hoja<'a>,
     /// La memoria de la tabla del relieve (tallado de superficies).
     relieve: tallado::MemoriaRelieve<'a>,
+    /// La memoria del tallado en V.
+    en_v: tallado::MemoriaV<'a>,
     /// La rejilla y el Z del fondo del relieve del último programa (para comparar la pieza en
     /// el simulador): las alturas quedan en `relieve.alturas`.
     relieve_armado: Option<(relieve::Rejilla, Q64)>,
@@ -686,6 +690,7 @@ impl<'a> App<'a> {
             previa: previa::Previa::nueva(m.previa),
             hoja: informe::Hoja::nueva(m.hoja, m.hoja_renglones),
             relieve: m.relieve,
+            en_v: m.en_v,
             relieve_armado: None,
             ventana_informe: ventana_informe::VentanaInforme::nueva(Teclado::nuevo(config.teclado), tomar(&mut campos, ventana_informe::CAMPOS)),
             verificacion: None,
@@ -1761,8 +1766,9 @@ impl<'a> App<'a> {
             None
         };
         let mut rc = tabla.as_ref().map(|t| RelieveCara { tabla: t, huella: huella_fresa, z });
+        let en_v = &mut self.en_v;
         let (elementos, contornos, puntos) = (&mut self.dxf_elementos[..ne + desde_e + extra_e], &mut *self.dxf_contornos, &mut self.dxf_puntos[..np + desde + extra]);
-        self.previa.armar(huella, &radios, corrimiento, |salida| generar_proceso_con(elementos, contornos, puntos, &proceso, &biblioteca, decimales, rc.as_mut(), salida).map(|_| ()));
+        self.previa.armar(huella, &radios, corrimiento, |salida| generar_proceso_con(elementos, contornos, puntos, &proceso, &biblioteca, decimales, rc.as_mut(), Some(en_v), salida).map(|_| ()));
         true
     }
 
@@ -2391,11 +2397,12 @@ impl<'a> App<'a> {
             Some((t.rejilla, o.enlace.tope - prof))
         });
         let mut rc = tabla.as_ref().map(|t| RelieveCara { tabla: t, huella: huella_fresa, z });
+        let en_v = &mut self.en_v;
         let (elementos, contornos, puntos) = (&mut self.dxf_elementos[..ne], &mut *self.dxf_contornos, &mut self.dxf_puntos[..np]);
         // Ensayo sin escribir: si el proceso tiene un error o el programa no
         // entra, se avisa y el editor queda como estaba.
         let mut total = 0usize;
-        let ensayo = generar_proceso_con(elementos, contornos, puntos, &proceso, &biblioteca, decimales, rc.as_mut(), |l| total += l.len());
+        let ensayo = generar_proceso_con(elementos, contornos, puntos, &proceso, &biblioteca, decimales, rc.as_mut(), Some(&mut *en_v), |l| total += l.len());
         match ensayo {
             Err(e) => {
                 let mut t: TextoFijo<240> = TextoFijo::vacio();
@@ -2417,7 +2424,7 @@ impl<'a> App<'a> {
         let carga = self.editor.cargar_desde(|buf| {
             let mut pos = 0usize;
             let mut desborde = false;
-            match generar_proceso_con(elementos, contornos, puntos, &proceso, &biblioteca, decimales, rc.as_mut(), |linea| {
+            match generar_proceso_con(elementos, contornos, puntos, &proceso, &biblioteca, decimales, rc.as_mut(), Some(&mut *en_v), |linea| {
                 if pos + linea.len() <= buf.len() {
                     buf[pos..pos + linea.len()].copy_from_slice(linea);
                     pos += linea.len();
@@ -2607,8 +2614,9 @@ impl<'a> App<'a> {
     /// La pieza exacta del diseño, para marcar los cortes que le entran.
     fn fijar_pieza_simulada(&mut self, proceso: &Proceso) {
         use cam_biblioteca::proceso::TipoOperacion;
-        // Lo grabado y lo perforado entra en la pieza a propósito: ahí no se compara.
-        let a_proposito = proceso.operaciones.iter().any(|o| o.activa && matches!(o.tipo, TipoOperacion::Grabado | TipoOperacion::Perforado));
+        // Lo grabado, lo tallado en V y lo perforado entra en la pieza a propósito: ahí no se
+        // compara.
+        let a_proposito = proceso.operaciones.iter().any(|o| o.activa && matches!(o.tipo, TipoOperacion::Grabado | TipoOperacion::Perforado | TipoOperacion::TalladoV));
         if a_proposito || !self.dxf_del_diseno || self.dxf_bloque.is_none() || self.dxf_bloque != self.diseno.esquinas_bloque() {
             return;
         }

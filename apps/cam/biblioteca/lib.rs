@@ -27,6 +27,7 @@ pub use fijos::{lista, nombre, numeros};
 pub use taller::{biblioteca, herramienta, maquina};
 pub use trayectorias::{agujeros, generador};
 pub use trayectorias::relieve as generador_relieve;
+pub use trayectorias::en_v as generador_en_v;
 use trayectorias::perforado;
 
 pub mod capas;

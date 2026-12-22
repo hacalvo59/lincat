@@ -1,14 +1,16 @@
-//! La hoja de los parámetros de corte del relieve: desbaste por niveles o acabado en filas, la
-//! dirección de las filas, el paso lateral y el sobremetal del desbaste.
+//! La hoja de los parámetros de corte del tallado. El relieve: desbaste por niveles o acabado en
+//! filas, la dirección de las filas, el paso lateral y el sobremetal del desbaste. El tallado en
+//! V: el paso lateral de las vueltas del fondo plano.
 
 use super::hoja::{chico, desplegable, etiqueta, linea, Hoja};
 use super::VentanaOperacion;
+use cam_biblioteca::proceso::TipoOperacion;
 use rustgraph_catalogo::variante;
 use rustgraph_interfaz::capas::Renglones;
 use rustgraph_logica::{Relaciones, TensorWidget};
 use motor::Rect;
 
-pub(super) const N: usize = 11;
+pub(super) const N: usize = 13;
 
 pub(super) mod fila {
     pub const ESTRATEGIA_NOMBRE: u8 = 0;
@@ -18,6 +20,9 @@ pub(super) mod fila {
     /// Los dos campos: (nombre, campo, ayuda) desde aquí.
     pub const CAMPOS: u8 = 4;
     pub const NOTA: u8 = 10;
+    /// El tallado en V: la ayuda del paso lateral y su nota.
+    pub const AYUDA_V: u8 = 11;
+    pub const NOTA_V: u8 = 12;
 }
 
 /// Paso lateral (2) y sobremetal (3): los campos de la operación.
@@ -31,26 +36,42 @@ const CAMPOS: [(&str, &str); 2] = [
     ("Sobremetal (mm)", "lo que deja el desbaste sobre el relieve para el acabado"),
 ];
 const NOTA: &str = "Talla el relieve de la cara (Tallado → Relieve en el diseño). La profundidad es la del fondo del relieve.";
+const AYUDA_V: &str = "entre vueltas del fondo plano; 0 = un décimo del diámetro";
+const NOTA_V: &str = "La fresa en V sigue el medio de los contornos cerrados de la capa. La profundidad es el tope: más ancho, queda fondo plano.";
+const CONDICIONES: [&str; 2] = ["relieve", "en_v"];
 
 static TABLA: Relaciones<N, 0> = {
     let mut r = Relaciones::nueva();
-    assert!(etiqueta(&mut r, "Estrategia", variante::TENUE, "") == fila::ESTRATEGIA_NOMBRE);
-    assert!(desplegable(&mut r, "Estrategia", "estrategia_relieve", "") == fila::ESTRATEGIA);
-    assert!(etiqueta(&mut r, "Dirección", variante::TENUE, "") == fila::DIRECCION_NOMBRE);
-    assert!(desplegable(&mut r, "Dirección", "direccion_relieve", "") == fila::DIRECCION);
+    assert!(etiqueta(&mut r, "Estrategia", variante::TENUE, "relieve") == fila::ESTRATEGIA_NOMBRE);
+    assert!(desplegable(&mut r, "Estrategia", "estrategia_relieve", "relieve") == fila::ESTRATEGIA);
+    assert!(etiqueta(&mut r, "Dirección", variante::TENUE, "relieve") == fila::DIRECCION_NOMBRE);
+    assert!(desplegable(&mut r, "Dirección", "direccion_relieve", "relieve") == fila::DIRECCION);
+    // El paso lateral (de los dos); su ayuda y el sobremetal, del relieve.
     let mut k = 0;
     while k < CAMPOS.len() {
-        assert!(etiqueta(&mut r, CAMPOS[k].0, variante::TENUE, "") == fila::CAMPOS + 3 * k as u8);
-        assert!(linea(&mut r, "") == fila::CAMPOS + 3 * k as u8 + 1);
-        assert!(etiqueta(&mut r, CAMPOS[k].1, variante::TENUE, "") == fila::CAMPOS + 3 * k as u8 + 2);
+        let ver = if k == 0 { "" } else { "relieve" };
+        assert!(etiqueta(&mut r, CAMPOS[k].0, variante::TENUE, ver) == fila::CAMPOS + 3 * k as u8);
+        assert!(linea(&mut r, ver) == fila::CAMPOS + 3 * k as u8 + 1);
+        assert!(etiqueta(&mut r, CAMPOS[k].1, variante::TENUE, "relieve") == fila::CAMPOS + 3 * k as u8 + 2);
         k += 1;
     }
-    assert!(etiqueta(&mut r, NOTA, variante::TENUE, "") == fila::NOTA);
+    assert!(etiqueta(&mut r, NOTA, variante::TENUE, "relieve") == fila::NOTA);
+    assert!(etiqueta(&mut r, AYUDA_V, variante::TENUE, "en_v") == fila::AYUDA_V);
+    assert!(etiqueta(&mut r, NOTA_V, variante::TENUE, "en_v") == fila::NOTA_V);
     r
 };
 
 pub(super) fn cargar(tensores: &mut [TensorWidget]) -> Hoja<'_, N, 0> {
-    Hoja::cargar(&TABLA, &FUNCIONES, &[], &[], tensores, "relieve")
+    Hoja::cargar(&TABLA, &FUNCIONES, &CONDICIONES, &[], tensores, "relieve")
+}
+
+/// Relieve (bit 0) o tallado en V (bit 1).
+pub(super) fn condiciones(v: &VentanaOperacion) -> u128 {
+    match v.op().op.tipo {
+        TipoOperacion::Relieve => 1,
+        TipoOperacion::TalladoV => 2,
+        _ => 0,
+    }
 }
 
 /// El desplegable de la dirección, debajo de la estrategia.
@@ -75,6 +96,9 @@ pub(super) fn lugares(v: &VentanaOperacion) -> [(u8, Rect); N] {
         l[6 + 3 * k] = (f + 2, chico(r.right() as i32 + 12, r.y + 6, ayuda));
     }
     l[10] = (fila::NOTA, chico(x, v.rect_campo_texto(3).y + 46 + 6, NOTA));
+    let p = v.rect_campo_texto(2);
+    l[11] = (fila::AYUDA_V, chico(p.right() as i32 + 12, p.y + 6, AYUDA_V));
+    l[12] = (fila::NOTA_V, chico(x, p.y + 46 + 6, NOTA_V));
     l
 }
 

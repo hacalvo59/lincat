@@ -8,10 +8,12 @@
 //! - `cadena`: sobre la línea con el tensor (el grabado y los contornos por la línea).
 //! - `agujeros`, `perforado`: las operaciones sobre agujeros y ranuras, los ciclos.
 //! - `pedido`: cómo perforar, cómo planear.
+//! - `relieve`, `en_v`: el tallado de superficies y el tallado en V por la línea del medio.
 #![no_std]
 
 pub mod agujeros;
 pub mod cadena;
+pub mod en_v;
 pub mod generador;
 pub mod pasadas;
 pub mod pedido;

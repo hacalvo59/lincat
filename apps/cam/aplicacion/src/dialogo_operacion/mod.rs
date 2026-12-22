@@ -375,12 +375,13 @@ const fn nombre_guia(campo: usize) -> &'static str {
 
 /// Los tipos que se pueden elegir en la página Tipo (los que trabajan sobre la
 /// geometría de la capa; no el 3D ni el planeado).
-const TIPOS_ELEGIBLES: [TipoOperacion; 9] = [
+const TIPOS_ELEGIBLES: [TipoOperacion; 10] = [
     TipoOperacion::Perforado,
     TipoOperacion::FresadoCircular,
     TipoOperacion::MandrinadoHelicoidal,
     TipoOperacion::FresadoRosca,
     TipoOperacion::Grabado,
+    TipoOperacion::TalladoV,
     TipoOperacion::Vaciado,
     TipoOperacion::Ranura,
     TipoOperacion::ContornoInterior,
@@ -696,6 +697,7 @@ impl<'a> VentanaOperacion<'a> {
                 TipoOperacion::Ranura => &[44],
                 TipoOperacion::Grabado => &[1, 47],
                 TipoOperacion::Relieve => &[2, 3],
+                TipoOperacion::TalladoV => &[2],
             },
             Pagina::Enlace => &[4, 5, 6, 7, 8],
             Pagina::EntradaSalida => &[20, 21, 22, 23, 24, 25, 26],
@@ -761,11 +763,17 @@ impl<'a> VentanaOperacion<'a> {
     /// Pasa los campos a la operación y valida. `false` (con el error) si algo no vale.
     fn aplicar(&mut self) -> bool {
         self.error = TextoFijo::vacio();
-        // El paso lateral y el sobremetal (2 y 3) solo tienen campo en el relieve: si no, quedan.
+        // El paso lateral y el sobremetal (2 y 3) solo tienen campo en el relieve (y el paso, en
+        // el tallado en V): si no, quedan.
         let mut leer = [Q64::CERO; 48];
         (leer[2], leer[3]) = (self.op().op.paso_lateral, self.op().op.sobremetal);
-        if self.op().op.tipo == TipoOperacion::Relieve {
-            for (k, nombre) in [(2, "Paso lateral"), (3, "Sobremetal")] {
+        let con_campos: &[(usize, &str)] = match self.op().op.tipo {
+            TipoOperacion::Relieve => &[(2, "Paso lateral"), (3, "Sobremetal")],
+            TipoOperacion::TalladoV => &[(2, "Paso lateral")],
+            _ => &[],
+        };
+        {
+            for &(k, nombre) in con_campos {
                 let t: TextoFijo<256> = self.texto(k);
                 match Q64::leer(sin_coma(t.como_str()).como_bytes()) {
                     Some(v) => leer[k] = v,
@@ -1151,7 +1159,7 @@ impl<'a> VentanaOperacion<'a> {
                 TipoOperacion::ContornoExterior | TipoOperacion::ContornoInterior | TipoOperacion::Grabado => Id::Contorno,
                 TipoOperacion::Vaciado => Id::Cajera,
                 TipoOperacion::Planeado => Id::Planeado,
-                TipoOperacion::Relieve => Id::Relieve,
+                TipoOperacion::Relieve | TipoOperacion::TalladoV => Id::Relieve,
                 TipoOperacion::FresadoCircular | TipoOperacion::MandrinadoHelicoidal | TipoOperacion::FresadoRosca | TipoOperacion::Ranura => Id::Agujeros,
             },
         })
@@ -1165,7 +1173,8 @@ impl<'a> VentanaOperacion<'a> {
             Id::Contorno => contorno::condiciones(self),
             Id::Cajera => cajera::condiciones(self),
             Id::Agujeros => agujeros::condiciones(self),
-            Id::Planeado | Id::Relieve => 0,
+            Id::Planeado => 0,
+            Id::Relieve => relieve::condiciones(self),
             Id::Guias => 0,
             Id::Enlace => enlace::condiciones(self),
         }
@@ -1502,7 +1511,9 @@ impl<'a> VentanaOperacion<'a> {
         let y = match campo {
             0 => self.area.y + 130,
             1 => self.area.y + 118,
-            // El paso lateral y el sobremetal del relieve: debajo de la estrategia y la dirección.
+            // El paso lateral y el sobremetal del relieve: debajo de la estrategia y la dirección
+            // (el tallado en V no las tiene: el paso va arriba).
+            2 if self.op().op.tipo == TipoOperacion::TalladoV => self.area.y + 118,
             2 => self.area.y + 118 + 2 * 46,
             3 => self.area.y + 118 + 3 * 46,
             4..=8 => self.area.y + 80 + (campo - 4) as i32 * 46,
