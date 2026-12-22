@@ -1001,13 +1001,32 @@ pub fn vaciar<F: FnMut(&[u8])>(elementos: &mut [Elemento], contornos: &mut [Cont
     let indice = Indice::nuevo(elementos);
     let mut anillos = [0u64; PALABRAS_REGION];
     let palabras = nc.div_ceil(64);
+    // Los cerrados que quedan adentro de una cajera abierta son sus islas (y lo que haya
+    // adentro de ellas): van con ella, no como cajeras propias. Cada uno, de la primera
+    // abierta que lo encierra.
+    let mut de_abierta = [0u64; PALABRAS_REGION];
+    let mut cierres = 0usize;
+    for ci in contornos.iter().filter(|c| !c.cerrado) {
+        let cadena = &elementos[ci.ini as usize..(ci.ini + ci.n) as usize];
+        let cierre = cierre_abierta(cadena, p)?;
+        cierres += 1;
+        for (j, cj) in contornos.iter().enumerate() {
+            if cj.cerrado && de_abierta[j / 64] >> (j % 64) & 1 == 0 && dentro_de_abierta(cadena, &cierre, elementos[cj.ini as usize].figura.inicio()) {
+                de_abierta[j / 64] |= 1 << (j % 64);
+            }
+        }
+    }
     for i in 0..nc {
         let ci = contornos[i];
         if !ci.cerrado {
-            // Cajera abierta: se cierra del lado abierto, corrido hacia afuera, y se vacía.
-            let c = cajera_abierta(&elementos[ci.ini as usize..(ci.ini + ci.n) as usize], p, w)?;
+            // Cajera abierta: se cierra del lado abierto, corrido hacia afuera, y se vacía con
+            // sus islas.
+            let c = cajera_abierta(i, elementos, contornos, &de_abierta, p, w)?;
             r.contornos += c.contornos;
             r.sin_alcanzar += c.sin_alcanzar;
+            continue;
+        }
+        if cierres > 0 && de_abierta[i / 64] >> (i % 64) & 1 == 1 {
             continue;
         }
         if ci.profundidad % 2 == 1 {
@@ -1360,11 +1379,8 @@ const MAX_CAJERA_ABIERTA: usize = 1024;
 
 /// Cajera abierta: la cadena va de A a B y el lado abierto es AB. Se cierra con
 /// B → B′ → A′ → A, corridos e = r + solape hacia el lado contrario a la cadena, así la
-/// fresa pasa el borde abierto, y se vacía esa región como una cajera común.
-fn cajera_abierta<F: FnMut(&[u8])>(cadena: &[Elemento], p: &ParametrosCorte, w: &mut Escritor<F>) -> Result<Cortado, ErrorGenerar> {
-    if cadena.len() + 3 > MAX_CAJERA_ABIERTA {
-        return Err(ErrorGenerar::DemasiadoComplejo("la cajera abierta tiene demasiados tramos"));
-    }
+/// fresa pasa el borde abierto. Devuelve esos tres tramos.
+fn cierre_abierta(cadena: &[Elemento], p: &ParametrosCorte) -> Result<[Elemento; 3], ErrorGenerar> {
     let (a, b) = (cadena[0].figura.inicio(), cadena[cadena.len() - 1].figura.fin());
     let (dx, dy) = (b.x - a.x, b.y - a.y);
     let largo = (dx * dx + dy * dy).raiz();
@@ -1386,15 +1402,63 @@ fn cajera_abierta<F: FnMut(&[u8])>(cadena: &[Elemento], p: &ParametrosCorte, w: 
     let e = r + if p.vaciado.solape_abierta > Q64::CERO { p.vaciado.solape_abierta } else { r };
     let corrido = |q: Punto2| Punto2::new(q.x + n.0 * e, q.y + n.1 * e);
     let (a2, b2) = (corrido(a), corrido(b));
-    let mut buf = [cadena[0]; MAX_CAJERA_ABIERTA];
-    buf[..cadena.len()].copy_from_slice(cadena);
-    let mut k = cadena.len();
-    for (desde, hasta) in [(b, b2), (b2, a2), (a2, a)] {
-        buf[k] = Elemento { figura: Figura::Linea { a: desde, b: hasta }, ..cadena[0] };
-        k += 1;
+    let tramo = |desde: Punto2, hasta: Punto2| Elemento { figura: Figura::Linea { a: desde, b: hasta }, ..cadena[0] };
+    Ok([tramo(b, b2), tramo(b2, a2), tramo(a2, a)])
+}
+
+/// ¿`q` queda adentro de la cajera abierta cerrada (la cadena más su cierre, que juntas dan
+/// una vuelta)? Rayo hacia +X por las cuerdas de las dos, regla par-impar.
+fn dentro_de_abierta(cadena: &[Elemento], cierre: &[Elemento; 3], q: Punto2) -> bool {
+    let mut dentro = false;
+    for e in cadena.iter().chain(cierre.iter()) {
+        cuerdas(&e.figura, &mut |a: Punto2, b: Punto2| {
+            if (a.y > q.y) != (b.y > q.y) && q.x < a.x + (b.x - a.x).mul_div(q.y - a.y, b.y - a.y) {
+                dentro = !dentro;
+            }
+        });
     }
-    let mut contornos = [Contorno { ini: 0, n: 0, cerrado: false, profundidad: 0 }; 4];
-    vaciar(&mut buf[..k], &mut contornos, p, w)
+    dentro
+}
+
+/// Contornos de una cajera abierta con sus islas, como mucho.
+const MAX_CONTORNOS_ABIERTA: usize = 256;
+
+/// Vacía la cajera abierta `i` de `contornos`: la cadena más su cierre, con los cerrados que
+/// marca `islas` (un bit por contorno) que quedan adentro, como una cajera común.
+fn cajera_abierta<F: FnMut(&[u8])>(i: usize, elementos: &[Elemento], contornos: &[Contorno], islas: &[u64], p: &ParametrosCorte, w: &mut Escritor<F>) -> Result<Cortado, ErrorGenerar> {
+    let ci = contornos[i];
+    let cadena = &elementos[ci.ini as usize..(ci.ini + ci.n) as usize];
+    let cierre = cierre_abierta(cadena, p)?;
+    let mut buf = [cadena[0]; MAX_CAJERA_ABIERTA];
+    let mut k = 0usize;
+    let mut poner = |tramo: &[Elemento]| {
+        if k + tramo.len() > MAX_CAJERA_ABIERTA {
+            return Err(ErrorGenerar::DemasiadoComplejo("la cajera abierta tiene demasiados tramos (con sus islas)"));
+        }
+        buf[k..k + tramo.len()].copy_from_slice(tramo);
+        k += tramo.len();
+        Ok(())
+    };
+    poner(cadena)?;
+    poner(&cierre)?;
+    // Las islas: las marcadas que quedan adentro, salvo las que ya tomó una abierta anterior.
+    let de_antes = |q: Punto2| -> Result<bool, ErrorGenerar> {
+        for cx in contornos[..i].iter().filter(|c| !c.cerrado) {
+            let otra = &elementos[cx.ini as usize..(cx.ini + cx.n) as usize];
+            if dentro_de_abierta(otra, &cierre_abierta(otra, p)?, q) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    for (j, cj) in contornos.iter().enumerate() {
+        let q = elementos[cj.ini as usize].figura.inicio();
+        if cj.cerrado && islas[j / 64] >> (j % 64) & 1 == 1 && dentro_de_abierta(cadena, &cierre, q) && !de_antes(q)? {
+            poner(&elementos[cj.ini as usize..(cj.ini + cj.n) as usize])?;
+        }
+    }
+    let mut c = [Contorno { ini: 0, n: 0, cerrado: false, profundidad: 0 }; MAX_CONTORNOS_ABIERTA];
+    vaciar(&mut buf[..k], &mut c, p, w)
 }
 
 /// Planea el rectángulo `a`…`b` (el material): filas a lo largo de X que entran y
@@ -2210,6 +2274,59 @@ mod tests {
     }
 
     #[test]
+    fn cajera_abierta_con_isla() {
+        // La U abierta arriba (0,40) → (0,0) → (60,0) → (60,40), una isla Ø10 en (30, 20) y, aparte,
+        // una cajera cerrada común (80…100 × 0…20). Fresa de 6.
+        let dxf = "  0\nLWPOLYLINE\n 90\n4\n 70\n0\n 10\n0\n 20\n40\n 10\n0\n 20\n0\n 10\n60\n 20\n0\n 10\n60\n 20\n40\n\
+                   \x20 0\nCIRCLE\n 10\n30\n 20\n20\n 40\n5\n\
+                   \x20 0\nLWPOLYLINE\n 90\n4\n 70\n1\n 10\n80\n 20\n0\n 10\n100\n 20\n0\n 10\n100\n 20\n20\n 10\n80\n 20\n20\n";
+        let num = |v: Q64| v.0 as f64 / 18_446_744_073_709_551_616.0;
+        for estrategia in [EstrategiaCajera::Zigzag, EstrategiaCajera::Espiral] {
+            let (mut e, _) = desde_dxf(dxf);
+            let p = ParametrosCorte { profundidad: n(2), paso_z: Q64::CERO, vaciado: OpcionesVaciado { estrategia, ..OpcionesVaciado::DE_FABRICA }, ..ParametrosCorte::default() };
+            let mut c = [Contorno { ini: 0, n: 0, cerrado: false, profundidad: 0 }; 16];
+            let mut g = String::new();
+            let mut w = escritor(|l: &[u8]| g.push_str(core::str::from_utf8(l).unwrap()), 3);
+            let r = vaciar(&mut e, &mut c, &p, &mut w).unwrap();
+            drop(w);
+            assert_eq!(r.contornos, 2, "la U (con su isla) y la cerrada; la isla no es una cajera [{estrategia:?}]");
+            let mut pts: Vec<(f64, f64)> = Vec::new();
+            recorrer(g.as_bytes(), Punto3::ORIGEN, Q64::CERO, |m| {
+                if m.tipo == codigo_g::trayectoria::TipoMovimiento::Rapido || m.tramo.fin().z != n(-2) {
+                    return;
+                }
+                let k = (num(m.longitud) / 0.25) as i64 + 1;
+                for i in 0..=k {
+                    let q = m.tramo.evaluar(Q64::de_fraccion(i, k));
+                    pts.push((num(q.x), num(q.y)));
+                }
+            })
+            .unwrap();
+            let isla = |x: f64, y: f64| ((x - 30.0).powi(2) + (y - 20.0).powi(2)).sqrt();
+            // Ningún punto de corte entra en la isla compensada (R5 + 3).
+            for &(x, y) in &pts {
+                assert!(isla(x, y) >= 8.0 - 5e-3, "toca la isla en ({x}, {y}) [{estrategia:?}]\n{g}");
+            }
+            // La fresa le da la vuelta (pasa a un radio de ella) y la U se barre alrededor.
+            assert!(pts.iter().any(|&(x, y)| isla(x, y) < 8.2), "rodea la isla [{estrategia:?}]");
+            let mut y = 4.0;
+            while y < 45.0 {
+                let mut x = 4.0;
+                while x < 56.0 {
+                    if isla(x, y) > 9.5 {
+                        let cerca = pts.iter().any(|&(px, py)| (px - x).powi(2) + (py - y).powi(2) <= 9.0);
+                        assert!(cerca, "queda sin barrer ({x}, {y}) [{estrategia:?}]");
+                    }
+                    x += 1.0;
+                }
+                y += 1.0;
+            }
+            // La cerrada de aparte se vacía sola.
+            assert!(pts.iter().any(|&(x, y)| x > 83.0 - 1e-3 && x < 97.0 + 1e-3 && y > 3.0 - 1e-3 && y < 17.0 + 1e-3), "la cerrada de aparte [{estrategia:?}]");
+        }
+    }
+
+    #[test]
     fn cajera_abierta_pasa_el_lado_abierto() {
         // Una U abierta arriba: (0,40) → (0,0) → (60,0) → (60,40). Fresa de 6.
         let u = "  0\nLWPOLYLINE\n 90\n4\n 70\n0\n 10\n0\n 20\n40\n 10\n0\n 20\n0\n 10\n60\n 20\n0\n 10\n60\n 20\n40\n";
@@ -2258,8 +2375,7 @@ mod tests {
         // Una cadena abierta con los extremos juntos no tiene lado abierto: error claro.
         let ida = Elemento { figura: Figura::Linea { a: Punto2::de_enteros(0, 0), b: Punto2::de_enteros(10, 0) }, capa: fijos::nombre::Nombre::VACIO, entidad: 0 };
         let vuelta = Elemento { figura: Figura::Linea { a: Punto2::de_enteros(10, 0), b: Punto2::de_enteros(0, 0) }, ..ida };
-        let mut w = escritor(|_: &[u8]| {}, 3);
-        assert!(matches!(cajera_abierta(&[ida, vuelta], &ParametrosCorte::default(), &mut w), Err(ErrorGenerar::Parametro(m)) if m.contains("extremos separados")));
+        assert!(matches!(cierre_abierta(&[ida, vuelta], &ParametrosCorte::default()), Err(ErrorGenerar::Parametro(m)) if m.contains("extremos separados")));
     }
 
     /// Lo que barre la fresa (radio r) a la profundidad z, sobre una grilla de 0,1 mm: los
