@@ -6506,3 +6506,64 @@ fn linea_mas_cercana_con_el_raton() {
     con_ctrl(&mut a, 44, false);
     assert_eq!(lineas(&a), 1);
 }
+
+#[test]
+fn relieve_desde_la_pestana_tallado() {
+    use crate::cinta::Comando;
+    use croquis::tallado::{MezclaRelieve, TipoForma};
+    let mut a = app_diseno();
+    mover_mm(&mut a, 40, 40);
+    escribir(&mut a, "c");
+    clic_mm(&mut a, 40, 40);
+    mover_mm(&mut a, 50, 40);
+    escribir(&mut a, "30");
+    tecla(&mut a, codigo::ENTER);
+    tecla(&mut a, codigo::ESC);
+    tecla(&mut a, codigo::ESC);
+    let k = a.diseno.croquis.vivos_entidades().next().unwrap();
+    // Sin nada elegido, lo dice.
+    a.diseno.accion(crate::diseno::Accion::Relieve);
+    assert!(a.diseno.aviso().contains("contorno cerrado"), "{}", a.diseno.aviso());
+    a.diseno.elegir_varios(&[crate::diseno::Sel::Entidad(k)]);
+    // La pestaña Tallado y su botón Relieve.
+    a.evento(&Evento::MouseMove(Point2D::new(600, 400)));
+    a.dibujar(&Pantalla_::nueva().s(), 0);
+    let p = a.cinta.rect_pestana(crate::cinta::PESTANA_TALLADO).centro();
+    clic_en(&mut a, p);
+    assert_eq!(a.cinta.pestana, crate::cinta::PESTANA_TALLADO);
+    a.dibujar(&Pantalla_::nueva().s(), 0);
+    let r = a.cinta.rect_comando(Comando::Diseno(crate::diseno::Accion::Relieve)).expect("botón Relieve");
+    clic_en(&mut a, r.centro());
+    assert!(a.diseno.escribiendo(), "pide el relieve");
+    if let Ok(dir) = std::env::var("CAPTURAS") {
+        let mut pant = Pantalla_::nueva();
+        a.dibujar(&pant.s(), 0);
+        rustgraph_png::guardar_surface_png(&format!("{dir}/tallado_relieve.png"), &pant.s()).ok();
+    }
+    for _ in 0..24 {
+        tecla(&mut a, codigo::RETROCESO);
+    }
+    escribir(&mut a, "3 plano sumar");
+    tecla(&mut a, codigo::ENTER);
+    let c = &a.diseno.croquis;
+    assert_eq!(c.n_relieves, 1, "{}", a.diseno.aviso());
+    let x = c.relieves[0];
+    assert_eq!((x.altura, x.forma, x.mezcla, x.viva), (Q64::de_entero(3), TipoForma::Plano, MezclaRelieve::Sumar, true));
+    // Mal escrito: lo dice y sigue escribiendo, sin cambiar nada.
+    a.diseno.elegir_varios(&[crate::diseno::Sel::Entidad(k)]);
+    a.diseno.accion(crate::diseno::Accion::Relieve);
+    for _ in 0..24 {
+        tecla(&mut a, codigo::RETROCESO);
+    }
+    escribir(&mut a, "2 cono");
+    tecla(&mut a, codigo::ENTER);
+    assert!(a.diseno.aviso().contains("no se entiende") && a.diseno.escribiendo(), "{}", a.diseno.aviso());
+    assert_eq!(a.diseno.croquis.relieves[0].altura, Q64::de_entero(3));
+    // 0 lo quita; deshacer lo vuelve.
+    for _ in 0..24 {
+        tecla(&mut a, codigo::RETROCESO);
+    }
+    escribir(&mut a, "0");
+    tecla(&mut a, codigo::ENTER);
+    assert!(!a.diseno.croquis.hay_relieve());
+}

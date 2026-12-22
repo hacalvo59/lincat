@@ -19,6 +19,7 @@
 
 use crate::extrusion::{Direccion, Extrusion, TipoExtrusion, MAX_EXTRUSIONES};
 use crate::restriccion::Tipo;
+use crate::tallado::{MezclaRelieve, Relieve, TipoForma, MAX_RELIEVES};
 use crate::{Croquis, Entidad, Estado, Forma, Punto, Restriccion, MAX_CAPAS, MAX_ENTIDADES, MAX_PUNTOS, MAX_RESTRICCIONES};
 use core::fmt::{self, Write};
 use motor::q64::{Punto2, Q64};
@@ -163,6 +164,13 @@ pub fn escribir(c: &Croquis, mut salida: impl FnMut(&[u8])) {
             Direccion::Simetrica => "simetrica",
         };
         emitir(format_args!("extrusion {} {tipo} {dir} {}", x.semilla, Num(x.distancia)));
+    }
+    for i in 0..c.n_relieves {
+        let x = c.relieves[i];
+        if !x.viva {
+            continue;
+        }
+        emitir(format_args!("relieve {} {} {} {} {} {}", x.semilla, x.forma.clave(), x.mezcla.clave(), Num(x.altura), Num(x.base), Num(x.angulo)));
     }
 }
 
@@ -396,6 +404,27 @@ fn leer_en(texto: &[u8], c: &mut Croquis) -> Result<(), ErrorArchivo> {
                 c.extrusiones[c.n_extrusiones] = Extrusion { semilla, tipo, direccion, distancia, viva: true };
                 c.n_extrusiones += 1;
             }
+            "relieve" => {
+                let semilla = w.ent()?;
+                let forma = TipoForma::de_clave(w.palabra()?).ok_or_else(|| w.err("forma de relieve desconocida"))?;
+                let mezcla = MezclaRelieve::de_clave(w.palabra()?).ok_or_else(|| w.err("mezcla de relieve desconocida"))?;
+                let (altura, base, angulo) = (w.num()?, w.num()?, w.num()?);
+                let r = Relieve { semilla, forma, mezcla, viva: true, altura, base, angulo };
+                if let Err(e) = r.validar() {
+                    return Err(w.err(match e {
+                        crate::tallado::ErrorRelieveCroquis::Angulo => "el ángulo del relieve tiene que ser mayor que 0° y menor que 90°",
+                        _ => "la altura del relieve no puede ser negativa",
+                    }));
+                }
+                if c.n_relieves >= MAX_RELIEVES {
+                    return Err(w.err("demasiados relieves"));
+                }
+                if !entidad_viva(c, semilla) {
+                    return Err(w.err("el relieve usa una figura inexistente"));
+                }
+                c.relieves[c.n_relieves] = r;
+                c.n_relieves += 1;
+            }
             _ => return Err(w.err("línea desconocida")),
         }
         if w.it.next().is_some() {
@@ -524,6 +553,25 @@ mod tests {
         assert_eq!(a_texto(c2), texto);
         let e = leer(b"croquis 1\npunto 0 1 2\ntexto 0 0 5 0 capa 0 HOLA\n", c2).unwrap_err();
         assert!(e.motivo.contains("contenido"), "{e}");
+    }
+
+    #[test]
+    fn relieves_en_el_archivo() {
+        let c = croquis();
+        let cc = c.agregar_punto(pt(0, 0)).unwrap();
+        let k = c.agregar_circulo(cc, q(10), 0).unwrap();
+        let r = Relieve { semilla: 0, forma: TipoForma::Angulo, mezcla: MezclaRelieve::Restar, viva: true, altura: q(3), base: Q64::de_fraccion(1, 2), angulo: q(30) };
+        c.poner_relieve(k, r).unwrap();
+        let texto = a_texto(c);
+        assert!(texto.contains("relieve 0 angulo restar 3 0.5 30\n"), "{texto}");
+        let c2 = croquis();
+        leer(texto.as_bytes(), c2).unwrap();
+        assert_eq!((c2.n_relieves, c2.relieves[0]), (1, c.relieves[0]));
+        assert_eq!(a_texto(c2), texto);
+        let e = leer(b"croquis 1\npunto 0 0 0\ncirculo 0 0 5 capa 0\nrelieve 0 angulo sumar 1 0 95\n", c2).unwrap_err();
+        assert!(e.motivo.contains("ángulo"), "{e}");
+        let e = leer(b"croquis 1\npunto 0 0 0\ncirculo 0 0 5 capa 0\nrelieve 0 cono sumar 1 0 0\n", c2).unwrap_err();
+        assert!(e.motivo.contains("forma"), "{e}");
     }
 
     #[test]

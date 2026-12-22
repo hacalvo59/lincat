@@ -171,6 +171,21 @@ const MAQUINADO: &[Grupo] = &[
     },
 ];
 
+// El tallado de superficies: tiene su pestaña, así sus botones no le quitan lugar a los demás.
+const TALLADO: &[Grupo] = &[
+    Grupo {
+        grande: true,
+        botones: &[b(a(Accion::Relieve), "Relieve", "Levantar o tallar el contorno: domo, plano o en ángulo, y cómo se mezcla", ic::RELIEVE)],
+    },
+    Grupo {
+        grande: true,
+        botones: &[
+            b(c(id::NUEVO_SKETCH), "Sketch", "Dibujar en una cara: elegí la cara antes o después", ic::CROQUIS_CARA),
+            b(c(id::VISTA_3D), "Bloque 3D", "Ver el bloque o volver al sketch", ic::PIEZA),
+        ],
+    },
+];
+
 const MAQUINA: &[Grupo] = &[
     Grupo {
         grande: true,
@@ -230,6 +245,7 @@ pub const PESTANAS: &[Pestana] = &[
     Pestana { titulo: "Material", grupos: MATERIAL },
     Pestana { titulo: "Sketch", grupos: SKETCH },
     Pestana { titulo: "Maquinado", grupos: MAQUINADO },
+    Pestana { titulo: "Tallado", grupos: TALLADO },
     Pestana { titulo: "Máquina", grupos: MAQUINA },
     Pestana { titulo: "Simulación", grupos: SIMULACION },
     Pestana { titulo: "G-code", grupos: PROCESO },
@@ -238,9 +254,10 @@ pub const PESTANAS: &[Pestana] = &[
 pub const PESTANA_MATERIAL: usize = 0;
 pub const PESTANA_SKETCH: usize = 1;
 pub const PESTANA_MAQUINADO: usize = 2;
-pub const PESTANA_MAQUINA: usize = 3;
+pub const PESTANA_TALLADO: usize = 3;
+pub const PESTANA_MAQUINA: usize = 4;
 /// Índice de la pestaña Simulación (la app la elige al pasar al programa).
-pub const PESTANA_SIMULACION: usize = 4;
+pub const PESTANA_SIMULACION: usize = 5;
 
 /// Rectángulo con sombra suave para ayudas y barras flotantes.
 pub(crate) fn caja_flotante(s: &Surface, r: Rect, radio: u32, p: &Paleta) {
@@ -305,7 +322,7 @@ const NB: usize = contar().1;
 const NINGUNO: u8 = u8::MAX;
 
 /// La función y la condición de cada pestaña.
-const NOMBRES: [&str; NP] = ["pestana_0", "pestana_1", "pestana_2", "pestana_3", "pestana_4", "pestana_5"];
+const NOMBRES: [&str; NP] = ["pestana_0", "pestana_1", "pestana_2", "pestana_3", "pestana_4", "pestana_5", "pestana_6"];
 
 /// Donde se declara la cinta (la pantalla más ancha que se espera); en marcha, la de verdad.
 const ANCHO: i64 = 1920;

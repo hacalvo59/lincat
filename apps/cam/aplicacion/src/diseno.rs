@@ -10,6 +10,7 @@
 //! quien crea el diseño, en un solo bloque de [`bytes_memoria`] bytes.
 
 use crate::config::TextoFijo;
+use croquis::tallado::{MezclaRelieve, Relieve, TipoForma};
 use crate::iconos::{self as ic, Ico};
 use crate::render3d::{self, EstiloVista};
 use core::fmt::Write;
@@ -53,6 +54,7 @@ mod lineas;
 pub use fuentes::{FuenteMaquinado, MAX_FUENTES};
 use crate::carteles;
 mod panel;
+mod tallado;
 mod trabajo;
 pub use herr_maquinado::HerrCorta;
 /// Los tensores del panel de la izquierda (los toma de la reserva de `main`).
@@ -421,6 +423,8 @@ pub enum Accion {
     Equidistancia,
     Extruir,
     CortarExtrusion,
+    /// Relieve (tallado de superficies) de los contornos elegidos.
+    Relieve,
     MatrizRectangular,
     CapaAnterior,
     CapaSiguiente,
@@ -664,6 +668,8 @@ enum Entrada {
     Material,
     /// Distancia de la extrusión (saliente o corte) de los contornos elegidos.
     Extrusion(TipoExtrusion),
+    /// El relieve de los contornos elegidos: «altura forma mezcla…» (ver `diseno::tallado`).
+    Relieve,
     /// «columnas filas dx dy» de la matriz rectangular.
     MatrizRect,
     /// «cantidad [ángulo]» de la matriz circular (centro en `pasos[0]`).
@@ -712,6 +718,8 @@ pub struct Diseno<'a> {
     distancia_chaflan: Q64,
     /// Última distancia de equidistancia.
     distancia_equidistancia: Q64,
+    /// El último relieve escrito (lo que no se dice en el próximo queda así).
+    relieve_ultimo: Relieve,
     /// Última extrusión (distancia y dirección) y la dirección que se está eligiendo.
     distancia_extrusion: Q64,
     direccion_extrusion: Direccion,
@@ -949,6 +957,7 @@ impl<'a> Diseno<'a> {
             altura_texto: Q64::de_entero(10),
             distancia_chaflan: Q64::de_entero(5),
             distancia_equidistancia: Q64::de_entero(5),
+            relieve_ultimo: Relieve { semilla: 0, forma: TipoForma::Domo, mezcla: MezclaRelieve::Mayor, viva: true, altura: Q64::de_entero(5), base: Q64::CERO, angulo: Q64::de_entero(45) },
             distancia_extrusion: Q64::de_entero(18),
             direccion_extrusion: Direccion::Positiva,
             vista3d: false,
@@ -4305,7 +4314,7 @@ impl<'a> Diseno<'a> {
     pub fn accion(&mut self, a: Accion) {
         self.esperando_contorno = None;
         if self.bloque.is_some() {
-            let maquina = matches!(a, Accion::Extruir | Accion::CortarExtrusion);
+            let maquina = matches!(a, Accion::Extruir | Accion::CortarExtrusion | Accion::Relieve);
             if maquina && !self.es_sketch(self.hoja) {
                 self.avisar("Primero un sketch: elegí Sketch y hacé clic en una cara del material.", true);
                 return;
@@ -4528,6 +4537,22 @@ impl<'a> Diseno<'a> {
                 }
                 return;
             }
+            Accion::Relieve => {
+                let mut contornos = [0u16; SELECCION_MAX];
+                match self.contornos_sel(&mut contornos) {
+                    Some(n) if n > 0 => {
+                        // Si ya tenía relieve, se propone el suyo; si no, el último.
+                        let r = self.croquis.relieve_de(contornos[0]).map_or(self.relieve_ultimo, |i| self.croquis.relieves[i]);
+                        self.entrada = Entrada::Relieve;
+                        self.campos.poner(TEXTO, tallado::texto(&r).como_str());
+                        self.campos.enfocar(Some(TEXTO));
+                        self.aviso = TextoFijo::vacio();
+                    }
+                    Some(_) => self.avisar(requisito(a), true),
+                    None => self.avisar("Lo elegido no forma un contorno cerrado (sin ramas): no se puede levantar en relieve.", true),
+                }
+                return;
+            }
             Accion::Equidistancia => {
                 let (_, ne) = self.entidades_sel();
                 if ne == 0 || ne != self.n_sel {
@@ -4736,6 +4761,9 @@ impl<'a> Diseno<'a> {
                 }
                 None => self.avisar("No es una medida válida.", true),
             },
+            Entrada::Relieve => {
+                self.aplicar_relieve(t.como_str());
+            }
             Entrada::MatrizRect => {
                 let mut v = [Q64::CERO; 4];
                 let mut n = 0;
@@ -5020,6 +5048,60 @@ impl<'a> Diseno<'a> {
     }
 
     /// Extruye (o corta) los contornos elegidos. Distancia cero quita la extrusión.
+    /// Levanta los contornos elegidos con el relieve escrito en `t` (altura 0: lo quita).
+    pub fn aplicar_relieve(&mut self, t: &str) -> bool {
+        let mut contornos = [0u16; SELECCION_MAX];
+        let n = match self.contornos_sel(&mut contornos) {
+            Some(n) if n > 0 => n,
+            Some(_) => {
+                self.avisar(requisito(Accion::Relieve), true);
+                return false;
+            }
+            None => {
+                self.avisar("Lo elegido no forma un contorno cerrado (sin ramas): no se puede levantar en relieve.", true);
+                return false;
+            }
+        };
+        let base = self.croquis.relieve_de(contornos[0]).map_or(self.relieve_ultimo, |i| self.croquis.relieves[i]);
+        let r = match tallado::leer(t, base) {
+            Ok(r) => r,
+            Err(m) => {
+                let mut x: TextoFijo<200> = TextoFijo::vacio();
+                let _ = write!(x, "Relieve: {m}.");
+                self.avisar(x.como_str(), true);
+                // Se queda escribiendo, con lo que había.
+                self.entrada = Entrada::Relieve;
+                self.campos.poner(TEXTO, t);
+                self.campos.enfocar(Some(TEXTO));
+                return false;
+            }
+        };
+        let mut fallo = None;
+        let ok = self.intentar(
+            |c| {
+                for &e in &contornos[..n] {
+                    if r.altura == Q64::CERO && r.base == Q64::CERO {
+                        c.quitar_relieve(e);
+                    } else if let Err(x) = c.poner_relieve(e, r) {
+                        fallo = Some(x);
+                        return false;
+                    }
+                }
+                true
+            },
+            "",
+        );
+        if let Some(e) = fallo {
+            let mut x: TextoFijo<160> = TextoFijo::vacio();
+            let _ = write!(x, "No se pudo poner el relieve: {e}.");
+            self.avisar(x.como_str(), true);
+        }
+        if ok && r.altura > Q64::CERO {
+            self.relieve_ultimo = r;
+        }
+        ok
+    }
+
     pub fn extruir(&mut self, tipo: TipoExtrusion, direccion: Direccion, distancia: Q64) -> bool {
         if self.bloque.is_some() {
             return self.maquinar(tipo, distancia);
@@ -6097,6 +6179,7 @@ impl<'a> Diseno<'a> {
             Entrada::EditarTexto(_) => return ("Editar texto", ic::TEXTO),
             Entrada::Extrusion(TipoExtrusion::Saliente) => return ("Extruir saliente", ic::EXTRUIR),
             Entrada::Extrusion(_) => return ("Extruir corte", ic::CORTAR),
+            Entrada::Relieve => return ("Relieve", ic::RELIEVE),
             Entrada::MatrizRect => return ("Matriz lineal", ic::MATRIZ_RECT),
             Entrada::MatrizCirc => return ("Matriz circular", ic::MATRIZ_CIRC),
             Entrada::Cota(_) => return ("Cota", ic::COTA),
@@ -6150,6 +6233,7 @@ impl<'a> Diseno<'a> {
             Entrada::Empalme => t.agregar("Escribí el radio y Enter: se redondean las esquinas elegidas."),
             Entrada::Chaflan => t.agregar("Escribí la distancia y Enter: se cortan las esquinas elegidas."),
             Entrada::Equidistancia => t.agregar("Distancia positiva hacia afuera (o a la izquierda), negativa hacia adentro. Enter aplica."),
+            Entrada::Relieve => t.agregar("Altura (mm) y, si querés: domo, plano o ángulo N; sumar, restar, mayor o menor; base N. Enter aplica; 0 lo quita."),
             Entrada::MatrizRect => t.agregar("Escribí «columnas filas dx dy» (mm) y Enter."),
             Entrada::MatrizCirc => t.agregar("Escribí «cantidad [ángulo total]» y Enter."),
             Entrada::Cota(_) => t.agregar("Escribí el valor de la cota y Enter. Esc deja el que tenía."),
@@ -6180,6 +6264,7 @@ impl<'a> Diseno<'a> {
             Entrada::Extrusion(_) => "Distancia (mm)",
             Entrada::Empalme => "Radio (mm)",
             Entrada::Chaflan | Entrada::Equidistancia => "Distancia (mm)",
+            Entrada::Relieve => "Altura, forma, mezcla",
             Entrada::MatrizRect => "Columnas, filas, dx, dy",
             Entrada::MatrizCirc => "Cantidad y ángulo",
             Entrada::Densidad => "Densidad (g/mm³)",
@@ -8408,6 +8493,7 @@ fn requisito(a: Accion) -> &'static str {
         Accion::CotaH | Accion::CotaV => "Elegí una línea o dos puntos.",
         Accion::Construccion => "Elegí una o más figuras.",
         Accion::Extruir | Accion::CortarExtrusion => "Elegí una figura de cada contorno cerrado a extruir.",
+        Accion::Relieve => "Elegí una figura de cada contorno cerrado a levantar en relieve.",
         Accion::Equidistancia => "Elegí las líneas, arcos o círculos a copiar (solo figuras).",
         Accion::Empalme | Accion::Chaflan => "Elegí una o más esquinas (puntos donde se unen dos líneas), o las dos líneas.",
         _ => "",

@@ -25,6 +25,7 @@ pub mod edicion;
 pub mod extrusion;
 pub mod restriccion;
 pub mod solver;
+pub mod tallado;
 pub mod transformar;
 
 pub use restriccion::Tipo;
@@ -220,6 +221,9 @@ pub struct Croquis {
     /// Extrusiones 2,5D de contornos cerrados.
     pub extrusiones: [extrusion::Extrusion; extrusion::MAX_EXTRUSIONES],
     pub n_extrusiones: usize,
+    /// Relieves (tallado de superficies) de contornos cerrados, en el orden de la mezcla.
+    pub relieves: [tallado::Relieve; tallado::MAX_RELIEVES],
+    pub n_relieves: usize,
     /// Los cortes van por dirección y distancia desde el plano, como los
     /// salientes (planos frontal y lateral). Si no (plano superior), se miden
     /// desde la cara de arriba de la pieza.
@@ -253,6 +257,7 @@ impl Croquis {
         self.n_entidades = 0;
         self.n_restricciones = 0;
         self.n_extrusiones = 0;
+        self.n_relieves = 0;
         self.n_capas = 0;
         self.estado = Estado::Nuevo;
         self.grados_libres = 0;
@@ -267,6 +272,8 @@ impl Croquis {
         self.textos = o.textos;
         self.extrusiones[..o.n_extrusiones].copy_from_slice(&o.extrusiones[..o.n_extrusiones]);
         self.n_extrusiones = o.n_extrusiones;
+        self.relieves[..o.n_relieves].copy_from_slice(&o.relieves[..o.n_relieves]);
+        self.n_relieves = o.n_relieves;
         self.cortes_por_direccion = o.cortes_por_direccion;
         self.capas = o.capas;
         self.largo_capa = o.largo_capa;
@@ -780,6 +787,7 @@ impl Croquis {
                         self.restricciones[r].tipo.cambiar_entidad(viejo, nuevo);
                     }
                     self.renumerar_semillas(viejo, nuevo);
+                    self.renumerar_semillas_relieve(viejo, nuevo);
                     self.entidades[nuevo as usize] = self.entidades[i];
                     self.entidades[i].forma = Forma::Nada;
                 }

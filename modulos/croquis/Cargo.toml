@@ -10,6 +10,7 @@ fuente = { path = "../fuente" }
 tensor = { path = "../../modulos/tensor" }
 dibujo = { path = "../dibujo" }
 fijos = { path = "../fijos" }
+relieve = { path = "../relieve" }
 
 [dev-dependencies]
 codigo-g = { path = "../codigo_g" }
