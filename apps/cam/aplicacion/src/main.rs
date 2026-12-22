@@ -274,6 +274,8 @@ fn run() -> i32 {
             imagen_archivo: reservar::<u8>(cam::imagen_relieve::ARCHIVO_BYTES)?,
             imagen_trabajo: reservar::<u8>(cam::imagen_relieve::TRABAJO_BYTES)?,
             imagen_px: reservar::<u32>(cam::imagen_relieve::PIXELES)?,
+            imagen_marcas: reservar::<u8>(cam::imagen_relieve::MARCAS)?,
+            imagen_vuelta: reservar::<motor::q64::Punto2>(cam::imagen_relieve::VUELTA)?,
         })
     })();
     let Some(memoria) = memoria else {

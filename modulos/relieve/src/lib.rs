@@ -22,6 +22,7 @@ pub mod en_v;
 pub mod fresa;
 pub mod imagen;
 pub mod pasadas;
+pub mod vectorizar;
 
 /// Celdas por lado, como mucho (a 0,1 mm, 819 mm).
 pub const MAX_LADO: usize = 8192;

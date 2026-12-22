@@ -178,6 +178,7 @@ const TALLADO: &[Grupo] = &[
         botones: &[
             b(a(Accion::Relieve), "Relieve", "Levantar o tallar el contorno: domo, plano o en ángulo, y cómo se mezcla", ic::RELIEVE),
             b(c(id::IMAGEN_RELIEVE), "Imagen", "Levantar el contorno con una imagen en grises (PNG): lo claro, alto", ic::IMAGEN),
+            b(c(id::CONTORNOS_IMAGEN), "Contornos", "Dibujar los contornos de una imagen (PNG) adentro del contorno elegido", ic::CONTORNOS_IMAGEN),
         ],
     },
     Grupo {

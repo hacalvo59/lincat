@@ -198,6 +198,8 @@ pub mod id {
     pub const INFORME: u16 = 144;
     /// Tallado → Imagen: levantar el contorno elegido con una imagen en grises.
     pub const IMAGEN_RELIEVE: u16 = 145;
+    /// Tallado → Contornos: dibujar en el sketch los contornos de una imagen.
+    pub const CONTORNOS_IMAGEN: u16 = 146;
 }
 
 const M_ARCHIVO: &[ItemMenu] = &[
@@ -356,6 +358,10 @@ pub struct Memoria<'a> {
     pub imagen_archivo: &'a mut [u8],
     pub imagen_trabajo: &'a mut [u8],
     pub imagen_px: &'a mut [u32],
+    /// Para sacar los contornos de una imagen: las marcas ([`imagen_relieve::MARCAS`]) y una
+    /// vuelta ([`imagen_relieve::VUELTA`]).
+    pub imagen_marcas: &'a mut [u8],
+    pub imagen_vuelta: &'a mut [motor::q64::Punto2],
 }
 
 /// Cuántos tensores del catálogo (unos 4 KB cada uno) llevan la cinta, las barras chicas, la
@@ -395,6 +401,8 @@ enum Proposito {
     GuardarHoja,
     /// La imagen en grises de un relieve (PNG).
     ImagenRelieve,
+    /// La imagen de la que se sacan contornos para el sketch (PNG).
+    ContornosImagen,
 }
 
 /// Qué se ve en el cuerpo de la ventana.
@@ -704,7 +712,7 @@ impl<'a> App<'a> {
             hoja: informe::Hoja::nueva(m.hoja, m.hoja_renglones),
             relieve: m.relieve,
             en_v: m.en_v,
-            imagen: imagen_relieve::CacheImagen::nueva(m.imagen_archivo, m.imagen_trabajo, m.imagen_px),
+            imagen: imagen_relieve::CacheImagen::nueva(m.imagen_archivo, m.imagen_trabajo, m.imagen_px, m.imagen_marcas, m.imagen_vuelta),
             relieve_armado: None,
             ventana_informe: ventana_informe::VentanaInforme::nueva(Teclado::nuevo(config.teclado), tomar(&mut campos, ventana_informe::CAMPOS)),
             verificacion: None,
@@ -1135,6 +1143,43 @@ impl<'a> App<'a> {
             }
         };
         let ok = self.diseno.poner_imagen(ruta, ancho, alto);
+        self.sucio = true;
+        ok
+    }
+
+    /// Dibuja en el sketch, adentro de los contornos elegidos, los contornos de la imagen de
+    /// `ruta` (lo oscuro sobre papel claro, o al revés), simplificados hasta que entran.
+    pub fn contornos_de_imagen(&mut self, ruta: &[u8]) -> bool {
+        let titulo = "Contornos de una imagen";
+        let Some(caja) = self.diseno.caja_elegida() else {
+            self.mensaje(titulo, "Elegí en el sketch el contorno cerrado donde van.", true);
+            return false;
+        };
+        let Ok(t) = core::str::from_utf8(ruta) else {
+            self.mensaje(titulo, "La ruta del archivo no es texto.", true);
+            return false;
+        };
+        let plan = match self.imagen.plan_contornos(t, caja, self.diseno.lugar_libre()) {
+            Ok(p) => p,
+            Err(m) => {
+                let mut x: TextoFijo<200> = TextoFijo::vacio();
+                let _ = write!(x, "No se dibujaron: {m}.");
+                self.mensaje(titulo, x.como_str(), true);
+                return false;
+            }
+        };
+        let mut aviso: TextoFijo<240> = TextoFijo::vacio();
+        let mut b = [0u8; 48];
+        let _ = write!(
+            aviso,
+            "{} contornos ({} líneas) de lo {} de la imagen, simplificados a {} mm. Elegilos para el relieve, el tallado en V o el corte.",
+            plan.vueltas,
+            plan.lineas,
+            if plan.oscuro { "oscuro" } else { "claro" },
+            plan.opciones.tolerancia.escribir_corto(2, &mut b)
+        );
+        let imagen = &mut self.imagen;
+        let ok = self.diseno.agregar_vueltas(|agregar| imagen.recorrer(&plan, |v| agregar(v)), aviso.como_str());
         self.sucio = true;
         ok
     }
@@ -2794,11 +2839,12 @@ impl<'a> App<'a> {
             Proposito::GuardarEnsambleComo => (ModoDialogo::Guardar, "Guardar ensamblaje como", EXT_ENSAMBLE),
             Proposito::GuardarHoja => (ModoDialogo::Guardar, "Guardar la hoja de setup", EXT_HOJA),
             Proposito::ImagenRelieve => (ModoDialogo::Abrir, "Imagen del relieve (PNG; lo claro, alto)", EXT_PNG),
+            Proposito::ContornosImagen => (ModoDialogo::Abrir, "Imagen para sacar sus contornos (PNG)", EXT_PNG),
         };
         self.dialogo.modo = modo;
         self.dialogo.titulo = titulo;
         self.dialogo.extensiones = ext;
-        let es_diseno = matches!(p, Proposito::ImagenRelieve | Proposito::AbrirDiseno | Proposito::GuardarDisenoComo | Proposito::ExportarDxf | Proposito::InsertarComponente | Proposito::AbrirEnsamble | Proposito::GuardarEnsambleComo);
+        let es_diseno = matches!(p, Proposito::ImagenRelieve | Proposito::ContornosImagen | Proposito::AbrirDiseno | Proposito::GuardarDisenoComo | Proposito::ExportarDxf | Proposito::InsertarComponente | Proposito::AbrirEnsamble | Proposito::GuardarEnsambleComo);
         let inicio: Ruta = match p {
             Proposito::ExportarUsb => Ruta::de(self.config.usb.como_bytes()).unwrap_or(Ruta::vacia()),
             _ if es_diseno && !self.archivo_diseno.como_bytes().is_empty() => Ruta::de(carpeta_de(self.archivo_diseno.como_bytes())).unwrap_or(Ruta::vacia()),
@@ -2813,7 +2859,7 @@ impl<'a> App<'a> {
             }
         }
         let mut copia: TextoFijo<255> = match p {
-            Proposito::Abrir | Proposito::ImportarDxf | Proposito::AbrirDiseno | Proposito::InsertarComponente | Proposito::AbrirEnsamble | Proposito::ImagenRelieve => TextoFijo::vacio(),
+            Proposito::Abrir | Proposito::ImportarDxf | Proposito::AbrirDiseno | Proposito::InsertarComponente | Proposito::AbrirEnsamble | Proposito::ImagenRelieve | Proposito::ContornosImagen => TextoFijo::vacio(),
             Proposito::GuardarEnsambleComo => TextoFijo::de(if self.tiene_archivo_ensamble { nombre_de(self.archivo_ensamble.como_bytes()) } else { "conjunto.ensamble" }),
             Proposito::GuardarHoja => {
                 // «pieza.nc» → «pieza.hoja.txt».
@@ -2863,6 +2909,9 @@ impl<'a> App<'a> {
             }
             Proposito::ImagenRelieve => {
                 self.poner_imagen_relieve(ruta.como_bytes());
+            }
+            Proposito::ContornosImagen => {
+                self.contornos_de_imagen(ruta.como_bytes());
             }
             Proposito::AbrirDiseno => {
                 self.abrir_diseno(ruta.como_bytes());
@@ -3006,6 +3055,11 @@ impl<'a> App<'a> {
             id::IMAGEN_RELIEVE => {
                 if diseno && self.diseno.puede_poner_imagen() {
                     self.abrir_dialogo(Proposito::ImagenRelieve);
+                }
+            }
+            id::CONTORNOS_IMAGEN => {
+                if diseno && self.diseno.puede_poner_imagen() {
+                    self.abrir_dialogo(Proposito::ContornosImagen);
                 }
             }
             id::VISTA_3D => {

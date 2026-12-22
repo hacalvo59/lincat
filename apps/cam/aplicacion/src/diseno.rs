@@ -5121,6 +5121,69 @@ impl<'a> Diseno<'a> {
         ok
     }
 
+    /// La caja de los contornos cerrados elegidos (donde van los contornos de una imagen).
+    pub fn caja_elegida(&self) -> Option<(Punto2, Punto2)> {
+        let mut contornos = [0u16; SELECCION_MAX];
+        let n = self.contornos_sel(&mut contornos)?;
+        let c = &*self.croquis;
+        let mut tramos = [TramoContorno { e: 0, adelante: true }; MAX_CONTORNO];
+        let mut pol = [Punto2::ORIGEN; MAX_POLIGONO];
+        let mut caja: Option<(Punto2, Punto2)> = None;
+        for &e in &contornos[..n] {
+            let k = extrusion::contorno(c, e, &mut tramos)?;
+            let np = extrusion::poligono(c, &tramos[..k], &mut pol);
+            for p in &pol[..np] {
+                caja = Some(match caja {
+                    None => (*p, *p),
+                    Some((a, b)) => (Punto2::new(a.x.min(p.x), a.y.min(p.y)), Punto2::new(b.x.max(p.x), b.y.max(p.y))),
+                });
+            }
+        }
+        caja
+    }
+
+    /// Cuántas líneas más (con sus puntos) entran en el sketch.
+    pub fn lugar_libre(&self) -> usize {
+        let c = &*self.croquis;
+        (MAX_ENTIDADES - c.n_entidades).min(croquis::MAX_PUNTOS - c.n_puntos)
+    }
+
+    /// Agrega como líneas cerradas, en la capa actual, las vueltas que da `f` (cada una a
+    /// `agregar`, que dice si entró). Todo junto: se deshace de una vez. Si sale bien, avisa
+    /// `aviso`.
+    pub fn agregar_vueltas(&mut self, f: impl FnOnce(&mut dyn FnMut(&[Punto2]) -> bool) -> bool, aviso: &str) -> bool {
+        let capa = self.capa_actual();
+        let ok = self.intentar(
+            |c| {
+                f(&mut |v: &[Punto2]| {
+                    let mut primero = None;
+                    let mut anterior: Option<u16> = None;
+                    for p in v {
+                        let Some(k) = c.agregar_punto(*p) else { return false };
+                        if let Some(a) = anterior {
+                            if c.agregar_linea(a, k, capa).is_none() {
+                                return false;
+                            }
+                        }
+                        primero = primero.or(Some(k));
+                        anterior = Some(k);
+                    }
+                    match (primero, anterior) {
+                        (Some(a), Some(b)) if a != b => c.agregar_linea(b, a, capa).is_some(),
+                        _ => false,
+                    }
+                })
+            },
+            "No se pudieron dibujar los contornos de la imagen.",
+        );
+        if ok {
+            self.avisar(aviso, false);
+        } else if self.aviso().is_empty() {
+            self.avisar("No entraron los contornos de la imagen en el sketch.", true);
+        }
+        ok
+    }
+
     /// ¿Se puede poner una imagen? (en un sketch, con contornos cerrados elegidos; si no, lo
     /// avisa).
     pub fn puede_poner_imagen(&mut self) -> bool {

@@ -78,6 +78,8 @@ fn memoria() -> Memoria<'static> {
         imagen_archivo: reserva(vec![0u8; crate::imagen_relieve::ARCHIVO_BYTES]),
         imagen_trabajo: reserva(vec![0u8; crate::imagen_relieve::TRABAJO_BYTES]),
         imagen_px: reserva(vec![0u32; crate::imagen_relieve::PIXELES]),
+        imagen_marcas: reserva(vec![0u8; crate::imagen_relieve::MARCAS]),
+        imagen_vuelta: reserva(vec![motor::q64::Punto2::ORIGEN; crate::imagen_relieve::VUELTA]),
     }
 }
 
@@ -6898,5 +6900,79 @@ fn relieve_desde_una_imagen() {
         a.vista.camara.isometrica();
         a.dibujar(&pant.s(), 0);
         rustgraph_png::guardar_surface_png(&format!("{dir}/relieve_imagen.png"), &pant.s()).ok();
+    }
+}
+
+#[test]
+fn contornos_de_una_imagen_al_sketch() {
+    // Un dibujo negro sobre papel blanco de 120 × 80 píxeles: un aro (radio 25 con hueco de 15)
+    // y una mancha redonda de radio 8, con algo de ruido suelto. Adentro de un rectángulo de
+    // 120 × 80 mm: 1 mm por píxel.
+    let tmp = Tmp::nueva("contornos-imagen");
+    let png = tmp.ruta("dibujo.png");
+    let px: Vec<u32> = (0..120 * 80)
+        .map(|k| {
+            let (x, y) = ((k % 120) as f64 + 0.5, (k / 120) as f64 + 0.5);
+            let d = ((x - 45.0).powi(2) + (y - 40.0).powi(2)).sqrt();
+            let m = ((x - 100.0).powi(2) + (y - 40.0).powi(2)).sqrt();
+            let ruido = k % 977 == 0;
+            let negro = (15.0..25.0).contains(&d) || m < 8.0 || ruido;
+            if negro { 0x10_1010 } else { 0xF0_F0F0 }
+        })
+        .collect();
+    rustgraph_png::guardar_png(&png, 120, 80, &px).unwrap();
+    let blanco = tmp.ruta("blanco.png");
+    rustgraph_png::guardar_png(&blanco, 10, 10, &[0xFF_FFFF; 100]).unwrap();
+    let mut a = app_trabajo(140, 100, 20);
+    let mut pant = Pantalla_::nueva();
+    assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
+    let marco = rect_en_sketch(&mut a, 10, 10, 130, 90);
+    a.diseno.elegir_varios(&[crate::diseno::Sel::Entidad(marco)]);
+    a.ejecutar(id::CONTORNOS_IMAGEN);
+    assert_eq!(a.modal, Modal::Dialogo(Proposito::ContornosImagen));
+    a.modal = Modal::Ninguno;
+    // Una imagen toda pareja no tiene contornos: lo dice.
+    assert!(!a.contornos_de_imagen(blanco.as_bytes()));
+    assert!(a.texto_modal().is_some_and(|t| t.contains("pareja")), "{:?}", a.texto_modal());
+    a.modal = Modal::Ninguno;
+    let antes = a.diseno.croquis.n_entidades;
+    assert!(a.contornos_de_imagen(png.as_bytes()), "{:?} {}", a.texto_modal(), a.diseno.aviso());
+    assert!(a.diseno.aviso().starts_with("3 contornos") && a.diseno.aviso().contains("oscuro"), "{}", a.diseno.aviso());
+    let nuevas: Vec<u16> = a.diseno.croquis.vivos_entidades().filter(|&e| e as usize >= antes).collect();
+    assert!(nuevas.len() > 30 && nuevas.len() < 400, "{} líneas", nuevas.len());
+    // Todas forman contornos cerrados, y quedan donde estaba el dibujo (la imagen va de arriba
+    // hacia abajo: la fila 40 es y = 50 en la cara).
+    let c = &a.diseno.croquis;
+    let mut t = [croquis::extrusion::TramoContorno { e: 0, adelante: true }; croquis::extrusion::MAX_CONTORNO];
+    for &e in &nuevas {
+        assert!(croquis::extrusion::contorno(c, e, &mut t).is_some(), "línea {e} suelta");
+        if let croquis::Forma::Linea { a: p, .. } = c.forma(e) {
+            let q = c.p(p);
+            let (d, m) = (fq(q.distancia(&Punto2::de_enteros(55, 50))), fq(q.distancia(&Punto2::de_enteros(110, 50))));
+            // Los escalones de los píxeles (hasta √½ mm) más la simplificación (½ mm).
+            assert!((d - 15.0).abs() < 1.25 || (d - 25.0).abs() < 1.25 || (m - 8.0).abs() < 1.25, "({}, {}) fuera del dibujo", fq(q.x), fq(q.y));
+        }
+    }
+    // Se tallan en V: el aro por el medio, el hueco sin tocar.
+    let sel: Vec<crate::diseno::Sel> = nuevas.iter().map(|&e| crate::diseno::Sel::Entidad(e)).collect();
+    a.diseno.elegir_varios(&sel);
+    assert!(a.diseno.aplicar_relieve("v"), "{}", a.diseno.aviso());
+    tecla(&mut a, codigo::ESC);
+    a.ejecutar(id::MECANIZAR);
+    a.modal = Modal::Ninguno;
+    assert!(a.proceso.operaciones.iter().any(|o| o.tipo == cam_biblioteca::proceso::TipoOperacion::TalladoV));
+    assert!(a.generar_programa(), "{:?}", a.texto_modal());
+    a.modal = Modal::Ninguno;
+    a.ejecutar(id::VERIFICAR);
+    let ch = a.sim.choques();
+    assert_eq!((ch.rapidos, ch.mordidas), (0, 0), "{ch:?}");
+    let z = |x: f64, y: f64| a.sim.altura(x, y).unwrap();
+    assert!(z(55.0 + 20.0, 50.0) < -2.5, "el medio del aro: {}", z(75.0, 50.0));
+    assert!(z(55.0, 50.0).abs() < 0.01, "el hueco del aro");
+    assert!(z(110.0, 50.0) < -2.5, "la mancha: {}", z(110.0, 50.0));
+    if let Ok(dir) = std::env::var("CAPTURAS") {
+        a.vista.camara.isometrica();
+        a.dibujar(&pant.s(), 0);
+        rustgraph_png::guardar_surface_png(&format!("{dir}/contornos_imagen.png"), &pant.s()).ok();
     }
 }
