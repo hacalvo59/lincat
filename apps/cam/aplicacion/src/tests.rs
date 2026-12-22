@@ -6770,3 +6770,57 @@ fn aplique_tallado_de_punta_a_punta() {
         rustgraph_png::guardar_surface_png(&format!("{dir}/aplique_tallado.png"), &pant.s()).ok();
     }
 }
+
+#[test]
+fn calado_con_relieve_de_punta_a_punta() {
+    // Un medallón calado sobre un bloque de 140 × 100 × 18: la pieza es un círculo de 45 (se
+    // suelta por fuera con sus puentes), adentro un fondo plano de 40 con tres hojas en domo de 4
+    // y dos huecos pasantes de 5 entre ellas. Primero el relieve, después los huecos y al final la
+    // pieza.
+    let mut a = app_trabajo(140, 100, 18);
+    let mut pant = Pantalla_::nueva();
+    assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
+    let pieza = circulo_en_sketch(&mut a, 70, 50, 45);
+    let fondo = circulo_en_sketch(&mut a, 70, 50, 40);
+    let hojas = [circulo_en_sketch(&mut a, 50, 50, 8), circulo_en_sketch(&mut a, 90, 50, 8), circulo_en_sketch(&mut a, 70, 72, 8)];
+    let huecos = [circulo_en_sketch(&mut a, 58, 28, 5), circulo_en_sketch(&mut a, 82, 28, 5)];
+    let relieve = |a: &mut App, e: &[u16], t: &str| {
+        let sel: Vec<crate::diseno::Sel> = e.iter().map(|&e| crate::diseno::Sel::Entidad(e)).collect();
+        a.diseno.elegir_varios(&sel);
+        assert!(a.diseno.aplicar_relieve(t), "{t}: {}", a.diseno.aviso());
+    };
+    relieve(&mut a, &[fondo], "0 plano");
+    relieve(&mut a, &hojas, "4 domo mayor");
+    assert!(maquinar(&mut a, &[pieza], TipoExtrusion::Saliente, 18), "{}", a.diseno.aviso());
+    assert!(maquinar(&mut a, &huecos, TipoExtrusion::Corte, 18), "{}", a.diseno.aviso());
+    tecla(&mut a, codigo::ESC);
+    assert!(a.diseno.hay_relieve_cara());
+    a.ejecutar(id::MECANIZAR);
+    a.modal = Modal::Ninguno;
+    use cam_biblioteca::proceso::{Profundidad, TipoOperacion as T};
+    let tipos: Vec<_> = a.proceso.operaciones.iter().map(|o| o.tipo).collect();
+    let nombres: Vec<_> = a.proceso.operaciones.iter().map(|o| o.nombre.como_str().to_string()).collect();
+    let pos = |t: T| tipos.iter().position(|&x| x == t).unwrap_or_else(|| panic!("falta {t:?}: {nombres:?}"));
+    assert!(pos(T::Relieve) < pos(T::ContornoInterior) && pos(T::ContornoInterior) < pos(T::ContornoExterior), "{nombres:?}");
+    let int = a.proceso.operaciones.iter().find(|o| o.tipo == T::ContornoInterior).unwrap();
+    assert_eq!(int.profundidad, Profundidad::Pasante);
+    let ext = a.proceso.operaciones.iter().find(|o| o.tipo == T::ContornoExterior).unwrap();
+    assert!(ext.puentes > 0, "la pieza queda sujeta");
+    assert!(a.generar_programa(), "{:?}", a.texto_modal());
+    a.modal = Modal::Ninguno;
+    a.ejecutar(id::VERIFICAR);
+    let c = a.sim.choques();
+    assert_eq!((c.rapidos, c.mordidas), (0, 0), "{c:?}");
+    let z = |x: f64, y: f64| a.sim.altura(x, y).unwrap();
+    for (x, y) in [(58.0, 28.0), (82.0, 28.0)] {
+        assert!(z(x, y) < -17.9, "hueco pasante en ({x}, {y}): {}", z(x, y));
+    }
+    assert!(z(50.0, 50.0) > -0.5 && z(90.0, 50.0) > -0.5, "lo alto de las hojas");
+    assert!((z(70.0, 40.0) + 4.0).abs() < 0.3, "el fondo entre las hojas: {}", z(70.0, 40.0));
+    assert!(z(70.0, 3.0) < -17.9, "afuera de la pieza, cortado: {}", z(70.0, 3.0));
+    if let Ok(dir) = std::env::var("CAPTURAS") {
+        a.vista.camara.isometrica();
+        a.dibujar(&pant.s(), 0);
+        rustgraph_png::guardar_surface_png(&format!("{dir}/calado_relieve.png"), &pant.s()).ok();
+    }
+}

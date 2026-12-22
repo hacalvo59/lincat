@@ -698,7 +698,7 @@ impl Proceso {
                 TipoOperacion::Grabado
             } else if contiene_palabra(&c.nombre, &["VACI", "BOLS", "CAJA", "POCKET", "REBAJ"]) {
                 TipoOperacion::Vaciado
-            } else if contiene_palabra(&c.nombre, &["INT", "HUECO"]) || dentro_de_otra(c) {
+            } else if contiene_palabra(&c.nombre, &["INT", "HUECO", "CALAD"]) || dentro_de_otra(c) {
                 TipoOperacion::ContornoInterior
             } else {
                 TipoOperacion::ContornoExterior
@@ -1922,6 +1922,20 @@ mod tests {
         assert_eq!(ops, [(TipoOperacion::Perforado, "AGUJEROS", 4), (TipoOperacion::Grabado, "GRABADO", 5), (TipoOperacion::ContornoExterior, "CORTE", 1)]);
         assert_eq!(pr.operaciones.iter().next().unwrap().nombre.como_str(), "Perforado · AGUJEROS");
         assert_eq!((pr.material.largo, pr.material.ancho), (Q64::de_entero(110), Q64::de_entero(70)));
+    }
+
+    #[test]
+    fn capa_calado_son_huecos_pasantes() {
+        // Los huecos de un calado en su capa, aunque el archivo no traiga la pieza que los rodea.
+        let t = "  0\nSECTION\n  2\nENTITIES\n\
+              0\nCIRCLE\n  8\nCALADO\n 10\n20\n 20\n20\n 40\n6\n\
+              0\nLWPOLYLINE\n  8\nCALADO\n 70\n1\n 10\n40\n 20\n10\n 10\n60\n 20\n10\n 10\n50\n 20\n30\n\
+              0\nENDSEC\n  0\nEOF\n";
+        let mut e = Vec::new();
+        leer(t.as_bytes(), |i| if let ItemDxf::Figura(f) = i { e.push(f) }).unwrap();
+        let pr = Proceso::proponer(&e, &[], &Biblioteca::de_fabrica());
+        let ops: Vec<(TipoOperacion, &str, Profundidad)> = pr.operaciones.iter().map(|o| (o.tipo, o.capa.como_str(), o.profundidad)).collect();
+        assert_eq!(ops, [(TipoOperacion::ContornoInterior, "CALADO", Profundidad::Pasante)]);
     }
 
     #[test]
