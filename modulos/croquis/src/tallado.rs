@@ -6,6 +6,9 @@
 //! Como las extrusiones, el contorno se nombra por una figura suya (la semilla); si deja de
 //! estar cerrado, el relieve queda sin efecto hasta que se vuelva a cerrar. Se aplican en el
 //! orden de la lista: el orden importa cuando se mezclan.
+//!
+//! Un contorno «en V» no entra en la tabla: es un tallado en V por la línea del medio (lo hace
+//! su propia operación del CAM); su altura es el tope (0 = el de la operación).
 
 use crate::extrusion::{contorno, poligono, TramoContorno, MAX_CONTORNO, MAX_POLIGONO};
 use crate::Croquis;
@@ -21,9 +24,11 @@ pub enum TipoForma {
     Plano,
     /// En ángulo: ver [`Relieve::angulo`].
     Angulo,
+    /// Tallado en V por la línea del medio (no entra en la tabla de alturas).
+    EnV,
 }
 
-pub const FORMAS: [TipoForma; 3] = [TipoForma::Domo, TipoForma::Plano, TipoForma::Angulo];
+pub const FORMAS: [TipoForma; 4] = [TipoForma::Domo, TipoForma::Plano, TipoForma::Angulo, TipoForma::EnV];
 
 impl TipoForma {
     pub fn nombre(self) -> &'static str {
@@ -31,6 +36,7 @@ impl TipoForma {
             TipoForma::Domo => "domo",
             TipoForma::Plano => "plano",
             TipoForma::Angulo => "en ángulo",
+            TipoForma::EnV => "en V",
         }
     }
     pub fn clave(self) -> &'static str {
@@ -38,6 +44,7 @@ impl TipoForma {
             TipoForma::Domo => "domo",
             TipoForma::Plano => "plano",
             TipoForma::Angulo => "angulo",
+            TipoForma::EnV => "en_v",
         }
     }
     pub fn de_clave(c: &str) -> Option<TipoForma> {
@@ -100,7 +107,8 @@ impl Relieve {
         relieve::FormaRelieve {
             forma: match self.forma {
                 TipoForma::Domo => relieve::Forma::Domo,
-                TipoForma::Plano => relieve::Forma::Plano,
+                // El tallado en V no entra en la tabla (no se llama con él).
+                TipoForma::Plano | TipoForma::EnV => relieve::Forma::Plano,
                 TipoForma::Angulo => relieve::Forma::Angulo(self.angulo),
             },
             altura: self.altura,
@@ -210,16 +218,45 @@ impl Croquis {
         }
     }
 
-    /// ¿Hay algún relieve con efecto?
+    /// ¿Hay algún relieve con efecto en la tabla (sin contar los en V)?
     pub fn hay_relieve(&self) -> bool {
-        (0..self.n_relieves).any(|i| self.relieve_valido(i))
+        (0..self.n_relieves).any(|i| self.relieves[i].forma != TipoForma::EnV && self.relieve_valido(i))
     }
 
-    /// La caja (mínimo, máximo) de los contornos de los relieves que valen.
+    /// ¿Hay algún contorno en V con efecto?
+    pub fn hay_en_v(&self) -> bool {
+        (0..self.n_relieves).any(|i| self.relieves[i].forma == TipoForma::EnV && self.relieve_valido(i))
+    }
+
+    /// El tope más hondo de los contornos en V (0 si ninguno dice el suyo).
+    pub fn tope_en_v(&self) -> Q64 {
+        (0..self.n_relieves).filter(|&i| self.relieves[i].forma == TipoForma::EnV && self.relieve_valido(i)).map(|i| self.relieves[i].altura).fold(Q64::CERO, Q64::max)
+    }
+
+    /// Los trazos (rectas y arcos, tal cual) de los contornos en V que valen.
+    pub fn trazos_en_v(&self, mut f: impl FnMut(crate::Trazo)) {
+        let mut t = [TramoContorno { e: 0, adelante: true }; MAX_CONTORNO];
+        for i in 0..self.n_relieves {
+            let x = self.relieves[i];
+            if x.forma != TipoForma::EnV || !x.viva {
+                continue;
+            }
+            if let Some(n) = contorno(self, x.semilla, &mut t) {
+                for tramo in &t[..n] {
+                    self.trazos_de(tramo.e, &mut f);
+                }
+            }
+        }
+    }
+
+    /// La caja (mínimo, máximo) de los contornos de los relieves que valen (sin los en V).
     pub fn caja_relieves(&self) -> Option<(Punto2, Punto2)> {
         let mut caja: Option<(Punto2, Punto2)> = None;
         let mut pol = [Punto2::ORIGEN; MAX_POLIGONO];
         for i in 0..self.n_relieves {
+            if self.relieves[i].forma == TipoForma::EnV {
+                continue;
+            }
             let n = self.poligono_relieve(i, &mut pol);
             for p in &pol[..n] {
                 caja = Some(match caja {
@@ -231,11 +268,15 @@ impl Croquis {
         caja
     }
 
-    /// Arma la tabla con los relieves que valen, en orden. Devuelve cuántos se aplicaron.
+    /// Arma la tabla con los relieves que valen, en orden (los en V no entran). Devuelve
+    /// cuántos se aplicaron.
     pub fn armar_relieve(&self, tabla: &mut relieve::Tabla) -> Result<usize, relieve::ErrorRelieve> {
         let mut pol = [Punto2::ORIGEN; MAX_POLIGONO];
         let mut n = 0;
         for i in 0..self.n_relieves {
+            if self.relieves[i].forma == TipoForma::EnV {
+                continue;
+            }
             let k = self.poligono_relieve(i, &mut pol);
             if k >= 3 {
                 tabla.aplicar(&pol[..k], &self.relieves[i].forma_relieve())?;
@@ -290,5 +331,26 @@ mod tests {
         assert!(c.quitar_relieve(chico));
         assert_eq!(c.relieve_de(chico), None);
         assert_eq!(c.poner_relieve(chico, DOMO), Ok(2), "uno nuevo va al final");
+    }
+
+    #[test]
+    fn en_v_no_entra_en_la_tabla() {
+        let c = croquis();
+        let cc = c.agregar_punto(pt(50, 50)).unwrap();
+        let aro = c.agregar_circulo(cc, q(20), 0).unwrap();
+        assert!(!c.hay_en_v());
+        assert_eq!(c.poner_relieve(aro, Relieve { forma: TipoForma::EnV, altura: q(4), ..DOMO }), Ok(0));
+        assert!(c.hay_en_v() && !c.hay_relieve(), "en V no es relieve de la tabla");
+        assert_eq!(c.caja_relieves(), None);
+        assert_eq!(c.tope_en_v(), q(4));
+        let mut trazos = 0;
+        c.trazos_en_v(|t| trazos += usize::from(matches!(t, crate::Trazo::Arco { .. })));
+        assert_eq!(trazos, 1, "el círculo tal cual");
+        let r = relieve::Rejilla::cubrir(Punto2::ORIGEN, pt(100, 100), q(1)).unwrap();
+        let (mut h, mut d, mut t) = (vec![Q64::CERO; r.celdas()], vec![0i64; r.celdas()], vec![0i64; relieve::largo_trabajo(100)]);
+        let mut tabla = relieve::Tabla::nueva(r, &mut h, &mut d, &mut t).unwrap();
+        assert_eq!(c.armar_relieve(&mut tabla), Ok(0));
+        assert!(!tabla.adentro(50, 50));
+        assert_eq!(TipoForma::de_clave("en_v"), Some(TipoForma::EnV));
     }
 }

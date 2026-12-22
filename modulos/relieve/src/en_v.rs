@@ -18,8 +18,8 @@
 //! 4. Se adelgaza a una celda de ancho y se recorre: de las puntas a los cruces y, al final,
 //!    las vueltas cerradas (la «O»). Los puntos en recta no se escriben.
 //!
-//! La profundidad de cada punto escrito la da quien llama ([`Profundidad`]), con la distancia
-//! exacta al dibujo: la rejilla solo dice por dónde pasar.
+//! La profundidad de cada punto la da quien llama ([`Profundidad`]), con la distancia exacta al
+//! dibujo: la rejilla solo dice por dónde pasar.
 //!
 //! Memoria: toda la da quien llama ([`bytes_memoria`]); nada de alloc.
 
@@ -337,7 +337,8 @@ impl<'a> LineaMedia<'a> {
     }
 
     /// Un camino desde (i, j): si toca una celda ya recorrida (un cruce), empieza en ella para
-    /// no dejar el hueco. Sigue la vecina que menos gira. `false` si era muy corto.
+    /// no dejar el hueco. Sigue la vecina de lado que menos gira (si no hay, la diagonal).
+    /// `false` si era muy corto.
     fn camino<D: Fn(Punto2, Q64) -> Q64>(&mut self, i: isize, j: isize, prof: &Profundidad<D>, mov: &mut impl FnMut(Mov)) -> bool {
         let r = self.rejilla;
         let centro = |i: isize, j: isize| r.centro(i as usize, j as usize);
@@ -346,17 +347,19 @@ impl<'a> LineaMedia<'a> {
         let exacta = |p: Punto2| prof.alto((prof.distancia)(p, cota(&r, dist, p)));
         let antes = VECINOS.iter().map(|&(di, dj)| (i + di, j + dj)).find(|&(a, b)| self.medio_en(a, b) && !self.sin_ver(a, b));
         if let Some((a, b)) = antes {
-            e.punto(centro(a, b), prof.alto(self.distancia(a as usize, b as usize)), &exacta, mov);
+            e.punto(centro(a, b), exacta(centro(a, b)), mov);
         }
         let (mut ci, mut cj) = (i, j);
         let mut dir: Option<usize> = None;
         let mut vuelta = None;
         loop {
             self.marca[cj as usize * r.nx + ci as usize] |= VISTA;
-            e.punto(centro(ci, cj), prof.alto(self.distancia(ci as usize, cj as usize)), &exacta, mov);
+            e.punto(centro(ci, cj), exacta(centro(ci, cj)), mov);
+            // Primero las de lado (en una escalera, la diagonal saltearía la celda del rincón y
+            // quedaría suelta); entre ellas, la que menos gira.
             let giro = |m: usize| dir.map_or(m % 2, |d| {
                 let g = (m + 8 - d) % 8;
-                2 * g.min(8 - g) + m % 2
+                16 * (m % 2) + g.min(8 - g)
             });
             let sig = (0..8).filter(|&m| self.sin_ver(ci + VECINOS[m].0, cj + VECINOS[m].1)).min_by_key(|&m| giro(m));
             match sig {
@@ -373,14 +376,14 @@ impl<'a> LineaMedia<'a> {
                     if let Some((a, b)) = vuelta.filter(|_| antes.is_none() && e.n > 2) {
                         let (di, dj) = (a - ci, b - cj);
                         if di.abs() <= 1 && dj.abs() <= 1 && (a, b) == (i, j) {
-                            e.punto(centro(a, b), prof.alto(self.distancia(a as usize, b as usize)), &exacta, mov);
+                            e.punto(centro(a, b), exacta(centro(a, b)), mov);
                         }
                     }
                     break;
                 }
             }
         }
-        e.terminar(&exacta, mov)
+        e.terminar(mov)
     }
 
     /// Da vueltas a la distancia `nivel` (mm) del borde, a la altura de `prof` (con el tope
@@ -456,7 +459,7 @@ impl<'a> LineaMedia<'a> {
             if primero.is_none() {
                 primero = Some(p);
             }
-            e.punto(p, prof.alto(nivel), &exacta, mov);
+            e.punto(p, exacta(p), mov);
             // Las cuatro aristas del cuadrado: abajo, derecha, arriba, izquierda.
             let aristas = [(si, sj, true), (si + 1, sj, false), (si, sj + 1, true), (si, sj, false)];
             let entra = aristas.iter().position(|&x| x == (ai, aj, ah)).unwrap_or(0);
@@ -498,9 +501,9 @@ impl<'a> LineaMedia<'a> {
             };
         }
         if let Some(p) = primero {
-            e.punto(p, prof.alto(nivel), &exacta, mov);
+            e.punto(p, exacta(p), mov);
         }
-        e.terminar(&exacta, mov)
+        e.terminar(mov)
     }
 }
 
@@ -521,7 +524,7 @@ fn de_rasgo(f: u32) -> (isize, isize) {
 }
 
 /// Escribe un camino sin los puntos que quedan en recta (en el plano y en la altura, a menos de
-/// ¾ de celda); la altura de cada punto escrito es la exacta.
+/// ¾ de celda). Cada punto llega con su altura exacta.
 struct Emisor {
     tol: Q64,
     tol_z: Q64,
@@ -540,7 +543,7 @@ impl Emisor {
         Emisor { tol, tol_z: tol.mul(pendiente.max(Q64::UNO)), ancla: None, ventana: [(Punto2::ORIGEN, Q64::CERO); VENTANA], nv: 0, n: 0, previos: [(Punto2::ORIGEN, Q64::CERO); CAMINO_MIN] }
     }
 
-    fn punto(&mut self, p: Punto2, z: Q64, exacta: &impl Fn(Punto2) -> Q64, mov: &mut impl FnMut(Mov)) {
+    fn punto(&mut self, p: Punto2, z: Q64, mov: &mut impl FnMut(Mov)) {
         self.n += 1;
         if self.n < CAMINO_MIN {
             self.previos[self.n - 1] = (p, z);
@@ -548,27 +551,25 @@ impl Emisor {
         }
         if self.n == CAMINO_MIN {
             self.previos[CAMINO_MIN - 1] = (p, z);
-            let (p0, _) = self.previos[0];
-            let z0 = exacta(p0);
+            let (p0, z0) = self.previos[0];
             mov(Mov::Ir(p0));
             mov(Mov::Bajar(z0));
             self.ancla = Some((p0, z0));
             for m in 1..CAMINO_MIN {
                 let (q, zq) = self.previos[m];
-                self.seguir(q, zq, exacta, mov);
+                self.seguir(q, zq, mov);
             }
             return;
         }
-        self.seguir(p, z, exacta, mov);
+        self.seguir(p, z, mov);
     }
 
     /// Suma `p` a la ventana; si ya no quedan en recta, escribe el último de antes.
-    fn seguir(&mut self, p: Punto2, z: Q64, exacta: &impl Fn(Punto2) -> Q64, mov: &mut impl FnMut(Mov)) {
+    fn seguir(&mut self, p: Punto2, z: Q64, mov: &mut impl FnMut(Mov)) {
         let Some((a, za)) = self.ancla else { return };
         let recta = self.nv < VENTANA && self.ventana[..self.nv].iter().all(|&(b, zb)| en_recta(a, za, p, z, b, zb, self.tol, self.tol_z));
         if !recta && self.nv > 0 {
-            let (l, _) = self.ventana[self.nv - 1];
-            let zl = exacta(l);
+            let (l, zl) = self.ventana[self.nv - 1];
             mov(Mov::Cortar(l, zl));
             self.ancla = Some((l, zl));
             self.nv = 0;
@@ -578,13 +579,13 @@ impl Emisor {
     }
 
     /// Escribe lo que queda y sube. `false` si el camino era muy corto (no se escribió nada).
-    fn terminar(&mut self, exacta: &impl Fn(Punto2) -> Q64, mov: &mut impl FnMut(Mov)) -> bool {
+    fn terminar(&mut self, mov: &mut impl FnMut(Mov)) -> bool {
         if self.n < CAMINO_MIN {
             return false;
         }
         if self.nv > 0 {
-            let (l, _) = self.ventana[self.nv - 1];
-            mov(Mov::Cortar(l, exacta(l)));
+            let (l, zl) = self.ventana[self.nv - 1];
+            mov(Mov::Cortar(l, zl));
         }
         mov(Mov::Retirar);
         true

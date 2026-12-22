@@ -6636,6 +6636,74 @@ fn relieve_desde_la_pestana_tallado() {
 }
 
 #[test]
+fn letras_en_v_desde_el_diseno() {
+    // Sobre un bloque de 120 × 80 × 20: una «O» (aro de radio 20 con hueco de 14) y un punto
+    // (círculo de 5), marcados «en V» en la pestaña Tallado; la fresa en V de Ø6 y 90° baja 3.
+    let mut a = app_trabajo(120, 80, 20);
+    let mut pant = Pantalla_::nueva();
+    a.cinta.pestana = crate::cinta::PESTANA_MATERIAL;
+    a.dibujar(&pant.s(), 0);
+    let r = a.cinta.rect_comando(Comando::App(id::NUEVO_SKETCH)).expect("botón Sketch");
+    clic_en(&mut a, r.centro());
+    a.dibujar(&pant.s(), 0);
+    let p = a.diseno.punto_3d(60, 40, 20);
+    clic_en(&mut a, p);
+    assert!(a.diseno.en_sketch(), "{}", a.diseno.aviso());
+    let afuera = circulo_en_sketch(&mut a, 60, 40, 20);
+    let hueco = circulo_en_sketch(&mut a, 60, 40, 14);
+    let punto = circulo_en_sketch(&mut a, 20, 20, 5);
+    let marcar = |a: &mut App, e: &[u16], t: &str| {
+        let sel: Vec<crate::diseno::Sel> = e.iter().map(|&e| crate::diseno::Sel::Entidad(e)).collect();
+        a.diseno.elegir_varios(&sel);
+        assert!(a.diseno.aplicar_relieve(t), "{t}: {}", a.diseno.aviso());
+    };
+    marcar(&mut a, &[afuera, hueco], "v");
+    marcar(&mut a, &[punto], "en v 4");
+    tecla(&mut a, codigo::ESC);
+    assert!(a.diseno.hay_en_v_cara() && !a.diseno.hay_relieve_cara());
+    a.ejecutar(id::MECANIZAR);
+    a.modal = Modal::Ninguno;
+    let v: Vec<_> = a.proceso.operaciones.iter().filter(|o| o.tipo == cam_biblioteca::proceso::TipoOperacion::TalladoV).copied().collect();
+    assert_eq!(v.len(), 1, "{:?}", a.proceso.operaciones.iter().map(|o| o.nombre.como_str().to_string()).collect::<Vec<_>>());
+    assert_eq!(v[0].capa.como_str(), crate::tallado::CAPA_EN_V);
+    assert_eq!(v[0].profundidad, cam_biblioteca::proceso::Profundidad::Fija(Q64::de_entero(4)), "el tope más hondo de los contornos");
+    assert!(a.generar_programa(), "{:?}", a.texto_modal());
+    a.modal = Modal::Ninguno;
+    let g = String::from(core::str::from_utf8(a.editor.texto()).unwrap());
+    assert!(g.contains("(Tallado en V"), "{}", &g[..g.len().min(600)]);
+    let zs: Vec<f64> = g.lines().filter(|l| l.starts_with("G1")).filter_map(|l| l.split(' ').find(|w| w.starts_with('Z'))).map(|w| w[1..].parse().unwrap()).collect();
+    assert!(zs.iter().all(|&z| (-3.0 - 1e-9..=1e-9).contains(&z)), "entre la superficie y el cono de la fresa");
+    // El simulador: sin choques; el medio del aro a 3, el hueco de la «O» sin tocar y el punto
+    // con fondo plano a 3 (el cono de la fresa).
+    a.ejecutar(id::VERIFICAR);
+    let c = a.sim.choques();
+    assert_eq!((c.rapidos, c.mordidas), (0, 0), "{c:?}");
+    let z = |x: f64, y: f64| a.sim.altura(x, y).unwrap();
+    assert!((z(77.0, 40.0) + 3.0).abs() < 0.3, "el medio del aro: {}", z(77.0, 40.0));
+    assert!(z(60.0, 40.0).abs() < 0.01, "el hueco de la O");
+    assert!((z(20.0, 20.0) + 3.0).abs() < 0.3, "el punto: {}", z(20.0, 20.0));
+    assert!(z(100.0, 70.0).abs() < 0.01, "lejos, sin tocar");
+    if let Ok(dir) = std::env::var("CAPTURAS") {
+        a.vista.camara.isometrica();
+        a.dibujar(&pant.s(), 0);
+        rustgraph_png::guardar_surface_png(&format!("{dir}/letras_en_v.png"), &pant.s()).ok();
+    }
+    // Sin la «O» en V, solo queda el punto: el aro ya no se talla.
+    for e in [afuera, hueco] {
+        assert!(a.diseno.croquis.quitar_relieve(e));
+    }
+    assert!(a.diseno.croquis.poner_relieve(punto, croquis::tallado::Relieve { altura: Q64::CERO, ..a.diseno.croquis.relieves[2] }).is_ok());
+    a.ejecutar(id::MECANIZAR);
+    a.modal = Modal::Ninguno;
+    assert!(a.generar_programa(), "{:?}", a.texto_modal());
+    a.modal = Modal::Ninguno;
+    a.ejecutar(id::VERIFICAR);
+    let z = |x: f64, y: f64| a.sim.altura(x, y).unwrap();
+    assert!(z(77.0, 40.0).abs() < 0.01, "el aro ya no: {}", z(77.0, 40.0));
+    assert!((z(20.0, 20.0) + 3.0).abs() < 0.3, "el punto sí: {}", z(20.0, 20.0));
+}
+
+#[test]
 fn aplique_tallado_de_punta_a_punta() {
     // Una flor sobre un bloque de 120 × 80 × 20: un fondo plano redondo, el centro en domo de 6
     // y seis pétalos en domo de 4; desbaste y acabado, y el simulador.

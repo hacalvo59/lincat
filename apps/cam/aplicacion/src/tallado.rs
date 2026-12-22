@@ -21,6 +21,8 @@ const CELDA_MIN: Q64 = Q64::de_fraccion(1, 10);
 
 pub const CAPA_DESBASTE: &str = "#RELIEVE DESBASTE";
 pub const CAPA_ACABADO: &str = "#RELIEVE ACABADO";
+/// La capa de los contornos en V del diseño (los trazos tal cual, para su operación).
+pub const CAPA_EN_V: &str = "#TALLADO V";
 
 /// El largo de cada parte de la memoria (para `main`).
 pub const LARGO_TRABAJO: usize = relieve::largo_trabajo(relieve::MAX_LADO);
@@ -111,6 +113,18 @@ pub fn propuestas(b: &Biblioteca) -> [Operacion; 2] {
     [una(CAPA_DESBASTE, plana, false, "Relieve desbaste"), una(CAPA_ACABADO, bola, true, "Relieve acabado")]
 }
 
+/// La operación del tallado en V del diseño: con la fresa en V (si no hay, el grabador; si no,
+/// la activa) y el tope de los contornos (0: el de fábrica).
+pub fn propuesta_en_v(b: &Biblioteca, tope: Q64) -> Operacion {
+    let en_v = b.iter().find(|f| f.herramienta.corte_lateral == CorteLateral::Si && f.herramienta.tan_medio_angulo_punta().is_some_and(|t| t > Q64::CERO)).map(|f| f.numero_t);
+    let grabador = b.iter().find(|f| f.herramienta.tipo == cam_biblioteca::herramienta::TipoHerramienta::Grabador).map(|f| f.numero_t);
+    let t = en_v.or(grabador).or(b.activa).unwrap_or(1);
+    let mut o = Operacion::nueva(TipoOperacion::TalladoV, Nombre::nuevo(CAPA_EN_V), t);
+    o.nombre = Nombre::nuevo("Tallado en V");
+    o.profundidad = Profundidad::Fija(if tope > Q64::CERO { tope } else { Q64::de_entero(cam_biblioteca::proceso::PROFUNDIDAD_EN_V) });
+    o
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,5 +150,15 @@ mod tests {
         assert!(b.buscar(d.herramienta).unwrap().herramienta.tipo_punta.es_plana());
         assert!(matches!(b.buscar(a.herramienta).unwrap().herramienta.tipo_punta, TipoPunta::Esferica { .. }));
         assert_eq!(a.capa.como_str(), CAPA_ACABADO);
+    }
+
+    #[test]
+    fn propone_la_fresa_en_v() {
+        let b = Biblioteca::de_fabrica();
+        let o = propuesta_en_v(&b, Q64::CERO);
+        assert_eq!((o.tipo, o.capa.como_str()), (TipoOperacion::TalladoV, CAPA_EN_V));
+        assert!(b.buscar(o.herramienta).unwrap().herramienta.tan_medio_angulo_punta().is_some());
+        assert_eq!(o.profundidad, Profundidad::Fija(Q64::de_entero(3)));
+        assert_eq!(propuesta_en_v(&b, Q64::de_entero(2)).profundidad, Profundidad::Fija(Q64::de_entero(2)));
     }
 }

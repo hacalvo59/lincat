@@ -997,6 +997,10 @@ impl<'a> Diseno<'a> {
             let mut pol = [Punto2::ORIGEN; MAX_POLIGONO];
             for c in cs {
                 for i in 0..c.n_relieves {
+                    // Lo en V no mueve la tabla (es otra operación, con su capa).
+                    if c.relieves[i].forma == croquis::tallado::TipoForma::EnV {
+                        continue;
+                    }
                     let n = c.poligono_relieve(i, &mut pol);
                     if n < 3 {
                         continue;
@@ -1019,6 +1023,16 @@ impl<'a> Diseno<'a> {
     /// ¿La cara que se mecaniza tiene relieve?
     pub fn hay_relieve_cara(&self) -> bool {
         self.con_croquis_de_cara(|cs| cs.iter().any(|c| c.hay_relieve()))
+    }
+
+    /// ¿La cara que se mecaniza tiene contornos en V?
+    pub fn hay_en_v_cara(&self) -> bool {
+        self.con_croquis_de_cara(|cs| cs.iter().any(|c| c.hay_en_v()))
+    }
+
+    /// El tope más hondo de los contornos en V de la cara (0: ninguno dice el suyo).
+    pub fn tope_en_v_cara(&self) -> Q64 {
+        self.con_croquis_de_cara(|cs| cs.iter().map(|c| c.tope_en_v()).fold(Q64::CERO, Q64::max))
     }
 
     /// Las caras que tienen algo para mecanizar (bit = posición en `CARAS_MECANIZADO`).

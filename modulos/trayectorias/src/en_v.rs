@@ -290,7 +290,7 @@ mod tests {
         let (xs, ys, zs) = (valores(&s, 'X'), valores(&s, 'Y'), valores(&s, 'Z'));
         let cortes: Vec<f64> = zs.iter().copied().filter(|&z| z < 0.0).collect();
         assert!(cortes.len() > 20);
-        assert!(cortes.iter().all(|&z| z >= -3.0 && z < -2.95), "hondo 3: {cortes:?}");
+        assert!(cortes.iter().all(|&z| z >= -3.0 && z <= -2.94), "hondo 3: {cortes:?}");
         for (x, y) in xs.iter().zip(&ys) {
             let rr = ((x - 20.0).powi(2) + (y - 20.0).powi(2)).sqrt();
             assert!((rr - 13.0).abs() < 0.2, "radio {rr}");

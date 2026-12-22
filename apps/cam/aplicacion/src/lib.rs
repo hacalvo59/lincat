@@ -1839,15 +1839,22 @@ impl<'a> App<'a> {
             fuentes[nf] = gestor::propuesta_de(f, &biblioteca);
             nf += 1;
         }
-        // El relieve de la cara: desbaste y acabado, por su capa interna.
+        // El relieve de la cara: desbaste y acabado, por su capa interna; el tallado en V, por
+        // la suya.
+        let mut internas = [None; 3];
         if self.diseno.hay_relieve_cara() {
-            for o in tallado::propuestas(&biblioteca) {
-                if nf < fuentes.len() {
-                    let mut nombre: TextoFijo<48> = TextoFijo::vacio();
-                    nombre.agregar(o.nombre.como_str());
-                    fuentes[nf] = gestor::Fuente { origen: gestor::OrigenOp::Capa(o.capa), propuesta: o, herramienta_elegida: false, nombre };
-                    nf += 1;
-                }
+            let [d, a] = tallado::propuestas(&biblioteca);
+            (internas[0], internas[1]) = (Some(d), Some(a));
+        }
+        if self.diseno.hay_en_v_cara() {
+            internas[2] = Some(tallado::propuesta_en_v(&biblioteca, self.diseno.tope_en_v_cara()));
+        }
+        for o in internas.into_iter().flatten() {
+            if nf < fuentes.len() {
+                let mut nombre: TextoFijo<48> = TextoFijo::vacio();
+                nombre.agregar(o.nombre.como_str());
+                fuentes[nf] = gestor::Fuente { origen: gestor::OrigenOp::Capa(o.capa), propuesta: o, herramienta_elegida: false, nombre };
+                nf += 1;
             }
         }
         for o in self.proceso.operaciones.iter() {
@@ -1935,17 +1942,26 @@ impl<'a> App<'a> {
                 }
             }
         }
-        // El relieve de la cara: desbaste y acabado (los que ya están quedan como el usuario los
-        // dejó); sin relieve, se quitan.
-        if self.diseno.hay_relieve_cara() {
-            for o in tallado::propuestas(&biblioteca) {
-                let existe = self.proceso.operaciones.iter().any(|x| x.capa.como_str() == o.capa.como_str());
-                if !existe && self.proceso.operaciones.agregar(o).is_err() {
-                    return false;
-                }
+        // El relieve de la cara: desbaste y acabado; los contornos en V, su tallado (los que ya
+        // están quedan como el usuario los dejó); sin relieve o sin contornos en V, se quitan.
+        let (con_relieve, con_en_v) = (self.diseno.hay_relieve_cara(), self.diseno.hay_en_v_cara());
+        let mut nuevas = [None; 3];
+        if con_relieve {
+            let [d, a] = tallado::propuestas(&biblioteca);
+            (nuevas[0], nuevas[1]) = (Some(d), Some(a));
+        }
+        if con_en_v {
+            nuevas[2] = Some(tallado::propuesta_en_v(&biblioteca, self.diseno.tope_en_v_cara()));
+        }
+        for o in nuevas.into_iter().flatten() {
+            let existe = self.proceso.operaciones.iter().any(|x| x.capa.como_str() == o.capa.como_str());
+            if !existe && self.proceso.operaciones.agregar(o).is_err() {
+                return false;
             }
-        } else if self.proceso.operaciones.iter().any(|x| x.tipo == TipoOperacion::Relieve) {
-            let quedan: [Option<Operacion>; cam_biblioteca::proceso::MAX_OPERACIONES] = core::array::from_fn(|i| self.proceso.operaciones.iter().nth(i).copied().filter(|x| x.tipo != TipoOperacion::Relieve));
+        }
+        let sobra = |x: &Operacion| (!con_relieve && x.tipo == TipoOperacion::Relieve) || (!con_en_v && x.capa.como_str() == tallado::CAPA_EN_V);
+        if self.proceso.operaciones.iter().any(sobra) {
+            let quedan: [Option<Operacion>; cam_biblioteca::proceso::MAX_OPERACIONES] = core::array::from_fn(|i| self.proceso.operaciones.iter().nth(i).copied().filter(|x| !sobra(x)));
             self.proceso.operaciones = cam_biblioteca::lista::ListaFija::nueva();
             for o in quedan.into_iter().flatten() {
                 let _ = self.proceso.operaciones.agregar(o);

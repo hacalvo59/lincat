@@ -1,6 +1,9 @@
 //! Lo que se escribe para el relieve de un contorno: la altura y, en palabras, la forma, la
 //! mezcla, la base y el ángulo. Por ejemplo «5 domo», «3 plano sumar», «2 ángulo 30 restar» o
 //! «4 domo base 1». Lo que no se dice queda como estaba (o como el último relieve).
+//!
+//! «v» (o «en v») es el tallado en V por la línea del medio; el número, si va, es su tope
+//! («v», «v 4»).
 
 use croquis::tallado::{MezclaRelieve, Relieve, TipoForma};
 use crate::config::TextoFijo;
@@ -10,6 +13,7 @@ use motor::q64::Q64;
 pub fn leer(t: &str, base: Relieve) -> Result<Relieve, &'static str> {
     let mut r = base;
     let mut altura = false;
+    let mut en_v = false;
     let mut palabras = t.split(|c: char| c.is_whitespace()).filter(|p| !p.is_empty()).peekable();
     let numero = |p: &str| {
         let mut b = [0u8; 32];
@@ -36,7 +40,13 @@ pub fn leer(t: &str, base: Relieve) -> Result<Relieve, &'static str> {
         match pal {
             "domo" | "redondo" => r.forma = TipoForma::Domo,
             "plano" | "plana" => r.forma = TipoForma::Plano,
-            "angulo" | "ángulo" | "v" => {
+            "v" => {
+                r.forma = TipoForma::EnV;
+                en_v = true;
+            }
+            // «en v»: el «en» no dice nada.
+            "en" if palabras.peek().is_some_and(|q| q.eq_ignore_ascii_case("v")) => {}
+            "angulo" | "ángulo" => {
                 r.forma = TipoForma::Angulo;
                 if let Some(v) = palabras.peek().and_then(|q| numero(q)) {
                     r.angulo = v;
@@ -54,8 +64,12 @@ pub fn leer(t: &str, base: Relieve) -> Result<Relieve, &'static str> {
             "restar" | "resta" | "tallar" => r.mezcla = MezclaRelieve::Restar,
             "mayor" | "alta" | "alto" => r.mezcla = MezclaRelieve::Mayor,
             "menor" | "baja" | "bajo" => r.mezcla = MezclaRelieve::Menor,
-            _ => return Err("no se entiende: escribí la altura y, si querés, domo, plano o ángulo N; sumar, restar, mayor o menor; base N"),
+            _ => return Err("no se entiende: escribí la altura y, si querés, domo, plano o ángulo N; sumar, restar, mayor o menor; base N (o «v» para el tallado en V)"),
         }
+    }
+    // En V sin número: sin tope propio (el de la operación).
+    if en_v && !altura {
+        r.altura = Q64::CERO;
     }
     if !altura && t.trim().is_empty() {
         return Err("escribí la altura (mm)");
@@ -85,6 +99,15 @@ fn minusculas<'b>(p: &str, b: &'b mut [u8; 16]) -> &'b str {
 pub fn texto(r: &Relieve) -> TextoFijo<64> {
     let mut t: TextoFijo<64> = TextoFijo::vacio();
     let mut b = [0u8; 48];
+    if r.forma == TipoForma::EnV {
+        // «v» o «v 4» (el tope).
+        t.agregar("v");
+        if r.altura > Q64::CERO {
+            t.agregar(" ");
+            t.agregar(r.altura.escribir_corto(3, &mut b));
+        }
+        return t;
+    }
     t.agregar(r.altura.escribir_corto(3, &mut b));
     t.agregar(" ");
     match r.forma {
@@ -94,6 +117,7 @@ pub fn texto(r: &Relieve) -> TextoFijo<64> {
             t.agregar("ángulo ");
             t.agregar(r.angulo.escribir_corto(3, &mut b));
         }
+        TipoForma::EnV => {}
     }
     t.agregar(" ");
     t.agregar(r.mezcla.clave());
@@ -125,5 +149,14 @@ mod tests {
         assert!(leer("3 base", DE_FABRICA).is_err());
         assert!(leer("-1", DE_FABRICA).is_err());
         assert!(leer("2 angulo 95", DE_FABRICA).unwrap_err().contains("ángulo"));
+        // El tallado en V: sin número, sin tope propio; con número, ese tope.
+        let v = leer("v", DE_FABRICA).unwrap();
+        assert_eq!((v.forma, v.altura), (TipoForma::EnV, Q64::CERO));
+        assert_eq!(texto(&v).como_str(), "v");
+        let v = leer("En V 4", DE_FABRICA).unwrap();
+        assert_eq!((v.forma, v.altura), (TipoForma::EnV, Q64::de_entero(4)));
+        assert_eq!(texto(&v).como_str(), "v 4");
+        assert_eq!(leer(texto(&v).como_str(), DE_FABRICA), Ok(v));
+        assert_eq!(leer("5 domo", v).map(|r| r.forma), Ok(TipoForma::Domo), "de V a domo");
     }
 }

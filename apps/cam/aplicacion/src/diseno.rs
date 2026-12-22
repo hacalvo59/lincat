@@ -2879,6 +2879,12 @@ impl<'a> Diseno<'a> {
     /// salir más de una vez (el borde de la pieza y el de un rebaje, o una
     /// isla dentro de un rebaje). Se omite lo que no se puede hacer desde arriba.
     pub fn trazos_mecanizado(&self, aire: Q64, mut f: impl FnMut(Trazo, &str)) {
+        // Los contornos en V de la cara van con su capa interna (los toma su operación).
+        self.con_croquis_de_cara(|cs| {
+            for c in cs {
+                c.trazos_en_v(|t| f(t, crate::tallado::CAPA_EN_V));
+            }
+        });
         if let Some(b) = self.bloque {
             return self.trazos_trabajo(b, aire, &mut f);
         }
@@ -2940,8 +2946,9 @@ impl<'a> Diseno<'a> {
         if let Some(b) = self.bloque {
             let mut hay = false;
             self.trazos_trabajo(b, Q64::UNO, &mut |_, _| hay = true);
-            // El relieve no deja trazos (se maquina con su tabla) pero es trabajo.
-            return hay || self.hay_relieve_cara();
+            // El relieve no deja trazos (se maquina con su tabla) pero es trabajo; el tallado en
+            // V deja los suyos.
+            return hay || self.hay_relieve_cara() || self.hay_en_v_cara();
         }
         let mut hay = false;
         self.croquis.trazos(|_, _| hay = true);
@@ -5099,7 +5106,8 @@ impl<'a> Diseno<'a> {
             let _ = write!(x, "No se pudo poner el relieve: {e}.");
             self.avisar(x.como_str(), true);
         }
-        if ok && r.altura > Q64::CERO {
+        // El último relieve propone el próximo (el tallado en V no: es otra cosa).
+        if ok && r.altura > Q64::CERO && r.forma != croquis::tallado::TipoForma::EnV {
             self.relieve_ultimo = r;
         }
         ok
@@ -6236,7 +6244,7 @@ impl<'a> Diseno<'a> {
             Entrada::Empalme => t.agregar("Escribí el radio y Enter: se redondean las esquinas elegidas."),
             Entrada::Chaflan => t.agregar("Escribí la distancia y Enter: se cortan las esquinas elegidas."),
             Entrada::Equidistancia => t.agregar("Distancia positiva hacia afuera (o a la izquierda), negativa hacia adentro. Enter aplica."),
-            Entrada::Relieve => t.agregar("Altura (mm) y: domo, plano o ángulo N; sumar, restar, mayor o menor; base N. «0 plano» es un fondo; 0 solo lo quita."),
+            Entrada::Relieve => t.agregar("Altura (mm) y: domo, plano o ángulo N; sumar, restar, mayor o menor; base N. «0 plano» es un fondo; 0 solo lo quita; «v» talla en V por el medio."),
             Entrada::MatrizRect => t.agregar("Escribí «columnas filas dx dy» (mm) y Enter."),
             Entrada::MatrizCirc => t.agregar("Escribí «cantidad [ángulo total]» y Enter."),
             Entrada::Cota(_) => t.agregar("Escribí el valor de la cota y Enter. Esc deja el que tenía."),
