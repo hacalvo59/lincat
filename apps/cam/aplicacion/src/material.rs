@@ -2,8 +2,10 @@
 //! cortando al reproducirlo, con los choques en rojo.
 //!
 //! No le cree al generador: lee el G-code del editor, como lo leería la
-//! máquina. Es choque un rápido que toca material y, si el programa salió del
-//! diseño, un corte adentro de la pieza.
+//! máquina. Es choque un rápido que toca material, si el programa salió del
+//! diseño un corte adentro de la pieza y, si la herramienta tiene portaherramientas en la
+//! biblioteca, el porta que toca material. Después de verificar, lo que quedó arriba de la
+//! pieza (sin cortar) se ve en azul.
 //!
 //! El material es un objeto con capas (regla del objeto universal): la 0 es su
 //! transformación (la cámara), la 1 su contenido (el material que queda y las
@@ -53,6 +55,8 @@ const MADERA: Rgb = Rgb::new(196, 160, 112);
 const CORTADO: Rgb = Rgb::new(226, 198, 154);
 const CHOQUE: Rgb = Rgb::new(235, 48, 48);
 const HERRAMIENTA: Rgb = Rgb::new(255, 160, 20);
+/// Lo que quedó sin cortar (arriba de la pieza), tras verificar.
+const SOBRA: Rgb = Rgb::new(70, 130, 220);
 
 fn fr(n: i64, d: i64) -> Q64 {
     Q64::de_fraccion(n, d)
@@ -64,6 +68,13 @@ fn vector(v: motor::q64::Vector3) -> V3 {
 
 fn punto(p: Punto3) -> V3 {
     [p.x, p.y, p.z]
+}
+
+/// Las celdas (de `i0` a `i1`, sin ella) que toca un tramo de `lo` a `hi` con `radio` de costado.
+fn rango_con(lo: Q64, hi: Q64, origen: Q64, n: usize, radio: Q64, paso: Q64) -> (usize, usize) {
+    let i0 = ((lo - radio - origen) / paso).piso().max(0) as usize;
+    let i1 = ((hi + radio - origen) / paso + UNO).piso().max(0) as usize;
+    (i0, i1.min(n))
 }
 
 /// El entero de arriba, para contar pasos (lo negativo da 0).
@@ -84,11 +95,14 @@ struct Util {
     radio: Q64,
     forma: Forma,
     largo: Q64,
+    /// El portaherramientas: radio, voladizo (desde la punta) y largo.
+    porta: Option<(Q64, Q64, Q64)>,
 }
 
 impl Util {
     fn de(biblioteca: &Biblioteca, t: Option<u32>) -> Option<Util> {
-        let h = &biblioteca.buscar(t.or(biblioteca.activa)?)?.herramienta;
+        let f = biblioteca.buscar(t.or(biblioteca.activa)?)?;
+        let h = &f.herramienta;
         let forma = match h.tipo_punta {
             TipoPunta::Plana => Forma::Plana,
             TipoPunta::Esferica { .. } => Forma::Bola,
@@ -99,7 +113,10 @@ impl Util {
                 if s > CERO { Forma::Cono(c / s) } else { Forma::Plana }
             }
         };
-        Some(Util { radio: h.diametro * MEDIO, forma, largo: Q64::de_entero(25) })
+        let porta = f.porta.map(|p| (p.diametro * MEDIO, p.voladizo, p.largo));
+        // Con porta, lo que se ve de la herramienta es su voladizo.
+        let largo = f.porta.map_or(Q64::de_entero(25), |p| p.voladizo);
+        Some(Util { radio: h.diametro * MEDIO, forma, largo, porta })
     }
 
     /// Cuánto sube la herramienta a distancia `d` del eje (d² = `d2`).
@@ -201,6 +218,8 @@ struct Avance {
     /// Fracción ya cortada del movimiento en curso.
     hecho: Q64,
     choca: bool,
+    /// El porta del movimiento en curso ya tocó (se cuenta una vez por movimiento).
+    choca_porta: bool,
     util: Option<Util>,
     pedida: Option<u32>,
     tiempo_ms: u64,
@@ -213,13 +232,15 @@ pub struct Choques {
     pub rapidos: u32,
     /// Movimientos que cortan adentro de la pieza.
     pub mordidas: u32,
+    /// Movimientos en que el portaherramientas toca material.
+    pub porta: u32,
     /// Línea del programa del primero.
     pub primera_linea: Option<u32>,
 }
 
 impl Choques {
     pub fn total(&self) -> u32 {
-        self.rapidos + self.mordidas
+        self.rapidos + self.mordidas + self.porta
     }
 }
 
@@ -238,6 +259,8 @@ pub struct SimMaterial<'a> {
     avance: Option<Avance>,
     sin_herramienta: bool,
     choques: Choques,
+    /// Pinta en azul lo que quedó arriba de la pieza (tras verificar).
+    ver_sobrante: bool,
     cambios: Bus,
     perdidos: u32,
     camara: Camara,
@@ -280,6 +303,7 @@ impl<'a> SimMaterial<'a> {
             avance: None,
             sin_herramienta: false,
             choques: Choques::default(),
+            ver_sobrante: false,
             cambios: Bus::nuevo(),
             perdidos: 0,
             camara: Camara::default(),
@@ -350,6 +374,7 @@ impl<'a> SimMaterial<'a> {
         self.avance = None;
         self.choques = Choques::default();
         self.sin_herramienta = false;
+        self.ver_sobrante = false;
         let _ = self.cambios.publicar_cambio_capa(OBJETO, CAPA_CONTENIDO); // Lleno: el bus lo cuenta en perdidos() y atender() repinta todo.
     }
 
@@ -374,6 +399,7 @@ impl<'a> SimMaterial<'a> {
                     actual: None,
                     hecho: CERO,
                     choca: false,
+                    choca_porta: false,
                     util: Util::de(biblioteca, None),
                     pedida: None,
                     tiempo_ms: 0,
@@ -441,6 +467,7 @@ impl<'a> SimMaterial<'a> {
                     av.actual = Some(m);
                     av.hecho = CERO;
                     av.choca = false;
+                    av.choca_porta = false;
                 }
                 None => {
                     av.terminado = true;
@@ -478,13 +505,19 @@ impl<'a> SimMaterial<'a> {
         };
         let en = |t: Q64| punto(tramo.evaluar(t));
         let mut a = en(t0);
-        let (mut cambio, mut choca) = (false, false);
+        let (mut cambio, mut choca, mut porta) = (false, false, false);
         for k in 1..=n {
             let b = en(t0 + (t1 - t0).mul_div(Q64::de_entero(k as i64), Q64::de_entero(n as i64)));
-            let (c, x) = self.recta(a, b, util, rapido);
+            let (c, x, pt) = self.recta(a, b, util, rapido);
             cambio |= c;
             choca |= x;
+            porta |= pt;
             a = b;
+        }
+        if porta && !av.choca_porta {
+            av.choca_porta = true;
+            self.choques.porta += 1;
+            self.choques.primera_linea.get_or_insert(m.linea());
         }
         if choca && !av.choca {
             av.choca = true;
@@ -495,17 +528,17 @@ impl<'a> SimMaterial<'a> {
             }
             self.choques.primera_linea.get_or_insert(m.linea());
         }
-        cambio || choca
+        cambio || choca || porta
     }
 
-    /// Barre la herramienta de `a` a `b`. Devuelve (cortó, chocó).
-    fn recta(&mut self, a: V3, b: V3, util: Util, rapido: bool) -> (bool, bool) {
+    /// Barre la herramienta de `a` a `b`. Devuelve (cortó, chocó, tocó el porta).
+    fn recta(&mut self, a: V3, b: V3, util: Util, rapido: bool) -> (bool, bool, bool) {
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
         let total = (dx * dx + dy * dy).raiz();
         // En pedazos, para que el rectángulo de celdas de una diagonal no sea enorme.
         let largo_pedazo = (Q64::de_entero(4) * util.radio).max(Q64::de_entero(8) * self.paso);
         let n = techo(total / largo_pedazo).clamp(1, 1 << 16);
-        let (mut cambio, mut choca) = (false, false);
+        let (mut cambio, mut choca, mut toca_porta) = (false, false, false);
         let radio_adentro = (util.radio - TOL).max(CERO);
         let parte = |k: usize| Q64::de_fraccion(k as i64, n as i64);
         for k in 0..n {
@@ -558,8 +591,59 @@ impl<'a> SimMaterial<'a> {
                     }
                 }
             }
+            // El porta: un cilindro desde la punta + el voladizo hacia arriba. Toca si el
+            // material de alguna celda bajo él (ya cortado por la herramienta) llega más arriba.
+            if let Some((rp, voladizo, _)) = util.porta {
+                let (i0, i1) = rango_con(ax.min(bx), ax.max(bx), self.caja[0], self.nx, rp, self.paso);
+                let (j0, j1) = rango_con(ay.min(by), ay.max(by), self.caja[1], self.ny, rp, self.paso);
+                for j in j0..j1 {
+                    for i in i0..i1 {
+                        let (x, y) = self.centro(i, j);
+                        let (px, py) = (x - ax, y - ay);
+                        let s = (px * ux + py * uy).clamp(CERO, largo);
+                        let (qx, qy) = (px - ux * s, py - uy * s);
+                        if qx * qx + qy * qy > rp * rp {
+                            continue;
+                        }
+                        let z_punta = if largo > E9 { za + (zb - za) * (s / largo) } else { za.min(zb) };
+                        let c = j * self.nx + i;
+                        let queda = self.celdas[c];
+                        if queda != NADA && queda > z_punta + voladizo + TOL {
+                            toca_porta = true;
+                            self.marcas[c] = UNO;
+                        }
+                    }
+                }
+            }
         }
-        (cambio, choca)
+        (cambio, choca, toca_porta)
+    }
+
+    /// Lo que quedó arriba de la pieza (sin cortar): área y lo más alto. `None` si no hay pieza
+    /// con qué comparar. Cuenta solo donde la pieza tiene material: el resto del bloque fuera de
+    /// su contorno (el retazo) no es «sin cortar».
+    pub fn sobrante(&self) -> Option<crate::informe::Sobrante> {
+        if !self.hay_pieza || self.nx == 0 {
+            return None;
+        }
+        let mut s = crate::informe::Sobrante::default();
+        let celda = self.paso * self.paso;
+        for c in 0..self.nx * self.ny {
+            let (queda, pieza) = (self.celdas[c], self.pieza[c]);
+            if pieza != NADA && queda != NADA && queda > pieza + TOL {
+                s.area += celda;
+                s.alto = s.alto.max(queda - pieza);
+            }
+        }
+        Some(s)
+    }
+
+    /// Pinta (o no) en azul lo que quedó sin cortar.
+    pub fn mostrar_sobrante(&mut self, si: bool) {
+        if si != self.ver_sobrante {
+            self.ver_sobrante = si;
+            let _ = self.cambios.publicar_cambio_capa(OBJETO, CAPA_CONTENIDO); // Lleno: el bus lo cuenta en perdidos() y atender() repinta todo.
+        }
     }
 
     /// Alto del material en un punto (`Q64::MIN` = cortado de lado a lado; `None` = fuera del bloque).
@@ -627,8 +711,8 @@ impl<'a> SimMaterial<'a> {
         };
         if let Some(pos) = herramienta {
             let q = punto(pos);
-            let util = self.avance.and_then(|a| a.util).unwrap_or(Util { radio: UNO, forma: Forma::Plana, largo: Q64::de_entero(25) });
-            let choca = self.avance.is_some_and(|a| a.choca);
+            let util = self.avance.and_then(|a| a.util).unwrap_or(Util { radio: UNO, forma: Forma::Plana, largo: Q64::de_entero(25), porta: None });
+            let choca = self.avance.is_some_and(|a| a.choca || a.choca_porta);
             let color = if choca { CHOQUE } else { HERRAMIENTA };
             let (dx, dy) = (r[0] * util.radio, r[1] * util.radio);
             let alto_punta = match util.forma {
@@ -643,6 +727,16 @@ impl<'a> SimMaterial<'a> {
                 sv.draw_line(a.0, a.1, b.0, b.1, color);
             }
             sv.fill_circle(pts[2].0, pts[2].1, if choca { 6 } else { 3 }, color);
+            // El porta, arriba del voladizo.
+            if let Some((rp, voladizo, largo)) = util.porta {
+                let (ex, ey) = (r[0] * rp, r[1] * rp);
+                let (z0, z1) = (q[2] + voladizo, q[2] + voladizo + largo);
+                let caja = [proyectar([q[0] - ex, q[1] - ey, z0]), proyectar([q[0] + ex, q[1] + ey, z0]), proyectar([q[0] + ex, q[1] + ey, z1]), proyectar([q[0] - ex, q[1] - ey, z1])];
+                for i in 0..caja.len() {
+                    let (a, b) = (caja[i], caja[(i + 1) % caja.len()]);
+                    sv.draw_line(a.0, a.1, b.0, b.1, color);
+                }
+            }
         }
         self.dibujar_cartel(&sv, p, area);
     }
@@ -657,7 +751,11 @@ impl<'a> SimMaterial<'a> {
         let mut t: TextoFijo<160> = TextoFijo::vacio();
         match (c.primera_linea, self.avance.filter(|a| a.tiempo_ms > 0)) {
             (Some(l), _) => {
-                let _ = write!(t, "CHOQUES: {} rápidos por el material, {} cortes en la pieza. El primero, línea {l}.", c.rapidos, c.mordidas);
+                let _ = write!(t, "CHOQUES: {} rápidos por el material, {} cortes en la pieza", c.rapidos, c.mordidas);
+                if c.porta > 0 {
+                    let _ = write!(t, ", {} del porta", c.porta);
+                }
+                let _ = write!(t, ". El primero, línea {l}.");
             }
             (None, Some(a)) if a.terminado => t.agregar("Programa completo: sin choques."),
             (None, Some(_)) => t.agregar("Sin choques hasta acá."),
@@ -671,7 +769,7 @@ impl<'a> SimMaterial<'a> {
         } else if !self.hay_pieza {
             "Sin pieza con qué comparar: solo se revisan los rápidos."
         } else {
-            "Se revisan rápidos y cortes contra la pieza. No mira el portaherramientas ni el largo de filo."
+            "Se revisan rápidos y cortes contra la pieza, y el porta si la herramienta lo tiene. Azul: sin cortar."
         };
         dibujar_texto_con(s, x, y + 22, nota, &Fuente::PEQUENA, if self.sin_herramienta { CHOQUE } else { p.texto_tenue });
     }
@@ -795,6 +893,8 @@ impl<'a> SimMaterial<'a> {
     fn color(&self, c: usize, alto: Q64, luz: Q64, fondo: Rgb, v: &Vista) -> Rgb {
         let base = if self.marcas[c] > CERO {
             CHOQUE
+        } else if self.ver_sobrante && self.pieza[c] != NADA && alto > self.pieza[c] + TOL {
+            SOBRA
         } else if alto >= self.caja[5] - E4 {
             MADERA
         } else {

@@ -222,6 +222,7 @@ const SIMULACION: &[Grupo] = &[Grupo {
         b(c(id::AL_INICIO), "Al inicio", "Volver al inicio sin detener", ic::AL_INICIO),
         b(c(id::VER_MATERIAL), "Material", "Ver el material que se va cortando, o el recorrido en líneas", ic::VISTA_SOLIDO),
         b(c(id::VERIFICAR), "Verificar", "Correr el programa entero y marcar los choques en rojo", ic::ACEPTAR),
+        b(c(id::INFORME), "Informe", "Tiempos, mín/máx, herramientas, operaciones, agujeros y choques: la hoja de setup", ic::PROCESO),
     ],
 }];
 

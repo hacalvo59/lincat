@@ -34,7 +34,9 @@ pub mod render3d;
 pub mod trayectorias;
 pub mod paneles;
 pub mod proceso_ui;
+pub mod informe;
 pub mod previa;
+pub mod ventana_informe;
 pub mod propiedades_grupo;
 
 use barras::{BarraChica, BarraEnsamble, BarraRapida};
@@ -190,6 +192,8 @@ pub mod id {
     pub const BORRAR_SKETCH: u16 = 112;
     /// El botón «Línea» de la cinta: abre la caja con la línea y las especiales.
     pub const MENU_LINEA: u16 = 143;
+    /// El informe de la simulación y su hoja de setup.
+    pub const INFORME: u16 = 144;
 }
 
 const M_ARCHIVO: &[ItemMenu] = &[
@@ -240,6 +244,7 @@ const M_SIMULACION: &[ItemMenu] = &[
     ItemMenu::nuevo("Reproducir / pausa", "", id::REPRODUCIR),
     ItemMenu::nuevo("Material / recorrido", "", id::VER_MATERIAL),
     ItemMenu::nuevo("Verificar choques", "", id::VERIFICAR),
+    ItemMenu::nuevo("Informe y hoja de setup", "", id::INFORME),
     ItemMenu::nuevo("Detener", "", id::DETENER),
     ItemMenu::nuevo("Paso", "", id::PASO),
     ItemMenu::nuevo("Al inicio", "", id::AL_INICIO),
@@ -286,6 +291,7 @@ const EXT_DXF: &[&str] = &["dxf"];
 const EXT_DISENO: &[&str] = &["croquis", "dxf"];
 const EXT_CROQUIS: &[&str] = &["croquis"];
 const EXT_ENSAMBLE: &[&str] = &["ensamble"];
+const EXT_HOJA: &[&str] = &["txt"];
 /// Alto de las pestañas Diseño / Programa.
 /// Pestañas de abajo (Modelo / Programa).
 const ALTO_PESTANAS: u32 = 26;
@@ -332,11 +338,15 @@ pub struct Memoria<'a> {
     /// La vista previa del recorrido en el diálogo de operación (hasta [`previa::MAX_TRAMOS`]
     /// tramos; con menos, se ve hasta donde entra y lo dice).
     pub previa: &'a mut [previa::Trazo],
+    /// La hoja de setup del informe: sus bytes ([`informe::HOJA_BYTES`]) y dónde empieza cada
+    /// renglón ([`informe::HOJA_RENGLONES`]).
+    pub hoja: &'a mut [u8],
+    pub hoja_renglones: &'a mut [u32],
 }
 
 /// Cuántos tensores del catálogo (unos 4 KB cada uno) llevan la cinta, las barras chicas, la
 /// reproducción y los campos de texto de los diálogos.
-pub const CAMPOS: usize = cinta::TENSORES + barras::TENSORES + reproduccion::TENSORES + propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS + dialogo_operacion::CAMPOS + paneles::TENSORES + trayectorias::TENSORES + abajo::TENSORES + inicio::TENSORES + divisor::TENSORES + carteles::TENSORES + 2 * diseno::TENSORES_PANEL;
+pub const CAMPOS: usize = cinta::TENSORES + barras::TENSORES + reproduccion::TENSORES + propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS + dialogo_operacion::CAMPOS + paneles::TENSORES + trayectorias::TENSORES + abajo::TENSORES + inicio::TENSORES + divisor::TENSORES + carteles::TENSORES + 2 * diseno::TENSORES_PANEL + ventana_informe::CAMPOS;
 
 /// Corta los primeros `n` tensores de `resto` (lo que queda sigue en `resto`).
 fn tomar<'a>(resto: &mut &'a mut [rustgraph_logica::TensorWidget], n: usize) -> &'a mut [rustgraph_logica::TensorWidget] {
@@ -367,6 +377,8 @@ enum Proposito {
     InsertarComponente,
     AbrirEnsamble,
     GuardarEnsambleComo,
+    /// La hoja de setup del informe (texto).
+    GuardarHoja,
 }
 
 /// Qué se ve en el cuerpo de la ventana.
@@ -414,6 +426,8 @@ enum Modal {
     Capas,
     /// El cubo: la maya y su código W.
     Cubo,
+    /// El informe de la simulación (la hoja de setup).
+    Informe,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -471,6 +485,10 @@ pub struct App<'a> {
     ventana_operacion: dialogo_operacion::VentanaOperacion<'a>,
     /// El recorrido de la operación del diálogo, con lo que se está editando.
     previa: previa::Previa<'a>,
+    /// La hoja de setup y su ventana; lo que dio la última verificación con el material.
+    hoja: informe::Hoja<'a>,
+    ventana_informe: ventana_informe::VentanaInforme<'a>,
+    verificacion: Option<informe::Verificacion>,
     dxf_texto: &'a mut [u8],
     dxf_elementos: &'a mut [Elemento],
     dxf_contornos: &'a mut [Contorno],
@@ -655,6 +673,9 @@ impl<'a> App<'a> {
             ventana_herramientas: VentanaHerramientas::nueva(Teclado::nuevo(config.teclado), tomar(&mut campos, herramientas::CAMPOS)),
             ventana_operacion: dialogo_operacion::VentanaOperacion::nueva(Teclado::nuevo(config.teclado), gestor::GrupoMaquina::nuevo(gestor::TipoMaquina::Fresadora, Proceso::default().setup), tomar(&mut campos, dialogo_operacion::CAMPOS)),
             previa: previa::Previa::nueva(m.previa),
+            hoja: informe::Hoja::nueva(m.hoja, m.hoja_renglones),
+            ventana_informe: ventana_informe::VentanaInforme::nueva(Teclado::nuevo(config.teclado), tomar(&mut campos, ventana_informe::CAMPOS)),
+            verificacion: None,
             ventana_propiedades: propiedades_grupo::VentanaPropiedades::nueva(Teclado::nuevo(config.teclado), gestor::GrupoMaquina::nuevo(gestor::TipoMaquina::Fresadora, Proceso::default().setup), Proceso::default().material, tomar(&mut campos, propiedades_grupo::CAMPOS)),
             dxf_texto: m.dxf_texto,
             dxf_elementos: m.dxf_elementos,
@@ -2490,13 +2511,46 @@ impl<'a> App<'a> {
         });
     }
 
-    /// Corre el programa entero sobre el material.
+    /// Corre el programa entero sobre el material, desde el bloque entero (así no queda nada de
+    /// una herramienta o un porta de antes), y deja a la vista lo que quedó sin cortar.
     fn verificar(&mut self) {
         self.ver_material = true;
         self.reproduccion.pausar();
         let total = self.vista.duracion_ms();
         self.reproduccion.fijar_tiempo(total);
+        self.sim.reiniciar();
         self.sim.llevar_a(self.editor.texto(), self.config.simulacion, &self.biblioteca, total, total);
+        self.sim.mostrar_sobrante(true);
+        self.verificacion = self.sim.tiene_bloque().then(|| {
+            let c = self.sim.choques();
+            informe::Verificacion { rapidos: c.rapidos, mordidas: c.mordidas, porta: c.porta, primera_linea: c.primera_linea, sobrante: self.sim.sobrante() }
+        });
+    }
+
+    /// El informe de la simulación: verifica el programa entero y arma la hoja de setup.
+    fn abrir_informe(&mut self) {
+        if self.editor.texto().iter().all(|b| b.is_ascii_whitespace()) {
+            self.mensaje("Informe", "No hay programa: generá o abrí uno.", true);
+            return;
+        }
+        self.verificar();
+        let nombre = if self.tiene_archivo { nombre_de(self.archivo.como_bytes()) } else { "" };
+        informe::escribir_hoja(&mut self.hoja, nombre, self.editor.texto(), self.config.simulacion, &self.radios, &self.biblioteca, self.verificacion.as_ref());
+        self.ventana_informe.abrir(&self.hoja);
+        self.modal = Modal::Informe;
+    }
+
+    /// Escribe la hoja de setup en `ruta`.
+    fn guardar_hoja_en(&mut self, ruta: &[u8]) {
+        let Ok(r) = Ruta::de(ruta) else { return };
+        match k::guardar_seguro(r.con_cero(), self.hoja.texto(), 0o644) {
+            Ok(()) => {
+                let mut t: TextoFijo<240> = TextoFijo::vacio();
+                let _ = write!(t, "Hoja de setup guardada en {}.", core::str::from_utf8(r.como_bytes()).unwrap_or("?"));
+                self.mensaje("Hoja de setup", t.como_str(), false);
+            }
+            Err(e) => self.error_archivo("guardar", ruta, e),
+        }
     }
 
     fn programa_cambiado(&mut self, encuadrar: bool) {
@@ -2517,6 +2571,9 @@ impl<'a> App<'a> {
         self.reproduccion.fijar_total(self.vista.duracion_ms());
         self.reproduccion.fijar_tiempo(0);
         self.editor.resaltar_linea(None);
+        // Otro programa: la verificación de antes ya no vale.
+        self.verificacion = None;
+        self.sim.mostrar_sobrante(false);
         self.sucio = true;
     }
 
@@ -2534,6 +2591,7 @@ impl<'a> App<'a> {
             Proposito::InsertarComponente => (ModoDialogo::Abrir, "Insertar componente (pieza)", EXT_CROQUIS),
             Proposito::AbrirEnsamble => (ModoDialogo::Abrir, "Abrir ensamblaje", EXT_ENSAMBLE),
             Proposito::GuardarEnsambleComo => (ModoDialogo::Guardar, "Guardar ensamblaje como", EXT_ENSAMBLE),
+            Proposito::GuardarHoja => (ModoDialogo::Guardar, "Guardar la hoja de setup", EXT_HOJA),
         };
         self.dialogo.modo = modo;
         self.dialogo.titulo = titulo;
@@ -2555,6 +2613,13 @@ impl<'a> App<'a> {
         let mut copia: TextoFijo<255> = match p {
             Proposito::Abrir | Proposito::ImportarDxf | Proposito::AbrirDiseno | Proposito::InsertarComponente | Proposito::AbrirEnsamble => TextoFijo::vacio(),
             Proposito::GuardarEnsambleComo => TextoFijo::de(if self.tiene_archivo_ensamble { nombre_de(self.archivo_ensamble.como_bytes()) } else { "conjunto.ensamble" }),
+            Proposito::GuardarHoja => {
+                // «pieza.nc» → «pieza.hoja.txt».
+                let base = if self.tiene_archivo { nombre_de(self.archivo.como_bytes()) } else { "pieza.nc" };
+                let mut t = TextoFijo::de(base.rsplit_once('.').map_or(base, |(b, _)| b));
+                t.agregar(".hoja.txt");
+                t
+            }
             Proposito::GuardarDisenoComo | Proposito::ExportarDxf => {
                 let base = if self.archivo_diseno.como_bytes().is_empty() { "pieza.croquis" } else { nombre_de(self.archivo_diseno.como_bytes()) };
                 let base = base.strip_suffix(".croquis").unwrap_or(base);
@@ -2603,7 +2668,7 @@ impl<'a> App<'a> {
             Proposito::AbrirEnsamble => {
                 self.abrir_ensamble(ruta.como_bytes());
             }
-            Proposito::GuardarComo | Proposito::ExportarUsb | Proposito::GuardarDisenoComo | Proposito::ExportarDxf | Proposito::GuardarEnsambleComo => {
+            Proposito::GuardarComo | Proposito::ExportarUsb | Proposito::GuardarDisenoComo | Proposito::ExportarDxf | Proposito::GuardarEnsambleComo | Proposito::GuardarHoja => {
                 if self.dialogo.elegida_existe() {
                     let mut t: TextoFijo<240> = TextoFijo::vacio();
                     let _ = write!(t, "\"{}\" ya existe. ¿Querés reemplazarlo?", nombre_de(ruta.como_bytes()));
@@ -2626,6 +2691,7 @@ impl<'a> App<'a> {
             Proposito::GuardarEnsambleComo => {
                 self.guardar_ensamble_en(ruta);
             }
+            Proposito::GuardarHoja => self.guardar_hoja_en(ruta),
             _ => {
                 self.guardar_en(ruta, p == Proposito::GuardarComo);
             }
@@ -2971,7 +3037,7 @@ impl<'a> App<'a> {
                 self.usar_claro = !self.usar_claro;
                 self.vista.invalidar();
             }
-            id::REPRODUCIR | id::PASO | id::DETENER | id::AL_INICIO | id::VER_MATERIAL | id::VERIFICAR if diseno => {
+            id::REPRODUCIR | id::PASO | id::DETENER | id::AL_INICIO | id::VER_MATERIAL | id::VERIFICAR | id::INFORME if diseno => {
                 self.fijar_modo(Modo::Programa);
                 self.ejecutar(accion);
             }
@@ -2990,6 +3056,7 @@ impl<'a> App<'a> {
             id::PASO => self.paso(),
             id::VER_MATERIAL => self.ver_material = !self.ver_material,
             id::VERIFICAR => self.verificar(),
+            id::INFORME => self.abrir_informe(),
             id::AL_INICIO => self.reproduccion.fijar_tiempo(0),
             id::ACERCA => self.pantalla = Pantalla::Inicio { hasta_ns: 0 },
             // Con un trabajo y su gestor, el proceso son las propiedades del grupo
@@ -3271,6 +3338,17 @@ impl<'a> App<'a> {
                         self.diseno.modificado = true;
                     }
                     Some(propiedades_grupo::RespuestaPropiedades::Cancelar) => self.modal = Modal::Ninguno,
+                    None => {}
+                }
+                self.editor_modificadores(ev);
+                return;
+            }
+            Modal::Informe => {
+                let (c, r) = self.ventana_informe.procesar(ev, self.area_herramientas_ventana());
+                self.sucio |= c;
+                match r {
+                    Some(ventana_informe::RespuestaInforme::Cerrar) => self.modal = Modal::Ninguno,
+                    Some(ventana_informe::RespuestaInforme::Guardar) => self.abrir_dialogo(Proposito::GuardarHoja),
                     None => {}
                 }
                 self.editor_modificadores(ev);
@@ -3617,6 +3695,10 @@ impl<'a> App<'a> {
             Modal::Herramientas => {
                 let a = self.area_herramientas_ventana();
                 self.ventana_herramientas.dibujar(s, &p, a);
+            }
+            Modal::Informe => {
+                let a = self.area_herramientas_ventana();
+                self.ventana_informe.dibujar(s, &p, a, &self.hoja);
             }
             Modal::PropiedadesGrupo => {
                 let a = self.area_herramientas_ventana();

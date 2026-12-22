@@ -256,6 +256,8 @@ fn run() -> i32 {
             archivos_entradas: reservar::<componentes::dialogo::Entrada>(componentes::dialogo::MAX_ENTRADAS)?,
             campos: reservar::<rustgraph_logica::TensorWidget>(cam::CAMPOS)?,
             previa: reservar::<cam::previa::Trazo>(cam::previa::MAX_TRAMOS)?,
+            hoja: reservar::<u8>(cam::informe::HOJA_BYTES)?,
+            hoja_renglones: reservar::<u32>(cam::informe::HOJA_RENGLONES)?,
         })
     })();
     let Some(memoria) = memoria else {

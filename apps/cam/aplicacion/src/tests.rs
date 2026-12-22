@@ -60,6 +60,8 @@ fn memoria() -> Memoria<'static> {
         archivos_entradas: reserva(vec![Default::default(); componentes::dialogo::MAX_ENTRADAS]),
         campos: reserva(vec![rustgraph_logica::TensorWidget::nuevo(); crate::CAMPOS]),
         previa: reserva(vec![crate::previa::Trazo::VACIO; crate::previa::MAX_TRAMOS]),
+        hoja: reserva(vec![0u8; crate::informe::HOJA_BYTES]),
+        hoja_renglones: reserva(vec![0u32; crate::informe::HOJA_RENGLONES]),
     }
 }
 
@@ -2622,6 +2624,100 @@ fn material_marca_los_choques_de_un_programa_editado() {
     a.dibujar(&pant.s(), 0);
     let rojos = pant.px.iter().filter(|&&p| (p >> 16 & 255) > 200 && (p >> 8 & 255) < 70 && (p & 255) < 70).count();
     assert!(rojos > 100, "píxeles rojos: {rojos}");
+}
+
+/// Les pone a todas las herramientas un porta de Ø30 × 40 con `voladizo`.
+fn con_porta(a: &mut App, voladizo: i64) {
+    let ts: Vec<u32> = a.biblioteca.iter().map(|f| f.numero_t).collect();
+    for t in ts {
+        let mut f = *a.biblioteca.buscar(t).unwrap();
+        f.porta = Some(cam_biblioteca::biblioteca::Porta { diametro: Q64::de_entero(30), largo: Q64::de_entero(40), voladizo: Q64::de_entero(voladizo) });
+        a.biblioteca.reemplazar(t, f).unwrap();
+    }
+}
+
+#[test]
+fn material_el_porta_choca_si_el_voladizo_no_alcanza() {
+    let mut a = app_con_programa();
+    // El rebaje tiene 5 de hondo: con 3 de voladizo el porta toca el borde del bloque.
+    con_porta(&mut a, 3);
+    a.ejecutar(id::VERIFICAR);
+    let c = a.sim.choques();
+    assert!(c.porta > 0 && c.rapidos == 0 && c.mordidas == 0, "{c:?}");
+    assert!(c.primera_linea.is_some());
+    assert_eq!(a.verificacion.unwrap().porta, c.porta, "la verificación lo guarda");
+    // Con 20 de voladizo, no (y verificar arranca de cero: no queda nada de antes).
+    con_porta(&mut a, 20);
+    a.ejecutar(id::VERIFICAR);
+    assert_eq!(a.sim.choques(), crate::material::Choques::default());
+}
+
+#[test]
+fn material_lo_que_quedo_sin_cortar_se_ve_en_azul() {
+    let mut a = app_con_programa();
+    a.ejecutar(id::VERIFICAR);
+    let s = a.sim.sobrante().expect("hay pieza para comparar");
+    assert!(s.area < Q64::de_entero(2), "el programa generado deja todo como el diseño: {s:?}");
+    // Sin el vaciado: el rebaje redondo (Ø20, 5 de hondo) queda entero.
+    let g = String::from(core::str::from_utf8(a.editor.texto()).unwrap());
+    let corte = g.find("(Vaciado").unwrap();
+    let malo = std::format!("{}M30\n", &g[..corte]);
+    a.editor
+        .cargar_desde(|buf| {
+            buf[..malo.len()].copy_from_slice(malo.as_bytes());
+            Ok::<usize, ()>(malo.len())
+        })
+        .unwrap();
+    a.programa_cambiado(false);
+    assert!(a.verificacion.is_none(), "otro programa: la verificación de antes no vale");
+    a.ejecutar(id::VERIFICAR);
+    let s = a.verificacion.unwrap().sobrante.unwrap();
+    let pi_r2 = Q64::de_fraccion(31416, 100);
+    assert!((s.area - pi_r2).abs() < Q64::de_entero(15), "≈ π·10²: {s:?}");
+    assert!((s.alto - Q64::de_entero(5)).abs() < Q64::de_fraccion(1, 10), "{s:?}");
+    // Azul en la vista.
+    let mut pant = Pantalla_::nueva();
+    a.vista.camara.superior();
+    a.dibujar(&pant.s(), 0);
+    let azules = pant.px.iter().filter(|&&p| (p & 255) > 180 && (p >> 16 & 255) < 110).count();
+    assert!(azules > 100, "píxeles azules: {azules}");
+}
+
+#[test]
+fn informe_y_hoja_de_setup() {
+    let mut a = app_con_programa();
+    a.ejecutar(id::INFORME);
+    assert_eq!(a.modal, Modal::Informe);
+    let h = String::from_utf8(a.hoja.texto().to_vec()).unwrap();
+    for esta in ["HOJA DE SETUP", "Material: ", "Origen de trabajo: G54", "Corte:     X ", "HERRAMIENTAS (1)\nT1   Fresa plana 6", "OPERACIONES (2)\n 1  Vaciado", " 2  Contorno exterior", "AGUJEROS (0)", "Choques: ninguno.", "Sin cortar: "] {
+        assert!(h.contains(esta), "falta «{esta}»:\n{h}");
+    }
+    assert!(!a.hoja.cortada());
+    let mut pant = Pantalla_::nueva();
+    a.dibujar(&pant.s(), 0);
+    if let Ok(dir) = std::env::var("CAPTURAS") {
+        rustgraph_png::guardar_surface_png(&std::format!("{dir}/informe.png"), &pant.s()).ok();
+    }
+    // «Guardar hoja…» pide dónde, con el nombre del programa.
+    let r = a.ventana_informe.rect_boton(true);
+    clic_en(&mut a, r.centro());
+    assert_eq!(a.modal, Modal::Dialogo(Proposito::GuardarHoja));
+    assert_eq!(a.dialogo.nombre_escrito(), "pieza.hoja.txt", "sin archivo: «pieza.nc» → «pieza.hoja.txt»");
+    // Se guarda tal cual.
+    let tmp = Tmp::nueva("hoja");
+    let ruta = tmp.ruta("pieza.hoja.txt");
+    a.modal = Modal::Ninguno;
+    a.guardar_hoja_en(ruta.as_bytes());
+    assert_eq!(std::fs::read(&ruta).unwrap(), a.hoja.texto());
+    assert!(a.texto_modal().unwrap_or("").contains("Hoja de setup guardada"), "{:?}", a.texto_modal());
+    // Esc cierra la ventana.
+    a.modal = Modal::Informe;
+    tecla(&mut a, codigo::ESC);
+    assert_eq!(a.modal, Modal::Ninguno);
+    // Sin programa, se dice.
+    let mut b = app_diseno();
+    b.ejecutar(id::INFORME);
+    assert!(b.texto_modal().unwrap_or("").contains("No hay programa"), "{:?}", b.texto_modal());
 }
 
 #[test]

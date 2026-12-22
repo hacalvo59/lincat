@@ -176,6 +176,11 @@ impl<'a> DialogoArchivo<'a> {
         self.existe
     }
 
+    /// Lo escrito en el campo del nombre (antes de aceptar).
+    pub fn nombre_escrito(&self) -> &str {
+        self.nombre.texto()
+    }
+
     /// Nombre propuesto (al guardar). `false` si no entró entero en el campo (255 bytes): queda
     /// lo que entra.
     pub fn fijar_nombre(&mut self, nombre: &str) -> bool {
