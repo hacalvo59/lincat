@@ -248,6 +248,12 @@ pub fn huella_punto(p: motor::q64::Punto2) -> u32 {
     (h.0 ^ (h.0 >> 32)) as u32
 }
 
+/// ¿La operación trabaja sobre agujeros (y se le pueden elegir a mano)? El perforado, el
+/// fresado circular, el mandrinado helicoidal y el fresado de rosca.
+pub fn de_agujeros(t: TipoOperacion) -> bool {
+    matches!(t, TipoOperacion::Perforado | TipoOperacion::FresadoCircular | TipoOperacion::MandrinadoHelicoidal | TipoOperacion::FresadoRosca)
+}
+
 /// Los agujeros de una capa, en el orden en que los perfora el generador: los
 /// centros de sus círculos y después sus puntos sueltos.
 pub fn agujeros_de_capa(elementos: &[Elemento], puntos: &[PuntoCapa], capa: &Nombre, mut f: impl FnMut(motor::q64::Punto2)) {
@@ -414,7 +420,13 @@ impl GrupoMaquina {
         let mut op = Operacion::nueva(TipoOperacion::Planeado, Nombre::VACIO, t);
         op.profundidad = Profundidad::Fija(Q64::de_fraccion(1, 2));
         let grupo = self.grupo_de_insercion();
-        let nueva = OperacionCam { grupo, op, origen: OrigenOp::Manual, enlace: Enlace::de_fabrica(self.stock.z_seguro), comentario: TextoFijo::de("Planeado de la cara"), ..OP_VACIA };
+        let mut enlace = Enlace::de_fabrica(self.stock.z_seguro);
+        if self.stock.sobreespesor > Q64::CERO {
+            // Con sobreespesor: desde arriba del material hasta la cara de la pieza (z = 0),
+            // las dos alturas atadas al stock (siguen al sobreespesor si cambia).
+            enlace.tope = Altura { valor: Q64::CERO, modo: ModoAltura::Asociativo };
+        }
+        let nueva = OperacionCam { grupo, op, origen: OrigenOp::Manual, enlace, comentario: TextoFijo::de("Planeado de la cara"), ..OP_VACIA };
         let i = (0..self.n_ops).find(|&j| self.ops[j].grupo == grupo).unwrap_or(self.n_ops.min(self.insercion));
         let al_final = self.insercion == self.n_ops;
         self.insertar(i, nueva)?;
@@ -702,6 +714,11 @@ impl GrupoMaquina {
         if self.stock.origen_trabajo != 1 {
             h.u64(0x6f72_6967_656e | (self.stock.origen_trabajo as u64) << 56);
         }
+        // El sobreespesor de arriba, solo si lo hay (ídem).
+        if self.stock.sobreespesor != Q64::CERO {
+            h.u64(0x736f_6272_65);
+            h.q64(self.stock.sobreespesor);
+        }
         // Lo del contorno solo si no es lo de fábrica (las demás conservan su huella).
         if o.op.contorno != ParamContorno::DE_FABRICA {
             let c = &o.op.contorno;
@@ -718,6 +735,10 @@ impl GrupoMaquina {
             }
             h.q64(es.solape);
             h.u64(c.compensacion as u64);
+            // Las esquinas, solo si no son las de fábrica (las huellas de antes siguen valiendo).
+            if c.esquinas != cam_biblioteca::generador::Esquinas::Todas {
+                h.u64(0x45_00 | c.esquinas as u64);
+            }
             if let Some(ch) = c.chaflan {
                 h.q64(ch.ancho);
                 h.q64(ch.punta);
@@ -746,6 +767,22 @@ impl GrupoMaquina {
                 h.q64(v);
             }
             h.u64(c.pasadas_z_acabado as u64 | (c.opciones.acabados as u64) << 8 | (c.opciones.estrategia as u64) << 16 | (c.opciones.acabado_solo_al_fondo as u64) << 20 | (c.opciones.de_adentro as u64) << 21);
+            // El ángulo de las filas, solo si lo hay (las huellas de antes siguen valiendo).
+            if c.opciones.angulo != Q64::CERO {
+                h.q64(c.opciones.angulo);
+            }
+        }
+        // Los agujeros elegidos de las otras de agujeros, solo si los hay (las de antes
+        // conservan su huella).
+        if de_agujeros(o.op.tipo) && o.op.tipo != TipoOperacion::Perforado && (!o.agujeros.elegidos().is_empty() || o.agujeros.de.is_some()) {
+            let (capa, elegidos) = self.agujeros_de(o);
+            h.u64(0x4147_0000 | elegidos.len() as u64);
+            for &e in elegidos {
+                h.u64(e as u64);
+            }
+            for b in capa.como_str().bytes() {
+                h.u64(b as u64);
+            }
         }
         // Lo del perforado solo en los perforados (las demás conservan su huella).
         if o.op.tipo == TipoOperacion::Perforado {
@@ -789,11 +826,13 @@ impl GrupoMaquina {
     pub fn enlace_absoluto(&self, i: usize) -> (EnlaceOp, Profundidad) {
         let o = &self.ops[i];
         let e = &o.enlace;
-        let tope = e.tope.resolver(Q64::CERO, Q64::CERO);
+        let tope = e.tope.resolver(Q64::CERO, self.tope_asociado(o));
         let retiro = e.retiro.resolver(tope, self.stock.z_seguro);
         let plano = e.plano_avance.resolver(tope, retiro);
         let despeje = e.despeje.map(|d| d.resolver(tope, retiro));
         let profundidad = match e.profundidad.modo {
+            // El planeado con el tope atado al stock baja hasta la cara de la pieza.
+            ModoAltura::Asociativo if o.op.tipo == TipoOperacion::Planeado && e.tope.modo == ModoAltura::Asociativo && self.stock.sobreespesor > Q64::CERO => Profundidad::Fija(tope),
             ModoAltura::Asociativo => o.op.profundidad,
             ModoAltura::Absoluto => Profundidad::Fija(tope - e.profundidad.valor),
             // Medida desde el tope, negativa hacia abajo.
@@ -804,11 +843,17 @@ impl GrupoMaquina {
         (EnlaceOp { despeje, retiro: Some(retiro), plano_avance, tope }, profundidad)
     }
 
+    /// El tope asociativo: la cara de arriba del material. Para el planeado es la del stock
+    /// (la pieza más el sobreespesor); para las demás, la de la pieza (z = 0).
+    fn tope_asociado(&self, o: &OperacionCam) -> Q64 {
+        if o.op.tipo == TipoOperacion::Planeado { self.stock.sobreespesor } else { Q64::CERO }
+    }
+
     /// Las cinco alturas de enlace en Z absoluta, como las muestra el diálogo:
     /// despeje (si hay), retiro, plano de avance, tope y fondo (si no es pasante).
     pub fn alturas_resueltas(&self, i: usize) -> [Option<Q64>; 5] {
         let e = &self.ops[i].enlace;
-        let tope = e.tope.resolver(Q64::CERO, Q64::CERO);
+        let tope = e.tope.resolver(Q64::CERO, self.tope_asociado(&self.ops[i]));
         let retiro = e.retiro.resolver(tope, self.stock.z_seguro);
         let fondo = match self.enlace_absoluto(i).1 {
             Profundidad::Fija(d) => Some(tope - d),
@@ -1026,6 +1071,9 @@ impl GrupoMaquina {
         if self.stock.origen_trabajo != 1 {
             linea(format_args!("stock.origen_trabajo = {}", cam_biblioteca::generador::codigo_origen(self.stock.origen_trabajo)));
         }
+        if self.stock.sobreespesor != Q64::CERO {
+            linea(format_args!("stock.sobreespesor = {}", q(self.stock.sobreespesor).como_str()));
+        }
         for g in self.grupos() {
             linea(format_args!("grupo = {}", g.como_str()));
         }
@@ -1106,6 +1154,9 @@ impl GrupoMaquina {
                 linea(format_args!("cajera.acabado = {} {} {}", op.acabados, q(op.separacion_acabado).como_str(), si(op.acabado_solo_al_fondo)));
                 linea(format_args!("cajera.helice = {}", q(op.helice).como_str()));
                 linea(format_args!("cajera.resto = {} {}", q(op.remecanizar).como_str(), q(op.solape_abierta).como_str()));
+                if op.angulo != Q64::CERO {
+                    linea(format_args!("cajera.angulo = {}", q(op.angulo).como_str()));
+                }
             }
             let c = &o.op.contorno;
             if *c != ParamContorno::DE_FABRICA {
@@ -1119,6 +1170,9 @@ impl GrupoMaquina {
                 }
                 linea(format_args!("contorno.solape = {}", q(es.solape).como_str()));
                 linea(format_args!("contorno.compensacion = {}", c.compensacion.clave()));
+                if c.esquinas != cam_biblioteca::generador::Esquinas::Todas {
+                    linea(format_args!("contorno.esquinas = {}", c.esquinas.clave()));
+                }
                 if let Some(ch) = c.chaflan {
                     linea(format_args!("contorno.chaflan = {} {}", q(ch.ancho).como_str(), q(ch.punta).como_str()));
                 }
@@ -1221,6 +1275,7 @@ impl GrupoMaquina {
                     "stock.cara" => g.stock.cara = CARAS_MECANIZADO.iter().copied().find(|c| clave_cara(*c) == valor).ok_or(error("cara desconocida"))?,
                     "stock.z_seguro" => g.stock.z_seguro = medida(valor)?,
                     "stock.sobrepasada" => g.stock.sobrepasada = medida(valor)?,
+                    "stock.sobreespesor" => g.stock.sobreespesor = medida(valor)?,
                     "stock.origen_trabajo" => g.stock.origen_trabajo = cam_biblioteca::proceso::origen_de(valor).ok_or(error("origen de trabajo: de G54 a G59"))?,
                     "grupo" => {
                         if g.n_grupos == MAX_GRUPOS {
@@ -1329,6 +1384,7 @@ impl GrupoMaquina {
                     let mut sig = || partes.next().ok_or(error("planeado: paso, sobrepaso, extensión y un sentido"));
                     o.op.planeado = cam_biblioteca::proceso::ParamPlaneado { paso: medida(sig()?)?, sobrepaso: medida(sig()?)?, extension: medida(sig()?)?, un_sentido: sino(sig()?)? };
                 }
+                "cajera.angulo" => o.op.cajera.opciones.angulo = medida(valor.trim())?,
                 "cajera.resto" => {
                     let (a, b) = valor.split_once(' ').ok_or(error("cajera.resto: remecanizar y solape abierta"))?;
                     o.op.cajera.opciones.remecanizar = medida(a.trim())?;
@@ -1366,6 +1422,7 @@ impl GrupoMaquina {
                     let (a, b) = valor.split_once(' ').ok_or(error("chaflán: ancho y punta"))?;
                     o.op.contorno.chaflan = Some(cam_biblioteca::proceso::Chaflan { ancho: medida(a.trim())?, punta: medida(b.trim())? });
                 }
+                "contorno.esquinas" => o.op.contorno.esquinas = cam_biblioteca::generador::ESQUINAS.iter().copied().find(|e| e.clave() == valor).ok_or(error("esquinas desconocidas"))?,
                 "contorno.compensacion" => o.op.contorno.compensacion = cam_biblioteca::generador::TIPOS_COMPENSACION.iter().copied().find(|c| c.clave() == valor).ok_or(error("compensación desconocida"))?,
                 "contorno.sobremetal" | "contorno.desbaste" | "contorno.acabado" | "contorno.z" => {
                     let mut partes = valor.split_whitespace();
@@ -1692,9 +1749,9 @@ mod tests {
             paso_z: Q64::UNO,
             pasadas_z_acabado: 1,
             paso_z_acabado: Q64::de_fraccion(1, 4),
-            opciones: cam_biblioteca::generador::OpcionesVaciado { estrategia: cam_biblioteca::generador::EstrategiaCajera::Espiral, de_adentro: false, paso: Q64::de_entero(2), acabados: 3, separacion_acabado: Q64::de_fraccion(1, 2), acabado_solo_al_fondo: true, helice: Q64::de_entero(2), remecanizar: Q64::de_entero(10), solape_abierta: Q64::UNO },
+            opciones: cam_biblioteca::generador::OpcionesVaciado { estrategia: cam_biblioteca::generador::EstrategiaCajera::Espiral, de_adentro: false, paso: Q64::de_entero(2), acabados: 3, separacion_acabado: Q64::de_fraccion(1, 2), acabado_solo_al_fondo: true, helice: Q64::de_entero(2), remecanizar: Q64::de_entero(10), solape_abierta: Q64::UNO, angulo: Q64::de_fraccion(45, 2) },
         };
-        g.op_mut(1).unwrap().op.contorno = ParamContorno { sobremetal_pared: Q64::de_fraccion(1, 5), sobremetal_piso: Q64::UNO, pasadas_desbaste: 3, separacion_desbaste: Q64::de_entero(2), pasadas_acabado: 2, separacion_acabado: Q64::de_fraccion(1, 4), acabado_solo_al_fondo: true, paso_z: Q64::de_fraccion(3, 2), pasadas_z_acabado: 2, paso_z_acabado: Q64::de_fraccion(1, 10), entrada_salida: cam_biblioteca::generador::EntradaSalida { entrada: cam_biblioteca::generador::Guia { largo_recta: Q64::de_entero(4), perpendicular: true, radio_arco: Q64::de_entero(3), barrido_arco: Q64::de_entero(90) }, salida: cam_biblioteca::generador::Guia::NINGUNA, solape: Q64::de_fraccion(1, 2) }, compensacion: cam_biblioteca::generador::TipoCompensacion::DesgasteInverso, chaflan: Some(cam_biblioteca::proceso::Chaflan { ancho: Q64::UNO, punta: Q64::de_fraccion(1, 4) }), perfil: None };
+        g.op_mut(1).unwrap().op.contorno = ParamContorno { sobremetal_pared: Q64::de_fraccion(1, 5), sobremetal_piso: Q64::UNO, pasadas_desbaste: 3, separacion_desbaste: Q64::de_entero(2), pasadas_acabado: 2, separacion_acabado: Q64::de_fraccion(1, 4), acabado_solo_al_fondo: true, paso_z: Q64::de_fraccion(3, 2), pasadas_z_acabado: 2, paso_z_acabado: Q64::de_fraccion(1, 10), entrada_salida: cam_biblioteca::generador::EntradaSalida { entrada: cam_biblioteca::generador::Guia { largo_recta: Q64::de_entero(4), perpendicular: true, radio_arco: Q64::de_entero(3), barrido_arco: Q64::de_entero(90) }, salida: cam_biblioteca::generador::Guia::NINGUNA, solape: Q64::de_fraccion(1, 2) }, compensacion: cam_biblioteca::generador::TipoCompensacion::DesgasteInverso, esquinas: cam_biblioteca::generador::Esquinas::Ninguna, chaflan: Some(cam_biblioteca::proceso::Chaflan { ancho: Q64::UNO, punta: Q64::de_fraccion(1, 4) }), perfil: None };
         {
             let o = g.op_mut(1).unwrap();
             o.agujeros.de = Some(OrigenOp::Capa(Nombre::nuevo("AGUJEROS")));

@@ -512,8 +512,11 @@ pub struct App<'a> {
     dxf_n_elementos: usize,
     dxf_n_puntos: usize,
     /// Puntos agregados después de los del dibujo: los agujeros elegidos a mano
-    /// de cada perforado del gestor (una capa «#AGUJEROS k» por operación).
+    /// de cada operación de agujeros del gestor (una capa «#AGUJEROS k» por operación).
     dxf_n_puntos_op: usize,
+    /// Lo mismo con los círculos: en el fresado circular, el helicoidal y la rosca el
+    /// agujero elegido que es un círculo va copiado entero (lleva su diámetro).
+    dxf_n_elementos_op: usize,
     /// Las operaciones del gestor (un bit cada una) que van al proceso con su capa
     /// «#AGUJEROS k»: al generar quedan al día aunque su capa ya no se llame igual.
     ops_con_elegidos: u32,
@@ -698,6 +701,7 @@ impl<'a> App<'a> {
             dxf_n_elementos: 0,
             dxf_n_puntos: 0,
             dxf_n_puntos_op: 0,
+            dxf_n_elementos_op: 0,
             ops_con_elegidos: 0,
             radios: [Q64::CERO; cam_biblioteca::trayectoria::MAX_REGISTROS_D],
             dxf_ignoradas: 0,
@@ -1172,6 +1176,7 @@ impl<'a> App<'a> {
         self.dxf_n_elementos = ne;
         self.dxf_n_puntos = np;
         self.dxf_n_puntos_op = 0;
+        self.dxf_n_elementos_op = 0;
         self.ops_con_elegidos = 0;
         self.dxf_ignoradas = ignoradas;
         self.dxf_ruta = ruta;
@@ -1615,29 +1620,50 @@ impl<'a> App<'a> {
     /// elegido, van a una capa propia después de los puntos del dibujo.
     fn agujeros_elegidos(&mut self, proceso: &mut Proceso, mascara: u32) -> Result<(), TextoFijo<160>> {
         self.dxf_n_puntos_op = 0;
+        self.dxf_n_elementos_op = 0;
         self.ops_con_elegidos = 0;
         let Some(g) = self.gestor else { return Ok(()) };
-        (self.dxf_n_puntos_op, self.ops_con_elegidos) = self.poner_agujeros_elegidos(&g, proceso, mascara, 0, "#AGUJEROS")?;
+        let puestos = self.poner_agujeros_elegidos(&g, proceso, mascara, (0, 0), "#AGUJEROS")?;
+        (self.dxf_n_puntos_op, self.dxf_n_elementos_op, self.ops_con_elegidos) = puestos;
         Ok(())
     }
 
-    /// Lo de `agujeros_elegidos` con el grupo `g`: los puntos van desde `desde` después de los
-    /// del dibujo, en capas «`prefijo` k». Devuelve cuántos puso y qué operaciones (un bit cada una) cambiaron de capa.
-    fn poner_agujeros_elegidos(&mut self, g: &gestor::GrupoMaquina, proceso: &mut Proceso, mascara: u32, desde: usize, prefijo: &str) -> Result<(usize, u32), TextoFijo<160>> {
-        let mut puestos = 0usize;
+    /// Lo de `agujeros_elegidos` con el grupo `g`: los puntos (y los círculos) van desde `desde`
+    /// después de los del dibujo, en capas «`prefijo` k». Devuelve cuántos puntos y círculos puso
+    /// y qué operaciones (un bit cada una) cambiaron de capa.
+    fn poner_agujeros_elegidos(&mut self, g: &gestor::GrupoMaquina, proceso: &mut Proceso, mascara: u32, desde: (usize, usize), prefijo: &str) -> Result<(usize, usize, u32), TextoFijo<160>> {
+        let (mut puestos, mut puestos_e) = (0usize, 0usize);
         let mut ops = 0u32;
         let (ne, np) = (self.dxf_n_elementos, self.dxf_n_puntos);
         for (k, i) in g.indices_en_proceso(mascara).enumerate() {
             let o = &g.ops()[i];
             let (capa, elegidos) = g.agujeros_de(o);
-            if o.op.tipo != cam_biblioteca::proceso::TipoOperacion::Perforado || elegidos.is_empty() {
+            if !gestor::de_agujeros(o.op.tipo) || elegidos.is_empty() {
                 continue;
             }
             let mut nombre: TextoFijo<32> = TextoFijo::vacio();
             let _ = write!(nombre, "{prefijo} {k}");
             let nombre = cam_biblioteca::nombre::Nombre::nuevo(nombre.como_str());
+            // El fresado circular, el helicoidal y la rosca toman el diámetro del círculo:
+            // el elegido que es un círculo va copiado entero (los círculos se hacen antes
+            // que los puntos sueltos, cada grupo en el orden elegido).
+            let con_circulos = o.op.tipo != cam_biblioteca::proceso::TipoOperacion::Perforado;
             let mut faltan = 0;
             for &h in elegidos {
+                if con_circulos {
+                    let igual = |c: &cam_biblioteca::nombre::Nombre| capa.esta_en_blanco() || c.como_str().eq_ignore_ascii_case(capa.como_str());
+                    let circulo = self.dxf_elementos[..ne].iter().find(|e| igual(&e.capa) && e.figura.es_circulo() && matches!(e.figura, cam_biblioteca::contorno::Figura::Arco { c, .. } if gestor::huella_punto(c) == h)).copied();
+                    if let Some(mut e) = circulo {
+                        let j = ne + desde.1 + puestos_e;
+                        if j >= self.dxf_elementos.len() {
+                            return Err(TextoFijo::de("No entran todos los agujeros elegidos en la memoria del dibujo."));
+                        }
+                        e.capa = nombre;
+                        self.dxf_elementos[j] = e;
+                        puestos_e += 1;
+                        continue;
+                    }
+                }
                 let mut hallado = None;
                 gestor::agujeros_de_capa(&self.dxf_elementos[..ne], &self.dxf_puntos[..np], &capa, |p| {
                     if hallado.is_none() && gestor::huella_punto(p) == h {
@@ -1648,7 +1674,7 @@ impl<'a> App<'a> {
                     faltan += 1;
                     continue;
                 };
-                let j = np + desde + puestos;
+                let j = np + desde.0 + puestos;
                 if j >= self.dxf_puntos.len() {
                     return Err(TextoFijo::de("No entran todos los agujeros elegidos en la memoria de puntos."));
                 }
@@ -1666,7 +1692,7 @@ impl<'a> App<'a> {
                 ops |= 1 << i;
             }
         }
-        Ok((puestos, ops))
+        Ok((puestos, puestos_e, ops))
     }
 
     /// Arma la vista previa del recorrido de la operación del diálogo, si se ve su página y
@@ -1695,9 +1721,9 @@ impl<'a> App<'a> {
         }
         let mascara = 1u32 << i;
         let mut proceso = g.a_proceso_de(material, mascara);
-        let desde = self.dxf_n_puntos_op;
-        let extra = match self.poner_agujeros_elegidos(&g, &mut proceso, mascara, desde, "#PREVIA") {
-            Ok((n, _)) => n,
+        let (desde, desde_e) = (self.dxf_n_puntos_op, self.dxf_n_elementos_op);
+        let (extra, extra_e) = match self.poner_agujeros_elegidos(&g, &mut proceso, mascara, (desde, desde_e), "#PREVIA") {
+            Ok((n, ne, _)) => (n, ne),
             Err(t) => {
                 self.previa.fallo(huella, t.como_str());
                 return true;
@@ -1707,7 +1733,7 @@ impl<'a> App<'a> {
         let biblioteca = self.biblioteca;
         let decimales = self.config.corte.decimales;
         let corrimiento = proceso.desplazamiento();
-        let (elementos, contornos, puntos) = (&mut self.dxf_elementos[..ne], &mut *self.dxf_contornos, &mut self.dxf_puntos[..np + desde + extra]);
+        let (elementos, contornos, puntos) = (&mut self.dxf_elementos[..ne + desde_e + extra_e], &mut *self.dxf_contornos, &mut self.dxf_puntos[..np + desde + extra]);
         self.previa.armar(huella, &radios, corrimiento, |salida| generar_proceso(elementos, contornos, puntos, &proceso, &biblioteca, decimales, salida).map(|_| ()));
         true
     }
@@ -2267,7 +2293,7 @@ impl<'a> App<'a> {
         }
         // Los agujeros elegidos, solo si el proceso usa sus capas (las arma el gestor).
         let usa_elegidos = self.proceso.operaciones.iter().any(|o| o.capa.como_str().starts_with("#AGUJEROS "));
-        let (ne, np) = (self.dxf_n_elementos, self.dxf_n_puntos + if usa_elegidos { self.dxf_n_puntos_op } else { 0 });
+        let (ne, np) = if usa_elegidos { (self.dxf_n_elementos + self.dxf_n_elementos_op, self.dxf_n_puntos + self.dxf_n_puntos_op) } else { (self.dxf_n_elementos, self.dxf_n_puntos) };
         let proceso = self.proceso;
         // Las huellas del gestor, ANTES de generar: el generador reorienta los
         // contornos del dibujo (concordante) y después ya no es el del trabajo.
@@ -2329,9 +2355,10 @@ impl<'a> App<'a> {
         // El bloque de material en la vista (con el cero de pieza elegido).
         let d = proceso.desplazamiento();
         let m = proceso.material;
+        // La pieza llega a z = 0; el sobreespesor del stock queda arriba (lo saca el planeado).
         self.vista.material = Some(motor::q64::Caja3::new(
             P3::new(d.x, d.y, -m.espesor),
-            P3::new(d.x + m.largo, d.y + m.ancho, Q64::CERO),
+            P3::new(d.x + m.largo, d.y + m.ancho, proceso.setup.sobreespesor.max(Q64::CERO)),
         ));
         self.bloque_del_proceso = true;
         self.sim.fijar_bloque(self.vista.material, false);

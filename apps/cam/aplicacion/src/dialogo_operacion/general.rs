@@ -8,7 +8,7 @@ use super::{Filtro, Pagina, VentanaOperacion, MAX_LISTA, TIPOS_ELEGIBLES};
 use crate::config::TextoFijo;
 use crate::gestor::{huella_punto, Agujeros, OrigenOp, MAX_ELEGIDOS, MAX_OPS};
 use cam_biblioteca::biblioteca::Biblioteca;
-use cam_biblioteca::proceso::{nombre_tipo, Refrigerante};
+use cam_biblioteca::proceso::{nombre_tipo, Refrigerante, TipoOperacion};
 use core::fmt::Write;
 use rustgraph_catalogo::variante;
 use rustgraph_interfaz::capas::Renglones;
@@ -192,12 +192,14 @@ pub(super) fn textos(v: &VentanaOperacion, n_agujeros: usize) -> [TextoFijo<160>
     let mut estado = TextoFijo::vacio();
     let (_, elegidos) = v.grupo.agujeros_de(o);
     let total = n_agujeros;
+    // El perforado perfora; las demás (circular, helicoidal, rosca) fresan.
+    let hacen = if o.op.tipo == TipoOperacion::Perforado { "perforan" } else { "fresan" };
     if o.agujeros.de.is_some() {
         let _ = write!(estado, "Los mismos agujeros que esa operación ({}). Para elegir a mano, volvé a «Esta operación».", if elegidos.is_empty() { total } else { elegidos.len() });
     } else if elegidos.is_empty() {
-        let _ = write!(estado, "Se perforan todos los de la geometría ({total}). Clic en un agujero para elegirlos a mano.");
+        let _ = write!(estado, "Se {hacen} todos los de la geometría ({total}). Clic en un agujero para elegirlos a mano.");
     } else {
-        let _ = write!(estado, "Se perforan {} de {total}, en el orden de los números. Clic suma o saca.", elegidos.len());
+        let _ = write!(estado, "Se {hacen} {} de {total}, en el orden de los números. Clic suma o saca.", elegidos.len());
     }
     [TextoFijo::de(nombre_tipo(o.op.tipo)), origen, estado]
 }

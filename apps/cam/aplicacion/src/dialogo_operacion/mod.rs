@@ -28,7 +28,7 @@ mod tests;
 
 use crate::config::TextoFijo;
 use crate::gestor::{agujeros_de_capa, huella_punto, Altura, GrupoMaquina, ModoAltura, MAX_ELEGIDOS};
-use cam_biblioteca::generador::Sentido;
+use cam_biblioteca::generador::{EstrategiaCajera, Sentido};
 use cam_biblioteca::contorno::Elemento;
 use cam_biblioteca::proceso::PuntoCapa;
 use motor::q64::Punto2;
@@ -510,6 +510,7 @@ impl<'a> VentanaOperacion<'a> {
         }
         self.poner(41, q(o.op.cajera.opciones.remecanizar).como_str());
         self.poner(42, q(o.op.cajera.opciones.solape_abierta).como_str());
+        self.poner(54, q(o.op.cajera.opciones.angulo).como_str());
         let ag = o.op.agujeros;
         for (k, v) in [(43, ag.diametro), (44, ag.paso_radial), (45, ag.paso_helice), (47, o.op.grabado_ancho)] {
             self.poner(k, q(v).como_str());
@@ -635,7 +636,7 @@ impl<'a> VentanaOperacion<'a> {
     /// ¿La página aplica a esta operación? (⊘ si no).
     fn aplica(&self, p: Pagina) -> bool {
         match p {
-            Pagina::Geometria => self.op().op.tipo == TipoOperacion::Perforado,
+            Pagina::Geometria => crate::gestor::de_agujeros(self.op().op.tipo),
             Pagina::EntradaSalida => self.es_contorno(),
             _ => true,
         }
@@ -669,7 +670,10 @@ impl<'a> VentanaOperacion<'a> {
             Pagina::Corte => match self.op().op.tipo {
                 TipoOperacion::Perforado => &[9, 10],
                 TipoOperacion::ContornoExterior | TipoOperacion::ContornoInterior => &[1, 11, 12, 13, 14, 15, 16, 17, 18, 19, 27, 28],
-                TipoOperacion::Vaciado => &[29, 30, 31, 32, 33, 34, 35, 36, 37, 41, 42],
+                TipoOperacion::Vaciado => match self.op().op.cajera.opciones.estrategia {
+                    EstrategiaCajera::Zigzag | EstrategiaCajera::UnSentido => &[29, 30, 31, 32, 33, 34, 35, 36, 37, 41, 42, 54],
+                    _ => &[29, 30, 31, 32, 33, 34, 35, 36, 37, 41, 42],
+                },
                 TipoOperacion::Planeado => &[38, 39, 40],
                 TipoOperacion::FresadoCircular => &[43, 44],
                 TipoOperacion::MandrinadoHelicoidal => &[43, 44, 45],
@@ -857,6 +861,24 @@ impl<'a> VentanaOperacion<'a> {
             }
             textos[k] = cam_biblioteca::proceso::TextoPrograma::nuevo(t);
         }
+        // El ángulo de las filas (zigzag y un sentido); vacío = 0.
+        let angulo = if self.campos_de(Pagina::Corte).contains(&54) {
+            let t = self.texto(54);
+            let t = t.como_str().trim();
+            if t.is_empty() {
+                Some(Q64::CERO)
+            } else {
+                match Q64::leer(sin_coma(t).como_bytes()) {
+                    Some(v) => Some(v),
+                    None => {
+                        self.error = TextoFijo::de("Ángulo de las filas: tiene que ser un número (grados).");
+                        return false;
+                    }
+                }
+            }
+        } else {
+            None
+        };
         // Los puntos de referencia: X e Y, o ninguno.
         let mut referencia = cam_biblioteca::proceso::Referencia::NINGUNA;
         for (k, nombre) in [(50, "Entrada"), (52, "Salida")] {
@@ -888,6 +910,9 @@ impl<'a> VentanaOperacion<'a> {
             o.comentario = comentario;
             (o.op.texto_antes, o.op.texto_despues) = (textos[0], textos[1]);
             o.op.referencia = referencia;
+            if let Some(a) = angulo {
+                o.op.cajera.opciones.angulo = a;
+            }
             o.op.puentes = puentes;
             o.op.paso_lateral = leer[2];
             o.op.sobremetal = leer[3];
@@ -1471,6 +1496,11 @@ impl<'a> VentanaOperacion<'a> {
                 self.area.y + 164 + fila * 46
             }
             41 | 42 => return Rect::new(x, self.area.y + 164 + (6 + campo as i32 - 41) * 46, 90, 30),
+            54 => {
+                // A la derecha de la estrategia, tras su nombre.
+                let e = self.rect_estrategia();
+                return Rect::new(e.right() as i32 + 200, e.y, 90, 30);
+            }
             29..=37 => {
                 let (fila, col) = POS_CAJERA[campo - 29];
                 return Rect::new(x + col * 230, self.area.y + 164 + fila * 46, 90, 30);
@@ -1597,6 +1627,12 @@ impl<'a> VentanaOperacion<'a> {
     /// El selector del tipo de compensación (a la derecha del sentido).
     fn rect_compensacion(&self) -> Rect {
         Rect::new(self.x_derecha() + 560, self.area.y + 72, 200, 30)
+    }
+
+    /// Las esquinas de afuera del contorno (a la derecha del paso Z, bajo la compensación).
+    fn rect_esquinas(&self) -> Rect {
+        let c = self.rect_compensacion();
+        Rect::new(c.x, self.rect_campo_texto(17).y, c.w, c.h)
     }
 
     /// La casilla «acabado solo al fondo» del contorno.

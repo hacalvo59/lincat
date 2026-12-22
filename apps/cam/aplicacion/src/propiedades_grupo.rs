@@ -5,7 +5,7 @@
 //! (el error se ve en la ventana, nunca se acepta a medias).
 //!
 //! Es una tabla del catálogo: el fondo, el título (dice la máquina), las tres pestañas, los
-//! quince controles (campos de una línea, casillas y listas desplegables, con su nombre al
+//! dieciséis controles (campos de una línea, casillas y listas desplegables, con su nombre al
 //! lado; cada uno se ve solo en su pestaña), la línea del material (en Stock), el error y los
 //! botones Cancelar y Aceptar. El foco pasa con Tab; Enter acepta y Esc cancela.
 
@@ -52,6 +52,7 @@ enum Control {
     OrigenTrabajo,
     ZSeguro,
     Sobrepasada,
+    Sobreespesor,
 }
 
 impl Control {
@@ -59,7 +60,7 @@ impl Control {
         match self {
             Control::NombreNc | Control::Extension | Control::Post | Control::CiclosFijos => 0,
             Control::Avance | Control::Secuencial | Control::Repetidas | Control::Programa | Control::SecuenciaInicio | Control::SecuenciaPaso => 1,
-            Control::Origen | Control::Cara | Control::OrigenTrabajo | Control::ZSeguro | Control::Sobrepasada => 2,
+            Control::Origen | Control::Cara | Control::OrigenTrabajo | Control::ZSeguro | Control::Sobrepasada | Control::Sobreespesor => 2,
         }
     }
     /// Índice del campo de texto, si es uno.
@@ -73,6 +74,7 @@ impl Control {
             Control::SecuenciaPaso => Some(5),
             Control::ZSeguro => Some(6),
             Control::Sobrepasada => Some(7),
+            Control::Sobreespesor => Some(8),
             _ => None,
         }
     }
@@ -107,6 +109,7 @@ impl Control {
             Control::OrigenTrabajo => "Origen de trabajo",
             Control::ZSeguro => "Z seguro (mm)",
             Control::Sobrepasada => "Sobrepasada (mm)",
+            Control::Sobreespesor => "Sobreespesor arriba (mm)",
         }
     }
     /// La fila del control en la tabla y la de su nombre.
@@ -118,7 +121,7 @@ impl Control {
     }
 }
 
-const CONTROLES: [Control; 15] = [
+const CONTROLES: [Control; 16] = [
     Control::NombreNc,
     Control::Extension,
     Control::Post,
@@ -134,6 +137,7 @@ const CONTROLES: [Control; 15] = [
     Control::OrigenTrabajo,
     Control::ZSeguro,
     Control::Sobrepasada,
+    Control::Sobreespesor,
 ];
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -150,7 +154,7 @@ mod fila {
     pub const PESTANAS: u8 = 2;
     #[cfg(test)]
     pub const PESTANA: u8 = 3;
-    /// Los quince controles, en el orden de `CONTROLES`.
+    /// Los dieciséis controles, en el orden de `CONTROLES`.
     pub const CONTROLES: u8 = 6;
     /// Sus nombres, en el mismo orden.
     pub const NOMBRES: u8 = CONTROLES + super::CONTROLES.len() as u8;
@@ -286,7 +290,7 @@ impl<'a> VentanaPropiedades<'a> {
             let _ = write!(t, "{v}");
             t
         };
-        let textos: [TextoFijo<32>; 5] = [num(g.herramientas.programa), num(g.herramientas.secuencia_inicio), num(g.herramientas.secuencia_paso), texto_q(g.stock.z_seguro), texto_q(g.stock.sobrepasada)];
+        let textos: [TextoFijo<32>; 6] = [num(g.herramientas.programa), num(g.herramientas.secuencia_inicio), num(g.herramientas.secuencia_paso), texto_q(g.stock.z_seguro), texto_q(g.stock.sobrepasada), texto_q(g.stock.sobreespesor)];
         self.poner_texto(0, g.archivos.nombre_nc.como_str());
         self.poner_texto(1, g.archivos.extension.como_str());
         self.poner_texto(2, g.archivos.post.como_str());
@@ -371,7 +375,7 @@ impl<'a> VentanaPropiedades<'a> {
     fn aplicar(&mut self) -> bool {
         self.leer_opciones();
         self.error = TextoFijo::vacio();
-        let campos: [CampoLinea; 8] = core::array::from_fn(|i| self.linea(i as u8));
+        let campos: [CampoLinea; 9] = core::array::from_fn(|i| self.linea(i as u8));
         let texto = |i: usize| campos[i].texto().trim();
         let entero = |i: usize, que: &str| -> Result<u32, TextoFijo<160>> {
             texto(i).parse::<u32>().map_err(|_| {
@@ -406,10 +410,18 @@ impl<'a> VentanaPropiedades<'a> {
             if sobre < Q64::CERO {
                 return Err(TextoFijo::de("Sobrepasada: no puede ser negativa."));
             }
-            Ok((programa, inicio, paso, z, sobre))
+            // Vacío = 0 (la cara de arriba del material ya es la de la pieza).
+            let espesor = if texto(8).is_empty() { Q64::CERO } else { medida(8, "Sobreespesor arriba")? };
+            if espesor < Q64::CERO {
+                return Err(TextoFijo::de("Sobreespesor arriba: no puede ser negativo."));
+            }
+            if espesor >= z {
+                return Err(TextoFijo::de("Sobreespesor arriba: tiene que quedar debajo del Z seguro."));
+            }
+            Ok((programa, inicio, paso, z, sobre, espesor))
         })();
         match resultado {
-            Ok((programa, inicio, paso, z, sobre)) => {
+            Ok((programa, inicio, paso, z, sobre, espesor)) => {
                 let g = &mut self.grupo;
                 g.archivos.nombre_nc = TextoFijo::de(texto(0));
                 g.archivos.extension = TextoFijo::de(texto(1));
@@ -419,6 +431,7 @@ impl<'a> VentanaPropiedades<'a> {
                 g.herramientas.secuencia_paso = paso;
                 g.stock.z_seguro = z;
                 g.stock.sobrepasada = sobre;
+                g.stock.sobreespesor = espesor;
                 true
             }
             Err(e) => {
@@ -489,7 +502,7 @@ impl<'a> VentanaPropiedades<'a> {
         }
         let b = self.rect_boton(true);
         let resto = [
-            (fila::MATERIAL, Rect::new(area.x + 24, area.y + 110 + 5 * 40 + 8, area.w.saturating_sub(48), Fuente::PEQUENA.alto)),
+            (fila::MATERIAL, Rect::new(area.x + 24, area.y + 110 + 6 * 40 + 8, area.w.saturating_sub(48), Fuente::PEQUENA.alto)),
             (fila::ERROR, Rect::new(area.x + 32, b.y - 37, area.w.saturating_sub(64), Fuente::NORMAL.alto)),
             (fila::CANCELAR, self.rect_boton(false)),
             (fila::ACEPTAR, b),
@@ -655,6 +668,18 @@ mod tests {
         assert_eq!(v.grupo.archivos.nombre_nc.como_str(), "tapa 3");
         assert_eq!(v.grupo.stock.z_seguro, Q64::de_fraccion(25, 2));
         assert_eq!(v.grupo.herramientas.secuencia_paso, 5);
+        assert_eq!(v.grupo.stock.sobreespesor, Q64::CERO, "de fábrica, sin sobreespesor");
+        // El sobreespesor de arriba: una medida, no negativa y debajo del Z seguro; vacío es 0.
+        for (t, error) in [("x", "Sobreespesor"), ("-1", "negativo"), ("12,5", "Z seguro")] {
+            escribir(&mut v, Control::Sobreespesor, t);
+            assert!(!v.aplicar() && v.error().contains(error), "{t}: {}", v.error());
+        }
+        escribir(&mut v, Control::Sobreespesor, "1,5");
+        assert!(v.aplicar(), "{}", v.error());
+        assert_eq!(v.grupo.stock.sobreespesor, Q64::de_fraccion(3, 2));
+        escribir(&mut v, Control::Sobreespesor, "");
+        assert!(v.aplicar(), "{}", v.error());
+        assert_eq!(v.grupo.stock.sobreespesor, Q64::CERO);
     }
 
     #[test]

@@ -75,6 +75,9 @@ pub struct Setup {
     /// El origen de trabajo del control: 1 = G54 … 6 = G59. Cada cara (cada vez que se da
     /// vuelta la pieza) puede ir con el suyo; el CAM lo escribe y no lo mueve.
     pub origen_trabajo: u8,
+    /// Lo que el material sobra arriba de la pieza (mm; 0 = la cara de arriba ya es la de
+    /// la pieza). El bloque sube eso sobre z = 0 y el planeado lo saca.
+    pub sobreespesor: Q64,
 }
 
 /// El origen de trabajo escrito («G55» o «55»): 1 = G54 … 6 = G59.
@@ -306,6 +309,8 @@ pub struct ParamContorno {
     pub entrada_salida: crate::generador::EntradaSalida,
     /// Quién compensa el radio.
     pub compensacion: crate::generador::TipoCompensacion,
+    /// Las esquinas de afuera: con arco (todas o las agudas) o vivas.
+    pub esquinas: crate::generador::Esquinas,
     /// Chaflán 2D (en vez de un contorno común).
     pub chaflan: Option<Chaflan>,
     /// Redondeo o chaflán en escalones (de un maquinado del diseño).
@@ -326,6 +331,7 @@ impl ParamContorno {
         paso_z_acabado: Q64::CERO,
         entrada_salida: crate::generador::EntradaSalida::NINGUNA,
         compensacion: crate::generador::TipoCompensacion::Computadora,
+        esquinas: crate::generador::Esquinas::Todas,
         chaflan: None,
         perfil: None,
     };
@@ -505,7 +511,7 @@ impl Default for Proceso {
     fn default() -> Self {
         Self {
             material: Material { nombre: Nombre::nuevo("MDF"), largo: Q64::de_entero(600), ancho: Q64::de_entero(400), espesor: Q64::de_entero(18) },
-            setup: Setup { origen: Origen::Esquina, cara: CaraMecanizado::Arriba, lateral: false, z_seguro: Q64::de_entero(5), sobrepasada: Q64::de_fraccion(1, 2), origen_trabajo: 1 },
+            setup: Setup { origen: Origen::Esquina, cara: CaraMecanizado::Arriba, lateral: false, z_seguro: Q64::de_entero(5), sobrepasada: Q64::de_fraccion(1, 2), origen_trabajo: 1, sobreespesor: Q64::CERO },
             operaciones: ListaFija::nueva(),
             ciclos_fijos: false,
         }
@@ -909,7 +915,9 @@ fn generar_trasladado(
             continue;
         }
         let Some(f) = biblioteca.buscar(op.herramienta) else { continue };
-        let capa_ok = |c: &Nombre| op.capa.esta_en_blanco() || misma_capa(c, &op.capa);
+        // Sin capa = todas las del dibujo; las que empiezan con «#» las arma la app (los
+        // agujeros elegidos de cada operación) y solo las toma la suya.
+        let capa_ok = |c: &Nombre| if op.capa.esta_en_blanco() { !c.como_str().starts_with('#') } else { misma_capa(c, &op.capa) };
         let p = ParametrosCorte {
             diametro: f.herramienta.diametro,
             lado: match op.tipo {
@@ -945,6 +953,7 @@ fn generar_trasladado(
             paso_z_acabado: Q64::CERO,
             entrada_salida: crate::generador::EntradaSalida::NINGUNA,
             compensacion: crate::generador::TipoCompensacion::Computadora,
+            esquinas: crate::generador::Esquinas::Todas,
             vaciado: crate::generador::OpcionesVaciado::DE_FABRICA,
         };
         let mut p = p;
@@ -964,6 +973,7 @@ fn generar_trasladado(
             p.paso_z_acabado = c.paso_z_acabado;
             p.entrada_salida = c.entrada_salida;
             p.compensacion = c.compensacion;
+            p.esquinas = c.esquinas;
             if let Some(ch) = c.chaflan {
                 // Una sola pasada, a la profundidad de la punta, corrida o del borde.
                 if c.compensacion == crate::generador::TipoCompensacion::Control {
@@ -1267,6 +1277,7 @@ impl Proceso {
                 "setup.z_seguro" => p.setup.z_seguro = dec()?,
                 "setup.sobrepasada" => p.setup.sobrepasada = dec()?,
                 "setup.origen_trabajo" => p.setup.origen_trabajo = origen_de(v).ok_or(inval)?,
+                "setup.sobreespesor" => p.setup.sobreespesor = dec()?,
                 "ciclos_fijos" => {
                     p.ciclos_fijos = match v {
                         "si" | "sí" => true,
@@ -1405,6 +1416,7 @@ impl Proceso {
                         "cajera.helice" => o.cajera.opciones.helice = dec()?,
                         "cajera.remecanizar" => o.cajera.opciones.remecanizar = dec()?,
                         "cajera.solape_abierta" => o.cajera.opciones.solape_abierta = dec()?,
+                        "cajera.angulo" => o.cajera.opciones.angulo = dec()?,
                         "contorno.perfil" => {
                             // «redondeo 3 0» o «chaflan 2 6»: medida y profundidad de la boca.
                             let mut it = v.split_whitespace();
@@ -1421,6 +1433,7 @@ impl Proceso {
                             let (a, b) = v.split_once(' ').ok_or(inval)?;
                             o.contorno.chaflan = Some(Chaflan { ancho: leer_decimal(a.trim()).ok_or(inval)?, punta: leer_decimal(b.trim()).ok_or(inval)? });
                         }
+                        "contorno.esquinas" => o.contorno.esquinas = crate::generador::ESQUINAS.iter().copied().find(|e| e.clave() == v).ok_or(inval)?,
                         "contorno.compensacion" => o.contorno.compensacion = crate::generador::TIPOS_COMPENSACION.iter().copied().find(|c| c.clave() == v).ok_or(inval)?,
                         "orden" => o.perforado.orden = ORDENES.iter().copied().find(|c| c.clave() == v).ok_or(inval)?,
                         "comp_punta" => {
@@ -1495,6 +1508,10 @@ impl Proceso {
         }
         if self.setup.origen_trabajo != 1 {
             linea(&["setup.origen_trabajo = ", crate::generador::codigo_origen(self.setup.origen_trabajo)]);
+        }
+        if self.setup.sobreespesor != Q64::CERO {
+            let n = q(self.setup.sobreespesor, &mut t);
+            linea(&["setup.sobreespesor = ", core::str::from_utf8(&t[..n]).unwrap_or("0")]);
         }
         if self.ciclos_fijos {
             linea(&["ciclos_fijos = si"]);
@@ -1582,6 +1599,9 @@ impl Proceso {
             if c.compensacion != dc.compensacion {
                 linea(&["contorno.compensacion = ", c.compensacion.clave()]);
             }
+            if c.esquinas != dc.esquinas {
+                linea(&["contorno.esquinas = ", c.esquinas.clave()]);
+            }
             if c.entrada_salida.solape != Q64::CERO {
                 let n = q(c.entrada_salida.solape, &mut t);
                 linea(&["contorno.solape = ", core::str::from_utf8(&t[..n]).unwrap_or("0")]);
@@ -1653,6 +1673,7 @@ impl Proceso {
                 ("cajera.helice = ", cj.opciones.helice, dj.opciones.helice),
                 ("cajera.remecanizar = ", cj.opciones.remecanizar, dj.opciones.remecanizar),
                 ("cajera.solape_abierta = ", cj.opciones.solape_abierta, dj.opciones.solape_abierta),
+                ("cajera.angulo = ", cj.opciones.angulo, dj.opciones.angulo),
             ] {
                 if v != dv {
                     let n = q(v, &mut t);
@@ -1895,10 +1916,10 @@ mod tests {
         let i = pr.operaciones.iter().position(|o| o.tipo == TipoOperacion::ContornoExterior).unwrap();
         let op = pr.operacion_mut(i).unwrap();
         op.profundidad = Profundidad::Fija(Q64::de_entero(4));
-        op.contorno = ParamContorno { sobremetal_piso: Q64::UNO, sobremetal_pared: Q64::de_fraccion(1, 2), pasadas_desbaste: 2, separacion_desbaste: Q64::de_entero(2), pasadas_acabado: 1, separacion_acabado: Q64::de_fraccion(1, 4), acabado_solo_al_fondo: true, paso_z: Q64::de_fraccion(3, 2), pasadas_z_acabado: 1, paso_z_acabado: Q64::de_fraccion(1, 2), entrada_salida: crate::generador::EntradaSalida { entrada: crate::generador::Guia { largo_recta: Q64::de_entero(3), perpendicular: true, radio_arco: Q64::de_entero(4), barrido_arco: Q64::de_entero(90) }, salida: crate::generador::Guia { largo_recta: Q64::de_entero(3), perpendicular: false, radio_arco: Q64::CERO, barrido_arco: Q64::CERO }, solape: Q64::UNO }, compensacion: crate::generador::TipoCompensacion::Desgaste, chaflan: None, perfil: None };
+        op.contorno = ParamContorno { sobremetal_piso: Q64::UNO, sobremetal_pared: Q64::de_fraccion(1, 2), pasadas_desbaste: 2, separacion_desbaste: Q64::de_entero(2), pasadas_acabado: 1, separacion_acabado: Q64::de_fraccion(1, 4), acabado_solo_al_fondo: true, paso_z: Q64::de_fraccion(3, 2), pasadas_z_acabado: 1, paso_z_acabado: Q64::de_fraccion(1, 2), entrada_salida: crate::generador::EntradaSalida { entrada: crate::generador::Guia { largo_recta: Q64::de_entero(3), perpendicular: true, radio_arco: Q64::de_entero(4), barrido_arco: Q64::de_entero(90) }, salida: crate::generador::Guia { largo_recta: Q64::de_entero(3), perpendicular: false, radio_arco: Q64::CERO, barrido_arco: Q64::CERO }, solape: Q64::UNO }, compensacion: crate::generador::TipoCompensacion::Desgaste, esquinas: crate::generador::Esquinas::Agudas, chaflan: None, perfil: None };
         let mut t = String::new();
         pr.escribir(|l| t.push_str(core::str::from_utf8(l).unwrap()));
-        assert!(t.contains("contorno.sobremetal_piso = 1\n") && t.contains("contorno.pasadas_desbaste = 2\n") && t.contains("contorno.acabado_solo_al_fondo = si\n") && t.contains("contorno.compensacion = desgaste\n"), "{t}");
+        assert!(t.contains("contorno.sobremetal_piso = 1\n") && t.contains("contorno.pasadas_desbaste = 2\n") && t.contains("contorno.acabado_solo_al_fondo = si\n") && t.contains("contorno.compensacion = desgaste\n") && t.contains("contorno.esquinas = agudas\n"), "{t}");
         assert_eq!(Proceso::leer(t.as_bytes()).unwrap(), pr);
         // El piso queda a 4 − 1 = 3: nada baja de −3 en el contorno.
         let (g, _) = generar(&pr, &b).unwrap();
@@ -2017,7 +2038,7 @@ mod tests {
             paso_z: Q64::de_fraccion(7, 4),
             pasadas_z_acabado: 1,
             paso_z_acabado: Q64::de_fraccion(1, 4),
-            opciones: crate::generador::OpcionesVaciado { estrategia: crate::generador::EstrategiaCajera::UnSentido, de_adentro: false, paso: Q64::de_entero(2), acabados: 2, separacion_acabado: Q64::de_fraccion(1, 2), acabado_solo_al_fondo: true, helice: Q64::de_entero(2), remecanizar: Q64::de_entero(10), solape_abierta: Q64::de_fraccion(3, 2) },
+            opciones: crate::generador::OpcionesVaciado { estrategia: crate::generador::EstrategiaCajera::UnSentido, de_adentro: false, paso: Q64::de_entero(2), acabados: 2, separacion_acabado: Q64::de_fraccion(1, 2), acabado_solo_al_fondo: true, helice: Q64::de_entero(2), remecanizar: Q64::de_entero(10), solape_abierta: Q64::de_fraccion(3, 2), angulo: Q64::de_entero(30) },
         };
         let mut t = String::new();
         pr.escribir(|l| t.push_str(core::str::from_utf8(l).unwrap()));

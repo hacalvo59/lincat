@@ -364,6 +364,29 @@ fn compensacion_en_el_dialogo() {
 }
 
 #[test]
+fn esquinas_en_el_dialogo() {
+    use cam_biblioteca::generador::Esquinas as E;
+    let mut v = ventana();
+    let i = v.indice;
+    v.grupo.op_mut(i).unwrap().op.tipo = TipoOperacion::ContornoExterior;
+    v.original.op.tipo = TipoOperacion::ContornoExterior;
+    let t = v.rect_pagina(indice_de(Pagina::Corte)).centro();
+    clic(&mut v, t);
+    assert_eq!(v.op().op.contorno.esquinas, E::Todas, "de fábrica, todas redondeadas");
+    // El desplegable no tapa la compensación ni el paso Z.
+    let (e, c, z) = (v.rect_esquinas(), v.rect_compensacion(), v.rect_campo_texto(17));
+    assert!(e.y > c.bottom() as i32 && e.x > z.right() as i32);
+    elegir(&mut v, e, &[codigo::ABAJO]);
+    assert_eq!(v.op().op.contorno.esquinas, E::Agudas);
+    elegir(&mut v, e, &[codigo::ABAJO]);
+    assert_eq!(v.op().op.contorno.esquinas, E::Ninguna);
+    assert!(v.editada(Pagina::Corte));
+    assert!(v.aplicar(), "{}", v.error());
+    elegir(&mut v, e, &[codigo::ARRIBA, codigo::ARRIBA]);
+    assert_eq!(v.op().op.contorno.esquinas, E::Todas);
+}
+
+#[test]
 fn chaflan_en_el_dialogo() {
     let mut v = ventana();
     let i = v.indice;
@@ -397,12 +420,29 @@ fn pagina_de_corte_de_la_cajera() {
     assert_eq!(v.op().op.tipo, TipoOperacion::Vaciado);
     let t = v.rect_pagina(indice_de(Pagina::Corte)).centro();
     clic(&mut v, t);
-    assert_eq!(v.campos_de(Pagina::Corte), [29, 30, 31, 32, 33, 34, 35, 36, 37, 41, 42]);
+    assert_eq!(v.campos_de(Pagina::Corte), [29, 30, 31, 32, 33, 34, 35, 36, 37, 41, 42, 54]);
+    // El ángulo de las filas (zigzag): una coma vale; mal escrito, se dice; vacío es 0.
+    v.poner(54, "abc");
+    assert!(!v.aplicar() && v.error().contains("Ángulo"), "{}", v.error());
+    v.poner(54, "22,5");
+    assert!(v.aplicar(), "{}", v.error());
+    assert_eq!(v.op().op.cajera.opciones.angulo, Q64::de_fraccion(45, 2));
+    v.poner(54, "");
+    assert!(v.aplicar(), "{}", v.error());
+    assert_eq!(v.op().op.cajera.opciones.angulo, Q64::CERO);
+    v.poner(54, "30");
+    assert!(v.aplicar(), "{}", v.error());
     use cam_biblioteca::generador::EstrategiaCajera as E;
     let e = v.rect_estrategia();
     hasta(&mut v, e, |v| v.op().op.cajera.opciones.estrategia == E::UnSentido);
+    assert!(v.campos_de(Pagina::Corte).contains(&54), "un sentido también lleva ángulo");
     hasta(&mut v, e, |v| v.op().op.cajera.opciones.estrategia == E::Espiral);
     assert_eq!(v.op().op.cajera.opciones.estrategia, E::Espiral);
+    // En espiral no hay filas: el campo no se ve y lo escrito no se lee (queda el ángulo de antes).
+    assert!(!v.campos_de(Pagina::Corte).contains(&54));
+    v.poner(54, "abc");
+    assert!(v.aplicar(), "{}", v.error());
+    assert_eq!(v.op().op.cajera.opciones.angulo, Q64::de_entero(30));
     let d = v.rect_de_adentro().centro();
     clic(&mut v, d);
     assert!(!v.op().op.cajera.opciones.de_adentro, "de fábrica de adentro; el clic lo saca");

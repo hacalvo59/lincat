@@ -2,7 +2,7 @@
 //! en Q64: lo recorre el tensor (`cadena.rs`).
 
 use dibujo::contorno::Elemento;
-use crate::generador::ParametrosCorte;
+use crate::generador::{Esquinas, ParametrosCorte};
 use dibujo::contorno::Figura;
 use crate::recorte::{compensar, en, Bordes, Falla, PEGADOS, VACIA};
 use motor::q64::{Ancho, Punto2, Q64};
@@ -36,9 +36,14 @@ impl Camino {
     /// El contorno compensado sin morder, de a bloques. Devuelve las figuras
     /// sin alcanzar y si quedó algo de camino.
     pub fn compensado(&mut self, contorno: &[Elemento], bordes: &Bordes, d: Q64, hacer: &mut dyn FnMut(&Camino)) -> Result<(u32, bool), Falla> {
+        self.compensado_con(contorno, bordes, d, Esquinas::Todas, hacer)
+    }
+
+    /// Como [`Camino::compensado`], con las esquinas de afuera redondeadas o vivas.
+    pub fn compensado_con(&mut self, contorno: &[Elemento], bordes: &Bordes, d: Q64, esquinas: Esquinas, hacer: &mut dyn FnMut(&Camino)) -> Result<(u32, bool), Falla> {
         self.n = 0;
         let mut hubo = false;
-        let sin_alcanzar = compensar(contorno, bordes, d, &mut |t| {
+        let sin_alcanzar = compensar(contorno, bordes, d, esquinas, &mut |t| {
             if self.n == MAX_TRAMOS {
                 self.encadenar(bordes, d.abs(), hacer);
                 self.n = 0;

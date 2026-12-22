@@ -13,7 +13,7 @@
 use dibujo::contorno::{anidar, area, contiene, encadenar, invertir, Contorno, Elemento, ErrorOffset, Figura, TOLERANCIA_UNION};
 use crate::cadena::{ir, recta, Cadena, Figuras, Guias, Helice, Punta};
 use crate::pasadas::{niveles, Camino};
-use crate::recorte::{cuerdas, fila, Bordes, Indice};
+use crate::recorte::{cuerdas, fila, Bordes, Giro, Indice};
 use core::fmt;
 use motor::q64::{Ancho, Punto2, Q64};
 use tensor::Tensor;
@@ -79,6 +79,8 @@ pub struct ParametrosCorte {
     pub entrada_salida: EntradaSalida,
     /// Quién compensa el radio en los contornos (de fábrica, el CAM).
     pub compensacion: TipoCompensacion,
+    /// Las esquinas de afuera del contorno compensado: con arco o vivas.
+    pub esquinas: Esquinas,
     /// Opciones del vaciado (cajera).
     pub vaciado: OpcionesVaciado,
 }
@@ -137,10 +139,51 @@ pub struct OpcionesVaciado {
     pub remecanizar: Q64,
     /// Cajera abierta (cadena abierta): cuánto pasa el filo del lado abierto (mm; 0 = el radio).
     pub solape_abierta: Q64,
+    /// Zigzag y un sentido: ángulo de las filas (grados desde +X, hacia la izquierda; 0 = a lo largo de X).
+    pub angulo: Q64,
 }
 
 impl OpcionesVaciado {
-    pub const DE_FABRICA: OpcionesVaciado = OpcionesVaciado { estrategia: EstrategiaCajera::Zigzag, de_adentro: true, paso: Q64::CERO, acabados: 1, separacion_acabado: Q64::CERO, acabado_solo_al_fondo: false, helice: Q64::CERO, remecanizar: Q64::CERO, solape_abierta: Q64::CERO };
+    pub const DE_FABRICA: OpcionesVaciado = OpcionesVaciado { estrategia: EstrategiaCajera::Zigzag, de_adentro: true, paso: Q64::CERO, acabados: 1, separacion_acabado: Q64::CERO, acabado_solo_al_fondo: false, helice: Q64::CERO, remecanizar: Q64::CERO, solape_abierta: Q64::CERO, angulo: Q64::CERO };
+}
+
+/// Las esquinas de afuera de un contorno compensado (donde el camino abre).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Esquinas {
+    /// La fresa da la vuelta con un arco en todas (de fábrica).
+    Todas,
+    /// Solo en las agudas (las de 135° o menos: giran 45° o más); las otras, vivas.
+    Agudas,
+    /// Vivas: las rectas siguen hasta cruzarse. Las que giran más de 150° van con
+    /// arco igual (la punta se iría a casi 4 radios de la esquina).
+    Ninguna,
+}
+
+pub const ESQUINAS: [Esquinas; 3] = [Esquinas::Todas, Esquinas::Agudas, Esquinas::Ninguna];
+
+impl Esquinas {
+    pub const fn nombre(self) -> &'static str {
+        match self {
+            Esquinas::Todas => "Redondear todas",
+            Esquinas::Agudas => "Redondear las agudas",
+            Esquinas::Ninguna => "Vivas (sin redondear)",
+        }
+    }
+    pub const fn clave(self) -> &'static str {
+        match self {
+            Esquinas::Todas => "todas",
+            Esquinas::Agudas => "agudas",
+            Esquinas::Ninguna => "ninguna",
+        }
+    }
+    /// ¿Va con arco la esquina que gira `giro` (radianes)?
+    pub fn redondea(self, giro: Q64) -> bool {
+        match self {
+            Esquinas::Todas => true,
+            Esquinas::Agudas => giro.abs() >= Q64::PI_4,
+            Esquinas::Ninguna => giro.abs() > Q64::PI.mul(Q64::de_fraccion(5, 6)),
+        }
+    }
 }
 
 /// Tipo de compensación de radio de un contorno.
@@ -322,6 +365,7 @@ impl Default for ParametrosCorte {
             paso_z_acabado: Q64::CERO,
             entrada_salida: EntradaSalida::NINGUNA,
             compensacion: TipoCompensacion::Computadora,
+            esquinas: Esquinas::Todas,
             vaciado: OpcionesVaciado::DE_FABRICA,
         }
     }
@@ -854,7 +898,7 @@ pub fn cortar<F: FnMut(&[u8])>(
                     }
                     let mut error = None;
                     let (faltan, hubo) = camino
-                        .compensado(tramo, &bordes, dk, &mut |cm: &Camino| {
+                        .compensado_con(tramo, &bordes, dk, p.esquinas, &mut |cm: &Camino| {
                             for kk in 0..cm.n_cadenas {
                                 let rec = cm.cadena(kk);
                                 if let Some(cad) = Cadena::nueva(Figuras::Camino(rec), rec.cerrado, None) {
@@ -985,10 +1029,13 @@ pub fn vaciar<F: FnMut(&[u8])>(elementos: &mut [Elemento], contornos: &mut [Cont
             &elementos[cj.ini as usize..(cj.ini + cj.n) as usize]
         };
         let bordes = Bordes { elementos, contornos, elegidos: Some(anillos), indice: &indice };
+        // Las filas van en el marco girado por el ángulo; el dibujo no se toca.
+        let giro = if espiral { Giro::NINGUNO } else { Giro::de_grados(ov.angulo) };
         let (mut xmin, mut xmax) = (Q64::MAX, Q64::MIN);
         let (mut ymin, mut ymax) = (Q64::MAX, Q64::MIN);
         for e in borde {
             cuerdas(&e.figura, &mut |a: Punto2, b: Punto2| {
+                let (a, b) = (giro.al_marco(a), giro.al_marco(b));
                 xmin = xmin.min(a.x).min(b.x);
                 xmax = xmax.max(a.x).max(b.x);
                 ymin = ymin.min(a.y).min(b.y);
@@ -1227,13 +1274,13 @@ pub fn vaciar<F: FnMut(&[u8])>(elementos: &mut [Elemento], contornos: &mut [Cont
                 let mut adelante = !un_sentido || concordante;
                 let mut error = None;
                 while y < ymax {
-                    fila(&bordes, y, despeje, (xmin - Q64::UNO, xmax + Q64::UNO), adelante, &mut |x0, x1| {
+                    fila(&bordes, giro, y, despeje, (xmin - Q64::UNO, xmax + Q64::UNO), adelante, &mut |x0, x1| {
                         if (x1 - x0).abs() < Q64::de_fraccion(2, 1000) {
                             return;
                         }
-                        let (a, b) = (Punto2::new(x0, y), Punto2::new(x1, y));
+                        let (a, b) = (giro.al_dibujo(Punto2::new(x0, y)), giro.al_dibujo(Punto2::new(x1, y)));
                         match punta.as_mut() {
-                            Some(q) if !un_sentido && a.y - q.p.y <= paso + Q64::de_fraccion(1, 1000) && bordes.libre(q.p, a, radio) => {
+                            Some(q) if !un_sentido && y - giro.al_marco(q.p).y <= paso + Q64::de_fraccion(1, 1000) && bordes.libre(q.p, a, radio) => {
                                 recta(a, q, p, w);
                                 recta(b, q, p, w);
                             }
@@ -1891,6 +1938,151 @@ mod tests {
     }
 
     #[test]
+    fn esquinas_redondeadas_o_vivas() {
+        // Por fuera, fresa de 6 (radio 3): una esquina suave en (50, 0) que gira 11,3° y
+        // cuatro que giran 78,7° o 90°.
+        let dxf = "  0\nLWPOLYLINE\n 90\n5\n 70\n1\n 10\n0\n 20\n0\n 10\n50\n 20\n0\n 10\n100\n 20\n10\n 10\n100\n 20\n60\n 10\n0\n 20\n60\n";
+        let num = |v: Q64| v.0 as f64 / 18_446_744_073_709_551_616.0;
+        let correr = |esquinas: Esquinas| {
+            let (mut e, _) = desde_dxf(dxf);
+            let p = ParametrosCorte { lado: Lado::Exterior, profundidad: n(2), paso_z: Q64::CERO, esquinas, ..ParametrosCorte::default() };
+            let (g, _) = generar_texto(&mut e, &[], &p).unwrap();
+            let mut v = Vec::new();
+            recorrer(g.as_bytes(), Punto3::ORIGEN, Q64::CERO, |m| v.push(*m)).unwrap();
+            // Los centros de los arcos a la profundidad final (las esquinas redondeadas).
+            let mut centros: Vec<(i64, i64)> = v
+                .iter()
+                .filter_map(|m| match m.tramo {
+                    codigo_g::trayectoria::Tramo::Arco(a) if a.centro.z == n(-2) && a.axial == Q64::CERO => Some(((num(a.centro.x) * 1000.0).round() as i64, (num(a.centro.y) * 1000.0).round() as i64)),
+                    _ => None,
+                })
+                .collect();
+            centros.sort();
+            centros.dedup();
+            (g, v, centros)
+        };
+        let (g, _, c) = correr(Esquinas::Todas);
+        assert_eq!(c, [(0, 0), (0, 60000), (50000, 0), (100000, 10000), (100000, 60000)], "todas con arco, centradas en la esquina:\n{g}");
+        let (g, _, c) = correr(Esquinas::Agudas);
+        assert_eq!(c, [(0, 0), (0, 60000), (100000, 10000), (100000, 60000)], "la suave (11,3°) va viva:\n{g}");
+        let (g, v, c) = correr(Esquinas::Ninguna);
+        assert!(c.is_empty(), "sin arcos:\n{g}");
+        // Vivas: el centro de la fresa pasa por las puntas corridas 3 mm (las rectas se cruzan).
+        let pasa = |x: f64, y: f64| v.iter().any(|m| m.tramo.fin().z == n(-2) && (num(m.tramo.fin().x) - x).abs() < 2e-3 && (num(m.tramo.fin().y) - y).abs() < 2e-3);
+        assert!(pasa(-3.0, -3.0) && pasa(103.0, 63.0) && pasa(-3.0, 63.0), "las rectas van hasta cruzarse:\n{g}");
+        // La suave: la punta queda a 3 / cos(5,65°) de la esquina, sobre la bisectriz.
+        let t = (10.0f64 / 50.0).atan();
+        let (px, py) = (50.0 + 3.0 * (t / 2.0).sin() / (t / 2.0).cos(), -3.0);
+        assert!(pasa(px, py), "punta de la suave en ({px}, {py}):\n{g}");
+        // Ningún punto del corte queda a menos de un radio de la pieza (no muerde).
+        let pieza = [(0.0, 0.0), (50.0, 0.0), (100.0, 10.0), (100.0, 60.0), (0.0, 60.0)];
+        let dist = |x: f64, y: f64| {
+            (0..5)
+                .map(|k| {
+                    let ((ax, ay), (bx, by)) = (pieza[k], pieza[(k + 1) % 5]);
+                    let (vx, vy) = (bx - ax, by - ay);
+                    let u = (((x - ax) * vx + (y - ay) * vy) / (vx * vx + vy * vy)).clamp(0.0, 1.0);
+                    ((x - ax - u * vx).powi(2) + (y - ay - u * vy).powi(2)).sqrt()
+                })
+                .fold(f64::MAX, f64::min)
+        };
+        for m in v.iter().filter(|m| m.tramo.fin().z == n(-2)) {
+            let (a, b) = (m.tramo.inicio(), m.tramo.fin());
+            for k in 0..=20 {
+                let u = k as f64 / 20.0;
+                let (x, y) = (num(a.x) + u * (num(b.x) - num(a.x)), num(a.y) + u * (num(b.y) - num(a.y)));
+                assert!(dist(x, y) >= 3.0 - 2e-3, "muerde la pieza en ({x}, {y}):\n{g}");
+            }
+        }
+    }
+
+    #[test]
+    fn zigzag_con_angulo() {
+        let base = OpcionesVaciado::DE_FABRICA;
+        let num = |v: Q64| v.0 as f64 / 18_446_744_073_709_551_616.0;
+        let corte = |v: &[codigo_g::trayectoria::Movimiento]| v.iter().filter(|m| m.tipo != codigo_g::trayectoria::TipoMovimiento::Rapido && m.tramo.fin().z < Q64::CERO).copied().collect::<Vec<_>>();
+        // Sin giro y con una vuelta entera, el mismo programa bit a bit.
+        let (g0, _) = vaciado(base, n(2), Q64::CERO, Q64::CERO);
+        let (g360, _) = vaciado(OpcionesVaciado { angulo: n(360), ..base }, n(2), Q64::CERO, Q64::CERO);
+        assert_eq!(g0, g360);
+        // Las filas largas (más de 5 mm, con el medio lejos de las paredes).
+        let largas = |v: &[codigo_g::trayectoria::Movimiento]| {
+            corte(v)
+                .into_iter()
+                .filter(|m| {
+                    let (a, b) = (m.tramo.inicio(), m.tramo.fin());
+                    let largo = ((num(b.x) - num(a.x)).powi(2) + (num(b.y) - num(a.y)).powi(2)).sqrt();
+                    let adentro = |x: f64, y: f64| x > 3.5 && x < 56.5 && y > 3.5 && y < 36.5;
+                    matches!(m.tramo, codigo_g::trayectoria::Tramo::Linea { .. }) && largo > 5.0 && adentro((num(a.x) + num(b.x)) / 2.0, (num(a.y) + num(b.y)) / 2.0)
+                })
+                .collect::<Vec<_>>()
+        };
+        // A 90°: las filas van a lo largo de Y, exactas (sin redondeo).
+        let (g, v) = vaciado(OpcionesVaciado { angulo: n(90), ..base }, n(2), Q64::CERO, Q64::CERO);
+        let l = largas(&v);
+        assert!(l.len() > 10 && l.iter().all(|m| m.tramo.inicio().x == m.tramo.fin().x), "filas verticales:\n{g}");
+        // A 30°: todas con esa pendiente; nada sale del bolsillo compensado y no queda nada sin barrer.
+        for grados in [30, 45, 120] {
+            let (g, v) = vaciado(OpcionesVaciado { angulo: n(grados), ..base }, n(2), Q64::CERO, Q64::CERO);
+            let l = largas(&v);
+            let t = (grados as f64).to_radians();
+            assert!(l.len() > 10, "{grados}°:\n{g}");
+            for m in &l {
+                let (a, b) = (m.tramo.inicio(), m.tramo.fin());
+                let (dx, dy) = (num(b.x) - num(a.x), num(b.y) - num(a.y));
+                let cruz = (dx * t.sin() - dy * t.cos()) / (dx * dx + dy * dy).sqrt();
+                // El programa va con milésimas: en 5 mm o más, a lo sumo 3·10⁻⁴ de desvío.
+                assert!(cruz.abs() < 5e-4, "{grados}°: fila fuera de pendiente {a:?} → {b:?}");
+            }
+            let tol = 1e-6;
+            let cv = corte(&v);
+            assert!(cv.iter().all(|m| { let c = m.tramo.caja(); num(c.min.x) >= 3.0 - tol && num(c.max.x) <= 57.0 + tol && num(c.min.y) >= 3.0 - tol && num(c.max.y) <= 37.0 + tol }), "{grados}°: adentro");
+            // Cada punto del bolsillo que la fresa alcanza (a un radio o menos del bolsillo
+            // compensado: las esquinas vivas no) queda a un radio o menos de alguna recta cortada.
+            let rectas: Vec<(f64, f64, f64, f64)> = cv.iter().map(|m| (num(m.tramo.inicio().x), num(m.tramo.inicio().y), num(m.tramo.fin().x), num(m.tramo.fin().y))).collect();
+            let mut y: f64 = 0.25;
+            while y < 40.0 {
+                let mut x: f64 = 0.25;
+                while x < 60.0 {
+                    let (fx, fy) = ((3.0 - x).max(x - 57.0).max(0.0), (3.0 - y).max(y - 37.0).max(0.0));
+                    if fx * fx + fy * fy > 9.0 - 1e-3 {
+                        x += 0.5;
+                        continue;
+                    }
+                    let d = rectas.iter().map(|&(ax, ay, bx, by)| {
+                        let (vx, vy) = (bx - ax, by - ay);
+                        let l2 = vx * vx + vy * vy;
+                        let u = if l2 > 0.0 { (((x - ax) * vx + (y - ay) * vy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                        ((x - ax - u * vx).powi(2) + (y - ay - u * vy).powi(2)).sqrt()
+                    }).fold(f64::MAX, f64::min);
+                    assert!(d <= 3.0 + 1e-3, "{grados}°: queda sin barrer ({x}, {y}): {d}");
+                    x += 0.5;
+                }
+                y += 0.5;
+            }
+        }
+        // Con una isla y a 45°: ningún punto de corte entra en la isla compensada.
+        let (mut e, _) = desde_dxf(
+            "  0\nLWPOLYLINE\n 90\n4\n 70\n1\n 10\n0\n 20\n0\n 10\n60\n 20\n0\n 10\n60\n 20\n40\n 10\n0\n 20\n40\n\
+             \x20 0\nCIRCLE\n 10\n30\n 20\n20\n 40\n5\n",
+        );
+        let p = ParametrosCorte { profundidad: n(2), paso_z: Q64::CERO, vaciado: OpcionesVaciado { angulo: n(45), ..base }, ..ParametrosCorte::default() };
+        let mut c = [Contorno { ini: 0, n: 0, cerrado: false, profundidad: 0 }; 16];
+        let mut g = String::new();
+        let mut w = escritor(|l: &[u8]| g.push_str(core::str::from_utf8(l).unwrap()), p.decimales);
+        vaciar(&mut e, &mut c, &p, &mut w).unwrap();
+        drop(w);
+        let mut v = Vec::new();
+        recorrer(g.as_bytes(), Punto3::ORIGEN, Q64::CERO, |m| v.push(*m)).unwrap();
+        for m in corte(&v) {
+            for f in [m.tramo.inicio(), m.tramo.fin()] {
+                let d = ((num(f.x) - 30.0).powi(2) + (num(f.y) - 20.0).powi(2)).sqrt();
+                assert!(d >= 8.0 - 5e-3, "toca la isla: {f:?}\n{g}");
+            }
+        }
+    }
+
+    #[test]
     fn cajera_en_espiral_cubre_todo_sin_morder() {
         // Bolsillo 60×40 con una isla Ø10 en (30, 20); fresa de 6, 2 mm de una pasada.
         let dxf = "  0\nLWPOLYLINE\n 90\n4\n 70\n1\n 10\n0\n 20\n0\n 10\n60\n 20\n0\n 10\n60\n 20\n40\n 10\n0\n 20\n40\n  0\nCIRCLE\n 10\n30\n 20\n20\n 40\n5\n";
@@ -1927,9 +2119,9 @@ mod tests {
             }
             // Todo el bolsillo barrido: cada punto de la grilla queda a menos de 3 de algún corte.
             let mut sin_cortar = 0;
-            let mut y = 0.25;
+            let mut y: f64 = 0.25;
             while y < 40.0 {
-                let mut x = 0.25;
+                let mut x: f64 = 0.25;
                 while x < 60.0 {
                     if isla(x, y) > 0.05 {
                         let cerca = pts.iter().any(|&(px, py)| (px - x).powi(2) + (py - y).powi(2) <= 9.0 + 1e-6);
@@ -2051,9 +2243,9 @@ mod tests {
             assert!(ymax + 3.0 >= 43.0 - 1e-3, "el filo pasa el borde abierto: centro hasta y = {ymax}");
             // Todo el interior barrido (salvo los dos rincones de abajo, que una fresa redonda no alcanza).
             let mut sin = 0;
-            let mut y = 0.25;
+            let mut y: f64 = 0.25;
             while y < 40.0 {
-                let mut x = 0.25;
+                let mut x: f64 = 0.25;
                 while x < 60.0 {
                     sin += !pts.iter().any(|&(px, py)| (px - x).powi(2) + (py - y).powi(2) <= 9.0 + 1e-6) as u32;
                     x += 0.5;

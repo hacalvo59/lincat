@@ -1,11 +1,12 @@
 //! La hoja de los parámetros de corte del contorno y del grabado: el sentido y los puentes; el
 //! grabado, el ancho de la línea; el contorno, la compensación, las pasadas (sobremetales,
-//! desbaste, acabado, paso Z), el chaflán 2D y el acabado solo al fondo.
+//! desbaste, acabado, paso Z), el chaflán 2D, el acabado solo al fondo y las esquinas de afuera
+//! (redondeadas o vivas).
 
 use super::hoja::{casilla, chico, chico_a_la_izquierda, desplegable, etiqueta, linea, Hoja};
 use super::{VentanaOperacion, POS_CONTORNO, SENTIDOS};
 use crate::config::TextoFijo;
-use cam_biblioteca::generador::{Sentido, TIPOS_COMPENSACION};
+use cam_biblioteca::generador::{Sentido, ESQUINAS, TIPOS_COMPENSACION};
 use cam_biblioteca::proceso::TipoOperacion;
 use rustgraph_catalogo::variante;
 use rustgraph_interfaz::capas::Renglones;
@@ -13,7 +14,7 @@ use rustgraph_logica::{Relaciones, TensorWidget};
 use motor::q64::Q64;
 use motor::Rect;
 
-pub(super) const N: usize = 38;
+pub(super) const N: usize = 40;
 
 pub(super) mod fila {
     pub const SENTIDO_NOMBRE: u8 = 0;
@@ -42,6 +43,8 @@ pub(super) mod fila {
     pub const CHAFLAN_AYUDA: u8 = 35;
     pub const SOLO_AL_FONDO: u8 = 36;
     pub const SOLO_AL_FONDO_NOMBRE: u8 = 37;
+    pub const ESQUINAS_NOMBRE: u8 = 38;
+    pub const ESQUINAS: u8 = 39;
 }
 
 pub(super) const CAMPOS_HOJA: [(usize, u8); 13] = [
@@ -60,7 +63,7 @@ pub(super) const CAMPOS_HOJA: [(usize, u8); 13] = [
     (28, fila::PUNTA),
 ];
 
-const FUNCIONES: [&str; 4] = ["sentido_contorno", "compensacion", "chaflan", "solo_al_fondo"];
+const FUNCIONES: [&str; 5] = ["sentido_contorno", "compensacion", "chaflan", "solo_al_fondo", "esquinas"];
 const CONDICIONES: [&str; 3] = ["grabado", "contorno", "chaflan"];
 
 const AYUDA_PUENTES: &str = "por pieza, en los contornos pasantes";
@@ -107,6 +110,8 @@ static TABLA: Relaciones<N, 0> = {
     assert!(etiqueta(&mut r, AYUDA_CHAFLAN, variante::TENUE, "chaflan") == fila::CHAFLAN_AYUDA);
     assert!(casilla(&mut r, "solo_al_fondo", "contorno") == fila::SOLO_AL_FONDO);
     assert!(etiqueta(&mut r, "solo al fondo", variante::TENUE, "contorno") == fila::SOLO_AL_FONDO_NOMBRE);
+    assert!(etiqueta(&mut r, "Esquinas", variante::TENUE, "contorno") == fila::ESQUINAS_NOMBRE);
+    assert!(desplegable(&mut r, "Esquinas", "esquinas", "contorno") == fila::ESQUINAS);
     r
 };
 
@@ -164,6 +169,9 @@ pub(super) fn lugares(v: &VentanaOperacion) -> [(u8, Rect); N] {
     let f = v.rect_solo_al_fondo();
     l[36] = (fila::SOLO_AL_FONDO, f);
     l[37] = (fila::SOLO_AL_FONDO_NOMBRE, chico(f.right() as i32 + 8, f.y + 2, "solo al fondo"));
+    let e = v.rect_esquinas();
+    l[38] = (fila::ESQUINAS_NOMBRE, chico(e.x - 120, e.y + 6, "Esquinas"));
+    l[39] = (fila::ESQUINAS, e);
     l
 }
 
@@ -174,6 +182,7 @@ impl Renglones for Opciones {
         let t = match e {
             fila::SENTIDO => SENTIDOS.get(k).map(|s| s.1),
             fila::COMPENSACION => TIPOS_COMPENSACION.get(k).map(|c| c.nombre()),
+            fila::ESQUINAS => ESQUINAS.get(k).map(|e| e.nombre()),
             _ => None,
         };
         t.unwrap_or("")
@@ -185,6 +194,7 @@ pub(super) fn sincronizar(v: &mut VentanaOperacion) {
     let h = &mut v.contorno;
     h.elegir(fila::SENTIDO, SENTIDOS.len(), (o.sentido == Sentido::Convencional) as usize);
     h.elegir(fila::COMPENSACION, TIPOS_COMPENSACION.len(), TIPOS_COMPENSACION.iter().position(|c| *c == o.contorno.compensacion).unwrap_or(0));
+    h.elegir(fila::ESQUINAS, ESQUINAS.len(), ESQUINAS.iter().position(|e| *e == o.contorno.esquinas).unwrap_or(0));
     h.marcar(fila::CHAFLAN, o.contorno.chaflan.is_some());
     h.marcar(fila::SOLO_AL_FONDO, o.contorno.acabado_solo_al_fondo);
 }
@@ -198,6 +208,10 @@ pub(super) fn ejecutar(v: &mut VentanaOperacion, nombre: &str) -> bool {
         "compensacion" => {
             let c = TIPOS_COMPENSACION[v.contorno.indice(fila::COMPENSACION).min(TIPOS_COMPENSACION.len() - 1)];
             v.op_mut().op.contorno.compensacion = c;
+        }
+        "esquinas" => {
+            let e = ESQUINAS[v.contorno.indice(fila::ESQUINAS).min(ESQUINAS.len() - 1)];
+            v.op_mut().op.contorno.esquinas = e;
         }
         "chaflan" => {
             let ancho = Q64::leer(super::sin_coma(v.texto(27).como_str()).como_bytes()).filter(|v| *v > Q64::CERO).unwrap_or(Q64::UNO);

@@ -5175,6 +5175,66 @@ fn agujeros_elegidos_a_mano_y_de_otra_operacion() {
 }
 
 #[test]
+fn fresado_circular_con_agujeros_elegidos_a_mano() {
+    use crate::gestor::huella_punto;
+    use crate::trayectorias::AccionTray;
+    use cam_biblioteca::proceso::TipoOperacion;
+    let mut a = app_trabajo(120, 80, 18);
+    assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
+    // Dos de Ø10 a los costados y uno de Ø16 en el medio.
+    let mut todos = agujeros_en_sketch(&mut a, &[(20, 20), (100, 20)], 100);
+    todos.extend(agujeros_en_sketch(&mut a, &[(60, 20)], 160));
+    assert!(maquinar(&mut a, &todos, TipoExtrusion::Corte, 4));
+    a.ejecutar(id::MAQUINA_ROUTER);
+    let g = a.gestor.as_ref().unwrap();
+    let i = (0..g.ops().len()).find(|&i| g.ops()[i].op.profundidad == cam_biblioteca::proceso::Profundidad::Fija(Q64::de_entero(4))).expect("la operación de los agujeros");
+    {
+        let o = a.gestor.as_mut().unwrap().op_mut(i).unwrap();
+        o.op.tipo = TipoOperacion::FresadoCircular;
+        o.tipo_manual = true; // como al elegirlo en la página Tipo
+        o.op.agujeros.diametro = Q64::CERO; // el del círculo del dibujo
+        // A mano: el de la derecha y el del medio (el de la izquierda no).
+        assert!(o.agujeros.alternar(huella_punto(motor::q64::Punto2::de_enteros(100, 20))));
+        assert!(o.agujeros.alternar(huella_punto(motor::q64::Punto2::de_enteros(60, 20))));
+    }
+    // La página Geometría vale ahora para el fresado circular (y dice «fresan»).
+    {
+        let capturas = std::env::var("CAPTURAS").unwrap_or_else(|_| "/tmp".into());
+        let mut pant = Pantalla_::nueva();
+        a.accion_trayectorias(AccionTray::Editar(i as u8, crate::dialogo_operacion::Pagina::Geometria));
+        assert_eq!(a.modal, Modal::Operacion);
+        a.dibujar(&pant.s(), 0);
+        rustgraph_png::guardar_surface_png(&format!("{capturas}/dialogo_geometria_circular.png"), &pant.s()).ok();
+        tecla(&mut a, codigo::ESC);
+    }
+    a.modal = Modal::Ninguno;
+    a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
+    a.modal = Modal::Ninguno;
+    let t = String::from_utf8_lossy(a.editor.texto()).into_owned();
+    // Cada uno con su diámetro: la fresa de 6 va por R2 en el de Ø10 y por R5 en el de Ø16.
+    let mut v = Vec::new();
+    cam_biblioteca::trayectoria::recorrer(t.as_bytes(), motor::q64::Punto3::ORIGEN, Q64::CERO, |m| v.push(*m)).unwrap();
+    let mut centros: Vec<(i64, i64, i64)> = v
+        .iter()
+        .filter_map(|m| match m.tramo {
+            cam_biblioteca::trayectoria::Tramo::Arco(c) => Some(((c.centro.x.0 >> 64) as i64, (c.centro.y.0 >> 64) as i64, ((c.radio * Q64::de_entero(1000)).0 >> 64) as i64)),
+            _ => None,
+        })
+        .collect();
+    centros.sort();
+    centros.dedup();
+    assert!(centros.iter().all(|c| c.0 != 20), "el de la izquierda no se fresa:\n{t}");
+    assert!(centros.iter().any(|c| c.0 == 100 && c.2 == 2000), "el de la derecha, por R2: {centros:?}");
+    assert!(centros.iter().any(|c| c.0 == 60 && c.2 == 5000), "el del medio, por R5 (su Ø16): {centros:?}");
+    a.ejecutar(id::VERIFICAR);
+    assert_eq!(a.sim.choques(), crate::material::Choques::default());
+    assert!(a.sim.altura(100., 20.).unwrap() < -3.0, "el de la derecha queda hecho");
+    assert!(a.sim.altura(60. + 7.5, 20.).unwrap() < -3.0, "el del medio llega a su pared (R8)");
+    assert!(a.sim.altura(60. + 9.5, 20.).unwrap().abs() < 0.01, "y no la pasa");
+    assert!(a.sim.altura(20., 20.).unwrap().abs() < 0.01, "el de la izquierda queda sin hacer");
+}
+
+#[test]
 fn contorno_con_pasadas_laterales_y_sobremetal() {
     use crate::trayectorias::AccionTray;
     use cam_biblioteca::proceso::TipoOperacion;
@@ -5376,7 +5436,7 @@ fn cajera_con_helice_un_sentido_y_sobremetal() {
         sobremetal_pared: Q64::de_fraccion(1, 2),
         sobremetal_piso: Q64::de_fraccion(1, 2),
         paso_z: Q64::de_entero(2),
-        opciones: cam_biblioteca::generador::OpcionesVaciado { estrategia: cam_biblioteca::generador::EstrategiaCajera::UnSentido, de_adentro: true, paso: Q64::de_entero(2), acabados: 2, separacion_acabado: Q64::de_fraccion(1, 2), acabado_solo_al_fondo: false, helice: Q64::de_entero(2), remecanizar: Q64::CERO, solape_abierta: Q64::CERO },
+        opciones: cam_biblioteca::generador::OpcionesVaciado { estrategia: cam_biblioteca::generador::EstrategiaCajera::UnSentido, de_adentro: true, paso: Q64::de_entero(2), acabados: 2, separacion_acabado: Q64::de_fraccion(1, 2), acabado_solo_al_fondo: false, helice: Q64::de_entero(2), remecanizar: Q64::CERO, solape_abierta: Q64::CERO, angulo: Q64::de_entero(30) },
         ..cam_biblioteca::proceso::ParamCajera::DE_FABRICA
     };
     {
@@ -5529,9 +5589,9 @@ fn planeado_de_la_cara_de_arriba() {
     let t = String::from_utf8_lossy(a.editor.texto()).into_owned();
     let inicio_rebaje = t.lines().position(|l| l.starts_with("(Vaciado") || l.starts_with("(Rebaje")).map_or(u32::MAX, |k| k as u32 + 1);
     a.ejecutar(id::VERIFICAR);
-    // La cara de arriba del trabajo es la del material: lo que planea cuenta como mordida
-    // contra el modelo (hasta que el stock tenga sobreespesor). Ningún rápido en material,
-    // y las mordidas tienen que ser todas del planeado (antes del rebaje).
+    // Sin sobreespesor, la cara de arriba del trabajo es la del material: lo que planea cuenta
+    // como mordida contra el modelo (ver `planeado_con_sobreespesor`). Ningún rápido en
+    // material, y las mordidas tienen que ser todas del planeado (antes del rebaje).
     let ch = a.sim.choques();
     assert_eq!(ch.rapidos, 0, "{ch:?}");
     assert!(ch.primera_linea.is_none_or(|l| l < inicio_rebaje), "{ch:?}");
@@ -5541,6 +5601,58 @@ fn planeado_de_la_cara_de_arriba() {
         assert!((z + 0.5).abs() < 0.02, "cara planeada en ({x}, {y}): {z}");
     }
     assert!((a.sim.altura(60., 40.).unwrap() + 5.).abs() < 0.05, "el rebaje");
+}
+
+#[test]
+fn planeado_con_sobreespesor() {
+    use crate::trayectorias::AccionTray;
+    use cam_biblioteca::proceso::TipoOperacion;
+    let mut a = app_trabajo(120, 80, 18);
+    assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
+    let r = rect_en_sketch(&mut a, 30, 20, 90, 60);
+    assert!(maquinar(&mut a, &[r], TipoExtrusion::Corte, 5));
+    a.ejecutar(id::MAQUINA_ROUTER);
+    // El material sobra 1,5 mm arriba de la pieza: sin planeado, eso queda (se ve en azul) y
+    // los rápidos al plano de avance (1 mm sobre la pieza) entran en él: choques de verdad.
+    a.gestor.as_mut().unwrap().stock.sobreespesor = Q64::de_fraccion(3, 2);
+    a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
+    a.modal = Modal::Ninguno;
+    a.ejecutar(id::VERIFICAR);
+    let ch = a.sim.choques();
+    assert!(ch.rapidos > 0 && ch.mordidas == 0, "los rápidos entran en lo que sobra: {ch:?}");
+    // Sobra toda la cara menos la cajera: 120 × 80 − 60 × 40 = 7200 mm².
+    let sobra = a.sim.sobrante().expect("compara con la pieza");
+    assert!(sobra.area > Q64::de_entero(7000), "queda el sobreespesor: {sobra:?}");
+    assert!((a.sim.altura(10., 10.).unwrap() - 1.5).abs() < 0.02, "el bloque arranca a +1,5");
+    // El planeado nuevo va desde arriba del material hasta la cara de la pieza.
+    a.ejecutar(id::PLANEADO);
+    let g = a.gestor.as_ref().unwrap();
+    assert_eq!(g.ops()[0].op.tipo, TipoOperacion::Planeado);
+    let z = g.alturas_resueltas(0);
+    assert_eq!((z[3], z[4]), (Some(Q64::de_fraccion(3, 2)), Some(Q64::CERO)), "tope en el stock, fondo en la pieza");
+    a.panel_tray.elegidas = 0;
+    a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
+    assert!(!a.texto_modal().unwrap_or("").contains("No se pudo"), "{:?}", a.texto_modal());
+    a.modal = Modal::Ninguno;
+    a.ejecutar(id::VERIFICAR);
+    // Ahora el planeado no muerde: no hay ningún choque y no sobra nada arriba.
+    assert_eq!(a.sim.choques(), crate::material::Choques::default());
+    // Solo las esquinas vivas de la cajera, que ninguna fresa redonda alcanza.
+    let sobra = a.sim.sobrante().expect("compara con la pieza");
+    assert!(sobra.area < Q64::de_entero(30), "{sobra:?}");
+    for (x, y) in [(0.3, 0.3), (119.7, 79.7), (60., 10.), (10., 40.)] {
+        let z = a.sim.altura(x, y).unwrap();
+        assert!(z.abs() < 0.02, "cara planeada a z = 0 en ({x}, {y}): {z}");
+    }
+    assert!((a.sim.altura(60., 40.).unwrap() + 5.).abs() < 0.05, "el rebaje");
+    // Si cambia el sobreespesor, el planeado lo sigue (sus alturas están atadas al stock).
+    a.gestor.as_mut().unwrap().stock.sobreespesor = Q64::UNO;
+    let z = a.gestor.as_ref().unwrap().alturas_resueltas(0);
+    assert_eq!((z[3], z[4]), (Some(Q64::UNO), Some(Q64::CERO)));
+    // Se guarda en el archivo del gestor y vuelve.
+    let mut texto = Vec::new();
+    a.gestor.as_ref().unwrap().escribir(|l: &[u8]| texto.extend_from_slice(l));
+    assert!(String::from_utf8_lossy(&texto).contains("stock.sobreespesor = 1\n"));
 }
 
 #[test]

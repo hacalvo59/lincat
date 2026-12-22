@@ -1,7 +1,7 @@
 //! La hoja de los parámetros de corte de la cajera (el vaciado): el sentido, la estrategia (la
 //! espiral, de adentro hacia afuera si se quiere), los sobremetales, el paso, el acabado, el paso
 //! Z, la hélice de entrada, el remecanizado (con el diámetro de la anterior) y el solape del
-//! lado abierto.
+//! lado abierto. En zigzag y un sentido, el ángulo de las filas (al lado de la estrategia).
 
 use super::hoja::{boton, casilla, chico, chico_a_la_izquierda, desplegable, etiqueta, linea, renglon, texto_app, Hoja};
 use super::{VentanaOperacion, POS_CAJERA, SENTIDOS};
@@ -14,7 +14,7 @@ use rustgraph_interfaz::capas::Renglones;
 use rustgraph_logica::{Relaciones, TensorWidget};
 use motor::Rect;
 
-pub(super) const N: usize = 37;
+pub(super) const N: usize = 39;
 
 pub(super) mod fila {
     pub const SENTIDO_NOMBRE: u8 = 0;
@@ -40,9 +40,12 @@ pub(super) mod fila {
     pub const AYUDA_SOLAPE: u8 = 34;
     pub const SOLO_AL_FONDO: u8 = 35;
     pub const SOLO_AL_FONDO_NOMBRE: u8 = 36;
+    pub const ANGULO_NOMBRE: u8 = 37;
+    /// El campo 54: el ángulo de las filas (solo en zigzag y un sentido).
+    pub const ANGULO: u8 = 38;
 }
 
-pub(super) const CAMPOS_HOJA: [(usize, u8); 11] = [
+pub(super) const CAMPOS_HOJA: [(usize, u8); 12] = [
     (29, fila::CAMPOS),
     (30, fila::CAMPOS + 1),
     (31, fila::CAMPOS + 2),
@@ -54,10 +57,11 @@ pub(super) const CAMPOS_HOJA: [(usize, u8); 11] = [
     (37, fila::CAMPOS + 8),
     (41, fila::REMECANIZAR),
     (42, fila::SOLAPE),
+    (54, fila::ANGULO),
 ];
 
 const FUNCIONES: [&str; 5] = ["sentido_cajera", "estrategia_cajera", "de_adentro", "de_la_anterior", "solo_al_fondo_cajera"];
-const CONDICIONES: [&str; 2] = ["espiral", "dinamico"];
+const CONDICIONES: [&str; 3] = ["espiral", "dinamico", "filas"];
 const TEXTOS: [&str; 2] = ["paso", "ayuda_paso"];
 
 const DE_ADENTRO: &str = "de adentro hacia afuera (el paso no pasa de 0,95 × el radio)";
@@ -65,6 +69,7 @@ const DINAMICO: &str = "de adentro hacia afuera; la última vuelta va al borde";
 /// Los renglones (el segundo lo da la app: cambia con la estrategia).
 const RENGLONES: [&str; 8] = ["Sobremetal en la pared (mm)", "", "Vueltas de acabado", "Paso Z (mm)", "Pasadas de acabado en Z", "Hélice de entrada (radio, mm)", "Remecanizar (Ø anterior, mm)", "Solape del lado abierto (mm)"];
 const COLUMNA: [(usize, &str); 3] = [(30, "en el piso"), (33, "separadas"), (36, "de")];
+const TEXTO_ANGULO: &str = "ángulo de las filas (°)";
 const AYUDA_PASO_Z: &str = "0 = el de la herramienta";
 const AYUDA_HELICE: &str = "0 = entra en rampa por la fila; si no entra, se achica";
 const AYUDA_REMECANIZAR: &str = "0 = cajera común; si no, solo lo que la anterior no alcanzó";
@@ -105,6 +110,8 @@ static TABLA: Relaciones<N, 0> = {
     assert!(etiqueta(&mut r, AYUDA_SOLAPE, variante::TENUE, "") == fila::AYUDA_SOLAPE);
     assert!(casilla(&mut r, "solo_al_fondo_cajera", "") == fila::SOLO_AL_FONDO);
     assert!(etiqueta(&mut r, "solo al fondo", variante::TENUE, "") == fila::SOLO_AL_FONDO_NOMBRE);
+    assert!(etiqueta(&mut r, TEXTO_ANGULO, variante::TENUE, "filas") == fila::ANGULO_NOMBRE);
+    assert!(linea(&mut r, "filas") == fila::ANGULO);
     r
 };
 
@@ -118,7 +125,8 @@ fn estrategia(v: &VentanaOperacion) -> EstrategiaCajera {
 
 pub(super) fn condiciones(v: &VentanaOperacion) -> u128 {
     let e = estrategia(v);
-    (e == EstrategiaCajera::Espiral) as u128 | ((e == EstrategiaCajera::Dinamico) as u128) << 1
+    let filas = matches!(e, EstrategiaCajera::Zigzag | EstrategiaCajera::UnSentido);
+    (e == EstrategiaCajera::Espiral) as u128 | ((e == EstrategiaCajera::Dinamico) as u128) << 1 | (filas as u128) << 2
 }
 
 pub(super) fn lugares(v: &VentanaOperacion) -> [(u8, Rect); N] {
@@ -160,6 +168,9 @@ pub(super) fn lugares(v: &VentanaOperacion) -> [(u8, Rect); N] {
     let f = v.rect_solo_al_fondo_cajera();
     l[35] = (fila::SOLO_AL_FONDO, f);
     l[36] = (fila::SOLO_AL_FONDO_NOMBRE, chico(f.right() as i32 + 8, f.y + 2, "solo al fondo"));
+    let g = v.rect_campo_texto(54);
+    l[37] = (fila::ANGULO_NOMBRE, chico_a_la_izquierda(g.x - 12, g.y + 6, TEXTO_ANGULO));
+    l[38] = (fila::ANGULO, g);
     l
 }
 

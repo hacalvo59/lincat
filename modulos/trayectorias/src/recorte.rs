@@ -11,6 +11,7 @@
 //! escalares van en 256 bits (`Ancho`, unidades de 2⁻¹²⁸ mm²): exactos, sin redondeo.
 
 use dibujo::contorno::{Contorno, Elemento, Figura};
+use crate::generador::Esquinas;
 use motor::q64::{Ancho, Punto2, Q64};
 
 /// Lo que se perdona al medir contra el radio (mm): la tolerancia de unión del dibujo.
@@ -537,7 +538,10 @@ fn cruce_vecino(cand: &Figura, vecino: &Figura, punta: Q64) -> Option<Q64> {
 /// Compensa un contorno cerrado `d` a la izquierda (d < 0: derecha) dejando
 /// solo lo que no muerde ningún borde. Entrega los trozos en el orden del
 /// contorno y devuelve cuántas figuras quedaron sin alcanzar.
-pub(crate) fn compensar(contorno: &[Elemento], bordes: &Bordes, d: Q64, poner: &mut impl FnMut(Figura)) -> Result<u32, Falla> {
+/// En las esquinas que abren (las de afuera del camino), `esquinas` dice si la
+/// fresa da la vuelta con un arco o sigue derecho hasta que las dos rectas se
+/// cruzan (esquina viva).
+pub(crate) fn compensar(contorno: &[Elemento], bordes: &Bordes, d: Q64, esquinas: Esquinas, poner: &mut impl FnMut(Figura)) -> Result<u32, Falla> {
     let (n, radio) = (contorno.len(), d.abs());
     let casi_nada = q(1, 1_000_000);
     let mut sin_alcanzar = 0;
@@ -592,29 +596,108 @@ pub(crate) fn compensar(contorno: &[Elemento], bordes: &Bordes, d: Q64, poner: &
         }
         // El redondeo de la esquina con la figura siguiente (si abre hacia ese lado).
         if giro.abs() > q(1, 1_000_000) && mismo_signo(giro, -d) {
-            let t = tangente(&o, Q64::UNO).izquierda();
-            let normal = if d > Q64::CERO { t } else { -t };
-            let esquina = Figura::Arco { c: en(&o, Q64::UNO), r: radio, ang: normal.angulo(), barrido: giro };
-            partes_validas(&esquina, bordes, radio, poner, DIVISIONES)?;
+            let lado = |t: Punto2| if d > Q64::CERO { t.izquierda() } else { -t.izquierda() };
+            let normal = lado(tangente(&o, Q64::UNO));
+            if esquinas.redondea(giro) {
+                let esquina = Figura::Arco { c: en(&o, Q64::UNO), r: radio, ang: normal.angulo(), barrido: giro };
+                partes_validas(&esquina, bordes, radio, poner, DIVISIONES)?;
+            } else {
+                // Viva: las dos rectas tangentes siguen hasta cruzarse, a r / cos(giro/2) de la esquina.
+                let (n1, n2) = (normal.normalizar(), lado(tangente(&figura(j), Q64::CERO)).normalizar());
+                let (c1, c2) = (en(&o, Q64::UNO), en(&figura(j), Q64::CERO));
+                let punta = c1 + (n1 + n2).escalar(radio / (Q64::UNO + n1.punto(&n2)));
+                for tramo in [Figura::Linea { a: c1 + n1.escalar(radio), b: punta }, Figura::Linea { a: punta, b: c2 + n2.escalar(radio) }] {
+                    partes_validas(&tramo, bordes, radio, poner, DIVISIONES)?;
+                }
+            }
         }
     }
     Ok(sin_alcanzar)
 }
 
+/// El giro de las filas del zigzag. Las cuentas de la fila se hacen en el marco
+/// girado (allí la fila es y = cte) y sus extremos vuelven al dibujo: el dibujo no
+/// se toca. Sin giro los puntos pasan tal cual (el zigzag de siempre, bit a bit), y
+/// los giros de 90°, 180° y 270° son exactos.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Giro {
+    cos: Q64,
+    sin: Q64,
+}
+
+impl Giro {
+    pub const NINGUNO: Giro = Giro { cos: Q64::UNO, sin: Q64::CERO };
+
+    /// El giro de `grados` (hacia la izquierda, desde +X). Seno y coseno se sacan una vez.
+    pub fn de_grados(grados: Q64) -> Giro {
+        let vuelta = Q64::de_entero(360);
+        let g = grados - vuelta.mul(Q64::de_entero((grados / vuelta).piso()));
+        let cuarto = Q64::de_entero(90);
+        let (sin, cos) = if g == Q64::CERO {
+            (Q64::CERO, Q64::UNO)
+        } else if g == cuarto {
+            (Q64::UNO, Q64::CERO)
+        } else if g == cuarto + cuarto {
+            (Q64::CERO, -Q64::UNO)
+        } else if g == cuarto + cuarto + cuarto {
+            (-Q64::UNO, Q64::CERO)
+        } else {
+            (g.mul(Q64::PI) / Q64::de_entero(180)).sin_cos()
+        };
+        Giro { cos, sin }
+    }
+
+    fn hay(self) -> bool {
+        self != Giro::NINGUNO
+    }
+
+    /// Del dibujo al marco girado.
+    pub fn al_marco(self, p: Punto2) -> Punto2 {
+        if !self.hay() {
+            return p;
+        }
+        Punto2::new(self.cos.mul(p.x) + self.sin.mul(p.y), self.cos.mul(p.y) - self.sin.mul(p.x))
+    }
+
+    /// Del marco girado al dibujo.
+    pub fn al_dibujo(self, p: Punto2) -> Punto2 {
+        if !self.hay() {
+            return p;
+        }
+        Punto2::new(self.cos.mul(p.x) - self.sin.mul(p.y), self.sin.mul(p.x) + self.cos.mul(p.y))
+    }
+
+    /// El alto (mínimo y máximo de y en el marco) de una caja del dibujo.
+    fn alto(self, m: [Q64; 4]) -> (Q64, Q64) {
+        if !self.hay() {
+            return (m[1], m[3]);
+        }
+        let (mut lo, mut hi) = (Q64::MAX, Q64::MIN);
+        for (x, y) in [(m[0], m[1]), (m[2], m[1]), (m[2], m[3]), (m[0], m[3])] {
+            let v = self.al_marco(Punto2::new(x, y)).y;
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+        (lo, hi)
+    }
+}
+
 /// Tramos de la fila `y` por donde puede ir el centro de la fresa: dentro de
 /// la región (par-impar) y a un radio o más de sus bordes, entre `x.0` y `x.1`,
 /// en el sentido de la pasada. Si son más de los que entran, va por mitades.
-pub(crate) fn fila(bordes: &Bordes, y: Q64, radio: Q64, x: (Q64, Q64), adelante: bool, poner: &mut dyn FnMut(Q64, Q64)) -> Result<(), Falla> {
-    fila_en(bordes, y, radio, x, adelante, poner, DIVISIONES)
+/// La fila es la del marco girado por `giro` (y, x y los tramos, en ese marco).
+pub(crate) fn fila(bordes: &Bordes, giro: Giro, y: Q64, radio: Q64, x: (Q64, Q64), adelante: bool, poner: &mut dyn FnMut(Q64, Q64)) -> Result<(), Falla> {
+    fila_en(bordes, giro, y, radio, x, adelante, poner, DIVISIONES)
 }
 
-fn fila_en(bordes: &Bordes, y: Q64, radio: Q64, x: (Q64, Q64), adelante: bool, poner: &mut dyn FnMut(Q64, Q64), divisiones: u32) -> Result<(), Falla> {
-    match fila_de_una(bordes, y, radio, x, adelante, poner) {
+#[allow(clippy::too_many_arguments)]
+fn fila_en(bordes: &Bordes, giro: Giro, y: Q64, radio: Q64, x: (Q64, Q64), adelante: bool, poner: &mut dyn FnMut(Q64, Q64), divisiones: u32) -> Result<(), Falla> {
+    match fila_de_una(bordes, giro, y, radio, x, adelante, poner) {
         Err(Falla::Lleno) if divisiones > 0 => {
             let m = (x.0 + x.1).mul(Q64::MEDIO);
             let (a, b) = if adelante { ((x.0, m), (m, x.1)) } else { ((m, x.1), (x.0, m)) };
-            fila_en(bordes, y, radio, a, adelante, poner, divisiones - 1)?;
-            fila_en(bordes, y, radio, b, adelante, poner, divisiones - 1)
+            fila_en(bordes, giro, y, radio, a, adelante, poner, divisiones - 1)?;
+            fila_en(bordes, giro, y, radio, b, adelante, poner, divisiones - 1)
         }
         otro => otro,
     }
@@ -626,20 +709,29 @@ fn x_en(p: Punto2, q: Punto2, y: Q64) -> Q64 {
 }
 
 #[inline(never)]
-fn fila_de_una(bordes: &Bordes, y: Q64, radio: Q64, (desde, hasta): (Q64, Q64), adelante: bool, poner: &mut dyn FnMut(Q64, Q64)) -> Result<(), Falla> {
+fn fila_de_una(bordes: &Bordes, giro: Giro, y: Q64, radio: Q64, (desde, hasta): (Q64, Q64), adelante: bool, poner: &mut dyn FnMut(Q64, Q64)) -> Result<(), Falla> {
     let mut libres = [(Q64::CERO, Q64::CERO); MAX_INTERVALOS];
     // Los cruces a la izquierda de la ventana solo cambian el par-impar.
     let mut adentro = false;
-    let banda = [Q64::MIN, y, Q64::MAX, y];
+    // La zona del dibujo que toca la fila: girada, la recta entera para el par-impar
+    // (cruza todo) y la caja del tramo de la ventana para el radio.
+    let (banda, ventana) = if giro.hay() {
+        let (p, q) = (giro.al_dibujo(Punto2::new(desde, y)), giro.al_dibujo(Punto2::new(hasta, y)));
+        ([Q64::MIN, Q64::MIN, Q64::MAX, Q64::MAX], [p.x.min(q.x), p.y.min(q.y), p.x.max(q.x), p.y.max(q.y)])
+    } else {
+        let b = [Q64::MIN, y, Q64::MAX, y];
+        (b, b)
+    };
     let mut xs = [Q64::CERO; 2 * MAX_INTERVALOS];
     let mut n = 0usize;
     let mut lleno = false;
     bordes.cada_cerca(banda, FLECHA, &mut |f| {
-        let m = caja(f);
-        if m[1] - FLECHA > y || m[3] + FLECHA < y {
+        let (bajo, alto) = giro.alto(caja(f));
+        if bajo - FLECHA > y || alto + FLECHA < y {
             return true;
         }
         cuerdas(f, &mut |a, b| {
+            let (a, b) = (giro.al_marco(a), giro.al_marco(b));
             if (a.y > y) != (b.y > y) {
                 let x = x_en(a, b, y);
                 if x < desde {
@@ -682,12 +774,13 @@ fn fila_de_una(bordes: &Bordes, y: Q64, radio: Q64, (desde, hasta): (Q64, Q64), 
         adentro = !adentro;
     }
     let r2 = cuad(radio);
-    bordes.cada_cerca(banda, radio, &mut |f| {
-        let m = caja(f);
-        if m[1] - radio > y || m[3] + radio < y {
+    bordes.cada_cerca(ventana, radio, &mut |f| {
+        let (bajo, alto) = giro.alto(caja(f));
+        if bajo - radio > y || alto + radio < y {
             return true;
         }
         cuerdas(f, &mut |a, b| {
+            let (a, b) = (giro.al_marco(a), giro.al_marco(b));
             // Donde la recta y = cte pasa a menos de un radio de la cuerda.
             let (mut lo, mut hi) = (Q64::MAX, Q64::MIN);
             for p in [a, b] {

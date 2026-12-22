@@ -927,7 +927,7 @@ mod medir {
             let indice = Indice::nuevo(&ee);
             let bordes = Bordes { elementos: &ee, contornos: &cs[..nc], elegidos: None, indice: &indice };
             let mut k = 0;
-            compensar(&ee[..], &bordes, Q64::de_entero(3), &mut |_| k += 1).unwrap();
+            compensar(&ee[..], &bordes, Q64::de_entero(3), crate::generador::Esquinas::Todas, &mut |_| k += 1).unwrap();
         }
         let offset = ini.elapsed().as_micros() as f64 / n as f64;
         // Todo: offset + Cadena + escritura.

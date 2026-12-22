@@ -224,6 +224,9 @@ struct Avance {
     pedida: Option<u32>,
     tiempo_ms: u64,
     terminado: bool,
+    /// El movimiento en curso es el primero: sale de una posición supuesta (el cero de pieza),
+    /// no de donde está la herramienta de verdad.
+    primero: bool,
 }
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -404,6 +407,7 @@ impl<'a> SimMaterial<'a> {
                     pedida: None,
                     tiempo_ms: 0,
                     terminado: false,
+                    primero: false,
                 }
             }
         };
@@ -427,7 +431,13 @@ impl<'a> SimMaterial<'a> {
                     _ => UNO,
                 };
                 if t > av.hecho {
-                    cambio |= self.cortar(&m, av.hecho, t, &mut av);
+                    // El primer rápido sale del punto supuesto (el cero de pieza, que con
+                    // sobreespesor queda dentro del material): la máquina arranca donde esté,
+                    // así que ni corta ni choca.
+                    let supuesto = av.primero && m.movimiento.tipo == TipoMovimiento::Rapido;
+                    if !supuesto {
+                        cambio |= self.cortar(&m, av.hecho, t, &mut av);
+                    }
                     av.hecho = t;
                 }
                 if hasta.is_some_and(|h| h < fin) {
@@ -464,6 +474,7 @@ impl<'a> SimMaterial<'a> {
             }
             match siguiente {
                 Some(m) => {
+                    av.primero = av.actual.is_none();
                     av.actual = Some(m);
                     av.hecho = CERO;
                     av.choca = false;
