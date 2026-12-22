@@ -91,11 +91,13 @@ pub mod c {
     pub const SOLO_ENTIDADES: u32 = 35;
     pub const HAY_FIGURAS: u32 = 36;
     pub const UN_TEXTO: u32 = 37;
+    /// La caja del botón «Línea» de la cinta (solo la abre ese botón).
+    pub const CINTA_LINEA: u32 = 38;
 }
 
 /// Los nombres de las condiciones (bit n = la n).
-pub const CONDICIONES: [&str; 38] = [
-    "en_vista", "en_editor", "en_comando", "cara_con_bloque", "cara_de_sketch", "cara_del_bloque", "arista_con_bloque", "trabajo", "sel_3d", "cara_plana", "dos_cuerpos", "hay_arista", "pieza_3d", "hay_ocultos", "croquis", "con_bloque", "bloque_y_contorno", "sin_bloque_y_contorno", "cotas", "una_sola", "elementos", "rel_0", "rel_1", "rel_2", "rel_3", "rel_4", "rel_5", "rel_6", "rel_7", "rel_8", "rel_9", "fijar_varios", "esquinas", "contorno_con_bloque", "contorno_sin_bloque", "solo_entidades", "hay_figuras", "un_texto",
+pub const CONDICIONES: [&str; 39] = [
+    "en_vista", "en_editor", "en_comando", "cara_con_bloque", "cara_de_sketch", "cara_del_bloque", "arista_con_bloque", "trabajo", "sel_3d", "cara_plana", "dos_cuerpos", "hay_arista", "pieza_3d", "hay_ocultos", "croquis", "con_bloque", "bloque_y_contorno", "sin_bloque_y_contorno", "cotas", "una_sola", "elementos", "rel_0", "rel_1", "rel_2", "rel_3", "rel_4", "rel_5", "rel_6", "rel_7", "rel_8", "rel_9", "fijar_varios", "esquinas", "contorno_con_bloque", "contorno_sin_bloque", "solo_entidades", "hay_figuras", "un_texto", "cinta_linea",
 ];
 
 use Comando::{App, Diseno as D};
@@ -122,6 +124,16 @@ const fn rel(texto: &'static str, funcion: &'static str, a: Accion, icono: Ico, 
 
 /// Los menús del CAM, en el orden de la tabla.
 pub const MENUS: &[Menu] = &[
+    Menu {
+        nombre: "Línea",
+        si: "cinta_linea",
+        ordenes: &[
+            o("Línea", "linea", D(Accion::Herr(Herramienta::Linea)), ic::LINEA),
+            o("Línea paralela", "linea_paralela", D(Accion::Herr(Herramienta::Paralela)), ic::PARALELO).raya(),
+            o("Línea perpendicular", "linea_perpendicular", D(Accion::Herr(Herramienta::Perpendicular)), ic::PERPENDICULAR),
+            o("Línea más cercana", "linea_mas_cercana", D(Accion::Herr(Herramienta::MasCercana)), ic::LINEA),
+        ],
+    },
     Menu {
         nombre: "Vista del programa",
         si: "en_vista",

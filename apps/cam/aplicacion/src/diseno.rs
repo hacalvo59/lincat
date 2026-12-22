@@ -49,6 +49,7 @@ const SELECCION_MAX: usize = MAX_ENTIDADES;
 
 mod fuentes;
 mod herr_maquinado;
+mod lineas;
 pub use fuentes::{FuenteMaquinado, MAX_FUENTES};
 use crate::carteles;
 mod panel;
@@ -348,6 +349,11 @@ pub enum Herramienta {
     Rotar,
     Espejo,
     MatrizCircular,
+    /// Líneas especiales: la paralela a una línea por un punto, la perpendicular desde un
+    /// punto a una figura y la más cercana entre dos figuras.
+    Paralela,
+    Perpendicular,
+    MasCercana,
 }
 
 impl Herramienta {
@@ -381,6 +387,12 @@ impl Herramienta {
             (Herramienta::Recortar, _) => "Recortar: clic en el tramo que sobra (se borra hasta los cortes más cercanos).",
             (Herramienta::Texto, 0) => "Texto: clic donde empieza (sobre la línea base).",
             (Herramienta::Texto, _) => "Texto: escribí el texto; Tab pasa a la altura (mm de las mayúsculas). Enter lo pone.",
+            (Herramienta::Paralela, 0) => "Paralela: clic en la línea de referencia.",
+            (Herramienta::Paralela, _) => "Paralela: clic en el punto por donde pasa (queda atada a la referencia). Esc termina.",
+            (Herramienta::Perpendicular, 0) => "Perpendicular: clic en la línea, el círculo o el arco.",
+            (Herramienta::Perpendicular, _) => "Perpendicular: clic en el punto de donde sale (queda atada a la figura). Esc termina.",
+            (Herramienta::MasCercana, 0) => "Más cercana: clic en la primera figura (línea, círculo o arco).",
+            (Herramienta::MasCercana, _) => "Más cercana: clic en la segunda figura.",
         }
     }
 }
@@ -715,6 +727,8 @@ pub struct Diseno<'a> {
     matriz_circ: TextoFijo<32>,
     pasos: [Enganche; 3],
     n_pasos: usize,
+    /// La figura de referencia de las líneas especiales (paralela, perpendicular, más cercana).
+    ref_entidad: u16,
     seleccion: [Sel; SELECCION_MAX],
     n_sel: usize,
     capa: usize,
@@ -945,6 +959,7 @@ impl<'a> Diseno<'a> {
             matriz_circ: TextoFijo::de("6"),
             pasos: [Enganche { pos: Punto2::ORIGEN, punto: None, sobre: None, alineado: 0 }; 3],
             n_pasos: 0,
+            ref_entidad: 0,
             seleccion: [Sel::Punto(0); SELECCION_MAX],
             n_sel: 0,
             capa: 0,
@@ -3711,8 +3726,158 @@ impl<'a> Diseno<'a> {
                 self.campos.poner(TEXTO, t.como_str());
                 self.campos.enfocar(Some(TEXTO));
             }
+            (Herramienta::Paralela | Herramienta::Perpendicular | Herramienta::MasCercana, 0) => {
+                if let Some(ent) = self.figura_bajo_raton(self.herramienta == Herramienta::Paralela) {
+                    self.ref_entidad = ent;
+                    self.pasos[0] = e;
+                    self.n_pasos = 1;
+                }
+            }
+            (Herramienta::Paralela, _) => {
+                self.crear_paralela(self.ref_entidad, e);
+            }
+            (Herramienta::Perpendicular, _) => {
+                self.crear_perpendicular(self.ref_entidad, e);
+            }
+            (Herramienta::MasCercana, _) => {
+                if let Some(otra) = self.figura_bajo_raton(false) {
+                    if self.crear_mas_cercana(self.ref_entidad, otra) {
+                        self.n_pasos = 0;
+                    }
+                }
+            }
             (Herramienta::Seleccionar, _) => {}
         }
+    }
+
+    // ── Líneas especiales ───────────────────────────────────────────
+
+    /// La figura bajo el ratón: una línea (`solo_lineas`) o una línea, un círculo o un arco.
+    /// Si no hay, lo dice.
+    fn figura_bajo_raton(&mut self, solo_lineas: bool) -> Option<u16> {
+        let q = self.a_mm(self.raton.x, self.raton.y);
+        let ent = self.croquis.entidad_cercana(q, self.px_mm(ENGANCHE_PX - 2)).filter(|&e| match self.croquis.forma(e) {
+            Forma::Linea { .. } => true,
+            Forma::Circulo { .. } | Forma::Arco { .. } => !solo_lineas,
+            _ => false,
+        });
+        if ent.is_none() {
+            self.avisar(if solo_lineas { "Clic sobre una línea." } else { "Clic sobre una línea, un círculo o un arco." }, true);
+        } else {
+            // Un aviso de un clic anterior ya no vale: vuelve la indicación del paso.
+            self.aviso = TextoFijo::vacio();
+        }
+        ent
+    }
+
+    /// La figura `e` del croquis con sus medidas (las líneas especiales hacen la cuenta con ella).
+    fn figura(&self, e: u16) -> Option<lineas::Figura> {
+        let c = &*self.croquis;
+        Some(match c.forma(e) {
+            Forma::Linea { a, b } => lineas::Figura::Segmento(c.p(a), c.p(b)),
+            Forma::Circulo { c: pc, r } => lineas::Figura::Circulo(c.p(pc), r),
+            Forma::Arco { c: pc, a, b } => {
+                let centro = c.p(pc);
+                let desde = (c.p(a) - centro).angulo();
+                let barrido = croquis::angulo_positivo((c.p(b) - centro).angulo() - desde);
+                lineas::Figura::Arco { c: centro, r: c.p(a).distancia(&centro), desde, barrido: if barrido == Q64::CERO { Q64::TAU } else { barrido } }
+            }
+            _ => return None,
+        })
+    }
+
+    /// El extremo de la figura `e` que está en `pos` (para no duplicar el punto).
+    fn extremo_en(&self, e: u16, pos: Punto2) -> Option<u16> {
+        let (a, b) = self.croquis.extremos(e)?;
+        [a, b].into_iter().find(|&p| self.croquis.p(p).cerca(&pos, Q64::de_fraccion(1, 1_000_000)))
+    }
+
+    /// La paralela a la línea `r` que pasa por el punto de `e`, atada a `r`.
+    fn crear_paralela(&mut self, r: u16, e: Enganche) -> bool {
+        let Some(lineas::Figura::Segmento(a, b)) = self.figura(r) else { return false };
+        let Some((pa_pos, pb_pos)) = lineas::paralela(a, b, e.pos) else { return false };
+        if pa_pos.cerca(&a, Q64::de_fraccion(1, 1_000_000)) {
+            self.avisar("La paralela caería sobre la misma línea: clic a un costado.", true);
+            return false;
+        }
+        let capa = self.capa_actual();
+        self.intentar(
+            |c| {
+                let (Some(pa), Some(pb)) = (c.agregar_punto(pa_pos), c.agregar_punto(pb_pos)) else { return false };
+                let Some(l) = c.agregar_linea(pa, pb, capa) else { return false };
+                c.agregar_restriccion(Tipo::Paralelo { e1: r, e2: l }, Punto2::ORIGEN);
+                if let Some(q) = e.punto {
+                    c.agregar_restriccion(Tipo::EnEntidad { p: q, e: l }, Punto2::ORIGEN);
+                }
+                true
+            },
+            "Esa paralela choca con las restricciones que ya hay.",
+        )
+    }
+
+    /// La perpendicular desde el punto de `e` a la figura `r` (a una línea, o por el centro a un
+    /// círculo o un arco), atada a `r`.
+    fn crear_perpendicular(&mut self, r: u16, e: Enganche) -> bool {
+        let Some(f) = self.figura(r) else { return false };
+        let Some(pie) = lineas::perpendicular(f, e.pos) else {
+            self.avisar("Desde el centro no hay una sola perpendicular: clic en otro lado.", true);
+            return false;
+        };
+        if pie.cerca(&e.pos, Q64::de_fraccion(1, 1_000_000)) {
+            self.avisar("El punto está sobre la figura: clic afuera de ella.", true);
+            return false;
+        }
+        let capa = self.capa_actual();
+        let forma = self.croquis.forma(r);
+        self.intentar(
+            |c| {
+                let pa = match e.punto { Some(p) => p, None => match c.agregar_punto(e.pos) { Some(p) => p, None => return false } };
+                let Some(pb) = c.agregar_punto(pie) else { return false };
+                let Some(l) = c.agregar_linea(pa, pb, capa) else { return false };
+                c.agregar_restriccion(Tipo::EnEntidad { p: pb, e: r }, Punto2::ORIGEN);
+                match forma {
+                    Forma::Circulo { c: pc, .. } | Forma::Arco { c: pc, .. } => c.agregar_restriccion(Tipo::EnEntidad { p: pc, e: l }, Punto2::ORIGEN),
+                    _ => c.agregar_restriccion(Tipo::Perpendicular { e1: r, e2: l }, Punto2::ORIGEN),
+                };
+                if let (None, Some(s)) = (e.punto, e.sobre) {
+                    c.agregar_restriccion(Tipo::EnEntidad { p: pa, e: s }, Punto2::ORIGEN);
+                }
+                true
+            },
+            "Esa perpendicular choca con las restricciones que ya hay.",
+        )
+    }
+
+    /// La línea más corta entre las figuras `r1` y `r2`; sus extremos quedan sobre ellas.
+    fn crear_mas_cercana(&mut self, r1: u16, r2: u16) -> bool {
+        if r1 == r2 {
+            self.avisar("Elegí dos figuras distintas.", true);
+            return false;
+        }
+        let (Some(f1), Some(f2)) = (self.figura(r1), self.figura(r2)) else { return false };
+        let Some((p1, p2)) = lineas::mas_cercana(f1, f2) else {
+            self.avisar("Esas figuras se tocan (o tienen el mismo centro): no hay una línea más cercana.", true);
+            return false;
+        };
+        let (x1, x2) = (self.extremo_en(r1, p1), self.extremo_en(r2, p2));
+        let capa = self.capa_actual();
+        self.intentar(
+            |c| {
+                let mut punto = |existente: Option<u16>, pos: Punto2, ent: u16| -> Option<u16> {
+                    match existente {
+                        Some(p) => Some(p),
+                        None => {
+                            let p = c.agregar_punto(pos)?;
+                            c.agregar_restriccion(Tipo::EnEntidad { p, e: ent }, Punto2::ORIGEN);
+                            Some(p)
+                        }
+                    }
+                };
+                let (Some(a), Some(b)) = (punto(x1, p1, r1), punto(x2, p2, r2)) else { return false };
+                c.agregar_linea(a, b, capa).is_some()
+            },
+            "Esa línea choca con las restricciones que ya hay.",
+        )
     }
 
     fn abrir_texto(&mut self, entrada: Entrada, contenido: &str, altura: Q64) {
@@ -5956,6 +6121,9 @@ impl<'a> Diseno<'a> {
             Herramienta::Rotar => ("Rotar", ic::ROTAR),
             Herramienta::Espejo => ("Simetría", ic::ESPEJO),
             Herramienta::MatrizCircular => ("Matriz circular", ic::MATRIZ_CIRC),
+            Herramienta::Paralela => ("Línea paralela", ic::PARALELO),
+            Herramienta::Perpendicular => ("Línea perpendicular", ic::PERPENDICULAR),
+            Herramienta::MasCercana => ("Línea más cercana", ic::LINEA),
         }
     }
 
@@ -7901,6 +8069,20 @@ impl<'a> Diseno<'a> {
                     }
                     self.arco(s, a, r, a0, barrido, None, false, guia, area);
                     self.linea(s, a, ini, estilo, guia, area);
+                }
+            }
+            // Las líneas especiales: la que va a quedar, con el cursor.
+            Herramienta::Paralela => {
+                if let Some(lineas::Figura::Segmento(a, b)) = self.figura(self.ref_entidad) {
+                    if let Some((q1, q2)) = lineas::paralela(a, b, cur.pos) {
+                        self.linea(s, q1, q2, None, guia, area);
+                        self.linea(s, punto_medio(a, b), punto_medio(q1, q2), estilo, guia, area);
+                    }
+                }
+            }
+            Herramienta::Perpendicular => {
+                if let Some(pie) = self.figura(self.ref_entidad).and_then(|f| lineas::perpendicular(f, cur.pos)) {
+                    self.linea(s, cur.pos, pie, None, guia, area);
                 }
             }
             _ => {}

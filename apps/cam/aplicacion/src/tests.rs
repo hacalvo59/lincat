@@ -1437,14 +1437,47 @@ fn clic_en(a: &mut App, p: Point2D) {
 #[test]
 fn cinta_elige_herramientas_y_simula() {
     use crate::cinta::Comando;
-    use crate::diseno::{Accion, Herramienta, Plano};
+    use crate::diseno::{Herramienta, Plano};
     let mut a = app_diseno();
     a.evento(&Evento::MouseMove(Point2D::new(600, 400)));
     // Sketch → Línea: queda elegida y el panel muestra sus propiedades.
     a.cinta.pestana = crate::cinta::PESTANA_SKETCH;
     a.dibujar(&Pantalla_::nueva().s(), 0);
-    let r = a.cinta.rect_comando(Comando::Diseno(Accion::Herr(Herramienta::Linea))).expect("botón Línea");
+    let r = a.cinta.rect_comando(Comando::App(id::MENU_LINEA)).expect("botón Línea");
     clic_en(&mut a, r.centro());
+    // Se abre la caja de la línea, colgando del botón, con las especiales.
+    assert!(a.contextual.esta_abierto(), "la caja de la línea");
+    for t in ["Línea", "Línea paralela", "Línea perpendicular", "Línea más cercana"] {
+        assert!(a.contextual.tiene(t), "{t} en la caja");
+    }
+    let l = a.contextual.centro_de("Línea").unwrap();
+    assert!(l.y > r.bottom() as i32 && (l.x - r.x).abs() < 200, "debajo del botón: {l:?} {r:?}");
+    if let Ok(dir) = std::env::var("CAPTURAS") {
+        let mut pant = Pantalla_::nueva();
+        a.dibujar(&pant.s(), 0);
+        rustgraph_png::guardar_surface_png(&format!("{dir}/cinta_caja_linea.png"), &pant.s()).ok();
+    }
+    {
+        // La ayuda del botón no asoma por detrás de la caja: el cuadro no la trae (dibujarla a
+        // propósito encima cambia lo que está a la derecha de la caja).
+        let mut con = Pantalla_::nueva();
+        a.dibujar(&con.s(), 0);
+        let antes = con.px.clone();
+        a.cinta.dibujar_ayuda(&con.s(), &rustgraph_aspecto::Paleta::oscura());
+        let caja_fin = (r.x + 210) as usize;
+        let cambia = (r.bottom() as usize..r.bottom() as usize + 30)
+            .any(|y| (caja_fin..caja_fin + 150).any(|x| con.px[y * W as usize + x] != antes[y * W as usize + x]));
+        assert!(cambia, "la ayuda ya estaba en el cuadro, asomando detrás de la caja");
+    }
+    let o = a.contextual.centro_de("Línea paralela").unwrap();
+    clic_en(&mut a, o);
+    assert!(!a.contextual.esta_abierto());
+    assert_eq!(a.diseno.herramienta, Herramienta::Paralela);
+    assert!(a.comando_activo(Comando::App(id::MENU_LINEA)), "el botón, encendido con la especial");
+    tecla(&mut a, codigo::ESC);
+    clic_en(&mut a, r.centro());
+    let o = a.contextual.centro_de("Línea").unwrap();
+    clic_en(&mut a, o);
     assert_eq!(a.diseno.herramienta, Herramienta::Linea);
     assert!(a.diseno.en_comando());
     // Los planos no están en la cinta; un archivo anterior los sigue teniendo.
@@ -6150,4 +6183,118 @@ fn el_punto_de_referencia_sigue_al_cero_de_pieza() {
     let g = String::from_utf8_lossy(a.editor.texto()).into_owned();
     // La esquina del dibujo, con el cero al centro del material de 120 × 80.
     assert!(g.contains("\nG0 X-60 Y-40\n"), "{g}");
+}
+
+/// Las restricciones del croquis que son de un tipo (sin mirar los números).
+fn relaciones(a: &App, que: fn(&Tipo) -> bool) -> usize {
+    let c = &a.diseno.croquis;
+    c.vivas_restricciones().filter(|&k| que(&c.restricciones[k as usize].tipo)).count()
+}
+
+#[test]
+fn linea_paralela_con_el_raton() {
+    use crate::diseno::{Accion, Herramienta};
+    let mut a = app_diseno();
+    mover_mm(&mut a, 0, 0);
+    escribir(&mut a, "l");
+    clic_mm(&mut a, 0, 20);
+    clic_mm(&mut a, 80, 30);
+    tecla(&mut a, codigo::ESC);
+    a.diseno.accion(Accion::Herr(Herramienta::Paralela));
+    assert_eq!(a.diseno.herramienta, Herramienta::Paralela);
+    // Un clic en el vacío no es una línea: lo dice.
+    clic_mm(&mut a, 40, 80);
+    assert!(a.diseno.aviso().contains("línea"), "{}", a.diseno.aviso());
+    clic_mm(&mut a, 40, 25); // la referencia
+    assert!(a.diseno.aviso().is_empty(), "el aviso viejo se va: {}", a.diseno.aviso());
+    if let Ok(dir) = std::env::var("CAPTURAS") {
+        mover_mm(&mut a, 40, 60);
+        let pestana = a.cinta.pestana;
+        a.cinta.pestana = crate::cinta::PESTANA_SKETCH;
+        let mut pant = Pantalla_::nueva();
+        a.dibujar(&pant.s(), 0);
+        rustgraph_png::guardar_surface_png(&format!("{dir}/linea_paralela.png"), &pant.s()).ok();
+        a.cinta.pestana = pestana;
+    }
+    clic_mm(&mut a, 40, 60); // por dónde pasa
+    assert_eq!(lineas(&a), 2);
+    assert_eq!(relaciones(&a, |t| matches!(t, Tipo::Paralelo { .. })), 1, "queda atada");
+    let c = &a.diseno.croquis;
+    let nueva = c.vivos_entidades().filter(|&e| matches!(c.forma(e), Forma::Linea { .. })).last().unwrap();
+    let (p, q) = c.extremos(nueva).unwrap();
+    let (p, q) = (c.p(p), c.p(q));
+    // Corrida de costado: mismo largo y misma dirección (de 10 en Y por cada 80 en X).
+    assert!(((q - p).longitud() - Punto2::de_enteros(80, 10).longitud()).abs() < Q64::de_fraccion(1, 1000), "{p:?} {q:?}");
+    assert!((q - p).cruz(&Punto2::de_enteros(80, 10)).abs() < Q64::de_fraccion(1, 100), "{p:?} {q:?}");
+    // Sobre la misma línea, no.
+    tecla(&mut a, codigo::ESC);
+    a.diseno.accion(Accion::Herr(Herramienta::Paralela));
+    clic_mm(&mut a, 40, 25);
+    let antes = lineas(&a);
+    clic_mm(&mut a, 40, 25);
+    assert_eq!(lineas(&a), antes);
+    assert!(a.diseno.aviso().contains("misma línea"), "{}", a.diseno.aviso());
+}
+
+#[test]
+fn linea_perpendicular_con_el_raton() {
+    use crate::diseno::{Accion, Herramienta};
+    let mut a = app_diseno();
+    mover_mm(&mut a, 0, 0);
+    escribir(&mut a, "l");
+    clic_mm(&mut a, 0, 20);
+    clic_mm(&mut a, 80, 20);
+    tecla(&mut a, codigo::ESC);
+    a.diseno.accion(Accion::Herr(Herramienta::Perpendicular));
+    clic_mm(&mut a, 30, 20);
+    clic_mm(&mut a, 50, 60);
+    assert_eq!(lineas(&a), 2);
+    assert_eq!(relaciones(&a, |t| matches!(t, Tipo::Perpendicular { .. })), 1);
+    let c = &a.diseno.croquis;
+    let nueva = c.vivos_entidades().filter(|&e| matches!(c.forma(e), Forma::Linea { .. })).last().unwrap();
+    let (p, q) = c.extremos(nueva).unwrap();
+    assert!(c.p(p).cerca(&Punto2::de_enteros(50, 60), Q64::de_fraccion(1, 100)) && c.p(q).cerca(&Punto2::de_enteros(50, 20), Q64::de_fraccion(1, 100)), "{:?} {:?}", c.p(p), c.p(q));
+    // A un círculo: por el centro.
+    tecla(&mut a, codigo::ESC);
+    escribir(&mut a, "c");
+    clic_mm(&mut a, 120, 40);
+    clic_mm(&mut a, 130, 40);
+    tecla(&mut a, codigo::ESC);
+    a.diseno.accion(Accion::Herr(Herramienta::Perpendicular));
+    clic_mm(&mut a, 110, 40); // sobre el círculo
+    clic_mm(&mut a, 120, 70);
+    let c = &a.diseno.croquis;
+    let nueva = c.vivos_entidades().filter(|&e| matches!(c.forma(e), Forma::Linea { .. })).last().unwrap();
+    let (p, q) = c.extremos(nueva).unwrap();
+    assert!(c.p(q).cerca(&Punto2::de_enteros(120, 50), Q64::de_fraccion(1, 100)), "{:?} {:?}", c.p(p), c.p(q));
+}
+
+#[test]
+fn linea_mas_cercana_con_el_raton() {
+    use crate::diseno::{Accion, Herramienta};
+    let mut a = app_diseno();
+    mover_mm(&mut a, 0, 0);
+    escribir(&mut a, "l");
+    clic_mm(&mut a, 0, 0);
+    clic_mm(&mut a, 80, 0);
+    tecla(&mut a, codigo::ESC);
+    escribir(&mut a, "c");
+    clic_mm(&mut a, 40, 40);
+    clic_mm(&mut a, 50, 40);
+    tecla(&mut a, codigo::ESC);
+    a.diseno.accion(Accion::Herr(Herramienta::MasCercana));
+    clic_mm(&mut a, 20, 0);
+    // La misma figura dos veces, no.
+    clic_mm(&mut a, 20, 0);
+    assert!(a.diseno.aviso().contains("distintas"), "{}", a.diseno.aviso());
+    clic_mm(&mut a, 30, 40); // el círculo
+    assert_eq!(lineas(&a), 2);
+    let c = &a.diseno.croquis;
+    let nueva = c.vivos_entidades().filter(|&e| matches!(c.forma(e), Forma::Linea { .. })).last().unwrap();
+    let (p, q) = c.extremos(nueva).unwrap();
+    assert!(c.p(p).cerca(&Punto2::de_enteros(40, 0), Q64::de_fraccion(1, 100)) && c.p(q).cerca(&Punto2::de_enteros(40, 30), Q64::de_fraccion(1, 100)), "{:?} {:?}", c.p(p), c.p(q));
+    assert_eq!(relaciones(&a, |t| matches!(t, Tipo::EnEntidad { .. })), 2, "sus extremos quedan sobre las figuras");
+    // Deshacer la saca.
+    con_ctrl(&mut a, 44, false);
+    assert_eq!(lineas(&a), 1);
 }

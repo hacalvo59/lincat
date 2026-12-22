@@ -188,6 +188,8 @@ pub mod id {
     pub const MATERIAL: u16 = 110;
     pub const TERMINAR_SKETCH: u16 = 111;
     pub const BORRAR_SKETCH: u16 = 112;
+    /// El botón «Línea» de la cinta: abre la caja con la línea y las especiales.
+    pub const MENU_LINEA: u16 = 143;
 }
 
 const M_ARCHIVO: &[ItemMenu] = &[
@@ -2799,6 +2801,7 @@ impl<'a> App<'a> {
                 self.fijar_modo(Modo::Diseno);
                 self.diseno.abrir_material();
             }
+            id::MENU_LINEA => self.abrir_caja_linea(),
             id::TERMINAR_SKETCH => {
                 if self.diseno.en_sketch() {
                     self.diseno.terminar_sketch();
@@ -3055,12 +3058,29 @@ impl<'a> App<'a> {
         }
     }
 
+    /// La caja del botón «Línea» de la cinta, colgando debajo del botón: la línea y las
+    /// especiales (paralela, perpendicular, más cercana).
+    fn abrir_caja_linea(&mut self) {
+        let pantalla = Rect::new(0, 0, self.ancho, self.alto);
+        let p = match self.cinta.rect_comando(Comando::App(id::MENU_LINEA)) {
+            Some(r) => Point2D::new(r.x, r.bottom() as i32),
+            None => self.raton,
+        };
+        if self.contextual.llamar(p, pantalla, 1 << contextual::c::CINTA_LINEA, "Línea") == contextual::Llamado::NoEntra {
+            self.mensaje("Menú", "Las órdenes del menú no entran en la pantalla: agrandá la ventana.", true);
+        }
+    }
+
     /// ¿El botón de la cinta se ve encendido?
     fn comando_activo(&self, cmd: Comando) -> bool {
         let diseno = self.modo == Modo::Diseno;
         match cmd {
             Comando::Diseno(a) => diseno && !self.diseno.vista_3d() && self.diseno.activo(a),
             Comando::App(id::VISTA_3D) => diseno && self.diseno.vista_3d(),
+            Comando::App(id::MENU_LINEA) => {
+                use crate::diseno::Herramienta as H;
+                diseno && !self.diseno.vista_3d() && matches!(self.diseno.herramienta, H::Linea | H::Paralela | H::Perpendicular | H::MasCercana)
+            }
             Comando::App(id::REPRODUCIR) => self.reproduccion.reproduciendo(),
             Comando::App(id::VER_MATERIAL) => self.ver_material,
             Comando::App(id::PLANO_SUPERIOR) => diseno && !self.diseno.vista_3d() && self.diseno.hoja() == 0,
@@ -3579,8 +3599,11 @@ impl<'a> App<'a> {
         }
         self.dibujar_abajo(s, &p);
         self.paneles.dibujar_flotantes(s, &p);
-        // Encima de todo.
-        self.cinta.dibujar_ayuda(s, &p);
+        // Encima de todo. Con una caja abierta (la del botón «Línea»), la ayuda del botón no:
+        // quedaría debajo de la caja asomando.
+        if !self.contextual.esta_abierto() {
+            self.cinta.dibujar_ayuda(s, &p);
+        }
         self.rapida.dibujar_ayuda(s, &p);
         if self.modo == Modo::Ensamble {
             self.barra_ensamble.dibujar_ayuda(s, &p);

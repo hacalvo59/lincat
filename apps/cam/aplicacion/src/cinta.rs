@@ -110,7 +110,7 @@ const SKETCH: &[Grupo] = &[
         grande: true,
         botones: &[
             b(h(Herramienta::Seleccionar), "Elegir", "Elegir (S): figuras, áreas o ventana", ic::ELEGIR),
-            b(h(Herramienta::Linea), "Línea", "Línea (L)", ic::LINEA),
+            b(c(id::MENU_LINEA), "Línea", "Línea (L) y las especiales: paralela, perpendicular, más cercana", ic::LINEA),
             b(h(Herramienta::Rectangulo), "Rectángulo", "Rectángulo (R)", ic::RECTANGULO),
             b(h(Herramienta::Circulo), "Círculo", "Círculo (C)", ic::CIRCULO),
             b(h(Herramienta::Arco), "Arco", "Arco por centro (A)", ic::ARCO),
@@ -648,7 +648,7 @@ mod tests {
         }
         // La línea es del sketch: en el material no está.
         c.pestana = PESTANA_MATERIAL;
-        let linea = Comando::Diseno(Accion::Herr(Herramienta::Linea));
+        let linea = Comando::App(id::MENU_LINEA);
         assert!(c.rect_comando(linea).is_none());
         // Un clic en «Sketch» la elige; y en «Línea», su comando.
         let sk = c.rect_pestana(PESTANA_SKETCH).centro();
@@ -681,7 +681,7 @@ mod tests {
     fn se_enciende_y_se_dibuja() {
         let mut c = Cinta::nueva(tensores());
         c.pestana = PESTANA_SKETCH;
-        let linea = Comando::Diseno(Accion::Herr(Herramienta::Linea));
+        let linea = Comando::App(id::MENU_LINEA);
         let act = activos(|x| x == linea);
         let (w, h) = (1280usize, 300usize);
         let mut px = vec![0u32; w * h];
