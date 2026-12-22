@@ -31,6 +31,7 @@ pub mod iconos;
 pub mod masa;
 pub mod material;
 pub mod render3d;
+pub mod tallado;
 pub mod trayectorias;
 pub mod paneles;
 pub mod proceso_ui;
@@ -49,7 +50,7 @@ use rustgraph_aspecto::Paleta;
 use bus::Evento;
 use herramientas::{RespuestaHerramientas, VentanaHerramientas};
 use proceso_ui::{RespuestaProceso, VentanaProceso};
-use cam_biblioteca::proceso::{capas_del_dibujo, generar_proceso, Proceso, PuntoCapa};
+use cam_biblioteca::proceso::{capas_del_dibujo, generar_proceso_con, Proceso, PuntoCapa, RelieveCara};
 use cam_biblioteca::biblioteca::Biblioteca;
 use cam_biblioteca::contorno::{Contorno, Elemento};
 use cam_biblioteca::dxf::{self, ItemDxf};
@@ -342,6 +343,8 @@ pub struct Memoria<'a> {
     /// renglón ([`informe::HOJA_RENGLONES`]).
     pub hoja: &'a mut [u8],
     pub hoja_renglones: &'a mut [u32],
+    /// La tabla del relieve (tallado de superficies) y su trabajo.
+    pub relieve: tallado::MemoriaRelieve<'a>,
 }
 
 /// Cuántos tensores del catálogo (unos 4 KB cada uno) llevan la cinta, las barras chicas, la
@@ -487,6 +490,11 @@ pub struct App<'a> {
     previa: previa::Previa<'a>,
     /// La hoja de setup y su ventana; lo que dio la última verificación con el material.
     hoja: informe::Hoja<'a>,
+    /// La memoria de la tabla del relieve (tallado de superficies).
+    relieve: tallado::MemoriaRelieve<'a>,
+    /// La rejilla y el Z del fondo del relieve del último programa (para comparar la pieza en
+    /// el simulador): las alturas quedan en `relieve.alturas`.
+    relieve_armado: Option<(relieve::Rejilla, Q64)>,
     ventana_informe: ventana_informe::VentanaInforme<'a>,
     verificacion: Option<informe::Verificacion>,
     dxf_texto: &'a mut [u8],
@@ -677,6 +685,8 @@ impl<'a> App<'a> {
             ventana_operacion: dialogo_operacion::VentanaOperacion::nueva(Teclado::nuevo(config.teclado), gestor::GrupoMaquina::nuevo(gestor::TipoMaquina::Fresadora, Proceso::default().setup), tomar(&mut campos, dialogo_operacion::CAMPOS)),
             previa: previa::Previa::nueva(m.previa),
             hoja: informe::Hoja::nueva(m.hoja, m.hoja_renglones),
+            relieve: m.relieve,
+            relieve_armado: None,
             ventana_informe: ventana_informe::VentanaInforme::nueva(Teclado::nuevo(config.teclado), tomar(&mut campos, ventana_informe::CAMPOS)),
             verificacion: None,
             ventana_propiedades: propiedades_grupo::VentanaPropiedades::nueva(Teclado::nuevo(config.teclado), gestor::GrupoMaquina::nuevo(gestor::TipoMaquina::Fresadora, Proceso::default().setup), Proceso::default().material, tomar(&mut campos, propiedades_grupo::CAMPOS)),
@@ -1709,7 +1719,7 @@ impl<'a> App<'a> {
         o.op.activa = true;
         let o = g.ops()[i];
         let (ne, np) = (self.dxf_n_elementos, self.dxf_n_puntos);
-        let geometria = gestor::huella_capa(&self.dxf_elementos[..ne], &self.dxf_puntos[..np], &g.agujeros_de(&o).0);
+        let geometria = if o.op.tipo == cam_biblioteca::proceso::TipoOperacion::Relieve { self.diseno.huella_relieve_cara() } else { gestor::huella_capa(&self.dxf_elementos[..ne], &self.dxf_puntos[..np], &g.agujeros_de(&o).0) };
         let material = self.proceso.material;
         let huella = g.huella(i, geometria, &material);
         if self.previa.vigente(huella) {
@@ -1733,8 +1743,26 @@ impl<'a> App<'a> {
         let biblioteca = self.biblioteca;
         let decimales = self.config.corte.decimales;
         let corrimiento = proceso.desplazamiento();
+        // El relieve de la cara, si la operación es de relieve.
+        let tallado::MemoriaRelieve { alturas, dist, trabajo, huella: huella_fresa, z } = &mut self.relieve;
+        let tabla = if tallado::usa_relieve(&proceso) {
+            match self.diseno.con_croquis_de_cara(|cs| tallado::armar(cs, &proceso, &biblioteca, alturas, dist, trabajo)) {
+                Ok(Some(t)) => Some(t),
+                Ok(None) => {
+                    self.previa.fallo(huella, "La cara no tiene relieve: Tallado → Relieve en un contorno del sketch.");
+                    return true;
+                }
+                Err(m) => {
+                    self.previa.fallo(huella, m);
+                    return true;
+                }
+            }
+        } else {
+            None
+        };
+        let mut rc = tabla.as_ref().map(|t| RelieveCara { tabla: t, huella: huella_fresa, z });
         let (elementos, contornos, puntos) = (&mut self.dxf_elementos[..ne + desde_e + extra_e], &mut *self.dxf_contornos, &mut self.dxf_puntos[..np + desde + extra]);
-        self.previa.armar(huella, &radios, corrimiento, |salida| generar_proceso(elementos, contornos, puntos, &proceso, &biblioteca, decimales, salida).map(|_| ()));
+        self.previa.armar(huella, &radios, corrimiento, |salida| generar_proceso_con(elementos, contornos, puntos, &proceso, &biblioteca, decimales, rc.as_mut(), salida).map(|_| ()));
         true
     }
 
@@ -1748,6 +1776,10 @@ impl<'a> App<'a> {
 
     /// La huella de la geometría que usa una operación: la de su capa en el dibujo armado.
     fn geometria_de(&self, o: &gestor::OperacionCam) -> u64 {
+        // El relieve no tiene trazos: su geometría es la del relieve de la cara.
+        if o.op.tipo == cam_biblioteca::proceso::TipoOperacion::Relieve {
+            return self.diseno.huella_relieve_cara();
+        }
         let capa = self.gestor.as_ref().map_or(o.op.capa, |g| g.agujeros_de(o).0);
         gestor::huella_capa(&self.dxf_elementos[..self.dxf_n_elementos], &self.dxf_puntos[..self.dxf_n_puntos], &capa)
     }
@@ -1801,9 +1833,21 @@ impl<'a> App<'a> {
             fuentes[nf] = gestor::propuesta_de(f, &biblioteca);
             nf += 1;
         }
+        // El relieve de la cara: desbaste y acabado, por su capa interna.
+        if self.diseno.hay_relieve_cara() {
+            for o in tallado::propuestas(&biblioteca) {
+                if nf < fuentes.len() {
+                    let mut nombre: TextoFijo<48> = TextoFijo::vacio();
+                    nombre.agregar(o.nombre.como_str());
+                    fuentes[nf] = gestor::Fuente { origen: gestor::OrigenOp::Capa(o.capa), propuesta: o, herramienta_elegida: false, nombre };
+                    nf += 1;
+                }
+            }
+        }
         for o in self.proceso.operaciones.iter() {
             let de_maquinado = maq[..n].iter().any(|f| f.capa.como_str().eq_ignore_ascii_case(o.capa.como_str()));
-            if !de_maquinado && nf < fuentes.len() {
+            let ya = fuentes[..nf].iter().any(|f| f.origen == gestor::OrigenOp::Capa(o.capa));
+            if !de_maquinado && !ya && o.tipo != cam_biblioteca::proceso::TipoOperacion::Relieve && nf < fuentes.len() {
                 let mut nombre: TextoFijo<48> = TextoFijo::vacio();
                 nombre.agregar(o.capa.como_str());
                 fuentes[nf] = gestor::Fuente { origen: gestor::OrigenOp::Capa(o.capa), propuesta: *o, herramienta_elegida: false, nombre };
@@ -1885,6 +1929,22 @@ impl<'a> App<'a> {
                 }
             }
         }
+        // El relieve de la cara: desbaste y acabado (los que ya están quedan como el usuario los
+        // dejó); sin relieve, se quitan.
+        if self.diseno.hay_relieve_cara() {
+            for o in tallado::propuestas(&biblioteca) {
+                let existe = self.proceso.operaciones.iter().any(|x| x.capa.como_str() == o.capa.como_str());
+                if !existe && self.proceso.operaciones.agregar(o).is_err() {
+                    return false;
+                }
+            }
+        } else if self.proceso.operaciones.iter().any(|x| x.tipo == TipoOperacion::Relieve) {
+            let quedan: [Option<Operacion>; cam_biblioteca::proceso::MAX_OPERACIONES] = core::array::from_fn(|i| self.proceso.operaciones.iter().nth(i).copied().filter(|x| x.tipo != TipoOperacion::Relieve));
+            self.proceso.operaciones = cam_biblioteca::lista::ListaFija::nueva();
+            for o in quedan.into_iter().flatten() {
+                let _ = self.proceso.operaciones.agregar(o);
+            }
+        }
         // Orden: lo que no suelta la pieza primero (vaciados e interiores), el
         // contorno exterior al final (estable dentro de cada tipo).
         use cam_biblioteca::proceso::TIPOS_OPERACION;
@@ -1894,7 +1954,8 @@ impl<'a> App<'a> {
             ops[n] = *o;
             n += 1;
         }
-        let clave = |o: &Operacion| TIPOS_OPERACION.iter().position(|t| *t == o.tipo).unwrap_or(0);
+        let clave = |o: &Operacion| cam_biblioteca::proceso::orden_recomendado(o.tipo);
+        let _ = TIPOS_OPERACION;
         for i in 1..n {
             let mut j = i;
             while j > 0 && clave(&ops[j]) < clave(&ops[j - 1]) {
@@ -2303,11 +2364,38 @@ impl<'a> App<'a> {
         };
         let biblioteca = self.biblioteca;
         let decimales = self.config.corte.decimales;
+        // El relieve de la cara (la tabla de alturas), si hay operaciones de relieve.
+        let tallado::MemoriaRelieve { alturas, dist, trabajo, huella: huella_fresa, z } = &mut self.relieve;
+        let tabla = if tallado::usa_relieve(&proceso) {
+            match self.diseno.con_croquis_de_cara(|cs| tallado::armar(cs, &proceso, &biblioteca, alturas, dist, trabajo)) {
+                Ok(Some(t)) => Some(t),
+                Ok(None) => {
+                    self.mensaje("No se pudo generar el G-code", "Hay operaciones de relieve pero la cara no tiene relieve: Tallado → Relieve en un contorno del sketch.", true);
+                    return false;
+                }
+                Err(m) => {
+                    self.mensaje("No se pudo generar el G-code", m, true);
+                    return false;
+                }
+            }
+        } else {
+            None
+        };
+        // El fondo del relieve en Z, como lo usa el generador (el de la primera operación).
+        let fondo = tabla.as_ref().and_then(|t| {
+            let o = proceso.operaciones.iter().find(|o| o.activa && o.tipo == cam_biblioteca::proceso::TipoOperacion::Relieve)?;
+            let prof = match o.profundidad {
+                cam_biblioteca::proceso::Profundidad::Pasante => t.extremos().0.max(Q64::CERO),
+                cam_biblioteca::proceso::Profundidad::Fija(d) => d,
+            };
+            Some((t.rejilla, o.enlace.tope - prof))
+        });
+        let mut rc = tabla.as_ref().map(|t| RelieveCara { tabla: t, huella: huella_fresa, z });
         let (elementos, contornos, puntos) = (&mut self.dxf_elementos[..ne], &mut *self.dxf_contornos, &mut self.dxf_puntos[..np]);
         // Ensayo sin escribir: si el proceso tiene un error o el programa no
         // entra, se avisa y el editor queda como estaba.
         let mut total = 0usize;
-        let ensayo = generar_proceso(elementos, contornos, puntos, &proceso, &biblioteca, decimales, |l| total += l.len());
+        let ensayo = generar_proceso_con(elementos, contornos, puntos, &proceso, &biblioteca, decimales, rc.as_mut(), |l| total += l.len());
         match ensayo {
             Err(e) => {
                 let mut t: TextoFijo<240> = TextoFijo::vacio();
@@ -2329,7 +2417,7 @@ impl<'a> App<'a> {
         let carga = self.editor.cargar_desde(|buf| {
             let mut pos = 0usize;
             let mut desborde = false;
-            match generar_proceso(elementos, contornos, puntos, &proceso, &biblioteca, decimales, |linea| {
+            match generar_proceso_con(elementos, contornos, puntos, &proceso, &biblioteca, decimales, rc.as_mut(), |linea| {
                 if pos + linea.len() <= buf.len() {
                     buf[pos..pos + linea.len()].copy_from_slice(linea);
                     pos += linea.len();
@@ -2361,6 +2449,7 @@ impl<'a> App<'a> {
             P3::new(d.x + m.largo, d.y + m.ancho, proceso.setup.sobreespesor.max(Q64::CERO)),
         ));
         self.bloque_del_proceso = true;
+        self.relieve_armado = fondo;
         self.sim.fijar_bloque(self.vista.material, false);
         self.fijar_pieza_simulada(&proceso);
         self.programa_cambiado(true);
@@ -2529,11 +2618,33 @@ impl<'a> App<'a> {
         let d = proceso.desplazamiento();
         let (dx, dy) = (d.x, d.y);
         let sim = &mut self.sim;
+        // Dentro del relieve, la pieza llega a su superficie (fondo + altura): la más baja de las
+        // celdas vecinas, porque la tabla va de a celdas y el simulador tiene las suyas.
+        let relieve = self.relieve_armado.filter(|_| cara == self.diseno.cara_mecanizado() || self.diseno.bloque().is_none());
+        let alturas = &*self.relieve.alturas;
+        let superficie = |x: Q64, y: Q64| -> Option<Q64> {
+            let (r, fondo) = relieve?;
+            let (i, j) = r.celda_de(P64::new(x - dx, y - dy))?;
+            let mut h = Q64::MAX;
+            for jj in j.saturating_sub(1)..=(j + 1).min(r.ny - 1) {
+                for ii in i.saturating_sub(1)..=(i + 1).min(r.nx - 1) {
+                    let v = alturas[jj * r.nx + ii];
+                    if v < relieve::LIMITE_RELIEVE {
+                        h = h.min(v);
+                    }
+                }
+            }
+            (h < Q64::MAX).then(|| (fondo + h).min(Q64::CERO))
+        };
         self.diseno.con_solido(|sol| {
             sim.fijar_pieza(|x, y| {
                 let (u, v) = (x - dx + lo[0], y - dy + lo[1]);
                 let o = [u * e[0][0] + v * e[1][0], u * e[0][1] + v * e[1][1], u * e[0][2] + v * e[1][2]];
-                sol.altura_recta(o, e[2]).map(|t| t - hi[2])
+                let solida = sol.altura_recta(o, e[2]).map(|t| t - hi[2]);
+                match (solida, superficie(x, y)) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, _) => a,
+                }
             });
         });
     }

@@ -17,3 +17,4 @@ pub mod pasadas;
 pub mod pedido;
 pub mod perforado;
 pub mod recorte;
+pub mod relieve;

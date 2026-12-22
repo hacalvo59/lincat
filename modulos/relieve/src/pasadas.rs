@@ -11,7 +11,7 @@
 //! Las alturas que salen son las de la tabla (0 = la base del relieve): quien escribe el
 //! programa les suma el fondo. Las pasadas solo dicen [`Mov`]: no saben de G-code.
 
-use crate::{ErrorRelieve, Rejilla};
+use crate::{ErrorRelieve, Rejilla, LIMITE_RELIEVE};
 use motor::q64::{Punto2, Q64};
 
 /// Un movimiento de las pasadas.
@@ -113,17 +113,45 @@ fn tramo(r: &Rejilla, filas: &Filas, f: usize, k0: usize, k1: usize, ida: bool, 
     puntos
 }
 
-/// El acabado en filas: devuelve cuántos puntos se escribieron.
+/// Recorre los tramos de la fila `fila` donde `hay(k)` (en el sentido `ida`; de vuelta, del
+/// último al primero), cada uno a la altura `alto(k)`. Devuelve (puntos, hubo alguno).
+fn tramos(r: &Rejilla, filas: &Filas, fila: usize, ida: bool, hay: &impl Fn(usize) -> bool, alto: &impl Fn(usize) -> Q64, mov: &mut impl FnMut(Mov)) -> (u32, bool) {
+    let (_, largo) = filas.medidas(r);
+    let celda = |m: usize| if ida { m } else { largo - 1 - m };
+    let (mut puntos, mut hubo) = (0, false);
+    let mut m = 0;
+    while m < largo {
+        if hay(celda(m)) {
+            let mut fin = m;
+            while fin + 1 < largo && hay(celda(fin + 1)) {
+                fin += 1;
+            }
+            let (a, b) = (celda(m), celda(fin));
+            puntos += tramo(r, filas, fila, a.min(b), a.max(b), ida, alto, mov);
+            hubo = true;
+            m = fin;
+        }
+        m += 1;
+    }
+    (puntos, hubo)
+}
+
+/// El acabado en filas, solo por lo que está dentro de los contornos (y donde la fresa no toca
+/// lo de afuera): devuelve cuántos puntos se escribieron.
 pub fn acabado(r: &Rejilla, z: &[Q64], filas: &Filas, mut mov: impl FnMut(Mov)) -> Result<u32, ErrorRelieve> {
     validar(r, z, filas)?;
-    let (_, largo) = filas.medidas(r);
     let mut puntos = 0;
+    let mut ida = true;
     for f in 0..filas.cuantas(r) {
         let fila = filas.fila(r, f);
         let alto = |k: usize| z[filas.celda(r, fila, k).0];
-        // Zigzag: una fila de ida, la otra de vuelta (cada una sube al retiro al terminar,
+        // Zigzag: una fila de ida, la otra de vuelta (cada tramo sube al retiro al terminar,
         // así el paso entre filas nunca arrastra por el relieve).
-        puntos += tramo(r, filas, fila, 0, largo - 1, f % 2 == 0, &alto, &mut mov);
+        let (n, hubo) = tramos(r, filas, fila, ida, &|k| alto(k) < LIMITE_RELIEVE, &alto, &mut mov);
+        puntos += n;
+        if hubo {
+            ida = !ida;
+        }
     }
     Ok(puntos)
 }
@@ -135,7 +163,6 @@ pub fn desbaste(r: &Rejilla, z: &[Q64], filas: &Filas, tope: Q64, paso_z: Q64, s
     if paso_z <= Q64::CERO || sobremetal < Q64::CERO {
         return Err(ErrorRelieve::Forma);
     }
-    let (_, largo) = filas.medidas(r);
     let bajo = z[..r.celdas()].iter().fold(Q64::MAX, |m, &v| m.min(v)) + sobremetal;
     let mut arriba = tope;
     let mut niveles = 0;
@@ -146,26 +173,8 @@ pub fn desbaste(r: &Rejilla, z: &[Q64], filas: &Filas, tope: Q64, paso_z: Q64, s
         for f in 0..filas.cuantas(r) {
             let fila = filas.fila(r, f);
             let final_ = |k: usize| z[filas.celda(r, fila, k).0] + sobremetal;
-            let alto = |k: usize| final_(k).max(nivel);
-            // Los tramos con material en este nivel: donde lo final queda bajo lo de antes. En
-            // zigzag, una fila de vuelta recorre sus tramos del último al primero.
-            let hay = |k: usize| final_(k) < arriba;
-            let mut hubo = false;
-            let mut m = 0;
-            while m < largo {
-                let k = if ida { m } else { largo - 1 - m };
-                if hay(k) {
-                    let mut fin = m;
-                    while fin + 1 < largo && hay(if ida { fin + 1 } else { largo - 2 - fin }) {
-                        fin += 1;
-                    }
-                    let otro = if ida { fin } else { largo - 1 - fin };
-                    tramo(r, filas, fila, k.min(otro), k.max(otro), ida, &alto, &mut mov);
-                    hubo = true;
-                    m = fin;
-                }
-                m += 1;
-            }
+            // Los tramos con material en este nivel: donde lo final queda bajo lo de antes.
+            let (_, hubo) = tramos(r, filas, fila, ida, &|k| final_(k) < arriba, &|k| final_(k).max(nivel), &mut mov);
             if hubo {
                 ida = !ida;
             }

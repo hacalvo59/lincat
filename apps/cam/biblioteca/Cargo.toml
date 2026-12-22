@@ -18,6 +18,7 @@ funcion-mat = { path = "../../../modulos/funcion-mat" }
 tabla = { path = "../../../modulos/tabla" }
 tensor = { path = "../../../modulos/tensor" }
 croquis = { path = "../../../modulos/croquis" }
+relieve = { path = "../../../modulos/relieve" }
 
 [dev-dependencies]
 rustgraph-texto = { path = "../../../rustgraph/texto" }

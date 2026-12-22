@@ -19,6 +19,9 @@ pub const MAX_RADIO_CELDAS: usize = 64;
 pub enum Punta {
     Plana,
     Bola,
+    /// Tórica: plana en el medio y redonda en la esquina, con este radio (0 < rc ≤ radio; con
+    /// rc = radio es la bola).
+    Toro(Q64),
     /// En V, con su ángulo total (grados, 0 < a < 180).
     V(Q64),
 }
@@ -46,6 +49,15 @@ impl Fresa {
         Some(match self.punta {
             Punta::Plana => Q64::CERO,
             Punta::Bola => self.radio - (self.radio.mul(self.radio) - r.mul(r)).max(Q64::CERO).raiz(),
+            Punta::Toro(rc) => {
+                let plano = self.radio - rc;
+                if r <= plano {
+                    Q64::CERO
+                } else {
+                    let u = r - plano;
+                    rc - (rc.mul(rc) - u.mul(u)).max(Q64::CERO).raiz()
+                }
+            }
             Punta::V(_) => r / tan_medio,
         })
     }
@@ -59,6 +71,7 @@ impl Fresa {
                 let (s, c) = (a.mul(Q64::PI) / Q64::de_entero(360)).sin_cos();
                 Ok(s / c)
             }
+            Punta::Toro(rc) if rc <= Q64::CERO || rc > self.radio => Err(ErrorRelieve::Forma),
             _ => Ok(Q64::UNO),
         }
     }
@@ -129,6 +142,9 @@ mod tests {
         let r = Rejilla::cubrir(Punto2::ORIGEN, Punto2::de_enteros(20, 10), Q64::de_fraccion(1, 4)).unwrap();
         let (mut a, mut d, mut t) = (vec![Q64::CERO; r.celdas()], vec![0i64; r.celdas()], vec![0i64; largo_trabajo(r.nx)]);
         let mut tabla = Tabla::nueva(r, &mut a, &mut d, &mut t).unwrap();
+        // El fondo (plano 0 en toda la rejilla) y la mitad de la izquierda 3 más arriba.
+        let todo = [Punto2::de_enteros(-1, -1), Punto2::de_enteros(21, -1), Punto2::de_enteros(21, 11), Punto2::de_enteros(-1, 11)];
+        tabla.aplicar(&todo, &FormaRelieve { forma: Forma::Plano, altura: Q64::CERO, base: Q64::CERO, mezcla: Mezcla::Sumar }).unwrap();
         let mitad = [Punto2::de_enteros(-1, -1), Punto2::de_enteros(10, -1), Punto2::de_enteros(10, 11), Punto2::de_enteros(-1, 11)];
         tabla.aplicar(&mitad, &FormaRelieve { forma: Forma::Plano, altura: Q64::de_entero(3), base: Q64::CERO, mezcla: Mezcla::Sumar }).unwrap();
         let mut huella = vec![Q64::CERO; largo_huella(MAX_RADIO_CELDAS)];
@@ -149,6 +165,16 @@ mod tests {
         for k in 0..r.celdas() {
             assert!(z[k] >= tabla.alturas()[k]);
         }
+        // La tórica con rc = radio es la bola; con rc chico, casi la plana.
+        let mut zt = vec![Q64::CERO; r.celdas()];
+        adonde_baja(&tabla, &Fresa { punta: Punta::Toro(dos), radio: dos }, &mut huella, &mut zt).unwrap();
+        adonde_baja(&tabla, &Fresa { punta: Punta::Bola, radio: dos }, &mut huella, &mut z).unwrap();
+        assert_eq!(zt, z);
+        adonde_baja(&tabla, &Fresa { punta: Punta::Toro(Q64::de_fraccion(1, 2)), radio: dos }, &mut huella, &mut zt).unwrap();
+        // A 1,75 del escalón: 0,25 dentro de la esquina redonda (la parte plana llega a 1,5).
+        let toro = en(&zt, 115).0 as f64 / 2f64.powi(64);
+        assert!((toro - (3.0 - (0.5 - (0.25f64 - 0.0625).sqrt()))).abs() < 1e-9, "tórica {toro}");
+        assert_eq!(adonde_baja(&tabla, &Fresa { punta: Punta::Toro(Q64::de_entero(3)), radio: dos }, &mut huella, &mut zt), Err(ErrorRelieve::Forma));
         assert_eq!(adonde_baja(&tabla, &Fresa { punta: Punta::Bola, radio: Q64::de_entero(17) }, &mut huella, &mut z), Err(ErrorRelieve::Forma));
         assert_eq!(adonde_baja(&tabla, &Fresa { punta: Punta::Bola, radio: dos }, &mut huella[..10], &mut z), Err(ErrorRelieve::Memoria));
     }

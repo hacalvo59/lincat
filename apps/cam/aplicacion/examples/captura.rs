@@ -58,6 +58,13 @@ fn main() {
         previa: Vec::leak(vec![cam::previa::Trazo::VACIO; cam::previa::MAX_TRAMOS]),
         hoja: Vec::leak(vec![0u8; cam::informe::HOJA_BYTES]),
         hoja_renglones: Vec::leak(vec![0u32; cam::informe::HOJA_RENGLONES]),
+        relieve: cam::tallado::MemoriaRelieve {
+            alturas: Vec::leak(vec![motor::q64::Q64::CERO; cam::tallado::CELDAS]),
+            dist: Vec::leak(vec![0i64; cam::tallado::CELDAS]),
+            trabajo: Vec::leak(vec![0i64; cam::tallado::LARGO_TRABAJO]),
+            huella: Vec::leak(vec![motor::q64::Q64::CERO; cam::tallado::LARGO_HUELLA]),
+            z: Vec::leak(vec![motor::q64::Q64::CERO; cam::tallado::CELDAS]),
+        },
     };
     let mut app = App::nueva(w, h, cfg, m, logo, 0);
     let mut px = vec![0u32; (w * h) as usize];

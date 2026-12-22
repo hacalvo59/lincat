@@ -973,6 +973,54 @@ impl<'a> Diseno<'a> {
         }
     }
 
+    /// Los croquis de la cara que se mecaniza (en un archivo anterior, sin material, el del
+    /// plano activo), para el relieve: `f` los recibe todos juntos.
+    pub fn con_croquis_de_cara<R>(&self, f: impl FnOnce(&[&Croquis]) -> R) -> R {
+        let mut v: [&Croquis; MAX_HOJAS] = [&*self.croquis; MAX_HOJAS];
+        let mut n = 0;
+        if self.bloque.is_none() {
+            n = 1;
+        } else {
+            for (h, _) in self.hojas_de_cara(self.cara_mec).take(MAX_HOJAS) {
+                v[n] = self.croquis_de_hoja(h);
+                n += 1;
+            }
+        }
+        f(&v[..n])
+    }
+
+    /// La huella del relieve de la cara (sus contornos y sus medidas, en orden): cambia si
+    /// cambia algo que mueve la tabla.
+    pub fn huella_relieve_cara(&self) -> u64 {
+        self.con_croquis_de_cara(|cs| {
+            let mut h = Fnv::nuevo();
+            let mut pol = [Punto2::ORIGEN; MAX_POLIGONO];
+            for c in cs {
+                for i in 0..c.n_relieves {
+                    let n = c.poligono_relieve(i, &mut pol);
+                    if n < 3 {
+                        continue;
+                    }
+                    let r = c.relieves[i];
+                    h.u64(r.forma as u64 | (r.mezcla as u64) << 8 | (n as u64) << 16);
+                    for v in [r.altura, r.base, r.angulo] {
+                        h.q64(v);
+                    }
+                    for p in &pol[..n] {
+                        h.q64(p.x);
+                        h.q64(p.y);
+                    }
+                }
+            }
+            h.0
+        })
+    }
+
+    /// ¿La cara que se mecaniza tiene relieve?
+    pub fn hay_relieve_cara(&self) -> bool {
+        self.con_croquis_de_cara(|cs| cs.iter().any(|c| c.hay_relieve()))
+    }
+
     /// Las caras que tienen algo para mecanizar (bit = posición en `CARAS_MECANIZADO`).
     pub fn caras_con_trabajo(&self) -> u8 {
         let mut caras = 0;

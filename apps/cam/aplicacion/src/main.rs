@@ -258,6 +258,13 @@ fn run() -> i32 {
             previa: reservar::<cam::previa::Trazo>(cam::previa::MAX_TRAMOS)?,
             hoja: reservar::<u8>(cam::informe::HOJA_BYTES)?,
             hoja_renglones: reservar::<u32>(cam::informe::HOJA_RENGLONES)?,
+            relieve: cam::tallado::MemoriaRelieve {
+                alturas: reservar::<motor::q64::Q64>(cam::tallado::CELDAS)?,
+                dist: reservar::<i64>(cam::tallado::CELDAS)?,
+                trabajo: reservar::<i64>(cam::tallado::LARGO_TRABAJO)?,
+                huella: reservar::<motor::q64::Q64>(cam::tallado::LARGO_HUELLA)?,
+                z: reservar::<motor::q64::Q64>(cam::tallado::CELDAS)?,
+            },
         })
     })();
     let Some(memoria) = memoria else {

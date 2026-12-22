@@ -26,6 +26,7 @@ pub use dibujo::{contorno, dxf};
 pub use fijos::{lista, nombre, numeros};
 pub use taller::{biblioteca, herramienta, maquina};
 pub use trayectorias::{agujeros, generador};
+pub use trayectorias::relieve as generador_relieve;
 use trayectorias::perforado;
 
 pub mod capas;

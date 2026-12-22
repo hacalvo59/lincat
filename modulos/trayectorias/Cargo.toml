@@ -13,3 +13,4 @@ fijos = { path = "../../modulos/fijos" }
 codigo-g = { path = "../../modulos/codigo_g" }
 dibujo = { path = "../../modulos/dibujo" }
 taller = { path = "../../modulos/taller" }
+relieve = { path = "../../modulos/relieve" }

@@ -186,6 +186,22 @@ pub enum TipoOperacion {
     FresadoRosca,
     /// Ranuras: óvalos de dos rectas y dos semicírculos (Slot Mill).
     Ranura,
+    /// Tallado de superficies: el relieve de la cara (del diseño), en desbaste por niveles o
+    /// acabado en filas.
+    Relieve,
+}
+
+/// Cómo se talla el relieve (el paso lateral y el sobremetal son los de la operación).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct RelieveOp {
+    /// Acabado en filas (si no, desbaste por niveles).
+    pub acabado: bool,
+    /// Filas a lo largo de Y (si no, de X).
+    pub en_y: bool,
+}
+
+impl RelieveOp {
+    pub const DE_FABRICA: RelieveOp = RelieveOp { acabado: true, en_y: false };
 }
 
 /// Refrigerante de una operación.
@@ -391,6 +407,8 @@ pub struct Operacion {
     pub agujeros: crate::agujeros::ParamAgujeros,
     /// Grabado: ancho de línea con fresa en V (0 = la profundidad tal cual).
     pub grabado_ancho: Q64,
+    /// Relieve: desbaste o acabado y la dirección de las filas.
+    pub relieve: RelieveOp,
     /// Un maquinado en una pared: su figura va en la trama de la pared y se escribe en la de
     /// la cara (de costado). `None`: en la de la cara.
     pub trama: Option<crate::generador::Trama>,
@@ -451,6 +469,7 @@ impl Operacion {
             planeado: ParamPlaneado::DE_FABRICA,
             agujeros: crate::agujeros::ParamAgujeros::DE_FABRICA,
             grabado_ancho: Q64::CERO,
+            relieve: RelieveOp::DE_FABRICA,
             texto_antes: TextoPrograma::VACIO,
             texto_despues: TextoPrograma::VACIO,
             referencia: Referencia::NINGUNA,
@@ -480,12 +499,13 @@ pub const fn nombre_tipo(t: TipoOperacion) -> &'static str {
         TipoOperacion::MandrinadoHelicoidal => "Mandrinado helicoidal",
         TipoOperacion::FresadoRosca => "Fresado de rosca",
         TipoOperacion::Ranura => "Ranura",
+        TipoOperacion::Relieve => "Relieve",
     }
 }
 
 /// Los tipos. El orden es el de la huella de las operaciones del gestor: lo nuevo
 /// va al final para que las huellas de siempre no cambien.
-pub const TIPOS_OPERACION: [TipoOperacion; 10] = [
+pub const TIPOS_OPERACION: [TipoOperacion; 11] = [
     TipoOperacion::Perforado,
     TipoOperacion::Grabado,
     TipoOperacion::Vaciado,
@@ -496,7 +516,15 @@ pub const TIPOS_OPERACION: [TipoOperacion; 10] = [
     TipoOperacion::MandrinadoHelicoidal,
     TipoOperacion::FresadoRosca,
     TipoOperacion::Ranura,
+    TipoOperacion::Relieve,
 ];
+
+/// El lugar de un tipo en el orden recomendado de las operaciones: el de [`TIPOS_OPERACION`],
+/// salvo el relieve, que va con los vaciados (antes de los contornos que sueltan la pieza).
+pub fn orden_recomendado(t: TipoOperacion) -> usize {
+    let t = if t == TipoOperacion::Relieve { TipoOperacion::Vaciado } else { t };
+    TIPOS_OPERACION.iter().position(|x| *x == t).unwrap_or(0)
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Proceso {
@@ -833,6 +861,44 @@ pub fn generar_proceso(
     decimales: u32,
     salida: impl FnMut(&[u8]),
 ) -> Result<ResumenProceso, ErrorProceso> {
+    generar_proceso_con(elementos, contornos, puntos, proceso, biblioteca, decimales, None, salida)
+}
+
+/// El relieve de la cara para las operaciones de relieve: la tabla de alturas (en el plano del
+/// dibujo) y el lugar de trabajo de la fresa (su huella y adónde baja, una altura por celda).
+pub struct RelieveCara<'a, 'b> {
+    pub tabla: &'b relieve::Tabla<'a>,
+    pub huella: &'b mut [Q64],
+    pub z: &'b mut [Q64],
+}
+
+/// La fresa del relieve, de la herramienta: su radio y su punta.
+pub fn fresa_relieve(h: &crate::herramienta::Herramienta) -> relieve::fresa::Fresa {
+    use crate::herramienta::TipoPunta;
+    use relieve::fresa::Punta;
+    let radio = h.diametro.mul(Q64::MEDIO);
+    let punta = match h.tipo_punta {
+        TipoPunta::Plana => Punta::Plana,
+        TipoPunta::Esferica { radio: rc } if rc >= radio => Punta::Bola,
+        TipoPunta::Esferica { radio: rc } => Punta::Toro(rc),
+        TipoPunta::Pasante { angulo, .. } => Punta::V(angulo),
+    };
+    relieve::fresa::Fresa { punta, radio }
+}
+
+/// Como [`generar_proceso`], con el relieve de la cara (si el proceso tiene operaciones de
+/// relieve, sin él no se puede).
+#[allow(clippy::too_many_arguments)]
+pub fn generar_proceso_con(
+    elementos: &mut [Elemento],
+    contornos: &mut [Contorno],
+    puntos: &mut [PuntoCapa],
+    proceso: &Proceso,
+    biblioteca: &Biblioteca,
+    decimales: u32,
+    mut relieve: Option<&mut RelieveCara>,
+    salida: impl FnMut(&[u8]),
+) -> Result<ResumenProceso, ErrorProceso> {
     let m = &proceso.material;
     if m.largo <= Q64::CERO || m.ancho <= Q64::CERO || m.espesor <= Q64::CERO {
         return Err(ErrorProceso::Material);
@@ -851,7 +917,7 @@ pub fn generar_proceso(
     }
     let d = proceso.desplazamiento();
     trasladar(elementos, puntos, d);
-    let r = generar_trasladado(elementos, contornos, puntos, proceso, biblioteca, decimales, salida);
+    let r = generar_trasladado(elementos, contornos, puntos, proceso, biblioteca, decimales, relieve.as_deref_mut(), salida);
     trasladar(elementos, puntos, -d);
     r
 }
@@ -863,6 +929,7 @@ fn generar_trasladado(
     proceso: &Proceso,
     biblioteca: &Biblioteca,
     decimales: u32,
+    mut relieve: Option<&mut RelieveCara>,
     salida: impl FnMut(&[u8]),
 ) -> Result<ResumenProceso, ErrorProceso> {
     let mut w = escritor(salida, decimales);
@@ -929,7 +996,8 @@ fn generar_trasladado(
                 | TipoOperacion::FresadoCircular
                 | TipoOperacion::MandrinadoHelicoidal
                 | TipoOperacion::FresadoRosca
-                | TipoOperacion::Ranura => Lado::Centro,
+                | TipoOperacion::Ranura
+                | TipoOperacion::Relieve => Lado::Centro,
                 TipoOperacion::Vaciado => Lado::Interior,
             },
             sentido: op.sentido,
@@ -1102,6 +1170,25 @@ fn generar_trasladado(
                 crate::agujeros::ranura(c1, c2, radio, &p, &op.agujeros, &mut w).map_err(err)?;
                 r.contornos += 1;
             }
+        } else if op.tipo == TipoOperacion::Relieve {
+            // La fresa de la herramienta sobre la tabla de la cara; el dibujo va corrido al cero.
+            let rc = relieve.as_deref_mut().ok_or(err(ErrorGenerar::Parametro("la operación de relieve necesita el relieve del diseño (los contornos con relieve de la cara)")))?;
+            let fresa = fresa_relieve(&f.herramienta);
+            relieve::fresa::adonde_baja(rc.tabla, &fresa, rc.huella, rc.z).map_err(|_| err(ErrorGenerar::Parametro("la fresa es demasiado grande para la tabla del relieve (o su punta no vale)")))?;
+            let o = crate::generador_relieve::ParamRelieve {
+                acabado: op.relieve.acabado,
+                direccion: if op.relieve.en_y { relieve::pasadas::Direccion::Y } else { relieve::pasadas::Direccion::X },
+                paso_lateral: op.paso_lateral,
+                sobremetal: if op.relieve.acabado { Q64::CERO } else { op.sobremetal },
+            };
+            // «Pasante» es a la medida del relieve: el punto más alto toca la superficie (si todo
+            // se talla hacia abajo, el fondo es la superficie).
+            let mut p = p;
+            if op.profundidad == Profundidad::Pasante {
+                p.profundidad = rc.tabla.extremos().0.max(Q64::CERO);
+            }
+            let t = crate::generador_relieve::tallar(&rc.tabla.rejilla, rc.z, proceso.desplazamiento(), &o, &p, &mut w).map_err(err)?;
+            r.contornos += t.niveles;
         } else if op.tipo == TipoOperacion::Planeado {
             // El rectángulo del material, en coordenadas de máquina (con el corrimiento del cero).
             let d = proceso.desplazamiento();
@@ -1230,6 +1317,7 @@ fn texto_tipo(t: TipoOperacion) -> &'static str {
         TipoOperacion::MandrinadoHelicoidal => "helicoidal",
         TipoOperacion::FresadoRosca => "rosca",
         TipoOperacion::Ranura => "ranura",
+        TipoOperacion::Relieve => "relieve",
     }
 }
 
@@ -1303,6 +1391,8 @@ impl Proceso {
                         "profundidad" => o.profundidad = if v == "pasante" { Profundidad::Pasante } else { Profundidad::Fija(dec()?) },
                         "paso_lateral" => o.paso_lateral = dec()?,
                         "sobremetal" => o.sobremetal = dec()?,
+                        "relieve.estrategia" => o.relieve.acabado = match v { "acabado" => true, "desbaste" => false, _ => return Err(inval) },
+                        "relieve.direccion" => o.relieve.en_y = match v { "y" => true, "x" => false, _ => return Err(inval) },
                         "despeje" => o.enlace.despeje = Some(dec()?),
                         "retiro" => o.enlace.retiro = Some(dec()?),
                         "plano_avance" => o.enlace.plano_avance = Some(dec()?),
@@ -1534,6 +1624,14 @@ impl Proceso {
             }
             linea(&["sentido = ", if o.sentido == Sentido::Concordante { "concordante" } else { "convencional" }]);
             linea(&["activa = ", if o.activa { "si" } else { "no" }]);
+            if o.tipo == TipoOperacion::Relieve {
+                linea(&["relieve.estrategia = ", if o.relieve.acabado { "acabado" } else { "desbaste" }]);
+                linea(&["relieve.direccion = ", if o.relieve.en_y { "y" } else { "x" }]);
+                for (clave, v) in [("paso_lateral = ", o.paso_lateral), ("sobremetal = ", o.sobremetal)] {
+                    let n = q(v, &mut t);
+                    linea(&[clave, core::str::from_utf8(&t[..n]).unwrap_or("0")]);
+                }
+            }
             if matches!(o.tipo, TipoOperacion::ContornoExterior | TipoOperacion::ContornoInterior) {
                 let n = crate::trayectoria::escribir_entero(o.puentes as u32, &mut nb);
                 linea(&["puentes = ", core::str::from_utf8(&nb[..n]).unwrap_or("0")]);

@@ -33,6 +33,7 @@ rustgraph-entrada-texto = { path = "../../../rustgraph/entrada_texto" }
 componentes = { path = "../../../apps/componentes" }
 cam-biblioteca = { path = "../../../apps/cam/biblioteca" }
 croquis = { path = "../../../modulos/croquis" }
+relieve = { path = "../../../modulos/relieve" }
 
 [dev-dependencies]
 rustgraph-png = { path = "../../../rustgraph/png" }

@@ -25,6 +25,12 @@ pub mod pasadas;
 pub const MAX_LADO: usize = 8192;
 /// Cruces de una fila con el contorno, como mucho (un polígono de 4096 vértices).
 pub const MAX_CRUCES: usize = 4096;
+/// La altura de lo que no está dentro de ningún contorno: «no se toca» (la fresa queda en la
+/// superficie). Es un número alto pero finito: restarle el perfil de la fresa no desborda.
+pub const SIN_RELIEVE: Q64 = Q64::de_entero(1 << 40);
+/// Lo que pasa de esto es [`SIN_RELIEVE`] (o la fresa tocándolo).
+pub const LIMITE_RELIEVE: Q64 = Q64::de_entero(1 << 39);
+
 /// «Lejos»: la distancia² (en celdas) de una celda de adentro antes de medir. Más que
 /// cualquier distancia posible (8192² · 2 ≈ 1,3·10⁸) y sin desbordar las cuentas.
 const LEJOS: i64 = 1 << 40;
@@ -141,7 +147,9 @@ pub struct FormaRelieve {
     pub mezcla: Mezcla,
 }
 
-/// La tabla de alturas de una cara.
+/// La tabla de alturas de una cara. Lo que no cae dentro de ningún contorno queda
+/// [`SIN_RELIEVE`]: no se maquina. Para un fondo, se dibuja su contorno con una forma plana de
+/// altura 0.
 pub struct Tabla<'a> {
     pub rejilla: Rejilla,
     alturas: &'a mut [Q64],
@@ -161,7 +169,7 @@ impl<'a> Tabla<'a> {
             return Err(ErrorRelieve::Memoria);
         }
         let alturas = &mut alturas[..n];
-        alturas.fill(Q64::CERO);
+        alturas.fill(SIN_RELIEVE);
         Ok(Tabla { rejilla, alturas, dist: &mut dist[..n], trabajo })
     }
 
@@ -180,9 +188,16 @@ impl<'a> Tabla<'a> {
         self.rejilla.celda_de(p).map(|(i, j)| self.altura(i, j))
     }
 
-    /// La más alta y la más baja de la tabla.
+    /// La más alta y la más baja de la tabla, sin contar lo de afuera de los contornos (si no
+    /// hay nada adentro, (0, 0)).
     pub fn extremos(&self) -> (Q64, Q64) {
-        self.alturas.iter().fold((Q64::MIN, Q64::MAX), |(hi, lo), &h| (hi.max(h), lo.min(h)))
+        let (hi, lo) = self.alturas.iter().filter(|&&h| h < LIMITE_RELIEVE).fold((Q64::MIN, Q64::MAX), |(hi, lo), &h| (hi.max(h), lo.min(h)));
+        if hi < lo { (Q64::CERO, Q64::CERO) } else { (hi, lo) }
+    }
+
+    /// ¿La celda (i, j) está dentro de algún contorno?
+    pub fn adentro(&self, i: usize, j: usize) -> bool {
+        self.altura(i, j) < LIMITE_RELIEVE
     }
 
     /// Levanta la forma sobre el contorno cerrado `poligono` (vértices; el último vuelve al
@@ -232,6 +247,10 @@ impl<'a> Tabla<'a> {
             };
             let v = f.base + h;
             let t = &mut self.alturas[k];
+            // La primera forma sobre una celda arranca de 0.
+            if *t >= LIMITE_RELIEVE {
+                *t = Q64::CERO;
+            }
             *t = match f.mezcla {
                 Mezcla::Sumar => *t + v,
                 Mezcla::Restar => *t - v,
@@ -428,7 +447,7 @@ mod tests {
             let area = n as f64 * 0.25 * 0.25;
             assert!((area - std::f64::consts::PI * 100.0).abs() < 3.0, "área {area}");
             assert_eq!(t.altura_en(c), Some(Q64::de_entero(4)));
-            assert_eq!(t.altura_en(Punto2::de_enteros(2, 2)), Some(Q64::CERO));
+            assert_eq!(t.altura_en(Punto2::de_enteros(2, 2)), Some(SIN_RELIEVE), "afuera no se toca");
         });
         // Domo de 5 mm: 5 en el centro, sube redondo desde el borde.
         con_tabla(40, paso, |t| {
@@ -439,7 +458,7 @@ mod tests {
             assert!((h(25.1) - 4.33).abs() < 0.12, "a la mitad {}", h(25.1));
             assert!(h(29.9) < 2.5 && h(29.9) > 0.0, "cerca del borde {}", h(29.9));
             let (hi, lo) = t.extremos();
-            assert!(hi <= Q64::de_entero(5) && lo == Q64::CERO);
+            assert!(hi <= Q64::de_entero(5) && lo >= Q64::CERO && lo < Q64::UNO, "la celda del borde, a media celda: {lo:?}");
         });
         // En ángulo de 45°: sube d (1 a 1) hasta 2 mm y sigue plano.
         con_tabla(40, paso, |t| {
@@ -556,7 +575,7 @@ mod prueba_aplique {
         }
         tabla.aplicar(&circulo((50.0, 50.0), 9.0, 90), &domo(7, Mezcla::Mayor)).unwrap();
         let (hi, lo) = tabla.extremos();
-        assert!(hi > Q64::de_fraccion(69, 10) && hi <= Q64::de_entero(7) && lo == Q64::CERO);
+        assert!(hi > Q64::de_fraccion(69, 10) && hi <= Q64::de_entero(7) && lo < Q64::de_fraccion(1, 2), "{lo:?}");
         // La fresa de bola de 3 mm y las pasadas.
         let fresa = Fresa { punta: Punta::Bola, radio: Q64::de_fraccion(3, 2) };
         let mut huella = vec![Q64::CERO; largo_huella(fresa.radio_celdas(r.paso))];

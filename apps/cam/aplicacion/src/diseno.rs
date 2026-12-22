@@ -2940,7 +2940,8 @@ impl<'a> Diseno<'a> {
         if let Some(b) = self.bloque {
             let mut hay = false;
             self.trazos_trabajo(b, Q64::UNO, &mut |_, _| hay = true);
-            return hay;
+            // El relieve no deja trazos (se maquina con su tabla) pero es trabajo.
+            return hay || self.hay_relieve_cara();
         }
         let mut hay = false;
         self.croquis.trazos(|_, _| hay = true);
@@ -5076,11 +5077,13 @@ impl<'a> Diseno<'a> {
                 return false;
             }
         };
+        // Un 0 solo lo quita; «0 plano» es un fondo (una forma de altura 0).
+        let quitar = Q64::leer(t.trim().replace_coma().como_bytes()) == Some(Q64::CERO);
         let mut fallo = None;
         let ok = self.intentar(
             |c| {
                 for &e in &contornos[..n] {
-                    if r.altura == Q64::CERO && r.base == Q64::CERO {
+                    if quitar {
                         c.quitar_relieve(e);
                     } else if let Err(x) = c.poner_relieve(e, r) {
                         fallo = Some(x);
@@ -6233,7 +6236,7 @@ impl<'a> Diseno<'a> {
             Entrada::Empalme => t.agregar("Escribí el radio y Enter: se redondean las esquinas elegidas."),
             Entrada::Chaflan => t.agregar("Escribí la distancia y Enter: se cortan las esquinas elegidas."),
             Entrada::Equidistancia => t.agregar("Distancia positiva hacia afuera (o a la izquierda), negativa hacia adentro. Enter aplica."),
-            Entrada::Relieve => t.agregar("Altura (mm) y, si querés: domo, plano o ángulo N; sumar, restar, mayor o menor; base N. Enter aplica; 0 lo quita."),
+            Entrada::Relieve => t.agregar("Altura (mm) y: domo, plano o ángulo N; sumar, restar, mayor o menor; base N. «0 plano» es un fondo; 0 solo lo quita."),
             Entrada::MatrizRect => t.agregar("Escribí «columnas filas dx dy» (mm) y Enter."),
             Entrada::MatrizCirc => t.agregar("Escribí «cantidad [ángulo total]» y Enter."),
             Entrada::Cota(_) => t.agregar("Escribí el valor de la cota y Enter. Esc deja el que tenía."),

@@ -338,6 +338,7 @@ pub const OP_VACIA: OperacionCam = OperacionCam {
         planeado: cam_biblioteca::proceso::ParamPlaneado::DE_FABRICA,
         agujeros: cam_biblioteca::agujeros::ParamAgujeros::DE_FABRICA,
         grabado_ancho: Q64::CERO,
+        relieve: cam_biblioteca::proceso::RelieveOp::DE_FABRICA,
         trama: None,
         texto_antes: cam_biblioteca::proceso::TextoPrograma::VACIO,
         texto_despues: cam_biblioteca::proceso::TextoPrograma::VACIO,
@@ -519,7 +520,7 @@ impl GrupoMaquina {
                 tipo_manual: false,
             };
             let i = if self.insercion == self.n_ops {
-                let clave = |t: TipoOperacion| TIPOS_OPERACION.iter().position(|x| *x == t).unwrap_or(0);
+                let clave = cam_biblioteca::proceso::orden_recomendado;
                 (0..self.n_ops).find(|&j| clave(self.ops[j].op.tipo) > clave(nueva.op.tipo)).unwrap_or(self.n_ops)
             } else {
                 self.insercion
@@ -679,6 +680,10 @@ impl GrupoMaquina {
         h.q64(o.op.paso_lateral);
         h.q64(o.op.sobremetal);
         h.u64(o.op.refrigerante as u64);
+        // El relieve, solo en su tipo (así las huellas de antes siguen valiendo).
+        if o.op.tipo == TipoOperacion::Relieve {
+            h.u64(0x7265_6c69_6576_65 ^ (o.op.relieve.acabado as u64) ^ (o.op.relieve.en_y as u64) << 1);
+        }
         // El texto en el programa, solo si hay (así las huellas de antes siguen valiendo).
         if !o.op.texto_antes.esta_en_blanco() || !o.op.texto_despues.esta_en_blanco() {
             h.bytes(o.op.texto_antes.como_str().trim().as_bytes());
@@ -1027,6 +1032,7 @@ const fn texto_tipo(t: TipoOperacion) -> &'static str {
         TipoOperacion::MandrinadoHelicoidal => "helicoidal",
         TipoOperacion::FresadoRosca => "rosca",
         TipoOperacion::Ranura => "ranura",
+        TipoOperacion::Relieve => "relieve",
     }
 }
 
@@ -1109,6 +1115,10 @@ impl GrupoMaquina {
             linea(format_args!("puentes = {}", o.op.puentes));
             linea(format_args!("paso_lateral = {}", q(o.op.paso_lateral).como_str()));
             linea(format_args!("sobremetal = {}", q(o.op.sobremetal).como_str()));
+            if o.op.tipo == TipoOperacion::Relieve {
+                linea(format_args!("relieve.estrategia = {}", if o.op.relieve.acabado { "acabado" } else { "desbaste" }));
+                linea(format_args!("relieve.direccion = {}", if o.op.relieve.en_y { "y" } else { "x" }));
+            }
             match o.op.refrigerante {
                 Refrigerante::Ninguno => {}
                 Refrigerante::Inundacion => linea(format_args!("refrigerante = inundacion")),
@@ -1328,6 +1338,20 @@ impl GrupoMaquina {
                 "puentes" => o.op.puentes = num(valor)?.min(cam_biblioteca::proceso::MAX_PUENTES as u32) as u8,
                 "paso_lateral" => o.op.paso_lateral = medida(valor)?,
                 "sobremetal" => o.op.sobremetal = medida(valor)?,
+                "relieve.estrategia" => {
+                    o.op.relieve.acabado = match valor {
+                        "acabado" => true,
+                        "desbaste" => false,
+                        _ => return Err(error("estrategia del relieve desconocida")),
+                    }
+                }
+                "relieve.direccion" => {
+                    o.op.relieve.en_y = match valor {
+                        "y" => true,
+                        "x" => false,
+                        _ => return Err(error("dirección del relieve desconocida")),
+                    }
+                }
                 "refrigerante" => {
                     o.op.refrigerante = match valor {
                         "inundacion" => Refrigerante::Inundacion,

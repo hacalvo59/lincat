@@ -23,6 +23,7 @@ mod hoja;
 mod marco;
 mod perforado;
 mod planeado;
+mod relieve;
 #[cfg(test)]
 mod tests;
 
@@ -149,7 +150,7 @@ pub enum RespuestaOperacion {
 const MAX_LISTA: usize = cam_biblioteca::biblioteca::MAX_HERRAMIENTAS;
 
 /// Cuántos tensores lleva (los da `main`): los de todas sus hojas.
-pub const CAMPOS: usize = marco::N + general::N + perforado::N + contorno::N + cajera::N + agujeros::N + planeado::N + guias::N + enlace::N;
+pub const CAMPOS: usize = marco::N + general::N + perforado::N + contorno::N + cajera::N + agujeros::N + planeado::N + relieve::N + guias::N + enlace::N;
 
 /// Las hojas de las páginas.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -160,11 +161,12 @@ enum Id {
     Cajera,
     Agujeros,
     Planeado,
+    Relieve,
     Guias,
     Enlace,
 }
 
-const IDS: [Id; 8] = [Id::General, Id::Perforado, Id::Contorno, Id::Cajera, Id::Agujeros, Id::Planeado, Id::Guias, Id::Enlace];
+const IDS: [Id; 9] = [Id::General, Id::Perforado, Id::Contorno, Id::Cajera, Id::Agujeros, Id::Planeado, Id::Relieve, Id::Guias, Id::Enlace];
 
 /// Lo mismo con la hoja `id`, sea cual sea su tabla.
 macro_rules! con_hoja {
@@ -192,6 +194,10 @@ macro_rules! con_hoja {
             }
             Id::Planeado => {
                 let $h = &mut $v.planeado;
+                $cuerpo
+            }
+            Id::Relieve => {
+                let $h = &mut $v.relieve;
                 $cuerpo
             }
             Id::Guias => {
@@ -234,6 +240,10 @@ macro_rules! ver_hoja {
                 let $h = &$v.planeado;
                 $cuerpo
             }
+            Id::Relieve => {
+                let $h = &$v.relieve;
+                $cuerpo
+            }
             Id::Guias => {
                 let $h = &$v.guias;
                 $cuerpo
@@ -255,6 +265,7 @@ const fn campos_de_la_hoja(id: Id) -> &'static [(usize, u8)] {
         Id::Cajera => &cajera::CAMPOS_HOJA,
         Id::Agujeros => &agujeros::CAMPOS_HOJA,
         Id::Planeado => &planeado::CAMPOS_HOJA,
+        Id::Relieve => &relieve::CAMPOS_HOJA,
         Id::Guias => &guias::CAMPOS_HOJA,
         Id::Enlace => &enlace::CAMPOS_HOJA,
     }
@@ -282,6 +293,7 @@ pub struct VentanaOperacion<'a> {
     cajera: Hoja<'a, { cajera::N }, 0>,
     agujeros: Hoja<'a, { agujeros::N }, 0>,
     planeado: Hoja<'a, { planeado::N }, 0>,
+    relieve: Hoja<'a, { relieve::N }, 0>,
     guias: Hoja<'a, { guias::N }, 0>,
     enlace: Hoja<'a, { enlace::N }, 0>,
     filtro: Filtro,
@@ -454,6 +466,8 @@ impl<'a> VentanaOperacion<'a> {
         let agujeros = agujeros::cargar(t);
         let (t, resto) = resto.split_at_mut(planeado::N);
         let planeado = planeado::cargar(t);
+        let (t, resto) = resto.split_at_mut(relieve::N);
+        let relieve = relieve::cargar(t);
         let (t, resto) = resto.split_at_mut(guias::N);
         let guias = guias::cargar(t);
         let enlace = enlace::cargar(&mut resto[..enlace::N]);
@@ -469,6 +483,7 @@ impl<'a> VentanaOperacion<'a> {
             cajera,
             agujeros,
             planeado,
+            relieve,
             guias,
             enlace,
             filtro: Filtro::Aptas,
@@ -651,7 +666,7 @@ impl<'a> VentanaOperacion<'a> {
             Pagina::Corte => {
                 // Lo del contorno menos la entrada y la salida (que tienen su página).
                 let sin_guias = |c: cam_biblioteca::proceso::ParamContorno| cam_biblioteca::proceso::ParamContorno { entrada_salida: cam_biblioteca::generador::EntradaSalida::NINGUNA, ..c };
-                a.op.sentido != b.op.sentido || a.op.puentes != b.op.puentes || a.op.paso_lateral != b.op.paso_lateral || a.op.sobremetal != b.op.sobremetal || a.op.perforado != b.op.perforado || sin_guias(a.op.contorno) != sin_guias(b.op.contorno) || a.op.cajera != b.op.cajera || a.op.planeado != b.op.planeado || a.op.agujeros != b.op.agujeros || a.op.grabado_ancho != b.op.grabado_ancho
+                a.op.sentido != b.op.sentido || a.op.puentes != b.op.puentes || a.op.paso_lateral != b.op.paso_lateral || a.op.sobremetal != b.op.sobremetal || a.op.perforado != b.op.perforado || sin_guias(a.op.contorno) != sin_guias(b.op.contorno) || a.op.cajera != b.op.cajera || a.op.planeado != b.op.planeado || a.op.agujeros != b.op.agujeros || a.op.grabado_ancho != b.op.grabado_ancho || a.op.relieve != b.op.relieve
             }
             Pagina::Enlace => a.enlace != b.enlace,
             Pagina::Refrigerante => a.op.refrigerante != b.op.refrigerante,
@@ -680,6 +695,7 @@ impl<'a> VentanaOperacion<'a> {
                 TipoOperacion::FresadoRosca => &[43, 45, 46],
                 TipoOperacion::Ranura => &[44],
                 TipoOperacion::Grabado => &[1, 47],
+                TipoOperacion::Relieve => &[2, 3],
             },
             Pagina::Enlace => &[4, 5, 6, 7, 8],
             Pagina::EntradaSalida => &[20, 21, 22, 23, 24, 25, 26],
@@ -745,9 +761,21 @@ impl<'a> VentanaOperacion<'a> {
     /// Pasa los campos a la operación y valida. `false` (con el error) si algo no vale.
     fn aplicar(&mut self) -> bool {
         self.error = TextoFijo::vacio();
-        // El paso lateral y el sobremetal (2 y 3) no tienen campo en ninguna página: quedan.
+        // El paso lateral y el sobremetal (2 y 3) solo tienen campo en el relieve: si no, quedan.
         let mut leer = [Q64::CERO; 48];
         (leer[2], leer[3]) = (self.op().op.paso_lateral, self.op().op.sobremetal);
+        if self.op().op.tipo == TipoOperacion::Relieve {
+            for (k, nombre) in [(2, "Paso lateral"), (3, "Sobremetal")] {
+                let t: TextoFijo<256> = self.texto(k);
+                match Q64::leer(sin_coma(t.como_str()).como_bytes()) {
+                    Some(v) => leer[k] = v,
+                    None => {
+                        let _ = write!(self.error, "{nombre}: no es una medida válida.");
+                        return false;
+                    }
+                }
+            }
+        }
         let mut enteros = [0u8; 48];
         for i in 4..48 {
             let texto: TextoFijo<256> = self.texto(i);
@@ -1123,6 +1151,7 @@ impl<'a> VentanaOperacion<'a> {
                 TipoOperacion::ContornoExterior | TipoOperacion::ContornoInterior | TipoOperacion::Grabado => Id::Contorno,
                 TipoOperacion::Vaciado => Id::Cajera,
                 TipoOperacion::Planeado => Id::Planeado,
+                TipoOperacion::Relieve => Id::Relieve,
                 TipoOperacion::FresadoCircular | TipoOperacion::MandrinadoHelicoidal | TipoOperacion::FresadoRosca | TipoOperacion::Ranura => Id::Agujeros,
             },
         })
@@ -1136,7 +1165,7 @@ impl<'a> VentanaOperacion<'a> {
             Id::Contorno => contorno::condiciones(self),
             Id::Cajera => cajera::condiciones(self),
             Id::Agujeros => agujeros::condiciones(self),
-            Id::Planeado => 0,
+            Id::Planeado | Id::Relieve => 0,
             Id::Guias => 0,
             Id::Enlace => enlace::condiciones(self),
         }
@@ -1178,6 +1207,11 @@ impl<'a> VentanaOperacion<'a> {
                 let l = planeado::lugares(self);
                 self.planeado.ubicar(pie, &l);
                 planeado::sincronizar(self);
+            }
+            Some(Id::Relieve) => {
+                let l = relieve::lugares(self);
+                self.relieve.ubicar(pie, &l);
+                relieve::sincronizar(self);
             }
             Some(Id::Guias) => {
                 let l = guias::lugares(self);
@@ -1227,6 +1261,7 @@ impl<'a> VentanaOperacion<'a> {
             || cajera::ejecutar(self, nombre, bib)
             || agujeros::ejecutar(self, nombre)
             || planeado::ejecutar(self, nombre)
+            || relieve::ejecutar(self, nombre)
             || guias::ejecutar(self, nombre)
             || enlace::ejecutar(self, nombre);
         None
@@ -1390,6 +1425,7 @@ impl<'a> VentanaOperacion<'a> {
                 self.agujeros.dibujar(s, p, &t, &agujeros::Opciones);
             }
             Some(Id::Planeado) => self.planeado.dibujar(s, p, &[], &planeado::Opciones),
+            Some(Id::Relieve) => self.relieve.dibujar(s, p, &[], &relieve::Opciones),
             Some(Id::Guias) => self.guias.dibujar(s, p, &[], &rustgraph_interfaz::capas::SinRenglones),
             Some(Id::Enlace) => {
                 let t = enlace::textos(self);
@@ -1413,6 +1449,7 @@ impl<'a> VentanaOperacion<'a> {
             Some(Id::Cajera) => self.cajera.dibujar_listas(s, p, &[], &cajera::Opciones),
             Some(Id::Agujeros) => self.agujeros.dibujar_listas(s, p, &[], &agujeros::Opciones),
             Some(Id::Planeado) => self.planeado.dibujar_listas(s, p, &[], &planeado::Opciones),
+            Some(Id::Relieve) => self.relieve.dibujar_listas(s, p, &[], &relieve::Opciones),
             Some(Id::Enlace) => self.enlace.dibujar_listas(s, p, &[], &enlace::Opciones),
             Some(Id::Guias) | None => {}
         }
@@ -1465,8 +1502,9 @@ impl<'a> VentanaOperacion<'a> {
         let y = match campo {
             0 => self.area.y + 130,
             1 => self.area.y + 118,
-            2 => self.area.y + 112,
-            3 => self.area.y + 152,
+            // El paso lateral y el sobremetal del relieve: debajo de la estrategia y la dirección.
+            2 => self.area.y + 118 + 2 * 46,
+            3 => self.area.y + 118 + 3 * 46,
             4..=8 => self.area.y + 80 + (campo - 4) as i32 * 46,
             9 => self.area.y + 118,
             10 => self.area.y + 164,

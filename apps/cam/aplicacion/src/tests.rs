@@ -62,6 +62,13 @@ fn memoria() -> Memoria<'static> {
         previa: reserva(vec![crate::previa::Trazo::VACIO; crate::previa::MAX_TRAMOS]),
         hoja: reserva(vec![0u8; crate::informe::HOJA_BYTES]),
         hoja_renglones: reserva(vec![0u32; crate::informe::HOJA_RENGLONES]),
+        relieve: crate::tallado::MemoriaRelieve {
+            alturas: q64_en_cero(crate::tallado::CELDAS),
+            dist: reserva(vec![0i64; crate::tallado::CELDAS]),
+            trabajo: reserva(vec![0i64; crate::tallado::LARGO_TRABAJO]),
+            huella: q64_en_cero(crate::tallado::LARGO_HUELLA),
+            z: q64_en_cero(crate::tallado::CELDAS),
+        },
     }
 }
 
@@ -6507,6 +6514,10 @@ fn linea_mas_cercana_con_el_raton() {
     assert_eq!(lineas(&a), 1);
 }
 
+fn fnv_vacio() -> u64 {
+    crate::diseno::Fnv::nuevo().0
+}
+
 #[test]
 fn relieve_desde_la_pestana_tallado() {
     use crate::cinta::Comando;
@@ -6549,6 +6560,9 @@ fn relieve_desde_la_pestana_tallado() {
     assert_eq!(c.n_relieves, 1, "{}", a.diseno.aviso());
     let x = c.relieves[0];
     assert_eq!((x.altura, x.forma, x.mezcla, x.viva), (Q64::de_entero(3), TipoForma::Plano, MezclaRelieve::Sumar, true));
+    // La huella del relieve de la cara (la geometría de sus operaciones) sigue al relieve.
+    let h3 = a.diseno.huella_relieve_cara();
+    assert_ne!(h3, fnv_vacio(), "con relieve");
     // Mal escrito: lo dice y sigue escribiendo, sin cambiar nada.
     a.diseno.elegir_varios(&[crate::diseno::Sel::Entidad(k)]);
     a.diseno.accion(crate::diseno::Accion::Relieve);
@@ -6566,4 +6580,74 @@ fn relieve_desde_la_pestana_tallado() {
     escribir(&mut a, "0");
     tecla(&mut a, codigo::ENTER);
     assert!(!a.diseno.croquis.hay_relieve());
+    assert_ne!(a.diseno.huella_relieve_cara(), h3, "al quitarlo cambia");
+    assert_eq!(a.diseno.huella_relieve_cara(), fnv_vacio());
+}
+
+#[test]
+fn aplique_tallado_de_punta_a_punta() {
+    // Una flor sobre un bloque de 120 × 80 × 20: un fondo plano redondo, el centro en domo de 6
+    // y seis pétalos en domo de 4; desbaste y acabado, y el simulador.
+    let mut a = app_trabajo(120, 80, 20);
+    let mut pant = Pantalla_::nueva();
+    a.cinta.pestana = crate::cinta::PESTANA_MATERIAL;
+    a.dibujar(&pant.s(), 0);
+    let r = a.cinta.rect_comando(Comando::App(id::NUEVO_SKETCH)).expect("botón Sketch");
+    clic_en(&mut a, r.centro());
+    a.dibujar(&pant.s(), 0);
+    let p = a.diseno.punto_3d(60, 40, 20);
+    clic_en(&mut a, p);
+    assert!(a.diseno.en_sketch(), "{}", a.diseno.aviso());
+    let centro = circulo_en_sketch(&mut a, 60, 40, 8);
+    let mut petalos = Vec::new();
+    for k in 0..6 {
+        let ang = k as f64 * std::f64::consts::TAU / 6.0;
+        petalos.push(circulo_en_sketch(&mut a, 60 + (17.0 * ang.cos()).round() as i64, 40 + (17.0 * ang.sin()).round() as i64, 6));
+    }
+    let aro = circulo_en_sketch(&mut a, 60, 40, 30);
+    let relieve = |a: &mut App, e: &[u16], t: &str| {
+        let sel: Vec<crate::diseno::Sel> = e.iter().map(|&e| crate::diseno::Sel::Entidad(e)).collect();
+        a.diseno.elegir_varios(&sel);
+        assert!(a.diseno.aplicar_relieve(t), "{t}: {}", a.diseno.aviso());
+    };
+    // El aro es el fondo (plano de 0); afuera de él no se toca.
+    relieve(&mut a, &[aro], "0 plano");
+    relieve(&mut a, &petalos, "4 domo mayor");
+    relieve(&mut a, &[centro], "6 domo mayor");
+    assert_eq!(a.diseno.croquis.n_relieves, 8);
+    tecla(&mut a, codigo::ESC);
+    assert!(a.diseno.hay_relieve_cara());
+    a.ejecutar(id::MECANIZAR);
+    a.modal = Modal::Ninguno;
+    let rel: Vec<_> = a.proceso.operaciones.iter().filter(|o| o.tipo == cam_biblioteca::proceso::TipoOperacion::Relieve).copied().collect();
+    assert_eq!(rel.len(), 2, "desbaste y acabado: {:?}", a.proceso.operaciones.iter().map(|o| o.nombre.como_str().to_string()).collect::<Vec<_>>());
+    assert!(!rel[0].relieve.acabado && rel[1].relieve.acabado);
+    assert!(a.generar_programa(), "{:?}", a.texto_modal());
+    a.modal = Modal::Ninguno;
+    let g = String::from(core::str::from_utf8(a.editor.texto()).unwrap());
+    assert!(g.contains("(Relieve desbaste") && g.contains("(Relieve acabado"), "{}", &g[..g.len().min(600)]);
+    assert!(g.matches("M6").count() >= 2, "la plana para desbastar y la de bola para el acabado");
+    // Z nunca más arriba de la superficie mientras corta, ni más abajo que la ranura.
+    let mut z_min = f64::MAX;
+    for l in g.lines().filter(|l| l.starts_with("G1")) {
+        if let Some(z) = l.split(' ').find(|w| w.starts_with('Z')) {
+            let z: f64 = z[1..].parse().unwrap();
+            assert!(z <= 1e-9, "corta arriba de la superficie: {l}");
+            z_min = z_min.min(z);
+        }
+    }
+    assert!((z_min + 6.0).abs() < 0.01, "lo más hondo: el fondo (el domo de 6 llega a la superficie): {z_min}");
+    // El simulador: sin choques; el centro del domo queda arriba y el fondo abajo.
+    a.ejecutar(id::VERIFICAR);
+    let c = a.sim.choques();
+    assert_eq!((c.rapidos, c.mordidas), (0, 0), "{c:?}");
+    let z = |x, y| a.sim.altura(x, y).unwrap();
+    assert!(z(60., 40.) > -0.3, "lo alto del domo del centro: {}", z(60., 40.));
+    assert!((z(60. + 23.5, 40.) + 6.0).abs() < 0.3, "entre los pétalos y el aro, el fondo: {}", z(83.5, 40.));
+    assert!(z(5., 5.).abs() < 0.01, "afuera del aro, sin tocar");
+    if let Ok(dir) = std::env::var("CAPTURAS") {
+        a.vista.camara.isometrica();
+        a.dibujar(&pant.s(), 0);
+        rustgraph_png::guardar_surface_png(&format!("{dir}/aplique_tallado.png"), &pant.s()).ok();
+    }
 }
