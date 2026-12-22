@@ -20,6 +20,7 @@ use motor::q64::{Punto2, Q64};
 
 pub mod en_v;
 pub mod fresa;
+pub mod imagen;
 pub mod pasadas;
 
 /// Celdas por lado, como mucho (a 0,1 mm, 819 mm).
@@ -44,8 +45,12 @@ pub enum ErrorRelieve {
     Memoria,
     /// El contorno tiene menos de 3 vértices o más cruces por fila que [`MAX_CRUCES`].
     Contorno,
-    /// Una medida de la forma no vale (altura negativa, ángulo fuera de 0…90°).
+    /// Una medida de la forma no vale (altura negativa, ángulo fuera de 0…90°, una imagen sin
+    /// la imagen).
     Forma,
+    /// La imagen no vale (vacía, más grande que [`imagen::MAX_LADO_IMAGEN`], sin todos sus
+    /// píxeles o puesta en una caja vacía).
+    Imagen,
 }
 
 impl core::fmt::Display for ErrorRelieve {
@@ -55,6 +60,7 @@ impl core::fmt::Display for ErrorRelieve {
             ErrorRelieve::Memoria => "no alcanza la memoria del relieve",
             ErrorRelieve::Contorno => "el contorno del relieve no vale (pocos vértices o demasiado complejo)",
             ErrorRelieve::Forma => "una medida de la forma no vale",
+            ErrorRelieve::Imagen => "la imagen del relieve no vale (vacía, muy grande o incompleta)",
         })
     }
 }
@@ -124,6 +130,9 @@ pub enum Forma {
     /// sigue plana. Restada y con una altura grande, es el tallado en V (la fresa en V de
     /// ángulo total 2·(90° − a)).
     Angulo(Q64),
+    /// Desde una imagen en grises: la base más la altura por lo claro de la imagen (ver
+    /// [`Tabla::aplicar_imagen`]).
+    Imagen,
 }
 
 /// Cómo se junta la forma con lo que ya hay en la tabla.
@@ -205,7 +214,20 @@ impl<'a> Tabla<'a> {
     /// Levanta la forma sobre el contorno cerrado `poligono` (vértices; el último vuelve al
     /// primero) y la mezcla con la tabla. Devuelve cuántas celdas quedaron adentro.
     pub fn aplicar(&mut self, poligono: &[Punto2], f: &FormaRelieve) -> Result<usize, ErrorRelieve> {
-        if f.altura < Q64::CERO {
+        self.aplicar_con(poligono, f, None)
+    }
+
+    /// Levanta la imagen sobre el contorno: adentro de él, cada celda sube la base más la altura
+    /// por lo claro de la imagen en su centro; `f.forma` tiene que ser [`Forma::Imagen`].
+    pub fn aplicar_imagen(&mut self, poligono: &[Punto2], f: &FormaRelieve, img: &imagen::Imagen) -> Result<usize, ErrorRelieve> {
+        if f.forma != Forma::Imagen {
+            return Err(ErrorRelieve::Forma);
+        }
+        self.aplicar_con(poligono, f, Some(img))
+    }
+
+    fn aplicar_con(&mut self, poligono: &[Punto2], f: &FormaRelieve, img: Option<&imagen::Imagen>) -> Result<usize, ErrorRelieve> {
+        if f.altura < Q64::CERO || (f.forma == Forma::Imagen) != img.is_some() {
             return Err(ErrorRelieve::Forma);
         }
         let pendiente = match f.forma {
@@ -222,8 +244,12 @@ impl<'a> Tabla<'a> {
         if adentro == 0 {
             return Ok(0);
         }
-        self.distancias();
         let r = self.rejilla;
+        // La imagen no mira el borde: no hace falta medir.
+        let inv = img.map(|i| Q64::UNO / i.lado);
+        if img.is_none() {
+            self.distancias();
+        }
         // La distancia al borde de una celda de adentro: la de su centro al centro de afuera
         // más cercano, menos media celda (el borde pasa entre los dos).
         let distancia = |d2: i64| (Q64::de_entero(d2).raiz() - Q64::MEDIO).max(Q64::CERO).mul(r.paso);
@@ -233,9 +259,13 @@ impl<'a> Tabla<'a> {
             if d2 == 0 {
                 continue;
             }
-            let d = distancia(d2);
+            let d = if img.is_none() { distancia(d2) } else { Q64::CERO };
             let h = match f.forma {
                 Forma::Plano => f.altura,
+                Forma::Imagen => match (img, inv) {
+                    (Some(i), Some(inv)) => f.altura.mul(i.nivel_con(r.centro(k % r.nx, k / r.nx), inv)),
+                    _ => Q64::CERO,
+                },
                 Forma::Angulo(_) => pendiente.map_or(f.altura, |p| d.mul(p).min(f.altura)),
                 Forma::Domo => {
                     if mayor <= Q64::CERO {

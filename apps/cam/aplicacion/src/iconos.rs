@@ -136,6 +136,11 @@ pub const EXTRUIR: Ico = Ico::de(CAJA, &[l(15, 21, 15, 3), l(11, 7, 15, 3), l(15
 pub const CORTAR: Ico = Ico::de(CAJA, &[l(15, 3, 15, 21), l(11, 17, 15, 21), l(15, 21, 19, 17)]);
 pub const ALREDEDOR: Ico = Ico::de(&[l(4, 6, 28, 6), l(28, 6, 28, 26), l(28, 26, 4, 26), l(4, 26, 4, 6)], &[o(16, 16, 6), d(16, 16, 2)]);
 /// Relieve: un domo sobre la cara.
+/// Imagen: el cuadro con un cerro y el sol.
+pub const IMAGEN: Ico = Ico::de(
+    &[l(4, 6, 28, 6), l(28, 6, 28, 26), l(28, 26, 4, 26), l(4, 26, 4, 6)],
+    &[l(6, 24, 13, 14), l(13, 14, 18, 20), l(18, 20, 21, 17), l(21, 17, 26, 24), l(21, 9, 25, 9), l(23, 7, 23, 11)],
+);
 pub const RELIEVE: Ico = Ico::de(&[l(3, 26, 29, 26)], &[l(6, 26, 8, 18), l(8, 18, 12, 13), l(12, 13, 16, 11), l(16, 11, 20, 13), l(20, 13, 24, 18), l(24, 18, 26, 26)]);
 pub const PLANO: Ico = Ico::de(&[l(4, 23, 12, 9), l(12, 9, 28, 9), l(28, 9, 20, 23), l(20, 23, 4, 23)], &[]);
 pub const PLANO_ACTIVO: Ico = Ico::de(&[], &[l(4, 23, 12, 9), l(12, 9, 28, 9), l(28, 9, 20, 23), l(20, 23, 4, 23)]);

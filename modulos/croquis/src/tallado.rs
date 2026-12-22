@@ -9,6 +9,11 @@
 //!
 //! Un contorno «en V» no entra en la tabla: es un tallado en V por la línea del medio (lo hace
 //! su propia operación del CAM); su altura es el tope (0 = el de la operación).
+//!
+//! Un contorno «imagen» se levanta con la imagen en grises del sketch ([`ImagenCroquis`]: la
+//! ruta del archivo y si va invertida): la imagen, lo más grande que entra en la caja del
+//! contorno sin deformarse, da lo claro de cada punto (blanco = la altura). El croquis guarda
+//! solo la ruta; los píxeles los lee y los da la app al armar la tabla.
 
 use crate::extrusion::{contorno, poligono, TramoContorno, MAX_CONTORNO, MAX_POLIGONO};
 use crate::Croquis;
@@ -26,9 +31,11 @@ pub enum TipoForma {
     Angulo,
     /// Tallado en V por la línea del medio (no entra en la tabla de alturas).
     EnV,
+    /// Con la imagen en grises del sketch.
+    Imagen,
 }
 
-pub const FORMAS: [TipoForma; 4] = [TipoForma::Domo, TipoForma::Plano, TipoForma::Angulo, TipoForma::EnV];
+pub const FORMAS: [TipoForma; 5] = [TipoForma::Domo, TipoForma::Plano, TipoForma::Angulo, TipoForma::EnV, TipoForma::Imagen];
 
 impl TipoForma {
     pub fn nombre(self) -> &'static str {
@@ -37,6 +44,7 @@ impl TipoForma {
             TipoForma::Plano => "plano",
             TipoForma::Angulo => "en ángulo",
             TipoForma::EnV => "en V",
+            TipoForma::Imagen => "imagen",
         }
     }
     pub fn clave(self) -> &'static str {
@@ -45,6 +53,7 @@ impl TipoForma {
             TipoForma::Plano => "plano",
             TipoForma::Angulo => "angulo",
             TipoForma::EnV => "en_v",
+            TipoForma::Imagen => "imagen",
         }
     }
     pub fn de_clave(c: &str) -> Option<TipoForma> {
@@ -110,6 +119,7 @@ impl Relieve {
                 // El tallado en V no entra en la tabla (no se llama con él).
                 TipoForma::Plano | TipoForma::EnV => relieve::Forma::Plano,
                 TipoForma::Angulo => relieve::Forma::Angulo(self.angulo),
+                TipoForma::Imagen => relieve::Forma::Imagen,
             },
             altura: self.altura,
             base: self.base,
@@ -140,6 +150,39 @@ pub enum ErrorRelieveCroquis {
     SinLugar,
     Altura,
     Angulo,
+    /// La ruta de la imagen está vacía, es muy larga, no es texto o tiene un salto de línea.
+    Ruta,
+}
+
+/// Lo más largo de la ruta de la imagen (bytes).
+pub const LARGO_RUTA_IMAGEN: usize = 255;
+
+/// La imagen en grises del sketch: la ruta de su archivo y si va invertida (negro alto).
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ImagenCroquis {
+    ruta: [u8; LARGO_RUTA_IMAGEN],
+    largo: u8,
+    pub invertir: bool,
+}
+
+impl ImagenCroquis {
+    pub const NINGUNA: ImagenCroquis = ImagenCroquis { ruta: [0; LARGO_RUTA_IMAGEN], largo: 0, invertir: false };
+
+    /// La ruta (vacía si no hay imagen).
+    pub fn ruta(&self) -> &str {
+        core::str::from_utf8(&self.ruta[..self.largo as usize]).unwrap_or("")
+    }
+
+    /// Pone la ruta (la inversión queda como estaba).
+    pub fn fijar_ruta(&mut self, ruta: &[u8]) -> Result<(), ErrorRelieveCroquis> {
+        if ruta.is_empty() || ruta.len() > LARGO_RUTA_IMAGEN || core::str::from_utf8(ruta).is_err() || ruta.iter().any(|&b| b == b'\n' || b == b'\r') {
+            return Err(ErrorRelieveCroquis::Ruta);
+        }
+        self.ruta[..ruta.len()].copy_from_slice(ruta);
+        self.largo = ruta.len() as u8;
+        Ok(())
+    }
 }
 
 impl fmt::Display for ErrorRelieveCroquis {
@@ -149,8 +192,14 @@ impl fmt::Display for ErrorRelieveCroquis {
             ErrorRelieveCroquis::SinLugar => "no entran más relieves",
             ErrorRelieveCroquis::Altura => "la altura del relieve no puede ser negativa",
             ErrorRelieveCroquis::Angulo => "el ángulo tiene que ser mayor que 0° y menor que 90°",
+            ErrorRelieveCroquis::Ruta => "la ruta de la imagen no vale (vacía o de más de 255 letras)",
         })
     }
+}
+
+/// La caja (mínimo, máximo) de unos puntos.
+fn caja(p: &[Punto2]) -> (Punto2, Punto2) {
+    p.iter().fold((p[0], p[0]), |(a, b), q| (Punto2::new(a.x.min(q.x), a.y.min(q.y)), Punto2::new(b.x.max(q.x), b.y.max(q.y))))
 }
 
 impl Croquis {
@@ -223,6 +272,11 @@ impl Croquis {
         (0..self.n_relieves).any(|i| self.relieves[i].forma != TipoForma::EnV && self.relieve_valido(i))
     }
 
+    /// ¿Hay algún contorno con la imagen, con efecto?
+    pub fn hay_imagen(&self) -> bool {
+        (0..self.n_relieves).any(|i| self.relieves[i].forma == TipoForma::Imagen && self.relieve_valido(i))
+    }
+
     /// ¿Hay algún contorno en V con efecto?
     pub fn hay_en_v(&self) -> bool {
         (0..self.n_relieves).any(|i| self.relieves[i].forma == TipoForma::EnV && self.relieve_valido(i))
@@ -268,9 +322,10 @@ impl Croquis {
         caja
     }
 
-    /// Arma la tabla con los relieves que valen, en orden (los en V no entran). Devuelve
-    /// cuántos se aplicaron.
-    pub fn armar_relieve(&self, tabla: &mut relieve::Tabla) -> Result<usize, relieve::ErrorRelieve> {
+    /// Arma la tabla con los relieves que valen, en orden (los en V no entran). Los de la imagen
+    /// usan `imagen` (ancho, alto y píxeles 0xAARRGGBB del archivo de [`Croquis::imagen`]); sin
+    /// ella no se aplican. Devuelve cuántos se aplicaron.
+    pub fn armar_relieve(&self, tabla: &mut relieve::Tabla, imagen: Option<(usize, usize, &[u32])>) -> Result<usize, relieve::ErrorRelieve> {
         let mut pol = [Punto2::ORIGEN; MAX_POLIGONO];
         let mut n = 0;
         for i in 0..self.n_relieves {
@@ -278,10 +333,19 @@ impl Croquis {
                 continue;
             }
             let k = self.poligono_relieve(i, &mut pol);
-            if k >= 3 {
-                tabla.aplicar(&pol[..k], &self.relieves[i].forma_relieve())?;
-                n += 1;
+            if k < 3 {
+                continue;
             }
+            let f = self.relieves[i].forma_relieve();
+            if self.relieves[i].forma == TipoForma::Imagen {
+                let Some((ancho, alto, px)) = imagen else { continue };
+                let (a, b) = caja(&pol[..k]);
+                let img = relieve::imagen::Imagen::ajustada(ancho, alto, px, a, b, self.imagen.invertir)?;
+                tabla.aplicar_imagen(&pol[..k], &f, &img)?;
+            } else {
+                tabla.aplicar(&pol[..k], &f)?;
+            }
+            n += 1;
         }
         Ok(n)
     }
@@ -325,7 +389,7 @@ mod tests {
         let r = relieve::Rejilla::cubrir(Punto2::ORIGEN, pt(100, 100), q(1)).unwrap();
         let (mut h, mut d, mut t) = (vec![Q64::CERO; r.celdas()], vec![0i64; r.celdas()], vec![0i64; relieve::largo_trabajo(100)]);
         let mut tabla = relieve::Tabla::nueva(r, &mut h, &mut d, &mut t).unwrap();
-        assert_eq!(c.armar_relieve(&mut tabla), Ok(2));
+        assert_eq!(c.armar_relieve(&mut tabla, None), Ok(2));
         assert_eq!(tabla.altura_en(pt(30, 50)), Some(q(2)));
         assert!(tabla.altura_en(pt(50, 50)).unwrap() > q(5));
         assert!(c.quitar_relieve(chico));
@@ -349,8 +413,41 @@ mod tests {
         let r = relieve::Rejilla::cubrir(Punto2::ORIGEN, pt(100, 100), q(1)).unwrap();
         let (mut h, mut d, mut t) = (vec![Q64::CERO; r.celdas()], vec![0i64; r.celdas()], vec![0i64; relieve::largo_trabajo(100)]);
         let mut tabla = relieve::Tabla::nueva(r, &mut h, &mut d, &mut t).unwrap();
-        assert_eq!(c.armar_relieve(&mut tabla), Ok(0));
+        assert_eq!(c.armar_relieve(&mut tabla, None), Ok(0));
         assert!(!tabla.adentro(50, 50));
         assert_eq!(TipoForma::de_clave("en_v"), Some(TipoForma::EnV));
+    }
+
+    #[test]
+    fn imagen_del_sketch() {
+        // Un cuadrado de 40 con la imagen: 2 × 1 píxeles, negro y blanco. Entra de 40 × 20,
+        // centrada en alto; la mitad de la izquierda queda en la base y la derecha arriba.
+        let c = croquis();
+        let p = [(10, 10), (50, 10), (50, 50), (10, 50)].map(|(x, y)| c.agregar_punto(pt(x, y)).unwrap());
+        let l: std::vec::Vec<u16> = (0..4).map(|k| c.agregar_linea(p[k], p[(k + 1) % 4], 0).unwrap()).collect();
+        assert_eq!(c.poner_relieve(l[0], Relieve { forma: TipoForma::Imagen, altura: q(4), base: q(1), mezcla: MezclaRelieve::Sumar, ..DOMO }), Ok(0));
+        assert!(c.hay_imagen() && c.hay_relieve());
+        assert_eq!(c.imagen.fijar_ruta(b""), Err(ErrorRelieveCroquis::Ruta));
+        assert_eq!(c.imagen.fijar_ruta(&[b'a'; LARGO_RUTA_IMAGEN + 1]), Err(ErrorRelieveCroquis::Ruta));
+        assert_eq!(c.imagen.fijar_ruta(b"a\nb"), Err(ErrorRelieveCroquis::Ruta));
+        assert_eq!(c.imagen.fijar_ruta("/home/yo/mis fotos/hoja ñ.png".as_bytes()), Ok(()));
+        assert_eq!(c.imagen.ruta(), "/home/yo/mis fotos/hoja ñ.png");
+        let r = relieve::Rejilla::cubrir(Punto2::ORIGEN, pt(60, 60), q(1)).unwrap();
+        let (mut h, mut d, mut t) = (vec![Q64::CERO; r.celdas()], vec![0i64; r.celdas()], vec![0i64; relieve::largo_trabajo(100)]);
+        let mut tabla = relieve::Tabla::nueva(r, &mut h, &mut d, &mut t).unwrap();
+        assert_eq!(c.armar_relieve(&mut tabla, None), Ok(0), "sin los píxeles no se aplica");
+        let px = [0xFF00_0000u32, 0xFFFF_FFFF];
+        assert_eq!(c.armar_relieve(&mut tabla, Some((2, 1, &px))), Ok(1));
+        let alt = |x: i64, y: i64| tabla.altura_en(pt(x, y).escalar(Q64::UNO) + Punto2::new(Q64::MEDIO, Q64::MEDIO)).unwrap();
+        assert_eq!(alt(12, 30), q(1), "negro: la base");
+        assert_eq!(alt(47, 30), q(5), "blanco: base y altura");
+        assert_eq!(alt(30, 45), q(1), "arriba, afuera de la imagen: la base");
+        assert!(alt(5, 30) >= relieve::LIMITE_RELIEVE, "afuera del contorno, nada");
+        // Invertida: al revés.
+        c.imagen.invertir = true;
+        let mut tabla = relieve::Tabla::nueva(r, &mut h, &mut d, &mut t).unwrap();
+        c.armar_relieve(&mut tabla, Some((2, 1, &px))).unwrap();
+        assert_eq!(tabla.altura_en(pt(12, 30)).unwrap(), q(5));
+        assert_eq!(TipoForma::de_clave("imagen"), Some(TipoForma::Imagen));
     }
 }

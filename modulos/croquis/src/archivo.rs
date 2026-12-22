@@ -172,6 +172,9 @@ pub fn escribir(c: &Croquis, mut salida: impl FnMut(&[u8])) {
         }
         emitir(format_args!("relieve {} {} {} {} {} {}", x.semilla, x.forma.clave(), x.mezcla.clave(), Num(x.altura), Num(x.base), Num(x.angulo)));
     }
+    if !c.imagen.ruta().is_empty() {
+        emitir(format_args!("imagen {} = {}", if c.imagen.invertir { "invertida" } else { "normal" }, c.imagen.ruta()));
+    }
 }
 
 // ── Lectura ──────────────────────────────────────────────────────────────
@@ -317,6 +320,24 @@ fn leer_en(texto: &[u8], c: &mut Croquis) -> Result<(), ErrorArchivo> {
                     return Err(w.err("punto repetido"));
                 }
                 c.puntos[k] = Punto { p, vivo: true, fijo, definido: false };
+            }
+            "imagen" => {
+                // imagen normal|invertida = <ruta> (la ruta puede tener espacios).
+                let Some((cabeza, ruta)) = linea.split_once(" = ") else {
+                    return Err(w.err("falta « = » y la ruta de la imagen"));
+                };
+                let mut w = Palabras { it: cabeza.split_ascii_whitespace(), linea: w.linea };
+                w.palabra()?;
+                c.imagen.invertir = match w.palabra()? {
+                    "normal" => false,
+                    "invertida" => true,
+                    _ => return Err(w.err("la imagen es «normal» o «invertida»")),
+                };
+                if w.it.next().is_some() {
+                    return Err(w.err("sobran palabras antes de « = »"));
+                }
+                c.imagen.fijar_ruta(ruta.as_bytes()).map_err(|_| w.err("la ruta de la imagen no vale"))?;
+                continue;
             }
             "texto" => {
                 // texto <i> <p> <altura> <ángulo> capa N [construccion] = <contenido>
@@ -572,6 +593,26 @@ mod tests {
         assert!(e.motivo.contains("ángulo"), "{e}");
         let e = leer(b"croquis 1\npunto 0 0 0\ncirculo 0 0 5 capa 0\nrelieve 0 cono sumar 1 0 0\n", c2).unwrap_err();
         assert!(e.motivo.contains("forma"), "{e}");
+    }
+
+    #[test]
+    fn imagen_en_el_archivo() {
+        let c = croquis();
+        c.imagen.fijar_ruta("/home/yo/mis fotos/rosa = 2.png".as_bytes()).unwrap();
+        c.imagen.invertir = true;
+        let texto = a_texto(c);
+        assert!(texto.contains("imagen invertida = /home/yo/mis fotos/rosa = 2.png\n"), "{texto}");
+        let c2 = croquis();
+        leer(texto.as_bytes(), c2).unwrap();
+        assert_eq!(c2.imagen, c.imagen);
+        assert_eq!(a_texto(c2), texto);
+        let e = leer(b"croquis 1\nimagen gris = /a.png\n", c2).unwrap_err();
+        assert!(e.motivo.contains("invertida"), "{e}");
+        let e = leer(b"croquis 1\nimagen normal\n", c2).unwrap_err();
+        assert!(e.motivo.contains("ruta"), "{e}");
+        // Sin la línea, sin imagen (no queda la del archivo de antes).
+        leer(b"croquis 1\n", c2).unwrap();
+        assert_eq!(c2.imagen.ruta(), "");
     }
 
     #[test]

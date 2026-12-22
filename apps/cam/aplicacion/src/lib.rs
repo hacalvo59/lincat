@@ -32,6 +32,7 @@ pub mod masa;
 pub mod material;
 pub mod render3d;
 pub mod tallado;
+pub mod imagen_relieve;
 pub mod trayectorias;
 pub mod paneles;
 pub mod proceso_ui;
@@ -195,6 +196,8 @@ pub mod id {
     pub const MENU_LINEA: u16 = 143;
     /// El informe de la simulación y su hoja de setup.
     pub const INFORME: u16 = 144;
+    /// Tallado → Imagen: levantar el contorno elegido con una imagen en grises.
+    pub const IMAGEN_RELIEVE: u16 = 145;
 }
 
 const M_ARCHIVO: &[ItemMenu] = &[
@@ -289,6 +292,7 @@ const MENUS: &[Menu] = &[
 
 const EXT_GCODE: &[&str] = &["nc", "ngc", "tap", "gcode", "cnc", "txt"];
 const EXT_DXF: &[&str] = &["dxf"];
+const EXT_PNG: &[&str] = &["png"];
 const EXT_DISENO: &[&str] = &["croquis", "dxf"];
 const EXT_CROQUIS: &[&str] = &["croquis"];
 const EXT_ENSAMBLE: &[&str] = &["ensamble"];
@@ -347,6 +351,11 @@ pub struct Memoria<'a> {
     pub relieve: tallado::MemoriaRelieve<'a>,
     /// La línea del medio del tallado en V.
     pub en_v: tallado::MemoriaV<'a>,
+    /// La imagen de los relieves «imagen»: el archivo PNG ([`imagen_relieve::ARCHIVO_BYTES`]),
+    /// su trabajo ([`imagen_relieve::TRABAJO_BYTES`]) y los píxeles ([`imagen_relieve::PIXELES`]).
+    pub imagen_archivo: &'a mut [u8],
+    pub imagen_trabajo: &'a mut [u8],
+    pub imagen_px: &'a mut [u32],
 }
 
 /// Cuántos tensores del catálogo (unos 4 KB cada uno) llevan la cinta, las barras chicas, la
@@ -384,6 +393,8 @@ enum Proposito {
     GuardarEnsambleComo,
     /// La hoja de setup del informe (texto).
     GuardarHoja,
+    /// La imagen en grises de un relieve (PNG).
+    ImagenRelieve,
 }
 
 /// Qué se ve en el cuerpo de la ventana.
@@ -496,6 +507,8 @@ pub struct App<'a> {
     relieve: tallado::MemoriaRelieve<'a>,
     /// La memoria del tallado en V.
     en_v: tallado::MemoriaV<'a>,
+    /// La imagen de los relieves «imagen» (la última leída).
+    imagen: imagen_relieve::CacheImagen<'a>,
     /// La rejilla y el Z del fondo del relieve del último programa (para comparar la pieza en
     /// el simulador): las alturas quedan en `relieve.alturas`.
     relieve_armado: Option<(relieve::Rejilla, Q64)>,
@@ -691,6 +704,7 @@ impl<'a> App<'a> {
             hoja: informe::Hoja::nueva(m.hoja, m.hoja_renglones),
             relieve: m.relieve,
             en_v: m.en_v,
+            imagen: imagen_relieve::CacheImagen::nueva(m.imagen_archivo, m.imagen_trabajo, m.imagen_px),
             relieve_armado: None,
             ventana_informe: ventana_informe::VentanaInforme::nueva(Teclado::nuevo(config.teclado), tomar(&mut campos, ventana_informe::CAMPOS)),
             verificacion: None,
@@ -1102,6 +1116,29 @@ impl<'a> App<'a> {
 
     /// Importa un DXF: lo carga, toma su proceso guardado (`pieza.proceso`) o
     /// propone uno, y abre la ventana de proceso para revisarlo y generar.
+    /// Lee la imagen de `ruta` (si no se puede, lo dice) y la pone en los contornos elegidos
+    /// del sketch.
+    pub fn poner_imagen_relieve(&mut self, ruta: &[u8]) -> bool {
+        let Ok(t) = core::str::from_utf8(ruta) else {
+            self.mensaje("Imagen del relieve", "La ruta del archivo no es texto: no se puede guardar en el sketch.", true);
+            return false;
+        };
+        // Se vuelve a leer aunque sea la misma ruta: el archivo pudo cambiar.
+        self.imagen.olvidar();
+        let (ancho, alto) = match self.imagen.cargar(t) {
+            Ok((w, h, _)) => (w, h),
+            Err(m) => {
+                let mut x: TextoFijo<200> = TextoFijo::vacio();
+                let _ = write!(x, "No se puso: {m}.");
+                self.mensaje("Imagen del relieve", x.como_str(), true);
+                return false;
+            }
+        };
+        let ok = self.diseno.poner_imagen(ruta, ancho, alto);
+        self.sucio = true;
+        ok
+    }
+
     pub fn importar_dxf(&mut self, ruta: &[u8]) -> bool {
         let Ok(r) = Ruta::de(ruta) else { return false };
         let n = match k::leer_archivo(r.con_cero(), self.dxf_texto) {
@@ -1750,8 +1787,9 @@ impl<'a> App<'a> {
         let corrimiento = proceso.desplazamiento();
         // El relieve de la cara, si la operación es de relieve.
         let tallado::MemoriaRelieve { alturas, dist, trabajo, huella: huella_fresa, z } = &mut self.relieve;
+        let imagen = &mut self.imagen;
         let tabla = if tallado::usa_relieve(&proceso) {
-            match self.diseno.con_croquis_de_cara(|cs| tallado::armar(cs, &proceso, &biblioteca, alturas, dist, trabajo)) {
+            match self.diseno.con_croquis_de_cara(|cs| tallado::armar(cs, &proceso, &biblioteca, alturas, dist, trabajo, imagen)) {
                 Ok(Some(t)) => Some(t),
                 Ok(None) => {
                     self.previa.fallo(huella, "La cara no tiene relieve: Tallado → Relieve en un contorno del sketch.");
@@ -2388,8 +2426,9 @@ impl<'a> App<'a> {
         let decimales = self.config.corte.decimales;
         // El relieve de la cara (la tabla de alturas), si hay operaciones de relieve.
         let tallado::MemoriaRelieve { alturas, dist, trabajo, huella: huella_fresa, z } = &mut self.relieve;
+        let imagen = &mut self.imagen;
         let tabla = if tallado::usa_relieve(&proceso) {
-            match self.diseno.con_croquis_de_cara(|cs| tallado::armar(cs, &proceso, &biblioteca, alturas, dist, trabajo)) {
+            match self.diseno.con_croquis_de_cara(|cs| tallado::armar(cs, &proceso, &biblioteca, alturas, dist, trabajo, imagen)) {
                 Ok(Some(t)) => Some(t),
                 Ok(None) => {
                     self.mensaje("No se pudo generar el G-code", "Hay operaciones de relieve pero la cara no tiene relieve: Tallado → Relieve en un contorno del sketch.", true);
@@ -2754,11 +2793,12 @@ impl<'a> App<'a> {
             Proposito::AbrirEnsamble => (ModoDialogo::Abrir, "Abrir ensamblaje", EXT_ENSAMBLE),
             Proposito::GuardarEnsambleComo => (ModoDialogo::Guardar, "Guardar ensamblaje como", EXT_ENSAMBLE),
             Proposito::GuardarHoja => (ModoDialogo::Guardar, "Guardar la hoja de setup", EXT_HOJA),
+            Proposito::ImagenRelieve => (ModoDialogo::Abrir, "Imagen del relieve (PNG; lo claro, alto)", EXT_PNG),
         };
         self.dialogo.modo = modo;
         self.dialogo.titulo = titulo;
         self.dialogo.extensiones = ext;
-        let es_diseno = matches!(p, Proposito::AbrirDiseno | Proposito::GuardarDisenoComo | Proposito::ExportarDxf | Proposito::InsertarComponente | Proposito::AbrirEnsamble | Proposito::GuardarEnsambleComo);
+        let es_diseno = matches!(p, Proposito::ImagenRelieve | Proposito::AbrirDiseno | Proposito::GuardarDisenoComo | Proposito::ExportarDxf | Proposito::InsertarComponente | Proposito::AbrirEnsamble | Proposito::GuardarEnsambleComo);
         let inicio: Ruta = match p {
             Proposito::ExportarUsb => Ruta::de(self.config.usb.como_bytes()).unwrap_or(Ruta::vacia()),
             _ if es_diseno && !self.archivo_diseno.como_bytes().is_empty() => Ruta::de(carpeta_de(self.archivo_diseno.como_bytes())).unwrap_or(Ruta::vacia()),
@@ -2773,7 +2813,7 @@ impl<'a> App<'a> {
             }
         }
         let mut copia: TextoFijo<255> = match p {
-            Proposito::Abrir | Proposito::ImportarDxf | Proposito::AbrirDiseno | Proposito::InsertarComponente | Proposito::AbrirEnsamble => TextoFijo::vacio(),
+            Proposito::Abrir | Proposito::ImportarDxf | Proposito::AbrirDiseno | Proposito::InsertarComponente | Proposito::AbrirEnsamble | Proposito::ImagenRelieve => TextoFijo::vacio(),
             Proposito::GuardarEnsambleComo => TextoFijo::de(if self.tiene_archivo_ensamble { nombre_de(self.archivo_ensamble.como_bytes()) } else { "conjunto.ensamble" }),
             Proposito::GuardarHoja => {
                 // «pieza.nc» → «pieza.hoja.txt».
@@ -2820,6 +2860,9 @@ impl<'a> App<'a> {
             }
             Proposito::ImportarDxf => {
                 self.importar_dxf(ruta.como_bytes());
+            }
+            Proposito::ImagenRelieve => {
+                self.poner_imagen_relieve(ruta.como_bytes());
             }
             Proposito::AbrirDiseno => {
                 self.abrir_diseno(ruta.como_bytes());
@@ -2960,6 +3003,11 @@ impl<'a> App<'a> {
                 }
             }
             id::MODO_DISENO => self.fijar_modo(Modo::Diseno),
+            id::IMAGEN_RELIEVE => {
+                if diseno && self.diseno.puede_poner_imagen() {
+                    self.abrir_dialogo(Proposito::ImagenRelieve);
+                }
+            }
             id::VISTA_3D => {
                 if diseno {
                     self.diseno.alternar_3d();

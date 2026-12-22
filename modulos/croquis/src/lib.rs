@@ -224,6 +224,8 @@ pub struct Croquis {
     /// Relieves (tallado de superficies) de contornos cerrados, en el orden de la mezcla.
     pub relieves: [tallado::Relieve; tallado::MAX_RELIEVES],
     pub n_relieves: usize,
+    /// La imagen en grises de los relieves «imagen».
+    pub imagen: tallado::ImagenCroquis,
     /// Los cortes van por dirección y distancia desde el plano, como los
     /// salientes (planos frontal y lateral). Si no (plano superior), se miden
     /// desde la cara de arriba de la pieza.
@@ -258,6 +260,7 @@ impl Croquis {
         self.n_restricciones = 0;
         self.n_extrusiones = 0;
         self.n_relieves = 0;
+        self.imagen = tallado::ImagenCroquis::NINGUNA;
         self.n_capas = 0;
         self.estado = Estado::Nuevo;
         self.grados_libres = 0;
@@ -274,6 +277,7 @@ impl Croquis {
         self.n_extrusiones = o.n_extrusiones;
         self.relieves[..o.n_relieves].copy_from_slice(&o.relieves[..o.n_relieves]);
         self.n_relieves = o.n_relieves;
+        self.imagen = o.imagen;
         self.cortes_por_direccion = o.cortes_por_direccion;
         self.capas = o.capas;
         self.largo_capa = o.largo_capa;

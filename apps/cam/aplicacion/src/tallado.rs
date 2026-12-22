@@ -1,6 +1,7 @@
 //! El tallado de superficies en la app: la memoria de la tabla del relieve (la da `main`), el
 //! tamaño de las celdas, la tabla armada con los relieves de los sketchs de la cara y las
-//! operaciones que se proponen (desbaste con una fresa plana y acabado con una de bola).
+//! operaciones que se proponen (desbaste con una fresa plana y acabado con una de bola). Los
+//! relieves «imagen» leen su PNG con [`crate::imagen_relieve`].
 //!
 //! Las operaciones del relieve no usan trazos del dibujo: van con una capa interna
 //! ([`CAPA_DESBASTE`], [`CAPA_ACABADO`]) que las nombra en el gestor.
@@ -77,7 +78,7 @@ pub fn rejilla(caja: (Punto2, Punto2), radio: Q64) -> Result<Rejilla, &'static s
 
 /// Arma la tabla del relieve con `croquis` (los de la cara), en la memoria `m`. `None` si no
 /// hay relieves que valgan.
-pub fn armar<'m>(croquis: &[&Croquis], p: &Proceso, b: &Biblioteca, alturas: &'m mut [Q64], dist: &'m mut [i64], trabajo: &'m mut [i64]) -> Result<Option<Tabla<'m>>, &'static str> {
+pub fn armar<'m>(croquis: &[&Croquis], p: &Proceso, b: &Biblioteca, alturas: &'m mut [Q64], dist: &'m mut [i64], trabajo: &'m mut [i64], imagen: &mut crate::imagen_relieve::CacheImagen) -> Result<Option<Tabla<'m>>, &'static str> {
     let mut caja: Option<(Punto2, Punto2)> = None;
     for c in croquis {
         if let Some((x, y)) = c.caja_relieves() {
@@ -91,7 +92,18 @@ pub fn armar<'m>(croquis: &[&Croquis], p: &Proceso, b: &Biblioteca, alturas: &'m
     let r = rejilla(caja, radio_mayor(p, b))?;
     let mut tabla = Tabla::nueva(r, alturas, dist, trabajo).map_err(|_| "no alcanza la memoria del relieve")?;
     for c in croquis {
-        c.armar_relieve(&mut tabla).map_err(|_| "un contorno del relieve es demasiado complejo")?;
+        let img = if c.hay_imagen() {
+            if c.imagen.ruta().is_empty() {
+                return Err("un relieve «imagen» no tiene imagen: elegila con Tallado → Imagen");
+            }
+            Some(imagen.cargar(c.imagen.ruta())?)
+        } else {
+            None
+        };
+        c.armar_relieve(&mut tabla, img).map_err(|e| match e {
+            relieve::ErrorRelieve::Imagen => "la imagen del relieve no entra en su contorno",
+            _ => "un contorno del relieve es demasiado complejo",
+        })?;
     }
     Ok(Some(tabla))
 }

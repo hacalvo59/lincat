@@ -71,6 +71,9 @@ fn main() {
             marca: Vec::leak(vec![0u8; cam::tallado::CELDAS]),
             trabajo: Vec::leak(vec![0i64; cam::tallado::LARGO_TRABAJO_V]),
         },
+        imagen_archivo: Vec::leak(vec![0u8; cam::imagen_relieve::ARCHIVO_BYTES]),
+        imagen_trabajo: Vec::leak(vec![0u8; cam::imagen_relieve::TRABAJO_BYTES]),
+        imagen_px: Vec::leak(vec![0u32; cam::imagen_relieve::PIXELES]),
     };
     let mut app = App::nueva(w, h, cfg, m, logo, 0);
     let mut px = vec![0u32; (w * h) as usize];

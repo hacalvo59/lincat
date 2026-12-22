@@ -271,6 +271,9 @@ fn run() -> i32 {
                 marca: reservar::<u8>(cam::tallado::CELDAS)?,
                 trabajo: reservar::<i64>(cam::tallado::LARGO_TRABAJO_V)?,
             },
+            imagen_archivo: reservar::<u8>(cam::imagen_relieve::ARCHIVO_BYTES)?,
+            imagen_trabajo: reservar::<u8>(cam::imagen_relieve::TRABAJO_BYTES)?,
+            imagen_px: reservar::<u32>(cam::imagen_relieve::PIXELES)?,
         })
     })();
     let Some(memoria) = memoria else {

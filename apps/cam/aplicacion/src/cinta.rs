@@ -175,7 +175,10 @@ const MAQUINADO: &[Grupo] = &[
 const TALLADO: &[Grupo] = &[
     Grupo {
         grande: true,
-        botones: &[b(a(Accion::Relieve), "Relieve", "Levantar o tallar el contorno: domo, plano o en ángulo, y cómo se mezcla", ic::RELIEVE)],
+        botones: &[
+            b(a(Accion::Relieve), "Relieve", "Levantar o tallar el contorno: domo, plano o en ángulo, y cómo se mezcla", ic::RELIEVE),
+            b(c(id::IMAGEN_RELIEVE), "Imagen", "Levantar el contorno con una imagen en grises (PNG): lo claro, alto", ic::IMAGEN),
+        ],
     },
     Grupo {
         grande: true,

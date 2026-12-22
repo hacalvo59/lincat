@@ -4,6 +4,9 @@
 //!
 //! «v» (o «en v») es el tallado en V por la línea del medio; el número, si va, es su tope
 //! («v», «v 4»).
+//!
+//! «imagen» (o «foto») levanta el contorno con la imagen en grises del sketch (se elige con el
+//! botón Imagen); «invertida» la da vuelta (lo oscuro, alto) y «normal» la deja derecha.
 
 use croquis::tallado::{MezclaRelieve, Relieve, TipoForma};
 use crate::config::TextoFijo;
@@ -44,6 +47,9 @@ pub fn leer(t: &str, base: Relieve) -> Result<Relieve, &'static str> {
                 r.forma = TipoForma::EnV;
                 en_v = true;
             }
+            "imagen" | "foto" => r.forma = TipoForma::Imagen,
+            // La inversión es de la imagen del sketch (ver `invertir`).
+            "invertida" | "invertir" | "negativo" | "normal" => {}
             // «en v»: el «en» no dice nada.
             "en" if palabras.peek().is_some_and(|q| q.eq_ignore_ascii_case("v")) => {}
             "angulo" | "ángulo" => {
@@ -64,7 +70,7 @@ pub fn leer(t: &str, base: Relieve) -> Result<Relieve, &'static str> {
             "restar" | "resta" | "tallar" => r.mezcla = MezclaRelieve::Restar,
             "mayor" | "alta" | "alto" => r.mezcla = MezclaRelieve::Mayor,
             "menor" | "baja" | "bajo" => r.mezcla = MezclaRelieve::Menor,
-            _ => return Err("no se entiende: escribí la altura y, si querés, domo, plano o ángulo N; sumar, restar, mayor o menor; base N (o «v» para el tallado en V)"),
+            _ => return Err("no se entiende: escribí la altura y, si querés, domo, plano, ángulo N o imagen; sumar, restar, mayor o menor; base N (o «v» para el tallado en V)"),
         }
     }
     // En V sin número: sin tope propio (el de la operación).
@@ -79,6 +85,20 @@ pub fn leer(t: &str, base: Relieve) -> Result<Relieve, &'static str> {
         _ => "la altura no puede ser negativa",
     })?;
     Ok(r)
+}
+
+/// Si `t` dice cómo va la imagen: «invertida» (o «invertir», «negativo») o «normal».
+pub fn invertir(t: &str) -> Option<bool> {
+    let mut r = None;
+    for p in t.split(|c: char| c.is_whitespace()).filter(|p| !p.is_empty()) {
+        let mut minus = [0u8; 16];
+        match minusculas(p, &mut minus) {
+            "invertida" | "invertir" | "negativo" => r = Some(true),
+            "normal" => r = Some(false),
+            _ => {}
+        }
+    }
+    r
 }
 
 fn minusculas<'b>(p: &str, b: &'b mut [u8; 16]) -> &'b str {
@@ -117,6 +137,7 @@ pub fn texto(r: &Relieve) -> TextoFijo<64> {
             t.agregar("ángulo ");
             t.agregar(r.angulo.escribir_corto(3, &mut b));
         }
+        TipoForma::Imagen => t.agregar("imagen"),
         TipoForma::EnV => {}
     }
     t.agregar(" ");

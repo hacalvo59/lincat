@@ -75,6 +75,9 @@ fn memoria() -> Memoria<'static> {
             marca: reserva(vec![0u8; crate::tallado::CELDAS]),
             trabajo: reserva(vec![0i64; crate::tallado::LARGO_TRABAJO_V]),
         },
+        imagen_archivo: reserva(vec![0u8; crate::imagen_relieve::ARCHIVO_BYTES]),
+        imagen_trabajo: reserva(vec![0u8; crate::imagen_relieve::TRABAJO_BYTES]),
+        imagen_px: reserva(vec![0u32; crate::imagen_relieve::PIXELES]),
     }
 }
 
@@ -6822,5 +6825,78 @@ fn calado_con_relieve_de_punta_a_punta() {
         a.vista.camara.isometrica();
         a.dibujar(&pant.s(), 0);
         rustgraph_png::guardar_surface_png(&format!("{dir}/calado_relieve.png"), &pant.s()).ok();
+    }
+}
+
+#[test]
+fn relieve_desde_una_imagen() {
+    // Un rectángulo de 80 × 40 sobre un bloque de 120 × 80 × 20 con una imagen de 80 × 40
+    // píxeles: un círculo claro en el medio que se oscurece hacia afuera (negro en las
+    // esquinas). Lo claro queda arriba (toca la superficie) y lo negro 5 abajo.
+    let tmp = Tmp::nueva("imagen-relieve");
+    let png = tmp.ruta("cerro claro.png");
+    let px: Vec<u32> = (0..80 * 40)
+        .map(|k| {
+            let (x, y) = ((k % 80) as f64 + 0.5 - 40.0, (k / 80) as f64 + 0.5 - 20.0);
+            let g = (255.0 * (1.0 - (x * x + y * y).sqrt() / 20.0).max(0.0)).round() as u32;
+            g << 16 | g << 8 | g
+        })
+        .collect();
+    rustgraph_png::guardar_png(&png, 80, 40, &px).unwrap();
+    let mut a = app_trabajo(120, 80, 20);
+    let mut pant = Pantalla_::nueva();
+    assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
+    let lado = rect_en_sketch(&mut a, 20, 20, 100, 60);
+    // Sin nada elegido, lo dice y no abre el diálogo.
+    a.diseno.elegir_varios(&[]);
+    a.ejecutar(id::IMAGEN_RELIEVE);
+    assert_eq!(a.modal, Modal::Ninguno);
+    assert!(a.diseno.aviso().contains("contorno cerrado"), "{}", a.diseno.aviso());
+    // Con el rectángulo: el diálogo para elegir el PNG.
+    a.diseno.elegir_varios(&[crate::diseno::Sel::Entidad(lado)]);
+    a.ejecutar(id::IMAGEN_RELIEVE);
+    assert_eq!(a.modal, Modal::Dialogo(Proposito::ImagenRelieve));
+    a.modal = Modal::Ninguno;
+    // Un archivo que no está: lo dice y no cambia nada.
+    assert!(!a.poner_imagen_relieve(tmp.ruta("no está.png").as_bytes()));
+    assert!(a.texto_modal().is_some_and(|t| t.contains("no se pudo leer")), "{:?}", a.texto_modal());
+    a.modal = Modal::Ninguno;
+    assert_eq!(a.diseno.croquis.n_relieves, 0);
+    // El que sí: 3 mm de fábrica, sumado.
+    assert!(a.poner_imagen_relieve(png.as_bytes()), "{:?} {}", a.texto_modal(), a.diseno.aviso());
+    assert!(a.diseno.aviso().contains("80 × 40"), "{}", a.diseno.aviso());
+    let c = &a.diseno.croquis;
+    assert_eq!((c.n_relieves, c.relieves[0].forma, c.relieves[0].altura), (1, croquis::tallado::TipoForma::Imagen, Q64::de_entero(3)));
+    assert_eq!(c.imagen.ruta(), png);
+    // La altura se escribe como cualquier relieve; la inversión cambia la huella.
+    a.diseno.elegir_varios(&[crate::diseno::Sel::Entidad(lado)]);
+    assert!(a.diseno.aplicar_relieve("5 imagen"), "{}", a.diseno.aviso());
+    assert_eq!(a.diseno.croquis.relieves[0].altura, Q64::de_entero(5));
+    let h = a.diseno.huella_relieve_cara();
+    a.diseno.elegir_varios(&[crate::diseno::Sel::Entidad(lado)]);
+    assert!(a.diseno.aplicar_relieve("imagen invertida"));
+    assert!(a.diseno.croquis.imagen.invertir && a.diseno.huella_relieve_cara() != h);
+    a.diseno.elegir_varios(&[crate::diseno::Sel::Entidad(lado)]);
+    assert!(a.diseno.aplicar_relieve("imagen normal"));
+    assert_eq!(a.diseno.huella_relieve_cara(), h);
+    tecla(&mut a, codigo::ESC);
+    a.ejecutar(id::MECANIZAR);
+    a.modal = Modal::Ninguno;
+    let rel = a.proceso.operaciones.iter().filter(|o| o.tipo == cam_biblioteca::proceso::TipoOperacion::Relieve).count();
+    assert_eq!(rel, 2, "desbaste y acabado: {:?}", a.proceso.operaciones.iter().map(|o| o.nombre.como_str().to_string()).collect::<Vec<_>>());
+    assert!(a.generar_programa(), "{:?}", a.texto_modal());
+    a.modal = Modal::Ninguno;
+    a.ejecutar(id::VERIFICAR);
+    let ch = a.sim.choques();
+    assert_eq!((ch.rapidos, ch.mordidas), (0, 0), "{ch:?}");
+    let z = |x: f64, y: f64| a.sim.altura(x, y).unwrap();
+    assert!(z(60.0, 40.0) > -0.4, "lo claro del medio, arriba: {}", z(60.0, 40.0));
+    assert!((z(60.0 + 10.0, 40.0) + 2.5).abs() < 0.4, "a medio camino, medio gris: {}", z(70.0, 40.0));
+    assert!((z(24.0, 24.0) + 5.0).abs() < 0.3, "lo negro de la esquina, abajo: {}", z(24.0, 24.0));
+    assert!(z(5.0, 5.0).abs() < 0.01, "afuera del rectángulo, sin tocar");
+    if let Ok(dir) = std::env::var("CAPTURAS") {
+        a.vista.camara.isometrica();
+        a.dibujar(&pant.s(), 0);
+        rustgraph_png::guardar_surface_png(&format!("{dir}/relieve_imagen.png"), &pant.s()).ok();
     }
 }

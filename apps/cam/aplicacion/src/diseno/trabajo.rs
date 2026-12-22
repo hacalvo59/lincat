@@ -1014,6 +1014,11 @@ impl<'a> Diseno<'a> {
                         h.q64(p.x);
                         h.q64(p.y);
                     }
+                    // La imagen: otro archivo (o el mismo, invertido) es otro relieve.
+                    if r.forma == croquis::tallado::TipoForma::Imagen {
+                        h.bytes(c.imagen.ruta().as_bytes());
+                        h.u64(c.imagen.invertir as u64);
+                    }
                 }
             }
             h.0

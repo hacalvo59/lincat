@@ -5071,6 +5071,7 @@ impl<'a> Diseno<'a> {
             }
         };
         let base = self.croquis.relieve_de(contornos[0]).map_or(self.relieve_ultimo, |i| self.croquis.relieves[i]);
+        let invertir = tallado::invertir(t);
         let r = match tallado::leer(t, base) {
             Ok(r) => r,
             Err(m) => {
@@ -5084,11 +5085,18 @@ impl<'a> Diseno<'a> {
                 return false;
             }
         };
+        if r.forma == croquis::tallado::TipoForma::Imagen && self.croquis.imagen.ruta().is_empty() {
+            self.avisar("Primero elegí la imagen del sketch: Tallado → Imagen.", true);
+            return false;
+        }
         // Un 0 solo lo quita; «0 plano» es un fondo (una forma de altura 0).
         let quitar = Q64::leer(t.trim().replace_coma().como_bytes()) == Some(Q64::CERO);
         let mut fallo = None;
         let ok = self.intentar(
             |c| {
+                if let Some(v) = invertir {
+                    c.imagen.invertir = v;
+                }
                 for &e in &contornos[..n] {
                     if quitar {
                         c.quitar_relieve(e);
@@ -5106,9 +5114,72 @@ impl<'a> Diseno<'a> {
             let _ = write!(x, "No se pudo poner el relieve: {e}.");
             self.avisar(x.como_str(), true);
         }
-        // El último relieve propone el próximo (el tallado en V no: es otra cosa).
-        if ok && r.altura > Q64::CERO && r.forma != croquis::tallado::TipoForma::EnV {
+        // El último relieve propone el próximo (el tallado en V y la imagen no: son otra cosa).
+        if ok && r.altura > Q64::CERO && !matches!(r.forma, croquis::tallado::TipoForma::EnV | croquis::tallado::TipoForma::Imagen) {
             self.relieve_ultimo = r;
+        }
+        ok
+    }
+
+    /// ¿Se puede poner una imagen? (en un sketch, con contornos cerrados elegidos; si no, lo
+    /// avisa).
+    pub fn puede_poner_imagen(&mut self) -> bool {
+        let mut contornos = [0u16; SELECCION_MAX];
+        match self.contornos_sel(&mut contornos) {
+            Some(n) if n > 0 && self.en_sketch() => true,
+            None if self.en_sketch() => {
+                self.avisar("Lo elegido no forma un contorno cerrado (sin ramas): no se le puede poner una imagen.", true);
+                false
+            }
+            _ => {
+                self.avisar("Elegí en el sketch el contorno cerrado (un rectángulo, un círculo…) donde va la imagen.", true);
+                false
+            }
+        }
+    }
+
+    /// Pone la imagen de `ruta` en el sketch y levanta con ella los contornos elegidos (con la
+    /// altura que tenían si ya eran «imagen»; si no, 3 mm sumados).
+    pub fn poner_imagen(&mut self, ruta: &[u8], ancho: usize, alto: usize) -> bool {
+        let mut contornos = [0u16; SELECCION_MAX];
+        let n = match self.contornos_sel(&mut contornos) {
+            Some(n) if n > 0 => n,
+            _ => return self.puede_poner_imagen(),
+        };
+        let r = match self.croquis.relieve_de(contornos[0]).map(|i| self.croquis.relieves[i]) {
+            Some(r) if r.forma == croquis::tallado::TipoForma::Imagen => r,
+            _ => croquis::tallado::Relieve { forma: croquis::tallado::TipoForma::Imagen, mezcla: croquis::tallado::MezclaRelieve::Sumar, altura: Q64::de_entero(3), base: Q64::CERO, ..self.relieve_ultimo },
+        };
+        let mut fallo = None;
+        let ok = self.intentar(
+            |c| {
+                if let Err(x) = c.imagen.fijar_ruta(ruta) {
+                    fallo = Some(x);
+                    return false;
+                }
+                for &e in &contornos[..n] {
+                    if let Err(x) = c.poner_relieve(e, r) {
+                        fallo = Some(x);
+                        return false;
+                    }
+                }
+                true
+            },
+            "",
+        );
+        let mut x: TextoFijo<240> = TextoFijo::vacio();
+        match fallo {
+            Some(e) => {
+                let _ = write!(x, "No se pudo poner la imagen: {e}.");
+            }
+            None if ok => {
+                let mut b = [0u8; 48];
+                let _ = write!(x, "Imagen de {ancho} × {alto} píxeles con {} mm de alto (lo claro, arriba). Para cambiarla: Relieve, por ejemplo «5 imagen» o «imagen invertida».", r.altura.escribir_corto(3, &mut b));
+            }
+            None => {}
+        }
+        if !x.como_str().is_empty() {
+            self.avisar(x.como_str(), fallo.is_some());
         }
         ok
     }
@@ -6244,7 +6315,7 @@ impl<'a> Diseno<'a> {
             Entrada::Empalme => t.agregar("Escribí el radio y Enter: se redondean las esquinas elegidas."),
             Entrada::Chaflan => t.agregar("Escribí la distancia y Enter: se cortan las esquinas elegidas."),
             Entrada::Equidistancia => t.agregar("Distancia positiva hacia afuera (o a la izquierda), negativa hacia adentro. Enter aplica."),
-            Entrada::Relieve => t.agregar("Altura (mm) y: domo, plano o ángulo N; sumar, restar, mayor o menor; base N. «0 plano» es un fondo; 0 solo lo quita; «v» talla en V por el medio."),
+            Entrada::Relieve => t.agregar("Altura (mm) y: domo, plano o ángulo N; sumar, restar, mayor o menor; base N. «0 plano» es un fondo; 0 solo lo quita; «v» talla en V por el medio; «imagen», con la del botón Imagen."),
             Entrada::MatrizRect => t.agregar("Escribí «columnas filas dx dy» (mm) y Enter."),
             Entrada::MatrizCirc => t.agregar("Escribí «cantidad [ángulo total]» y Enter."),
             Entrada::Cota(_) => t.agregar("Escribí el valor de la cota y Enter. Esc deja el que tenía."),
