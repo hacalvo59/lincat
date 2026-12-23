@@ -22,6 +22,8 @@
 use core::fmt;
 
 use rustgraph_arranque::declarar;
+use rustgraph_arranque::Esquina;
+use rustgraph_arranque::Luz;
 use rustgraph_arranque::q;
 use rustgraph_arranque::variante;
 use rustgraph_arranque::widget;
@@ -47,6 +49,24 @@ pub const SOMBRA_MAGENTA: Sombra = Sombra {
     blur: 2,
 };
 
+/// La luz del fondo: entra por arriba a la izquierda, del mismo lado que deja las sombras
+/// abajo a la derecha. Así los paneles parecen flotar.
+pub const LUZ: Luz = Luz {
+    color: 0xFF_FF_FF,
+    fuerza: 40,
+    alcance: 1_500,
+    desde: Esquina::ArribaIzquierda,
+};
+
+/// La luz de cada panel: al revés que la del fondo, entra por abajo a la derecha. El panel no
+/// queda plano y se despega del fondo.
+pub const LUZ_PANEL: Luz = Luz {
+    color: 0xFF_FF_FF,
+    fuerza: 22,
+    alcance: 420,
+    desde: Esquina::AbajoDerecha,
+};
+
 /// Un rectángulo en píxeles: x, y, ancho, alto.
 const fn en(x: i64, y: i64, ancho: i64, alto: i64) -> Lugar {
     Lugar::En([q(x), q(y), q(ancho), q(alto)])
@@ -69,6 +89,7 @@ pub static TABLERO: Relaciones<WIDGETS, 0> = {
     // ── Panel 1: los ejes ──
     declarar(r.agregar(widget::PANEL, "", en(40, 76, 520, 300), ""));
     declarar(r.sombra(SOMBRA_MAGENTA));
+    declarar(r.luz(LUZ_PANEL));
     declarar(r.agregar(widget::ETIQUETA, "EJES", en(64, 94, 200, 20), ""));
     declarar(r.variante(variante::TENUE));
     // Cada eje: su letra, su posición y la unidad.
@@ -93,6 +114,7 @@ pub static TABLERO: Relaciones<WIDGETS, 0> = {
     // ── Panel 2: el husillo ──
     declarar(r.agregar(widget::PANEL, "", en(590, 76, 300, 140), ""));
     declarar(r.sombra(SOMBRA_MAGENTA));
+    declarar(r.luz(LUZ_PANEL));
     declarar(r.agregar(widget::ETIQUETA, "HUSILLO", en(612, 94, 200, 20), ""));
     declarar(r.variante(variante::TENUE));
     declarar(r.agregar(widget::ETIQUETA, "", en(612, 120, 200, 44), ""));
@@ -106,6 +128,7 @@ pub static TABLERO: Relaciones<WIDGETS, 0> = {
     // ── Panel 3: el avance ──
     declarar(r.agregar(widget::PANEL, "", en(590, 236, 300, 140), ""));
     declarar(r.sombra(SOMBRA_MAGENTA));
+    declarar(r.luz(LUZ_PANEL));
     declarar(r.agregar(widget::ETIQUETA, "AVANCE", en(612, 254, 200, 20), ""));
     declarar(r.variante(variante::TENUE));
     declarar(r.agregar(widget::ETIQUETA, "", en(612, 280, 200, 44), ""));
@@ -119,6 +142,7 @@ pub static TABLERO: Relaciones<WIDGETS, 0> = {
     // ── Panel 4: las vibraciones ──
     declarar(r.agregar(widget::PANEL, "", en(920, 76, 320, 140), ""));
     declarar(r.sombra(SOMBRA_MAGENTA));
+    declarar(r.luz(LUZ_PANEL));
     declarar(r.agregar(widget::ETIQUETA, "VIBRACIÓN", en(942, 94, 200, 20), ""));
     declarar(r.variante(variante::TENUE));
     declarar(r.agregar(widget::ETIQUETA, "", en(942, 120, 160, 44), ""));
@@ -132,6 +156,7 @@ pub static TABLERO: Relaciones<WIDGETS, 0> = {
     // ── Panel 5: las temperaturas ──
     declarar(r.agregar(widget::PANEL, "", en(920, 236, 320, 140), ""));
     declarar(r.sombra(SOMBRA_MAGENTA));
+    declarar(r.luz(LUZ_PANEL));
     declarar(r.agregar(widget::ETIQUETA, "TEMPERATURA", en(942, 254, 200, 20), ""));
     declarar(r.variante(variante::TENUE));
     declarar(r.agregar(widget::ETIQUETA, "", en(942, 284, 280, 20), ""));
@@ -144,6 +169,7 @@ pub static TABLERO: Relaciones<WIDGETS, 0> = {
     // ── Panel 6: el programa ──
     declarar(r.agregar(widget::PANEL, "", en(40, 406, 850, 150), ""));
     declarar(r.sombra(SOMBRA_MAGENTA));
+    declarar(r.luz(LUZ_PANEL));
     declarar(r.agregar(widget::ETIQUETA, "PROGRAMA", en(64, 424, 200, 20), ""));
     declarar(r.variante(variante::TENUE));
     declarar(r.agregar(widget::ETIQUETA, "", en(64, 456, 800, 44), ""));
@@ -155,6 +181,7 @@ pub static TABLERO: Relaciones<WIDGETS, 0> = {
     // ── Panel 7: los mandos ──
     declarar(r.agregar(widget::PANEL, "", en(920, 406, 320, 150), ""));
     declarar(r.sombra(SOMBRA_MAGENTA));
+    declarar(r.luz(LUZ_PANEL));
     declarar(r.agregar(widget::BOTON, "Marcha", en(942, 428, 276, 40), "marcha"));
     declarar(r.variante(variante::SUGERIDO));
     declarar(r.agregar(widget::BOTON, "Pausa", en(942, 488, 130, 40), "pausa"));
@@ -414,6 +441,10 @@ impl App for Tablero {
 
     fn textos(&self) -> &'static [&'static str] {
         TEXTOS
+    }
+
+    fn luz(&self) -> Option<Luz> {
+        Some(LUZ)
     }
 
     fn al_tocar(&mut self, funcion: &'static str, textos: &mut Textos) -> Seguir {

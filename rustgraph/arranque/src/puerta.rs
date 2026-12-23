@@ -22,12 +22,14 @@ use rustgraph_logica::ErrorCarga;
 use rustgraph_logica::Relaciones;
 use rustgraph_logica::TensorWidget;
 use rustgraph_logica::TipoError;
+use rustgraph_render::Rgb;
 use rustgraph_render::Surface;
 use rustgraph_teclado::codigo;
 use rustgraph_teclado::Distribucion;
 use rustgraph_teclado::Teclado;
 
 use crate::q;
+use crate::Luz;
 use crate::Textos;
 
 /// Lo que responde la app después de tocar un widget.
@@ -56,6 +58,11 @@ pub trait App {
     /// Los colores. Sin decir nada, el tema oscuro.
     fn paleta(&self) -> Paleta {
         Paleta::oscura()
+    }
+
+    /// La luz del fondo, si tiene. Sin decir nada, el fondo es parejo.
+    fn luz(&self) -> Option<Luz> {
+        None
     }
 
     /// Pasa el tiempo: se llama en cada vuelta con los nanosegundos desde que arrancó. Lo que
@@ -97,6 +104,14 @@ pub struct Puerta<'a, const R: usize, const O: usize> {
     redibujar: bool,
     /// Un texto nuevo que ya no entra en su caja (el director lo dice); la app lo puede leer.
     fallo: Option<ErrorCarga>,
+    /// La luz del fondo, si la app tiene.
+    luz: Option<Luz>,
+    /// El tamaño de la pantalla.
+    pantalla: (u32, u32),
+    /// La memoria del fondo ya iluminado (ancho × alto píxeles), si la dieron; y si ya está
+    /// pintado.
+    fondo: Option<&'a mut [u32]>,
+    fondo_listo: bool,
 }
 
 impl<'a, const R: usize, const O: usize> Puerta<'a, R, O> {
@@ -129,7 +144,25 @@ impl<'a, const R: usize, const O: usize> Puerta<'a, R, O> {
             teclado: Teclado::nuevo(Distribucion::Us),
             redibujar: true,
             fallo: None,
+            luz: app.luz(),
+            pantalla: (ancho, alto),
+            fondo: None,
+            fondo_listo: false,
         })
+    }
+
+    /// La memoria para el fondo iluminado: ancho × alto píxeles. Se pinta una sola vez, la
+    /// primera que se dibuja, y después solo se copia. Sin ella, el fondo con luz se pinta en
+    /// cada dibujo. Devuelve `false` (y no la usa) si no mide la pantalla.
+    pub fn dar_fondo(&mut self, memoria: &'a mut [u32]) -> bool {
+        let (ancho, alto) = self.pantalla;
+        if memoria.len() != ancho as usize * alto as usize {
+            return false;
+        }
+        self.fondo = Some(memoria);
+        self.fondo_listo = false;
+        self.redibujar = true;
+        true
     }
 
     /// Dónde está el puntero.
@@ -228,15 +261,48 @@ impl<'a, const R: usize, const O: usize> Puerta<'a, R, O> {
         self.redibujar = true;
     }
 
-    /// Dibuja todo en `lienzo`: el fondo, los widgets, con los textos de ahora, y el puntero.
+    /// Dibuja todo en `lienzo`: el fondo (con su luz, si tiene), los widgets, con los textos
+    /// de ahora, y el puntero.
     pub fn dibujar(&mut self, lienzo: &Surface) {
+        self.pintar_fondo(lienzo);
         let valores = self.textos.todos();
         let n = self.textos.len();
-        lienzo.clear(self.paleta.fondo);
         dibujar_todos(lienzo, &self.paleta, &self.director, &valores[..n]);
         dibujar_puntero(lienzo, self.puntero);
         self.redibujar = false;
     }
+}
+
+impl<'a, const R: usize, const O: usize> Puerta<'a, R, O> {
+    /// El fondo: parejo, o con la luz de la app. Con memoria propia, la luz se pinta una vez y
+    /// después se copia.
+    fn pintar_fondo(&mut self, lienzo: &Surface) {
+        let Some(luz) = self.luz else {
+            lienzo.clear(self.paleta.fondo);
+            return;
+        };
+        let (ancho, alto) = self.pantalla;
+        let Some(memoria) = self.fondo.as_deref_mut() else {
+            pintar_luz(lienzo, &luz, self.paleta.fondo, ancho, alto);
+            return;
+        };
+        // SAFETY: `memoria` mide ancho × alto (lo revisó `dar_fondo`) y vive tanto como la
+        // puerta; la vista se usa solo acá.
+        let fondo = unsafe { lienzo.mismo_formato(memoria.as_mut_ptr(), ancho, alto, ancho) };
+        if !self.fondo_listo {
+            pintar_luz(&fondo, &luz, self.paleta.fondo, ancho, alto);
+            self.fondo_listo = true;
+        }
+        lienzo.copiar_de(&fondo);
+    }
+}
+
+/// El color parejo y, encima, la luz desde su esquina.
+fn pintar_luz(s: &Surface, luz: &Luz, fondo: Rgb, ancho: u32, alto: u32) {
+    s.clear(fondo);
+    let (x, y) = luz.punto(0, 0, ancho, alto);
+    let color = Rgb::new((luz.color >> 16) as u8, (luz.color >> 8) as u8, luz.color as u8);
+    s.iluminar(x, y, color, luz.fuerza, luz.alcance);
 }
 
 /// El error de una app que dio más textos de los que entran.

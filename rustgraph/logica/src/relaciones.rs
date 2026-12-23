@@ -93,6 +93,9 @@ pub struct Relacion {
     /// Su sombra propia, si la app la pidió (`r.sombra(Sombra { … })`); si no, la del tema.
     /// Desde la versión 23.
     pub sombra: Option<Sombra>,
+    /// Su luz propia, si la app la pidió (`r.luz(Luz { … })`): el relleno del panel se aclara
+    /// desde una esquina. Desde la versión 23.
+    pub luz: Option<crate::Luz>,
 }
 
 /// Una sombra elegida por la app: el color, cuánto se ve, cuánto se corre a lo ancho y a lo
@@ -124,6 +127,9 @@ pub struct Sombra {
     /// En cuántos píxeles se apaga, hasta [`MAX_BLUR_SOMBRA`].
     pub blur: u8,
 }
+
+/// Lo más lejos que llega la luz propia de un panel, en píxeles.
+pub const MAX_ALCANCE_LUZ: u32 = 4096;
 
 /// Lo más que puede correrse una sombra propia (a lo ancho o a lo alto), en píxeles.
 pub const MAX_DY_SOMBRA: i8 = 32;
@@ -271,6 +277,10 @@ pub enum ErrorRelacion {
     NoLlevaSombra,
     /// La sombra pide de más: un color, un corrimiento o un difuminado fuera de lo que entra.
     SombraFuera,
+    /// La luz propia es del panel y de la grilla (desde la versión 23).
+    NoLlevaLuz,
+    /// La luz pide de más: un color o un alcance fuera de lo que entra.
+    LuzFuera,
 }
 
 impl ErrorRelacion {
@@ -305,6 +315,8 @@ impl ErrorRelacion {
             ErrorRelacion::SoloContextual => "los dibujos (con_iconos) y las órdenes que se esconden (ver) son del menú contextual, y el título (titulo_de) del menú contextual o de la etiqueta; en otro widget, sacalos",
             ErrorRelacion::NoLlevaSombra => "el widget de arriba no tiene capa de sombra (la tienen el panel, la ventana, el botón y los que tienen fondo); sacá la sombra o ponela en el panel que lo lleva",
             ErrorRelacion::SombraFuera => "la sombra pide de más: el color va de 0x000000 a 0xFFFFFF, dx y dy de -32 a 32 píxeles y blur hasta 48; achicá el número",
+            ErrorRelacion::NoLlevaLuz => "la luz propia es del panel y de la grilla (los que tienen fondo); ponela en el panel que lo lleva",
+            ErrorRelacion::LuzFuera => "la luz pide de más: el color va de 0x000000 a 0xFFFFFF y el alcance de 1 a 4096 píxeles",
             ErrorRelacion::ValorFueraDeRango => "el valor queda fuera del rango; da un valor entre el mínimo y el máximo (el rango primero; en la desplegable, después de sus opciones)",
         }
     }
@@ -395,7 +407,7 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
             Some(DefWidget { valor: Valor::Fijo { min, max } | Valor::Libre { min, max }, .. }) => (Q64::de_entero(min), Q64::de_entero(max)),
             _ => (Q64::CERO, Q64::CERO),
         };
-        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max, filas: 1, columnas: 1, icono: 0, si: "", activo_si: "", un_clic: false, al: [""; AVISOS_AL], titulo_de: "", iconos: false, ayuda: "", ayuda_de_la_app: false, ver: "", sombra: None });
+        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max, filas: 1, columnas: 1, icono: 0, si: "", activo_si: "", un_clic: false, al: [""; AVISOS_AL], titulo_de: "", iconos: false, ayuda: "", ayuda_de_la_app: false, ver: "", sombra: None, luz: None });
         self.n += 1;
         Ok((self.n - 1) as u8)
     }
@@ -487,6 +499,26 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
             return Err(ErrorRelacion::SombraFuera);
         }
         fila.sombra = Some(s);
+        self.filas[self.n - 1] = Some(fila);
+        Ok(())
+    }
+
+    /// Le da una luz propia al último widget declarado (un panel o una grilla): su relleno se
+    /// aclara desde una esquina. Al revés que la luz del fondo, el panel se despega y flota:
+    /// `declarar(r.luz(Luz { color: 0xFFFFFF, fuerza: 18, alcance: 400, desde: Esquina::AbajoDerecha }))`.
+    /// Va en la capa Brillo, que se enciende; el tema todavía la puede apagar.
+    pub const fn luz(&mut self, l: crate::Luz) -> Result<(), ErrorRelacion> {
+        let mut fila = match self.ultima() {
+            Ok(f) => f,
+            Err(e) => return Err(e),
+        };
+        if fila.widget != rustgraph_catalogo::widget::PANEL && fila.widget != rustgraph_catalogo::widget::GRILLA {
+            return Err(ErrorRelacion::NoLlevaLuz);
+        }
+        if l.color > 0xFF_FFFF || l.alcance == 0 || l.alcance > MAX_ALCANCE_LUZ {
+            return Err(ErrorRelacion::LuzFuera);
+        }
+        fila.luz = Some(l);
         self.filas[self.n - 1] = Some(fila);
         Ok(())
     }
@@ -914,5 +946,23 @@ mod tests {
         assert_eq!(r.sombra(Sombra { blur: MAX_BLUR_SOMBRA + 1, ..magenta }), Err(ErrorRelacion::SombraFuera));
         // En el borde, sí.
         assert_eq!(r.sombra(Sombra { dy: -MAX_DY_SOMBRA, blur: MAX_BLUR_SOMBRA, ..magenta }), Ok(()));
+    }
+
+    #[test]
+    fn la_luz_propia_del_panel() {
+        use crate::{Esquina, Luz};
+        let luz = Luz { color: 0xFFFFFF, fuerza: 18, alcance: 400, desde: Esquina::AbajoDerecha };
+        let lugar = Lugar::En([Q64::CERO, Q64::CERO, Q64::de_entero(100), Q64::de_entero(50)]);
+        let mut r: Relaciones<3, 0> = Relaciones::nueva();
+        assert_eq!(r.luz(luz), Err(ErrorRelacion::SinWidgetArriba));
+        r.agregar(widget::PANEL, "", lugar, "").unwrap();
+        assert_eq!(r.luz(luz), Ok(()));
+        assert_eq!(r.fila(0).unwrap().luz, Some(luz));
+        assert_eq!(r.luz(Luz { alcance: 0, ..luz }), Err(ErrorRelacion::LuzFuera));
+        assert_eq!(r.luz(Luz { alcance: MAX_ALCANCE_LUZ + 1, ..luz }), Err(ErrorRelacion::LuzFuera));
+        assert_eq!(r.luz(Luz { color: 0x100_0000, ..luz }), Err(ErrorRelacion::LuzFuera));
+        // Un botón no lleva luz propia.
+        r.agregar(widget::BOTON, "Sí", lugar, "").unwrap();
+        assert_eq!(r.luz(luz), Err(ErrorRelacion::NoLlevaLuz));
     }
 }

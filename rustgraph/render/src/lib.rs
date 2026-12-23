@@ -658,6 +658,66 @@ impl Surface {
         }
     }
 
+    /// Ilumina lo que ya está pintado con una luz puesta en (`x0`, `y0`): cada píxel se acerca
+    /// al color `luz`, con `fuerza` (0 a 255) en el lugar de la luz, y cada vez menos hasta
+    /// `alcance` píxeles, donde ya no llega.
+    ///
+    /// ```text
+    ///  luz ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━▶ alcance
+    ///      fuerza          la mitad                0
+    /// ```
+    ///
+    /// La caída es suave: (1 − d²/alcance²)², sin raíces. Todo en enteros, y lo fijo se calcula
+    /// una vez: por píxel, una multiplicación y un corrimiento. Para el fondo de una ventana,
+    /// que se pinta una sola vez.
+    pub fn iluminar(&self, x0: i32, y0: i32, luz: Rgb, fuerza: u8, alcance: u32) {
+        self.iluminar_zona(self.bounds(), None, x0, y0, luz, fuerza, alcance);
+    }
+
+    /// Como [`Self::iluminar`], solo adentro del rectángulo redondeado `r` (radio `radio`),
+    /// con el borde suavizado: la luz propia de un panel, que no se sale de él.
+    pub fn iluminar_redondeado(&self, r: Rect, radio: u32, x0: i32, y0: i32, luz: Rgb, fuerza: u8, alcance: u32) {
+        self.iluminar_zona(r, Some(radio), x0, y0, luz, fuerza, alcance);
+    }
+
+    /// La luz en `zona`; con `radio`, solo adentro de la zona con las esquinas redondeadas.
+    fn iluminar_zona(&self, zona: Rect, radio: Option<u32>, x0: i32, y0: i32, luz: Rgb, fuerza: u8, alcance: u32) {
+        if alcance == 0 || fuerza == 0 {
+            return;
+        }
+        let Some(dentro) = zona.intersect(&self.bounds()) else { return };
+        let alcance2 = alcance as i64 * alcance as i64;
+        // 1 / alcance², en 32 bits de fracción: d² · inversa >> 32 es d² / alcance².
+        let inversa = (1i64 << 32) / alcance2;
+        for y in dentro.y..dentro.y + dentro.h as i32 {
+            let dy = (y - y0) as i64;
+            let dy2 = dy * dy;
+            if dy2 >= alcance2 {
+                continue;
+            }
+            for x in dentro.x..dentro.x + dentro.w as i32 {
+                let dx = (x - x0) as i64;
+                let d2 = dx * dx + dy2;
+                if d2 >= alcance2 {
+                    continue;
+                }
+                // Lo que queda de luz, de 0 a 2³²: 1 − d²/alcance².
+                let queda = (1i64 << 32) - ((d2 * inversa).min(1i64 << 32));
+                // Al cuadrado, para que se apague suave (sigue de 0 a 2³²), y por la fuerza: de 0
+                // a 255.
+                let suave = (queda >> 16) * (queda >> 16);
+                let mut alfa = (suave * fuerza as i64) >> 32;
+                // Con esquinas redondeadas: afuera nada; en el borde, la parte del píxel que cae
+                // adentro.
+                if let Some(radio) = radio {
+                    let cubre = cobertura16(sdf16_round_rect(x, y, zona, radio as i32)) as i64;
+                    alfa = alfa * cubre / 255;
+                }
+                self.blend_pixel(x, y, luz, alfa as u8);
+            }
+        }
+    }
+
     /// Pinta el estilo compuesto `e` con la forma `r` de radio `radio` y máscara de estados `estado`.
     /// /// Recorre ampliando el margen por sombras y resplandores, calcula la SDF UNA VEZ
     /// por píxel y compone las capas de abajo hacia arriba (ordenadas del array).
@@ -1070,6 +1130,34 @@ mod tests {
 
     fn surf(buf: &mut Vec<u32>, w: u32, h: u32) -> Surface {
         unsafe { Surface::new(buf.as_mut_ptr(), w, h, w, 16, 8, 0) }
+    }
+
+    /// La luz: entera en su lugar, a la mitad del camino bastante menos, y nada desde su
+    /// alcance. Siempre igual: enteros.
+    #[test]
+    fn la_luz_se_apaga_con_la_distancia() {
+        let mut buf = vec![0u32; 200 * 100];
+        let s = surf(&mut buf, 200, 100);
+        s.clear(Rgb::new(0, 0, 0));
+        s.iluminar(0, 0, Rgb::new(255, 255, 255), 200, 150);
+        let gris = |x: usize, y: usize| buf[y * 200 + x] & 0xff;
+        // En la esquina de la luz: casi toda su fuerza.
+        assert!(gris(0, 0) >= 198, "{}", gris(0, 0));
+        // A la mitad del alcance: (1 − 1/4)² = 0,5625 de la fuerza, unos 112.
+        let medio = gris(75, 0);
+        assert!((110..=114).contains(&medio), "{medio}");
+        // Baja siempre al alejarse.
+        assert!(gris(40, 0) > gris(80, 0));
+        assert!(gris(80, 0) > gris(120, 0));
+        // Desde el alcance, nada.
+        assert_eq!(gris(150, 0), 0);
+        assert_eq!(gris(199, 99), 0);
+        // Sin fuerza o sin alcance, no toca nada.
+        let antes = buf.clone();
+        let s = surf(&mut buf, 200, 100);
+        s.iluminar(0, 0, Rgb::new(255, 255, 255), 0, 150);
+        s.iluminar(0, 0, Rgb::new(255, 255, 255), 200, 0);
+        assert_eq!(buf, antes);
     }
 
     /// Lo dibujado en una capa chica con el origen corrido da los mismos píxeles que la misma

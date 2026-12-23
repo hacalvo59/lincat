@@ -262,3 +262,78 @@ fn los_textos_cortan_lo_que_no_entra_y_lo_dicen() {
     assert!(!textos.poner("x", format_args!("{largo}")));
     assert_eq!(textos.valor(0), "ñ".repeat(crate::LARGO_TEXTO / 2));
 }
+
+/// Una app con la luz del fondo arriba a la izquierda.
+struct ConLuz;
+
+impl App for ConLuz {
+    fn funciones(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn al_tocar(&mut self, _funcion: &'static str, _textos: &mut Textos) -> Seguir {
+        Seguir::Si
+    }
+
+    fn luz(&self) -> Option<crate::Luz> {
+        Some(crate::Luz { color: 0xFFFFFF, fuerza: 60, alcance: 700, desde: crate::Esquina::ArribaIzquierda })
+    }
+}
+
+/// Sin widgets: solo el fondo.
+static NADA: Relaciones<1, 0> = Relaciones::nueva();
+
+#[test]
+fn el_fondo_con_luz_se_pinta_una_vez_y_se_copia() {
+    let mut t = [TensorWidget::nuevo()];
+    let mut puerta = Puerta::nueva(&NADA, &ConLuz, (640, 480), &mut t).unwrap();
+    // Primero sin memoria propia: se pinta directo.
+    let mut directo = pixeles();
+    puerta.dibujar(&lienzo(&mut directo));
+    // La esquina de la luz es más clara que la de enfrente, que queda en el fondo parejo.
+    let (r0, _, _) = rgb(directo[0]);
+    let (r1, _, _) = rgb(directo[479 * 640 + 639]);
+    assert!(r0 > r1 + 40, "la luz aclara la esquina: {r0} contra {r1}");
+    assert_eq!(directo[479 * 640 + 639] & 0xff_ffff, 0x24_2427);
+    // Una memoria que no mide la pantalla no se usa.
+    let mut chica = vec![0u32; 10];
+    assert!(!puerta.dar_fondo(&mut chica));
+    // Con memoria propia: da lo mismo, píxel por píxel, y queda pintada en ella.
+    let mut memoria = pixeles();
+    assert!(puerta.dar_fondo(&mut memoria));
+    let mut copiado = pixeles();
+    puerta.dibujar(&lienzo(&mut copiado));
+    assert_eq!(copiado, directo);
+    // La segunda vez se copia, igual.
+    let mut otra = pixeles();
+    puerta.dibujar(&lienzo(&mut otra));
+    assert_eq!(otra, directo);
+    drop(puerta);
+    // En la memoria quedó solo el fondo (el dibujo lleva además el puntero, en el medio): las
+    // primeras 100 filas son iguales.
+    assert_eq!(memoria[..640 * 100], directo[..640 * 100], "el fondo quedó en su memoria");
+}
+
+/// Un panel con su luz propia abajo a la derecha.
+static PANEL_CON_LUZ: Relaciones<1, 0> = {
+    let mut r = Relaciones::nueva();
+    declarar(r.agregar(widget::PANEL, "", Lugar::En([q(100), q(100), q(200), q(100)]), ""));
+    declarar(r.luz(crate::Luz { color: 0xFFFFFF, fuerza: 80, alcance: 200, desde: crate::Esquina::AbajoDerecha }));
+    r
+};
+
+#[test]
+fn la_luz_propia_aclara_el_panel_desde_su_esquina() {
+    let mut t = [TensorWidget::nuevo()];
+    let sin_funciones = Simple { funciones: &[], al_tocar: |_: &'static str| Seguir::Si };
+    let mut puerta = Puerta::nueva(&PANEL_CON_LUZ, &sin_funciones, (640, 480), &mut t).unwrap();
+    let mut px = pixeles();
+    puerta.dibujar(&lienzo(&mut px));
+    // Adentro del panel (de x 100 a 300, de y 100 a 200): más claro abajo a la derecha.
+    let (claro, _, _) = rgb(px[195 * 640 + 295]);
+    let (oscuro, _, _) = rgb(px[105 * 640 + 105]);
+    assert!(claro > oscuro + 30, "abajo a la derecha {claro}, arriba a la izquierda {oscuro}");
+    // Afuera del panel la luz no llega: el fondo queda parejo.
+    assert_eq!(px[210 * 640 + 310] & 0xff_ffff, 0x24_2427);
+}
+

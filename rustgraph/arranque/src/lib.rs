@@ -42,6 +42,8 @@ pub use rustgraph_catalogo::icono;
 pub use rustgraph_catalogo::variante;
 pub use rustgraph_catalogo::widget;
 pub use rustgraph_logica::declarar;
+pub use rustgraph_logica::Esquina;
+pub use rustgraph_logica::Luz;
 pub use rustgraph_logica::Lugar;
 pub use rustgraph_logica::Relaciones;
 pub use rustgraph_logica::Sombra;
@@ -146,6 +148,18 @@ pub fn arrancar_app<const R: usize, const O: usize>(
             return salida::NO_CARGO;
         }
     };
+
+    // El fondo con luz se pinta una sola vez en su propia memoria; después solo se copia.
+    if app.luz().is_some() {
+        let pixeles = ancho as usize * alto as usize;
+        let dado = match reservar::<u32>(pixeles) {
+            Some(fondo) => puerta.dar_fondo(fondo),
+            None => false,
+        };
+        if !dado {
+            let _ = writeln!(Stderr, "rustgraph: sin memoria para el fondo (se pinta en cada cuadro)");
+        }
+    }
 
     // 4. El ratón y el teclado.
     let mut entradas = entradas::abrir(ancho, alto, puerta.puntero());

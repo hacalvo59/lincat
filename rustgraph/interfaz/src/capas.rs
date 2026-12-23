@@ -1085,6 +1085,14 @@ where
     let Some(t) = d.tensor(e) else { return };
     let Some(r) = lugar_visible(t) else { return };
     s.pintar_estilo(r, radio, &solo_encendidas(estilo, t), NORMAL);
+    // La luz propia del panel (capa Brillo), solo adentro de su forma.
+    if t.encendida(capa::BRILLO) {
+        if let Some(luz) = t.luz() {
+            let (x, y) = luz.punto(r.x, r.y, r.w, r.h);
+            let color = Rgb::new((luz.color >> 16) as u8, (luz.color >> 8) as u8, luz.color as u8);
+            s.iluminar_redondeado(r, radio, x, y, color, luz.fuerza, luz.alcance);
+        }
+    }
 }
 
 /// El desplazable: el fondo y, si hay algo que correr (su máximo es lo que se puede correr),

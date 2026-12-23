@@ -152,6 +152,20 @@ pub mod cs {
     pub const HAY: u128 = 1 << 32;
 }
 
+/// Las casillas de la capa Brillo (matriz 5) cuando la app le da luz propia a un panel
+/// (`r.luz`; desde la versión 23). Sin luz propia quedan en cero.
+pub mod cb {
+    /// El color y la fuerza: bit 32 = hay luz propia; bits 24-31 la fuerza; bits 0-23 el color
+    /// 0xRRGGBB.
+    pub const COLOR: u8 = 1;
+    /// Hasta cuántos píxeles llega.
+    pub const ALCANCE: u8 = 2;
+    /// La esquina por donde entra (0 a 3, ver `Luz::numero_esquina`).
+    pub const DESDE: u8 = 3;
+    /// El bit que dice que hay luz propia.
+    pub const HAY: u128 = 1 << 32;
+}
+
 /// Un puntero que todavía no se movió (lejos de todo).
 pub const SIN_PUNTERO: i64 = -1_000_000;
 
@@ -307,6 +321,28 @@ impl TensorWidget {
         assert!(self.escribir(Dir::nueva(capa::SOMBRA, cs::DX), Q64::de_entero(s.dx as i64)), "la casilla existe");
     }
 
+    /// Guarda la luz propia en la capa Brillo (casillas [`cb`]).
+    pub fn poner_luz(&mut self, l: crate::Luz) {
+        let color = cb::HAY | (l.fuerza as u128) << 24 | (l.color & 0xFF_FFFF) as u128;
+        assert!(self.escribir(Dir::nueva(capa::BRILLO, cb::COLOR), Q64(color as i128)), "la casilla existe");
+        assert!(self.escribir(Dir::nueva(capa::BRILLO, cb::ALCANCE), Q64::de_entero(l.alcance as i64)), "la casilla existe");
+        assert!(self.escribir(Dir::nueva(capa::BRILLO, cb::DESDE), Q64::de_entero(l.numero_esquina() as i64)), "la casilla existe");
+    }
+
+    /// La luz propia, si la app le dio una.
+    pub const fn luz(&self) -> Option<crate::Luz> {
+        let color = self.leer(Dir::nueva(capa::BRILLO, cb::COLOR)).0 as u128;
+        if color & cb::HAY == 0 {
+            return None;
+        }
+        Some(crate::Luz {
+            color: (color & 0xFF_FFFF) as u32,
+            fuerza: (color >> 24) as u8,
+            alcance: self.leer(Dir::nueva(capa::BRILLO, cb::ALCANCE)).piso() as u32,
+            desde: crate::Luz::esquina_de(self.leer(Dir::nueva(capa::BRILLO, cb::DESDE)).piso() as u8),
+        })
+    }
+
     /// La sombra propia, si la app pidió una; `None`: la del tema.
     pub const fn sombra(&self) -> Option<crate::relaciones::Sombra> {
         let color = self.leer(Dir::nueva(capa::SOMBRA, cs::COLOR)).0 as u128;
@@ -440,6 +476,18 @@ mod tests {
         let magenta = crate::relaciones::Sombra { color: 0xE040FF, opacidad: 200, dx: -5, dy: 7, blur: 18 };
         t.poner_sombra(magenta);
         assert_eq!(t.sombra(), Some(magenta));
+    }
+
+    #[test]
+    fn la_luz_propia_va_y_vuelve() {
+        use crate::{Esquina, Luz};
+        let mut t = TensorWidget::nuevo();
+        assert_eq!(t.luz(), None);
+        for desde in [Esquina::ArribaIzquierda, Esquina::ArribaDerecha, Esquina::AbajoIzquierda, Esquina::AbajoDerecha] {
+            let l = Luz { color: 0x123456, fuerza: 18, alcance: 400, desde };
+            t.poner_luz(l);
+            assert_eq!(t.luz(), Some(l));
+        }
     }
 
     #[test]
