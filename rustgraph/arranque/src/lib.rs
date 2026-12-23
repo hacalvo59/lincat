@@ -22,15 +22,21 @@
 
 mod entradas;
 mod puerta;
+mod textos;
 
 #[cfg(test)]
 mod tests;
 
+pub use puerta::App;
 pub use puerta::Puerta;
 pub use puerta::Seguir;
+pub use textos::Textos;
+pub use textos::LARGO_TEXTO;
 
 // Lo que usa una app para declarar sus widgets, para no tener que buscarlo en otras piezas.
+pub use bus::Evento;
 pub use motor::q64::Q64;
+pub use motor::Point2D;
 pub use rustgraph_aspecto::Paleta;
 pub use rustgraph_catalogo::icono;
 pub use rustgraph_catalogo::variante;
@@ -38,6 +44,9 @@ pub use rustgraph_catalogo::widget;
 pub use rustgraph_logica::declarar;
 pub use rustgraph_logica::Lugar;
 pub use rustgraph_logica::Relaciones;
+pub use rustgraph_logica::Sombra;
+pub use rustgraph_logica::TensorWidget;
+pub use rustgraph_render::Surface;
 
 /// La marca del programa: `entry!(principal);` dice cuál es la función que arranca.
 #[cfg(not(test))]
@@ -72,19 +81,31 @@ pub mod salida {
 #[cfg(not(test))]
 const REPOSO_NS: u64 = 1_000_000;
 
-/// Arranca la app y no vuelve hasta que termina.
+/// Arranca la app más simple y no vuelve hasta que termina.
 ///
 /// - `relaciones`: los widgets de la app.
 /// - `funciones`: los nombres de los destinos, los mismos que usan las relaciones.
 /// - `al_tocar`: lo que hace la app cuando se toca un widget. Recibe el nombre del destino y
 ///   dice si sigue ([`Seguir::Si`]) o termina ([`Seguir::Salir`]).
 ///
-/// Devuelve el código de salida (ver [`salida`]). Esc termina si ningún widget lo usa.
+/// Devuelve el código de salida (ver [`salida`]). Esc termina si ningún widget lo usa. Para
+/// una app con textos que cambian o con reloj, [`arrancar_app`].
 #[cfg(not(test))]
 pub fn arrancar<const R: usize, const O: usize>(
     relaciones: &'static Relaciones<R, O>,
     funciones: &'static [&'static str],
-    mut al_tocar: impl FnMut(&'static str) -> Seguir,
+    al_tocar: impl FnMut(&'static str) -> Seguir,
+) -> i32 {
+    let mut app = puerta::Simple { funciones, al_tocar };
+    arrancar_app(relaciones, &mut app)
+}
+
+/// Arranca una [`App`] completa (con textos que cambian, reloj y colores propios) y no vuelve
+/// hasta que termina. Devuelve el código de salida (ver [`salida`]).
+#[cfg(not(test))]
+pub fn arrancar_app<const R: usize, const O: usize>(
+    relaciones: &'static Relaciones<R, O>,
+    app: &mut impl App,
 ) -> i32 {
     use core::fmt::Write as _;
     use kernel::Stderr;
@@ -113,7 +134,7 @@ pub fn arrancar<const R: usize, const O: usize>(
     };
 
     // 3. Los widgets.
-    let mut puerta = match Puerta::nueva(relaciones, funciones, (ancho, alto), tensores) {
+    let mut puerta = match Puerta::nueva(relaciones, app, (ancho, alto), tensores) {
         Ok(p) => p,
         Err(e) => {
             let mut buf = [0u8; rustgraph_logica::LARGO_MENSAJE];
@@ -134,15 +155,25 @@ pub fn arrancar<const R: usize, const O: usize>(
     }
 
     // 5. La vuelta.
+    let inicio = kernel::monotonic_ns();
     loop {
         for entrada in entradas.iter_mut().flatten() {
             // Todos los dispositivos mueven el mismo puntero (ratón y panel táctil).
             entrada.fijar_posicion(puerta.puntero());
             while let Some(evento) = entrada.leer_evento() {
-                if puerta.evento(&evento, &mut al_tocar) == Seguir::Salir {
+                if puerta.evento(&evento, app) == Seguir::Salir {
                     return salida::BIEN;
                 }
             }
+        }
+        puerta.pasar(kernel::monotonic_ns() - inicio, app);
+        if let Some(e) = puerta.tomar_fallo() {
+            let mut buf = [0u8; rustgraph_logica::LARGO_MENSAJE];
+            let mensaje = match e.escribir(&mut buf) {
+                Ok(m) => m,
+                Err(cortado) => cortado,
+            };
+            let _ = writeln!(Stderr, "rustgraph: un texto no entra: {mensaje}");
         }
         if !puerta.hay_que_dibujar() {
             kernel::sleep_ns(REPOSO_NS);

@@ -136,6 +136,22 @@ pub mod cn {
     pub const MODO: u8 = 31;
 }
 
+/// Las casillas de la capa Sombra (matriz 2) cuando la app pide una sombra propia
+/// (`r.sombra`; desde la versión 23). Sin sombra propia quedan en cero y se usa la del tema.
+pub mod cs {
+    /// El color y cuánto se ve: bit 32 = hay sombra propia; bits 24-31 la opacidad; bits 0-23
+    /// el color 0xRRGGBB.
+    pub const COLOR: u8 = 1;
+    /// Cuántos píxeles baja (negativo: sube).
+    pub const DY: u8 = 2;
+    /// En cuántos píxeles se apaga.
+    pub const BLUR: u8 = 3;
+    /// Cuántos píxeles se corre a la derecha (negativo: a la izquierda).
+    pub const DX: u8 = 4;
+    /// El bit que dice que hay sombra propia (el negro también es un color).
+    pub const HAY: u128 = 1 << 32;
+}
+
 /// Un puntero que todavía no se movió (lejos de todo).
 pub const SIN_PUNTERO: i64 = -1_000_000;
 
@@ -282,6 +298,30 @@ impl TensorWidget {
         assert!(self.escribir(Dir::nueva(capa::CONTENIDO, casilla), Q64::de_entero(v)), "la casilla existe");
     }
 
+    /// Guarda la sombra propia en la capa Sombra (casillas [`cs`]).
+    pub fn poner_sombra(&mut self, s: crate::relaciones::Sombra) {
+        let color = cs::HAY | (s.opacidad as u128) << 24 | (s.color & 0xFF_FFFF) as u128;
+        assert!(self.escribir(Dir::nueva(capa::SOMBRA, cs::COLOR), Q64(color as i128)), "la casilla existe");
+        assert!(self.escribir(Dir::nueva(capa::SOMBRA, cs::DY), Q64::de_entero(s.dy as i64)), "la casilla existe");
+        assert!(self.escribir(Dir::nueva(capa::SOMBRA, cs::BLUR), Q64::de_entero(s.blur as i64)), "la casilla existe");
+        assert!(self.escribir(Dir::nueva(capa::SOMBRA, cs::DX), Q64::de_entero(s.dx as i64)), "la casilla existe");
+    }
+
+    /// La sombra propia, si la app pidió una; `None`: la del tema.
+    pub const fn sombra(&self) -> Option<crate::relaciones::Sombra> {
+        let color = self.leer(Dir::nueva(capa::SOMBRA, cs::COLOR)).0 as u128;
+        if color & cs::HAY == 0 {
+            return None;
+        }
+        Some(crate::relaciones::Sombra {
+            color: (color & 0xFF_FFFF) as u32,
+            opacidad: (color >> 24) as u8,
+            dx: self.leer(Dir::nueva(capa::SOMBRA, cs::DX)).piso() as i8,
+            dy: self.leer(Dir::nueva(capa::SOMBRA, cs::DY)).piso() as i8,
+            blur: self.leer(Dir::nueva(capa::SOMBRA, cs::BLUR)).piso() as u8,
+        })
+    }
+
     // ── Atajos de la matriz 0 (enteros y bits guardados crudos, sin escala) ──
 
     /// Una casilla de la matriz 0 como entero crudo (cuentas, renglones).
@@ -388,6 +428,19 @@ const _: () = assert!(core::mem::size_of::<TensorWidget>() == MATRICES * CASILLA
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_sombra_propia_va_y_vuelve() {
+        let mut t = TensorWidget::nuevo();
+        assert_eq!(t.sombra(), None, "sin pedirla, la del tema");
+        // El negro también es un color: el bit HAY lo distingue de «sin sombra».
+        let negra = crate::relaciones::Sombra { color: 0, opacidad: 255, dx: 32, dy: -32, blur: 48 };
+        t.poner_sombra(negra);
+        assert_eq!(t.sombra(), Some(negra));
+        let magenta = crate::relaciones::Sombra { color: 0xE040FF, opacidad: 200, dx: -5, dy: 7, blur: 18 };
+        t.poner_sombra(magenta);
+        assert_eq!(t.sombra(), Some(magenta));
+    }
 
     #[test]
     fn la_direccion_es_la_del_bus() {

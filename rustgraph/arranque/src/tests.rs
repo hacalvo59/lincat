@@ -3,6 +3,7 @@
 extern crate std;
 
 use std::vec;
+use std::vec::Vec;
 
 use bus::Evento;
 use motor::Point2D;
@@ -12,13 +13,17 @@ use rustgraph_render::Surface;
 use rustgraph_teclado::codigo;
 
 use crate::declarar;
+use crate::puerta::Simple;
 use crate::q;
 use crate::variante;
 use crate::widget;
+use crate::App;
 use crate::Lugar;
 use crate::Puerta;
 use crate::Relaciones;
 use crate::Seguir;
+use crate::Sombra;
+use crate::Textos;
 
 /// El primer programa del manual: un saludo y un botón para salir.
 static VENTANA: Relaciones<2, 0> = {
@@ -34,64 +39,87 @@ const FUNCIONES: &[&str] = &["salir"];
 /// El medio del botón «Salir».
 const MEDIO_BOTON: Point2D = Point2D::new(95, 107);
 
+/// Una app simple con las funciones de la ventana y lo que hace al tocar.
+fn app<F: FnMut(&'static str) -> Seguir>(al_tocar: F) -> Simple<F> {
+    Simple { funciones: FUNCIONES, al_tocar }
+}
+
 fn tensores() -> [TensorWidget; 2] {
     [TensorWidget::nuevo(), TensorWidget::nuevo()]
+}
+
+/// Un lienzo de 640 × 480 en memoria.
+fn pixeles() -> Vec<u32> {
+    vec![0u32; 640 * 480]
+}
+
+fn lienzo(px: &mut [u32]) -> Surface {
+    // SAFETY: `px` mide 640 × 480 y vive mientras se usa el lienzo.
+    unsafe { Surface::new(px.as_mut_ptr(), 640, 480, 640, 16, 8, 0) }
+}
+
+/// El color (r, g, b) de un píxel.
+fn rgb(punto: u32) -> (u32, u32, u32) {
+    ((punto >> 16) & 0xff, (punto >> 8) & 0xff, punto & 0xff)
 }
 
 #[test]
 fn tocar_el_boton_avisa_su_destino() {
     let mut t = tensores();
-    let mut puerta = Puerta::nueva(&VENTANA, FUNCIONES, (640, 480), &mut t).unwrap();
-    let mut tocados = vec::Vec::new();
-    let mut al_tocar = |nombre: &'static str| {
+    let mut tocados = Vec::new();
+    let mut la_app = app(|nombre| {
         tocados.push(nombre);
         Seguir::Si
-    };
+    });
+    let mut puerta = Puerta::nueva(&VENTANA, &la_app, (640, 480), &mut t).unwrap();
     // Apretar sobre el botón todavía no lo toca: se toca al soltar.
-    assert_eq!(puerta.evento(&Evento::MouseClick(MEDIO_BOTON), &mut al_tocar), Seguir::Si);
-    assert_eq!(puerta.evento(&Evento::MouseSuelto(MEDIO_BOTON), &mut al_tocar), Seguir::Si);
+    assert_eq!(puerta.evento(&Evento::MouseClick(MEDIO_BOTON), &mut la_app), Seguir::Si);
+    assert_eq!(puerta.evento(&Evento::MouseSuelto(MEDIO_BOTON), &mut la_app), Seguir::Si);
+    drop(la_app);
     assert_eq!(tocados, ["salir"]);
 }
 
 #[test]
 fn la_app_decide_salir() {
     let mut t = tensores();
-    let mut puerta = Puerta::nueva(&VENTANA, FUNCIONES, (640, 480), &mut t).unwrap();
-    let mut al_tocar = |nombre: &'static str| match nombre {
+    let mut la_app = app(|nombre| match nombre {
         "salir" => Seguir::Salir,
         _ => Seguir::Si,
-    };
-    puerta.evento(&Evento::MouseClick(MEDIO_BOTON), &mut al_tocar);
-    assert_eq!(puerta.evento(&Evento::MouseSuelto(MEDIO_BOTON), &mut al_tocar), Seguir::Salir);
+    });
+    let mut puerta = Puerta::nueva(&VENTANA, &la_app, (640, 480), &mut t).unwrap();
+    puerta.evento(&Evento::MouseClick(MEDIO_BOTON), &mut la_app);
+    assert_eq!(puerta.evento(&Evento::MouseSuelto(MEDIO_BOTON), &mut la_app), Seguir::Salir);
 }
 
 #[test]
 fn soltar_afuera_no_toca() {
     let mut t = tensores();
-    let mut puerta = Puerta::nueva(&VENTANA, FUNCIONES, (640, 480), &mut t).unwrap();
     let mut veces = 0;
-    let mut al_tocar = |_: &'static str| {
+    let mut la_app = app(|_| {
         veces += 1;
         Seguir::Si
-    };
-    puerta.evento(&Evento::MouseClick(MEDIO_BOTON), &mut al_tocar);
-    puerta.evento(&Evento::MouseSuelto(Point2D::new(400, 400)), &mut al_tocar);
+    });
+    let mut puerta = Puerta::nueva(&VENTANA, &la_app, (640, 480), &mut t).unwrap();
+    puerta.evento(&Evento::MouseClick(MEDIO_BOTON), &mut la_app);
+    puerta.evento(&Evento::MouseSuelto(Point2D::new(400, 400)), &mut la_app);
+    drop(la_app);
     assert_eq!(veces, 0);
 }
 
 #[test]
 fn esc_sin_dueno_sale() {
     let mut t = tensores();
-    let mut puerta = Puerta::nueva(&VENTANA, FUNCIONES, (640, 480), &mut t).unwrap();
-    let mut al_tocar = |_: &'static str| Seguir::Si;
+    let mut la_app = app(|_| Seguir::Si);
+    let mut puerta = Puerta::nueva(&VENTANA, &la_app, (640, 480), &mut t).unwrap();
     let esc = Evento::TeclaPresionada(codigo::ESC);
-    assert_eq!(puerta.evento(&esc, &mut al_tocar), Seguir::Salir);
+    assert_eq!(puerta.evento(&esc, &mut la_app), Seguir::Salir);
 }
 
 #[test]
 fn un_destino_que_la_app_no_tiene_no_carga() {
     let mut t = tensores();
-    let Err(e) = Puerta::nueva(&VENTANA, &["guardar"], (640, 480), &mut t) else {
+    let otra = Simple { funciones: &["guardar"], al_tocar: |_: &'static str| Seguir::Si };
+    let Err(e) = Puerta::nueva(&VENTANA, &otra, (640, 480), &mut t) else {
         panic!("tenía que fallar: la app no tiene «salir»");
     };
     assert_eq!(e.tipo, TipoError::SinDestino);
@@ -103,37 +131,134 @@ fn un_destino_que_la_app_no_tiene_no_carga() {
 #[test]
 fn el_puntero_sigue_al_raton_y_pide_dibujo() {
     let mut t = tensores();
-    let mut puerta = Puerta::nueva(&VENTANA, FUNCIONES, (640, 480), &mut t).unwrap();
+    let mut la_app = app(|_| Seguir::Si);
+    let mut puerta = Puerta::nueva(&VENTANA, &la_app, (640, 480), &mut t).unwrap();
     // Arranca en el medio de la pantalla.
     assert_eq!(puerta.puntero(), Point2D::new(320, 240));
-    let mut px = vec![0u32; 640 * 480];
-    // SAFETY: `px` mide 640 × 480 y vive mientras se usa el lienzo.
-    let lienzo = unsafe { Surface::new(px.as_mut_ptr(), 640, 480, 640, 16, 8, 0) };
-    puerta.dibujar(&lienzo);
+    let mut px = pixeles();
+    let l = lienzo(&mut px);
+    puerta.dibujar(&l);
     assert!(!puerta.hay_que_dibujar());
-    let mut al_tocar = |_: &'static str| Seguir::Si;
-    puerta.evento(&Evento::MouseMove(Point2D::new(10, 20)), &mut al_tocar);
+    puerta.evento(&Evento::MouseMove(Point2D::new(10, 20)), &mut la_app);
     assert_eq!(puerta.puntero(), Point2D::new(10, 20));
     assert!(puerta.hay_que_dibujar());
     // Un evento vacío no cambia nada.
-    puerta.dibujar(&lienzo);
-    puerta.evento(&Evento::Nulo, &mut al_tocar);
+    puerta.dibujar(&l);
+    puerta.evento(&Evento::Nulo, &mut la_app);
+    assert!(!puerta.hay_que_dibujar());
+    // Pasar el tiempo sin que la app cambie nada, tampoco.
+    puerta.pasar(1_000_000, &mut la_app);
     assert!(!puerta.hay_que_dibujar());
 }
 
 #[test]
 fn dibuja_el_boton_sugerido_en_naranja() {
     let mut t = tensores();
-    let mut puerta = Puerta::nueva(&VENTANA, FUNCIONES, (640, 480), &mut t).unwrap();
-    let mut px = vec![0u32; 640 * 480];
-    // SAFETY: `px` mide 640 × 480 y vive mientras se usa el lienzo.
-    let lienzo = unsafe { Surface::new(px.as_mut_ptr(), 640, 480, 640, 16, 8, 0) };
-    puerta.dibujar(&lienzo);
+    let la_app = app(|_| Seguir::Si);
+    let mut puerta = Puerta::nueva(&VENTANA, &la_app, (640, 480), &mut t).unwrap();
+    let mut px = pixeles();
+    puerta.dibujar(&lienzo(&mut px));
     // Un punto del botón, lejos del texto: el naranja del acento (245, 130, 30).
     let punto = px[95 * 640 + 45];
-    let (r, g, b) = ((punto >> 16) & 0xff, (punto >> 8) & 0xff, punto & 0xff);
-    assert_eq!((r, g, b), (245, 130, 30), "punto {punto:06x}");
+    assert_eq!(rgb(punto), (245, 130, 30), "punto {punto:06x}");
     // El fondo de la pantalla: el de la paleta oscura.
     let fondo = px[400 * 640 + 600] & 0xff_ffff;
     assert_eq!(fondo, 0x24_2427);
+}
+
+/// Un panel con sombra magenta, como la de un tablero.
+static PANEL_MAGENTA: Relaciones<1, 0> = {
+    let mut r = Relaciones::nueva();
+    declarar(r.agregar(widget::PANEL, "", Lugar::En([q(100), q(100), q(200), q(100)]), ""));
+    declarar(r.sombra(Sombra { color: 0xFF00FF, opacidad: 255, dx: 10, dy: 10, blur: 2 }));
+    r
+};
+
+#[test]
+fn la_sombra_propia_se_pinta_con_su_color() {
+    let mut t = [TensorWidget::nuevo()];
+    let sin_funciones = Simple { funciones: &[], al_tocar: |_: &'static str| Seguir::Si };
+    let mut puerta = Puerta::nueva(&PANEL_MAGENTA, &sin_funciones, (640, 480), &mut t).unwrap();
+    let mut px = pixeles();
+    puerta.dibujar(&lienzo(&mut px));
+    // La luz arriba a la izquierda: la sombra cae abajo y a la derecha del panel (que va de
+    // x 100 a 300 y de y 100 a 200), corrida 10 px.
+    let (r, g, b) = rgb(px[205 * 640 + 200]);
+    assert!(r > 200 && g < 60 && b > 200, "magenta debajo del panel: {r} {g} {b}");
+    let (r, g, b) = rgb(px[150 * 640 + 305]);
+    assert!(r > 200 && g < 60 && b > 200, "magenta a la derecha del panel: {r} {g} {b}");
+    // Arriba y a la izquierda no hay sombra: se corre 10 y se apaga en 2.
+    let arriba = px[95 * 640 + 200] & 0xff_ffff;
+    assert_eq!(arriba, 0x24_2427, "arriba queda el fondo");
+    let izquierda = px[150 * 640 + 95] & 0xff_ffff;
+    assert_eq!(izquierda, 0x24_2427, "a la izquierda queda el fondo");
+}
+
+/// Una etiqueta que muestra un texto de la app que cambia con el tiempo.
+static RELOJ: Relaciones<1, 0> = {
+    let mut r = Relaciones::nueva();
+    declarar(r.agregar(widget::ETIQUETA, "", Lugar::En([q(20), q(20), q(300), q(40)]), ""));
+    declarar(r.titulo_de("segundos"));
+    declarar(r.variante(variante::GRANDE));
+    r
+};
+
+/// Una app con reloj: cuenta los segundos en su texto.
+struct Contador {
+    ultimo: u64,
+}
+
+impl App for Contador {
+    fn funciones(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn al_tocar(&mut self, _funcion: &'static str, _textos: &mut Textos) -> Seguir {
+        Seguir::Si
+    }
+
+    fn textos(&self) -> &'static [&'static str] {
+        &["segundos"]
+    }
+
+    fn al_pasar(&mut self, ns: u64, textos: &mut Textos) {
+        let segundos = ns / 1_000_000_000;
+        if segundos != self.ultimo {
+            self.ultimo = segundos;
+            assert!(textos.poner("segundos", format_args!("{segundos} s")));
+        }
+    }
+}
+
+#[test]
+fn el_reloj_cambia_el_texto_y_pide_dibujo() {
+    let mut t = [TensorWidget::nuevo()];
+    let mut contador = Contador { ultimo: 0 };
+    let mut puerta = Puerta::nueva(&RELOJ, &contador, (640, 480), &mut t).unwrap();
+    let mut px = pixeles();
+    puerta.dibujar(&lienzo(&mut px));
+    let vacio = px.clone();
+    // Medio segundo: no cambia nada.
+    puerta.pasar(500_000_000, &mut contador);
+    assert!(!puerta.hay_que_dibujar());
+    // Dos segundos: el texto cambia y hay que dibujar.
+    puerta.pasar(2_000_000_000, &mut contador);
+    assert!(puerta.hay_que_dibujar());
+    assert_eq!(puerta.textos().valor(0), "2 s");
+    puerta.dibujar(&lienzo(&mut px));
+    assert_ne!(px, vacio, "la etiqueta muestra el texto nuevo");
+    assert!(puerta.tomar_fallo().is_none());
+}
+
+#[test]
+fn los_textos_cortan_lo_que_no_entra_y_lo_dicen() {
+    let mut textos = Textos::nuevos(&["x"]).unwrap();
+    assert!(textos.poner("x", format_args!("{}", 12)));
+    assert_eq!(textos.valor(0), "12");
+    // Un nombre que no existe.
+    assert!(!textos.poner("y", format_args!("{}", 1)));
+    // Más largo de lo que entra: queda cortado en una letra entera.
+    let largo = "ñ".repeat(40);
+    assert!(!textos.poner("x", format_args!("{largo}")));
+    assert_eq!(textos.valor(0), "ñ".repeat(crate::LARGO_TEXTO / 2));
 }

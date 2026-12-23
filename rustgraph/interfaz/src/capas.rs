@@ -1199,11 +1199,16 @@ where
             variante::TENUE => (Fuente::PEQUENA, p.texto_tenue),
             variante::NEGRITA => (Fuente::NEGRITA, p.texto),
             variante::DESTRUCTIVO => (Fuente::NORMAL, p.destructivo),
+            variante::GRANDE => (LETRA_GRANDE, p.texto),
             _ => (Fuente::NORMAL, p.texto),
         };
         dibujar_texto_con(s, r.x, r.y, texto, &fuente, propio.unwrap_or(color));
     }
 }
+
+/// La letra de la etiqueta grande (`variante::GRANDE`): números que se leen de lejos, como las
+/// coordenadas de un tablero. De ancho fijo, para que los números no bailen al cambiar.
+pub const LETRA_GRANDE: Fuente = Fuente { alto: 40, semi: 26, espaciado: 0, mono: 170 };
 
 /// El radio de las esquinas del cartel.
 pub const RADIO_CARTEL: u32 = 8;
@@ -1502,7 +1507,8 @@ pub const fn capa_del_tensor(c: &Capa) -> u8 {
     }
 }
 
-/// El estilo con solo las capas cuya capa del tensor está encendida (el «ojo»).
+/// El estilo con solo las capas cuya capa del tensor está encendida (el «ojo»). Si la app le
+/// dio al widget una sombra propia (`r.sombra`), va en lugar de la del tema.
 pub fn solo_encendidas(e: &Estilo, t: &TensorWidget) -> Estilo {
     let mut r = *e;
     for c in r.capas.iter_mut() {
@@ -1510,6 +1516,31 @@ pub fn solo_encendidas(e: &Estilo, t: &TensorWidget) -> Estilo {
             if !t.encendida(capa_del_tensor(&ce.capa)) {
                 *c = None;
             }
+        }
+    }
+    if t.encendida(capa::SOMBRA) {
+        if let Some(propia) = t.sombra() {
+            r = con_sombra_propia(&r, propia);
+        }
+    }
+    r
+}
+
+/// El estilo con la sombra propia en lugar de las del tema. Va primero, debajo de todo.
+fn con_sombra_propia(e: &Estilo, s: rustgraph_logica::Sombra) -> Estilo {
+    let color = Rgb::new((s.color >> 16) as u8, (s.color >> 8) as u8, s.color as u8);
+    let sombra = Capa::Sombra {
+        dx: s.dx,
+        dy: s.dy,
+        blur: s.blur,
+        spread: 0,
+        color,
+        alpha: s.opacidad,
+    };
+    let mut r = Estilo::vacio().con(sombra, NORMAL | HOVER | PRESIONADO | FOCO);
+    for ce in e.capas.iter().flatten() {
+        if !matches!(ce.capa, Capa::Sombra { .. }) {
+            r = r.con(ce.capa, ce.cuando);
         }
     }
     r

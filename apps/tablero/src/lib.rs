@@ -1,0 +1,447 @@
+//! Un tablero de máquina de ejemplo, hecho con RustGraph.
+//!
+//! ```text
+//!  ┌ LINCAT · TABLERO DE MÁQUINA ─────────────────────────── [ EN MARCHA ] ┐
+//!  │ ┌ EJES ──────────────┐ ┌ HUSILLO ───┐ ┌ VIBRACIÓN ──┐                 │
+//!  │ │ X    123.456  mm   │ │ 18 000 rpm │ │ 2.3 mm/s    │                 │
+//!  │ │ Y     45.120  mm   │ ├ AVANCE ────┤ ├ TEMPERATURA ┤                 │
+//!  │ │ Z     -2.500  mm   │ │ 2 400 mm/m │ │ 38.2 °C     │                 │
+//!  │ └────────────────────┘ └────────────┘ └─────────────┘                 │
+//!  │ ┌ PROGRAMA ─────────────────────────┐ ┌ MANDOS ─────┐                 │
+//!  │ │ N0120  G01 X40 Y20 F2400          │ │ Marcha      │                 │
+//!  │ │ Tiempo 00:12:34                   │ │ Pausa Salir │                 │
+//!  │ └───────────────────────────────────┘ └─────────────┘                 │
+//! ```
+//!
+//! Cada recuadro es un **panel** con su lugar, su tamaño y una **sombra magenta**. Los números
+//! son **textos que cambian**: los pone la app cada décima de segundo y una etiqueta los muestra.
+//! La máquina es simulada, con cuentas enteras: da siempre lo mismo.
+
+#![no_std]
+
+use core::fmt;
+
+use rustgraph_arranque::declarar;
+use rustgraph_arranque::q;
+use rustgraph_arranque::variante;
+use rustgraph_arranque::widget;
+use rustgraph_arranque::App;
+use rustgraph_arranque::Lugar;
+use rustgraph_arranque::Relaciones;
+use rustgraph_arranque::Seguir;
+use rustgraph_arranque::Sombra;
+use rustgraph_arranque::Textos;
+
+#[cfg(test)]
+mod tests;
+
+// ── Cómo se ve ──────────────────────────────────────────────────────────
+
+/// La sombra de todos los paneles: la luz viene de arriba a la izquierda, así que la sombra
+/// cae abajo a la derecha, corrida 8 px, magenta y casi sin difuminar.
+pub const SOMBRA_MAGENTA: Sombra = Sombra {
+    color: 0xE0_40_FB,
+    opacidad: 255,
+    dx: 8,
+    dy: 8,
+    blur: 2,
+};
+
+/// Un rectángulo en píxeles: x, y, ancho, alto.
+const fn en(x: i64, y: i64, ancho: i64, alto: i64) -> Lugar {
+    Lugar::En([q(x), q(y), q(ancho), q(alto)])
+}
+
+/// Cuántos widgets tiene el tablero.
+pub const WIDGETS: usize = 41;
+
+/// Los widgets del tablero: los paneles, sus títulos, sus números y los mandos.
+pub static TABLERO: Relaciones<WIDGETS, 0> = {
+    let mut r = Relaciones::nueva();
+
+    // El título y el estado de la máquina.
+    declarar(r.agregar(widget::ETIQUETA, "LINCAT · TABLERO DE MÁQUINA", en(40, 26, 500, 24), ""));
+    declarar(r.variante(variante::NEGRITA));
+    declarar(r.agregar(widget::ETIQUETA, "", en(1080, 20, 160, 34), ""));
+    declarar(r.titulo_de("estado"));
+    declarar(r.variante(variante::CARTEL));
+
+    // ── Panel 1: los ejes ──
+    declarar(r.agregar(widget::PANEL, "", en(40, 76, 520, 300), ""));
+    declarar(r.sombra(SOMBRA_MAGENTA));
+    declarar(r.agregar(widget::ETIQUETA, "EJES", en(64, 94, 200, 20), ""));
+    declarar(r.variante(variante::TENUE));
+    // Cada eje: su letra, su posición y la unidad.
+    let mut fila = 0;
+    while fila < 3 {
+        let y = 136 + fila * 76;
+        let (letra, texto) = match fila {
+            0 => ("X", "x"),
+            1 => ("Y", "y"),
+            _ => ("Z", "z"),
+        };
+        declarar(r.agregar(widget::ETIQUETA, letra, en(72, y, 50, 44), ""));
+        declarar(r.variante(variante::GRANDE));
+        declarar(r.agregar(widget::ETIQUETA, "", en(140, y, 330, 44), ""));
+        declarar(r.titulo_de(texto));
+        declarar(r.variante(variante::GRANDE));
+        declarar(r.agregar(widget::ETIQUETA, "mm", en(490, y + 20, 50, 20), ""));
+        declarar(r.variante(variante::TENUE));
+        fila += 1;
+    }
+
+    // ── Panel 2: el husillo ──
+    declarar(r.agregar(widget::PANEL, "", en(590, 76, 300, 140), ""));
+    declarar(r.sombra(SOMBRA_MAGENTA));
+    declarar(r.agregar(widget::ETIQUETA, "HUSILLO", en(612, 94, 200, 20), ""));
+    declarar(r.variante(variante::TENUE));
+    declarar(r.agregar(widget::ETIQUETA, "", en(612, 120, 200, 44), ""));
+    declarar(r.titulo_de("rpm"));
+    declarar(r.variante(variante::GRANDE));
+    declarar(r.agregar(widget::ETIQUETA, "rpm", en(820, 140, 60, 20), ""));
+    declarar(r.variante(variante::TENUE));
+    declarar(r.agregar(widget::ETIQUETA, "", en(612, 176, 260, 20), ""));
+    declarar(r.titulo_de("carga"));
+
+    // ── Panel 3: el avance ──
+    declarar(r.agregar(widget::PANEL, "", en(590, 236, 300, 140), ""));
+    declarar(r.sombra(SOMBRA_MAGENTA));
+    declarar(r.agregar(widget::ETIQUETA, "AVANCE", en(612, 254, 200, 20), ""));
+    declarar(r.variante(variante::TENUE));
+    declarar(r.agregar(widget::ETIQUETA, "", en(612, 280, 200, 44), ""));
+    declarar(r.titulo_de("avance"));
+    declarar(r.variante(variante::GRANDE));
+    declarar(r.agregar(widget::ETIQUETA, "mm/min", en(820, 300, 70, 20), ""));
+    declarar(r.variante(variante::TENUE));
+    declarar(r.agregar(widget::ETIQUETA, "", en(612, 336, 260, 20), ""));
+    declarar(r.titulo_de("override"));
+
+    // ── Panel 4: las vibraciones ──
+    declarar(r.agregar(widget::PANEL, "", en(920, 76, 320, 140), ""));
+    declarar(r.sombra(SOMBRA_MAGENTA));
+    declarar(r.agregar(widget::ETIQUETA, "VIBRACIÓN", en(942, 94, 200, 20), ""));
+    declarar(r.variante(variante::TENUE));
+    declarar(r.agregar(widget::ETIQUETA, "", en(942, 120, 160, 44), ""));
+    declarar(r.titulo_de("vibracion"));
+    declarar(r.variante(variante::GRANDE));
+    declarar(r.agregar(widget::ETIQUETA, "mm/s RMS", en(1110, 140, 110, 20), ""));
+    declarar(r.variante(variante::TENUE));
+    declarar(r.agregar(widget::ETIQUETA, "", en(942, 176, 280, 20), ""));
+    declarar(r.titulo_de("vib_estado"));
+
+    // ── Panel 5: las temperaturas ──
+    declarar(r.agregar(widget::PANEL, "", en(920, 236, 320, 140), ""));
+    declarar(r.sombra(SOMBRA_MAGENTA));
+    declarar(r.agregar(widget::ETIQUETA, "TEMPERATURA", en(942, 254, 200, 20), ""));
+    declarar(r.variante(variante::TENUE));
+    declarar(r.agregar(widget::ETIQUETA, "", en(942, 284, 280, 20), ""));
+    declarar(r.titulo_de("temp_husillo"));
+    declarar(r.agregar(widget::ETIQUETA, "", en(942, 312, 280, 20), ""));
+    declarar(r.titulo_de("temp_x"));
+    declarar(r.agregar(widget::ETIQUETA, "", en(942, 340, 280, 20), ""));
+    declarar(r.titulo_de("temp_z"));
+
+    // ── Panel 6: el programa ──
+    declarar(r.agregar(widget::PANEL, "", en(40, 406, 850, 150), ""));
+    declarar(r.sombra(SOMBRA_MAGENTA));
+    declarar(r.agregar(widget::ETIQUETA, "PROGRAMA", en(64, 424, 200, 20), ""));
+    declarar(r.variante(variante::TENUE));
+    declarar(r.agregar(widget::ETIQUETA, "", en(64, 456, 800, 44), ""));
+    declarar(r.titulo_de("linea"));
+    declarar(r.variante(variante::GRANDE));
+    declarar(r.agregar(widget::ETIQUETA, "", en(64, 516, 400, 20), ""));
+    declarar(r.titulo_de("tiempo"));
+
+    // ── Panel 7: los mandos ──
+    declarar(r.agregar(widget::PANEL, "", en(920, 406, 320, 150), ""));
+    declarar(r.sombra(SOMBRA_MAGENTA));
+    declarar(r.agregar(widget::BOTON, "Marcha", en(942, 428, 276, 40), "marcha"));
+    declarar(r.variante(variante::SUGERIDO));
+    declarar(r.agregar(widget::BOTON, "Pausa", en(942, 488, 130, 40), "pausa"));
+    declarar(r.agregar(widget::BOTON, "Salir", en(1088, 488, 130, 40), "salir"));
+
+    r
+};
+
+/// Las funciones del tablero: los destinos de los botones.
+pub const FUNCIONES: &[&str] = &["marcha", "pausa", "salir"];
+
+/// Los textos que cambian: los que muestran las etiquetas con `titulo_de`.
+pub const TEXTOS: &[&str] = &[
+    "estado",
+    "x",
+    "y",
+    "z",
+    "rpm",
+    "carga",
+    "avance",
+    "override",
+    "vibracion",
+    "vib_estado",
+    "temp_husillo",
+    "temp_x",
+    "temp_z",
+    "linea",
+    "tiempo",
+];
+
+// ── La máquina simulada ─────────────────────────────────────────────────
+
+/// Cada cuánto se ponen al día los números: una décima de segundo.
+pub const CADA_NS: u64 = 100_000_000;
+
+/// Las líneas del programa que recorre, en orden, una por segundo.
+const PROGRAMA: [&str; 8] = [
+    "G00 X0 Y0 Z5",
+    "G01 Z-2.5 F600",
+    "G01 X150 F2400",
+    "G01 Y100",
+    "G02 X100 Y50 R50",
+    "G01 X0",
+    "G01 Y0",
+    "G00 Z5",
+];
+
+/// Una onda triangular: sube de 0 a `alto` en medio `periodo` y vuelve a 0. Cuenta entera.
+pub const fn triangulo(t: u64, periodo: u64, alto: i64) -> i64 {
+    let fase = t % periodo;
+    let medio = periodo / 2;
+    let subida = if fase < medio { fase } else { periodo - fase };
+    (subida as i128 * alto as i128 / medio as i128) as i64
+}
+
+/// Un número pseudoazaroso fijo de 0 a 999 para el momento `t` (siempre el mismo para el mismo
+/// `t`): el ruido de la vibración.
+pub const fn ruido(t: u64) -> i64 {
+    let mut h = t.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    h ^= h >> 29;
+    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h ^= h >> 32;
+    (h % 1000) as i64
+}
+
+/// Lo que la máquina muestra en un momento.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Lectura {
+    /// Las posiciones, en micrómetros.
+    pub x_um: i64,
+    pub y_um: i64,
+    pub z_um: i64,
+    /// Las vueltas del husillo por minuto.
+    pub rpm: i64,
+    /// La carga del husillo, en por ciento.
+    pub carga: i64,
+    /// El avance, en mm/min.
+    pub avance: i64,
+    /// La vibración, en centésimas de mm/s.
+    pub vibracion_cs: i64,
+    /// Las temperaturas, en décimas de grado.
+    pub temp_husillo_d: i64,
+    pub temp_x_d: i64,
+    pub temp_z_d: i64,
+    /// La línea del programa (empieza en 0).
+    pub linea: usize,
+}
+
+/// Lo que muestra la máquina después de `ms` milisegundos en marcha.
+pub const fn leer(ms: u64) -> Lectura {
+    // Recorre un rectángulo de 150 × 100 mm, bajando y subiendo la herramienta.
+    let x_um = triangulo(ms, 8_000, 150_000);
+    let y_um = triangulo(ms, 11_000, 100_000);
+    let z_um = -2_500 + triangulo(ms, 5_000, 1_000) - 500;
+    // El husillo a 18 000 rpm, con un poco de ruido.
+    let rpm = 18_000 + (ruido(ms / 100) - 500) / 10;
+    let carga = 38 + ruido(ms / 300 + 7) / 100;
+    let avance = 2_400 - triangulo(ms, 6_000, 600);
+    // La vibración: 1,80 a 2,60 mm/s.
+    let vibracion_cs = 180 + ruido(ms / 200 + 3) * 80 / 1000;
+    // Las temperaturas suben despacio hasta su valor de trabajo: 22 °C al arrancar, el husillo
+    // llega a 42 °C, los motores a 34 °C y 31 °C (se acercan una décima cada tantos segundos).
+    let temp_husillo_d = calentar(ms, 220, 420, 1_500);
+    let temp_x_d = calentar(ms, 220, 340, 2_500);
+    let temp_z_d = calentar(ms, 220, 310, 3_000);
+    let linea = ((ms / 1_000) % PROGRAMA.len() as u64) as usize;
+    Lectura { x_um, y_um, z_um, rpm, carga, avance, vibracion_cs, temp_husillo_d, temp_x_d, temp_z_d, linea }
+}
+
+/// Una temperatura que sube de `desde` a `hasta` (décimas de grado), una décima cada `paso_ms`.
+const fn calentar(ms: u64, desde: i64, hasta: i64, paso_ms: u64) -> i64 {
+    let subio = (ms / paso_ms) as i64;
+    if desde + subio > hasta {
+        hasta
+    } else {
+        desde + subio
+    }
+}
+
+// ── Cómo se escriben los números ────────────────────────────────────────
+
+/// Micrómetros escritos como milímetros con tres decimales, alineados a la derecha en 9
+/// letras (el signo pegado al número): «   -2.500», «  123.456».
+pub struct Milimetros(pub i64);
+
+impl fmt::Display for Milimetros {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let negativo = self.0 < 0;
+        let um = self.0.unsigned_abs();
+        let entero = um / 1_000;
+        // Cuántas letras ocupa la parte entera, con el signo.
+        let mut ancho = 1 + negativo as usize;
+        let mut resto = entero / 10;
+        while resto > 0 {
+            ancho += 1;
+            resto /= 10;
+        }
+        // Los espacios de adelante: 9 letras en total, contando el punto y los 3 decimales.
+        for _ in ancho + 4..9 {
+            f.write_str(" ")?;
+        }
+        if negativo {
+            f.write_str("-")?;
+        }
+        write!(f, "{entero}.{:03}", um % 1_000)
+    }
+}
+
+/// Décimas escritas con una coma decimal: «38,2».
+pub struct Decimas(pub i64);
+
+impl fmt::Display for Decimas {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let signo = if self.0 < 0 { "-" } else { "" };
+        let d = self.0.unsigned_abs();
+        write!(f, "{signo}{},{}", d / 10, d % 10)
+    }
+}
+
+/// Centésimas escritas con una coma decimal: «2,35».
+pub struct Centesimas(pub i64);
+
+impl fmt::Display for Centesimas {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let c = self.0.unsigned_abs();
+        write!(f, "{},{:02}", c / 100, c % 100)
+    }
+}
+
+/// Un número entero con los miles separados por un espacio: «18 000».
+pub struct Miles(pub i64);
+
+impl fmt::Display for Miles {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let n = self.0.unsigned_abs();
+        if n >= 1_000 {
+            write!(f, "{} {:03}", n / 1_000, n % 1_000)
+        } else {
+            write!(f, "{n}")
+        }
+    }
+}
+
+/// Segundos escritos como horas, minutos y segundos: «00:12:34».
+pub struct Reloj(pub u64);
+
+impl fmt::Display for Reloj {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let s = self.0;
+        write!(f, "{:02}:{:02}:{:02}", s / 3_600, (s / 60) % 60, s % 60)
+    }
+}
+
+// ── La app ──────────────────────────────────────────────────────────────
+
+/// El tablero: si la máquina está en marcha y cuánto tiempo lleva.
+pub struct Tablero {
+    /// En marcha (si no, en pausa).
+    marcha: bool,
+    /// Cuánto lleva en marcha, en nanosegundos (en pausa no corre).
+    en_marcha_ns: u64,
+    /// El último momento que se miró el reloj.
+    ultimo_ns: u64,
+    /// El último momento que se pusieron al día los números (`None`: nunca).
+    mostrado_ns: Option<u64>,
+}
+
+impl Tablero {
+    /// El tablero, con la máquina en marcha desde cero.
+    pub const fn nuevo() -> Tablero {
+        Tablero { marcha: true, en_marcha_ns: 0, ultimo_ns: 0, mostrado_ns: None }
+    }
+
+    /// ¿Está en marcha?
+    pub const fn en_marcha(&self) -> bool {
+        self.marcha
+    }
+
+    /// Pone al día todos los textos con lo que muestra la máquina ahora.
+    fn mostrar(&self, textos: &mut Textos) {
+        let ms = self.en_marcha_ns / 1_000_000;
+        let l = leer(ms);
+        let estado = if self.marcha { "EN MARCHA" } else { "EN PAUSA" };
+        // Cada `poner` devuelve false si el texto no existe o no entra: con estos nombres y
+        // estos largos no pasa (lo revisan las pruebas).
+        textos.poner("estado", format_args!("{estado}"));
+        textos.poner("x", format_args!("{}", Milimetros(l.x_um)));
+        textos.poner("y", format_args!("{}", Milimetros(l.y_um)));
+        textos.poner("z", format_args!("{}", Milimetros(l.z_um)));
+        textos.poner("rpm", format_args!("{}", Miles(if self.marcha { l.rpm } else { 0 })));
+        textos.poner("carga", format_args!("Carga {} %", if self.marcha { l.carga } else { 0 }));
+        textos.poner("avance", format_args!("{}", Miles(if self.marcha { l.avance } else { 0 })));
+        textos.poner("override", format_args!("Override 100 %"));
+        let vibracion = if self.marcha { l.vibracion_cs } else { 0 };
+        textos.poner("vibracion", format_args!("{}", Centesimas(vibracion)));
+        let vib_estado = if vibracion < 250 { "Normal" } else { "Alta: revisar la herramienta" };
+        textos.poner("vib_estado", format_args!("{vib_estado}"));
+        textos.poner("temp_husillo", format_args!("Husillo   {} °C", Decimas(l.temp_husillo_d)));
+        textos.poner("temp_x", format_args!("Motor X   {} °C", Decimas(l.temp_x_d)));
+        textos.poner("temp_z", format_args!("Motor Z   {} °C", Decimas(l.temp_z_d)));
+        let numero = (l.linea + 1) * 10;
+        textos.poner("linea", format_args!("N{numero:04}  {}", PROGRAMA[l.linea]));
+        textos.poner("tiempo", format_args!("Tiempo en marcha  {}", Reloj(ms / 1_000)));
+    }
+}
+
+impl Default for Tablero {
+    fn default() -> Self {
+        Tablero::nuevo()
+    }
+}
+
+impl App for Tablero {
+    fn funciones(&self) -> &'static [&'static str] {
+        FUNCIONES
+    }
+
+    fn textos(&self) -> &'static [&'static str] {
+        TEXTOS
+    }
+
+    fn al_tocar(&mut self, funcion: &'static str, textos: &mut Textos) -> Seguir {
+        match funcion {
+            "marcha" => self.marcha = true,
+            "pausa" => self.marcha = false,
+            "salir" => return Seguir::Salir,
+            _ => {}
+        }
+        self.mostrar(textos);
+        Seguir::Si
+    }
+
+    fn al_pasar(&mut self, ns: u64, textos: &mut Textos) {
+        // El tiempo en marcha corre solo en marcha.
+        let paso = ns.saturating_sub(self.ultimo_ns);
+        self.ultimo_ns = ns;
+        if self.marcha {
+            self.en_marcha_ns += paso;
+        }
+        // Los números, cada décima de segundo.
+        let toca = match self.mostrado_ns {
+            None => true,
+            Some(antes) => ns.saturating_sub(antes) >= CADA_NS,
+        };
+        if toca {
+            self.mostrado_ns = Some(ns);
+            self.mostrar(textos);
+        }
+    }
+}

@@ -90,7 +90,45 @@ pub struct Relacion {
     /// La condición de la app sin la cual no se ve, con todo lo que lleva adentro ("" =
     /// siempre; `r.ver("pestana_sketch")`). Desde la versión 17.
     pub ver: &'static str,
+    /// Su sombra propia, si la app la pidió (`r.sombra(Sombra { … })`); si no, la del tema.
+    /// Desde la versión 23.
+    pub sombra: Option<Sombra>,
 }
+
+/// Una sombra elegida por la app: el color, cuánto se ve, cuánto se corre a lo ancho y a lo
+/// alto, y en cuántos píxeles se difumina. Desde la versión 23.
+///
+/// ```text
+///  luz ↘
+///   ┌──────────┐
+///   │  widget  │▓
+///   │          │▓   ← dx: cuánto se corre a la derecha (negativo: a la izquierda)
+///   └──────────┘▓
+///     ▓▓▓▓▓▓▓▓▓▓▓   ← dy: cuánto baja (negativo: sube); blur: en cuántos píxeles se apaga
+/// ```
+///
+/// Con la luz arriba a la izquierda, la sombra cae abajo a la derecha:
+/// `declarar(r.sombra(Sombra { color: 0xE040FB, opacidad: 255, dx: 8, dy: 8, blur: 2 }))`.
+/// Con `dx` y `dy` en cero y un `blur` grande, es un halo alrededor.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Sombra {
+    /// El color, como 0xRRGGBB: 0x000000 es negro, 0xFF00FF magenta.
+    pub color: u32,
+    /// Cuánto se ve: de 0 (nada) a 255 (entera).
+    pub opacidad: u8,
+    /// Cuántos píxeles se corre a la derecha; negativo, a la izquierda. De −[`MAX_DY_SOMBRA`]
+    /// a [`MAX_DY_SOMBRA`].
+    pub dx: i8,
+    /// Cuántos píxeles baja; negativo, sube. De −[`MAX_DY_SOMBRA`] a [`MAX_DY_SOMBRA`].
+    pub dy: i8,
+    /// En cuántos píxeles se apaga, hasta [`MAX_BLUR_SOMBRA`].
+    pub blur: u8,
+}
+
+/// Lo más que puede correrse una sombra propia (a lo ancho o a lo alto), en píxeles.
+pub const MAX_DY_SOMBRA: i8 = 32;
+/// Lo más que puede difuminarse una sombra propia, en píxeles.
+pub const MAX_BLUR_SOMBRA: u8 = 48;
 
 /// Los avisos que pueden llevar a una función propia: del 2 (`cerrar`) en adelante.
 pub const AVISOS_AL: usize = rustgraph_catalogo::aviso::N as usize - 2;
@@ -229,6 +267,10 @@ pub enum ErrorRelacion {
     SoloHerramienta,
     /// Ese widget aparece y se esconde solo: no se esconde con una condición.
     NoSeEsconde,
+    /// El widget de arriba no tiene capa de sombra (desde la versión 23).
+    NoLlevaSombra,
+    /// La sombra pide de más: un color, un corrimiento o un difuminado fuera de lo que entra.
+    SombraFuera,
 }
 
 impl ErrorRelacion {
@@ -261,6 +303,8 @@ impl ErrorRelacion {
             ErrorRelacion::SoloHerramienta => "la ayuda aparte (ayuda) es del botón con ícono (herramienta); en otro widget, el texto es su etiqueta",
             ErrorRelacion::NoSeEsconde => "este widget aparece y se esconde solo (un menú, un diálogo); no lleva ver: sacalo",
             ErrorRelacion::SoloContextual => "los dibujos (con_iconos) y las órdenes que se esconden (ver) son del menú contextual, y el título (titulo_de) del menú contextual o de la etiqueta; en otro widget, sacalos",
+            ErrorRelacion::NoLlevaSombra => "el widget de arriba no tiene capa de sombra (la tienen el panel, la ventana, el botón y los que tienen fondo); sacá la sombra o ponela en el panel que lo lleva",
+            ErrorRelacion::SombraFuera => "la sombra pide de más: el color va de 0x000000 a 0xFFFFFF, dx y dy de -32 a 32 píxeles y blur hasta 48; achicá el número",
             ErrorRelacion::ValorFueraDeRango => "el valor queda fuera del rango; da un valor entre el mínimo y el máximo (el rango primero; en la desplegable, después de sus opciones)",
         }
     }
@@ -351,7 +395,7 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
             Some(DefWidget { valor: Valor::Fijo { min, max } | Valor::Libre { min, max }, .. }) => (Q64::de_entero(min), Q64::de_entero(max)),
             _ => (Q64::CERO, Q64::CERO),
         };
-        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max, filas: 1, columnas: 1, icono: 0, si: "", activo_si: "", un_clic: false, al: [""; AVISOS_AL], titulo_de: "", iconos: false, ayuda: "", ayuda_de_la_app: false, ver: "" });
+        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max, filas: 1, columnas: 1, icono: 0, si: "", activo_si: "", un_clic: false, al: [""; AVISOS_AL], titulo_de: "", iconos: false, ayuda: "", ayuda_de_la_app: false, ver: "", sombra: None });
         self.n += 1;
         Ok((self.n - 1) as u8)
     }
@@ -420,6 +464,31 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
             Some(f) => Ok(f),
             None => Err(ErrorRelacion::SinWidgetArriba),
         }
+    }
+
+    /// Le da una sombra propia al último widget declarado, en lugar de la del tema:
+    /// `declarar(r.sombra(Sombra { color: 0xE040FB, opacidad: 255, dx: 8, dy: 8, blur: 2 }))`.
+    /// El tema todavía puede apagarla (el de taller apaga la capa de sombra entera).
+    pub const fn sombra(&mut self, s: Sombra) -> Result<(), ErrorRelacion> {
+        let mut fila = match self.ultima() {
+            Ok(f) => f,
+            Err(e) => return Err(e),
+        };
+        let lleva = match def(fila.widget) {
+            Some(w) => w.activas & (1 << rustgraph_catalogo::capa::SOMBRA) != 0,
+            None => false,
+        };
+        if !lleva {
+            return Err(ErrorRelacion::NoLlevaSombra);
+        }
+        let dx_entra = s.dx >= -MAX_DY_SOMBRA && s.dx <= MAX_DY_SOMBRA;
+        let dy_entra = s.dy >= -MAX_DY_SOMBRA && s.dy <= MAX_DY_SOMBRA;
+        if s.color > 0xFF_FFFF || !dx_entra || !dy_entra || s.blur > MAX_BLUR_SOMBRA {
+            return Err(ErrorRelacion::SombraFuera);
+        }
+        fila.sombra = Some(s);
+        self.filas[self.n - 1] = Some(fila);
+        Ok(())
     }
 
     /// Le da un ícono al último widget declarado: `declarar(r.icono(icono::GUARDAR))`.
@@ -818,5 +887,32 @@ mod tests {
             r.agregar(widget::CAJA, "", Lugar::BordeDerecho("A"), "").unwrap();
         }
         assert_eq!(r.agregar(widget::CAJA, "", Lugar::BordeDerecho("A"), ""), Err(ErrorRelacion::Llena));
+    }
+
+    #[test]
+    fn la_sombra_propia() {
+        let magenta = Sombra { color: 0xE040FF, opacidad: 200, dx: 0, dy: 0, blur: 18 };
+        let lugar = Lugar::En([Q64::CERO, Q64::CERO, Q64::de_entero(100), Q64::de_entero(50)]);
+        let mut r: Relaciones<4, 0> = Relaciones::nueva();
+        // Sin widget arriba, no.
+        assert_eq!(r.sombra(magenta), Err(ErrorRelacion::SinWidgetArriba));
+        // El panel tiene capa de sombra: la guarda.
+        r.agregar(widget::PANEL, "", lugar, "").unwrap();
+        assert_eq!(r.sombra(magenta), Ok(()));
+        assert_eq!(r.fila(0).unwrap().sombra, Some(magenta));
+        // La etiqueta no tiene capa de sombra: lo dice.
+        r.agregar(widget::ETIQUETA, "X", lugar, "").unwrap();
+        assert_eq!(r.sombra(magenta), Err(ErrorRelacion::NoLlevaSombra));
+        assert_eq!(r.fila(1).unwrap().sombra, None);
+        // Lo que no entra.
+        r.agregar(widget::PANEL, "", lugar, "").unwrap();
+        assert_eq!(r.sombra(Sombra { color: 0x100_0000, ..magenta }), Err(ErrorRelacion::SombraFuera));
+        assert_eq!(r.sombra(Sombra { dx: MAX_DY_SOMBRA + 1, ..magenta }), Err(ErrorRelacion::SombraFuera));
+        assert_eq!(r.sombra(Sombra { dx: -MAX_DY_SOMBRA - 1, ..magenta }), Err(ErrorRelacion::SombraFuera));
+        assert_eq!(r.sombra(Sombra { dy: MAX_DY_SOMBRA + 1, ..magenta }), Err(ErrorRelacion::SombraFuera));
+        assert_eq!(r.sombra(Sombra { dy: -MAX_DY_SOMBRA - 1, ..magenta }), Err(ErrorRelacion::SombraFuera));
+        assert_eq!(r.sombra(Sombra { blur: MAX_BLUR_SOMBRA + 1, ..magenta }), Err(ErrorRelacion::SombraFuera));
+        // En el borde, sí.
+        assert_eq!(r.sombra(Sombra { dy: -MAX_DY_SOMBRA, blur: MAX_BLUR_SOMBRA, ..magenta }), Ok(()));
     }
 }

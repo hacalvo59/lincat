@@ -632,6 +632,9 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         *t = TensorWidget::nuevo();
         t.poner_bits(c0::ACTIVAS, w.activas as u128 | if w.nace_vivo { VIVO } else { 0 });
         assert!(t.poner_variante(capa::CONTENIDO, fila.variante));
+        if let Some(sombra) = fila.sombra {
+            t.poner_sombra(sombra);
+        }
         t.poner_bits(c0::LOGICA, Clave::nueva(cat::LOGICA, nd.numero).bits() as u128);
         if w.valor != Valor::Sin {
             assert!(t.poner_rango(fila.min, fila.max, fila.valor), "Relaciones revisa el rango y el valor");

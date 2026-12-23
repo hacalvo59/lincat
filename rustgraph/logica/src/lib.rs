@@ -41,6 +41,6 @@ pub use director::{bytes_memoria, Aplicacion, Director, ErrorCarga, Renglon, Sal
 pub use entrada::{Entrada, Suceso};
 pub use funciones::{funcion, Funcion};
 pub use nodos::{nodo, Nodo};
-pub use relaciones::{declarar, EnLugar, ErrorRelacion, Lugar, Opcion, Relacion, Relaciones};
+pub use relaciones::{declarar, EnLugar, ErrorRelacion, Lugar, Opcion, Relacion, Relaciones, Sombra, MAX_BLUR_SOMBRA, MAX_DY_SOMBRA};
 pub use tensor::{Dir, TensorWidget};
 pub use widgets::{def, Contenedor, DefWidget, Valor};

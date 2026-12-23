@@ -24,7 +24,7 @@
 
 /// La versión de todos los catálogos juntos. Sube cuando se agrega un número; nunca se cambia
 /// lo que un número ya significa.
-pub const VERSION: u16 = 22;
+pub const VERSION: u16 = 23;
 
 /// Los catálogos.
 pub mod cat {
@@ -603,7 +603,9 @@ pub mod variante {
     /// Acostado: el divisor con la raya a lo ancho (una zona arriba de la otra; desde la
     /// versión 13).
     pub const HORIZONTAL: u8 = 4;
-    /// El botón con ícono grande y su texto debajo (los de la cinta; desde la versión 17).
+    /// El botón con ícono grande y su texto debajo (los de la cinta; desde la versión 17). En
+    /// la etiqueta, la letra grande y de ancho fijo, para números que se leen de lejos (desde la
+    /// versión 23).
     pub const GRANDE: u8 = 5;
     /// El botón con ícono chico y su texto al lado (los de la cinta que van de a tres en una
     /// columna; desde la versión 17).

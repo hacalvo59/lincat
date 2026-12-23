@@ -12,9 +12,16 @@ macro_rules! eprintln {
 
 /// Punto de entrada: `entry!(mi_funcion)` con `fn mi_funcion() -> i32`.
 /// El binario necesita `#![no_std]` y `#![no_main]`.
+///
+/// También pone el manejo de los pánicos del programa. Va acá, en el programa, y no en `rt`:
+/// así una biblioteca que usa `rt` se puede probar con la biblioteca estándar, que trae el suyo.
 #[macro_export]
 macro_rules! entry {
     ($main:path) => {
+        #[panic_handler]
+        fn __rg_panico(info: &::core::panic::PanicInfo) -> ! {
+            $crate::panico(info)
+        }
         #[no_mangle]
         pub extern "C" fn __rg_main(pila: *const usize) -> ! {
             $crate::fijar_pila_inicial(pila);
@@ -99,10 +106,10 @@ pub fn entorno(nombre: &[u8]) -> Option<&'static [u8]> {
     None
 }
 
-// En tests el arnés de std ya trae su panic handler.
-#[cfg(not(test))]
-#[panic_handler]
-fn panic(info: &core::panic::PanicInfo) -> ! {
+/// Lo que hace un programa cuando entra en pánico: dice por qué y termina con el código 101.
+/// Lo llama el manejo de pánicos que pone [`entry!`].
+#[doc(hidden)]
+pub fn panico(info: &core::panic::PanicInfo) -> ! {
     use core::fmt::Write;
     let _ = writeln!(kernel::Stderr, "panic: {}", info);
     kernel::exit(101)

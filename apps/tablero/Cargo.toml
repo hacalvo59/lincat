@@ -1,0 +1,23 @@
+[package]
+name = "tablero"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Un tablero de máquina de ejemplo: paneles con sombra magenta que muestran los ejes, el husillo,
+# el avance, las vibraciones, las temperaturas y el programa de una CNC simulada.
+
+[dependencies]
+rustgraph-arranque = { path = "../../rustgraph/arranque" }
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "tablero"
+path = "src/main.rs"
+test = false  # sin libc ni std: no puede llevar el arnés de pruebas
+bench = false
+
+[dev-dependencies]
+rustgraph-png = { path = "../../rustgraph/png" }

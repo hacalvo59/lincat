@@ -417,6 +417,14 @@ name = "tabla"
 version = "0.1.0"
 
 [[package]]
+name = "tablero"
+version = "0.1.0"
+dependencies = [
+ "rustgraph-arranque",
+ "rustgraph-png",
+]
+
+[[package]]
 name = "taller"
 version = "0.1.0"
 dependencies = [
