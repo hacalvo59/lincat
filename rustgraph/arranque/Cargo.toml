@@ -1,0 +1,23 @@
+[package]
+name = "rustgraph-arranque"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# La puerta de entrada: abre la pantalla y la entrada, pide la memoria, carga los widgets y
+# hace la vuelta. La app solo dice qué widgets tiene y qué hace cada uno.
+
+[dependencies]
+bus = { path = "../../bus/bus" }
+motor = { path = "../../modulos/motor" }
+kernel = { path = "../../sistema/kernel" }
+rt = { path = "../../sistema/rt" }
+display = { path = "../../escritorio/display" }
+input = { path = "../../escritorio/input" }
+rustgraph-render = { path = "../render" }
+rustgraph-aspecto = { path = "../aspecto" }
+rustgraph-texto = { path = "../texto" }
+rustgraph-teclado = { path = "../teclado" }
+rustgraph-catalogo = { path = "../catalogo" }
+rustgraph-logica = { path = "../logica" }
+rustgraph-interfaz = { path = "../interfaz" }

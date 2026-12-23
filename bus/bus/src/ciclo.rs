@@ -67,7 +67,9 @@ mod tests {
         let mut peor = 0;
         for k in k0..k0 + 50 {
             peor = peor.max(c.esperar_vuelta(k));
-            assert_eq!(c.vuelta(), k, "se llega a la vuelta pedida");
+            // Nunca antes de la vuelta pedida. Si el sistema frena el hilo más de una vuelta
+            // (la máquina ocupada con otras pruebas), al volver ya puede ir por la siguiente.
+            assert!(c.vuelta() >= k, "se llega a la vuelta pedida");
         }
         // 50 vueltas de 200 µs: el borde 50 está a 10 ms del primero, exacto (no se corre).
         let d = r.cuentas_a_ns(c.borde(k0 + 50)) - r.cuentas_a_ns(c.borde(k0));

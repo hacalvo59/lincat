@@ -2,7 +2,7 @@
 //! variantes de color y de efectos, y círculos numerados que el manual explica punto por punto.
 //! Dibuja en memoria (sin pantalla) con el mismo código que usan las apps.
 //!
-//!     cargo run --release -p escritorio --example manual_widgets -- rustgraph/docs/manual/img
+//!     cargo run --release -p escritorio --example manual_widgets -- rustgraph/docs/por-dentro/img
 //!
 //! `tensores.rs`: cada widget del catálogo con su tensor (punto por punto, capa por capa, vuelta
 //! por vuelta y qué se puede tocar).
@@ -16,6 +16,7 @@ use rustgraph_aspecto::{mezclar, Icono, Paleta};
 use rustgraph_render::{Capa, Estilo, Lado, Pintura, Rgb, Surface, FOCO, HOVER, NORMAL, PRESIONADO};
 use rustgraph_texto::{dibujar_texto_con, Fuente};
 
+mod explosion;
 mod tensores;
 
 const SIEMPRE: u8 = NORMAL | HOVER | PRESIONADO | FOCO;
@@ -550,6 +551,99 @@ mod boton_del_tensor {
         });
     }
 
+    /// 5. El botón explotado: sus capas separadas en el espacio, de la 0 (abajo) a la 6.
+    pub fn explotado(dir: &str, p: &Paleta, sufijo: &str) {
+        // La placa de cada capa y el lugar del botón en ella.
+        let tam = (300u32, 150u32);
+        let lugar = [50i64, 49, 200, 52];
+        // El botón como en las otras imágenes: el puntero encima y con el foco.
+        let armado = || {
+            let mut d = uno(variante::SUGERIDO, lugar, (tam.0 as i64, tam.1 as i64));
+            vuelta(&mut d, 150, 75, Suceso::Movio);
+            assert!(d.enfocar(0));
+            d
+        };
+        // Lo que guarda la capa 0, leído del tensor.
+        let d = armado();
+        let t = d.tensor(0).unwrap();
+        let r = t.rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso());
+        let activas = t.bits(c0::ACTIVAS) as u8;
+        let datos = vec![
+            format!("LUGAR (casillas 8-11) = {} {} {} {}", r[0], r[1], r[2], r[3]),
+            format!("ACTIVAS (12) = {activas:08b}  (bit 7 = VIVO)"),
+            format!("ESTADO (15) = {}", nombres_estado(t.bits(c0::ESTADO))),
+        ];
+        // Una capa sola: se abre solo su ojo; el widget entero: los ojos de siempre.
+        let dibujar = |s: &Surface, p: &Paleta, sola: Option<u8>| {
+            let mut d = armado();
+            if let Some(c) = sola {
+                for o in [capa::CONTENIDO, capa::SOMBRA, capa::BORDE, capa::BRILLO] {
+                    assert!(d.encender(0, o, o == c));
+                }
+            }
+            dibujar_boton_con(s, p, &d, 0, &estilo_completo(p));
+        };
+        let e = explosion::Explosion {
+            archivo: "boton",
+            nombre: "El botón",
+            tam,
+            lugar: Rect::new(lugar[0] as i32, lugar[1] as i32, lugar[2] as u32, lugar[3] as u32),
+            datos,
+            pinta: [
+                "",
+                "el relleno naranja y el texto «Guardar»",
+                "la sombra, corrida 5 px abajo (solo afuera)",
+                "el borde de 1 px y el anillo del foco",
+                "",
+                "el resplandor del foco, 14 px afuera",
+                "",
+            ],
+            dibujar: &dibujar,
+        };
+        explosion::explotado(dir, p, sufijo, &e);
+    }
+
+    /// 6. Cómo actúa por dentro cada efecto de la pila (`estilo_completo`), ampliado y con cotas.
+    pub fn por_dentro(dir: &str, p: &Paleta, sufijo: &str) {
+        let negro = Rgb::new(0, 0, 0);
+        // Las mismas capas que `estilo_completo`, una por una.
+        let relleno = Capa::Relleno(Pintura::Vertical(p.acento_hover(), p.acento_presionado()));
+        let borde = Capa::Borde { grosor: 1, pintura: Pintura::Solido(mezclar(negro, p.acento, 70)), lado: Lado::Dentro };
+        let anillo = Capa::Borde { grosor: 2, pintura: Pintura::Solido(p.texto), lado: Lado::Fuera };
+        let sombra = Capa::Sombra { dx: 0, dy: 5, blur: 10, spread: 0, color: negro, alpha: 160 };
+        let resplandor = Capa::Resplandor { blur: 14, color: p.acento, alpha: 190 };
+        let paneles = [
+            explosion::Panel {
+                titulo: "Borde de 1 px por dentro contra anillo de 2 px por fuera (capa 3, Borde)",
+                codigo: &[
+                    ".con(Capa::Borde { grosor: 1, pintura: Pintura::Solido(mezclar(negro, p.acento, 70)), lado: Lado::Dentro }, SIEMPRE)",
+                    ".con(Capa::Borde { grosor: 2, pintura: Pintura::Solido(p.texto), lado: Lado::Fuera }, FOCO)",
+                ],
+                estilo: Estilo::vacio().con(relleno, SIEMPRE).con(borde, SIEMPRE).con(anillo, FOCO),
+                estado: NORMAL | FOCO,
+                cotas: &[anillo, borde],
+                vista: explosion::Vista::Esquina,
+            },
+            explosion::Panel {
+                titulo: "La sombra: corrida dy = 5, difuminada en 10 (capa 2, Sombra)",
+                codigo: &[".con(Capa::Sombra { dx: 0, dy: 5, blur: 10, spread: 0, color: negro, alpha: 160 }, SIEMPRE)"],
+                estilo: Estilo::vacio().con(sombra, SIEMPRE).con(relleno, SIEMPRE),
+                estado: NORMAL,
+                cotas: &[sombra],
+                vista: explosion::Vista::AbajoDerecha,
+            },
+            explosion::Panel {
+                titulo: "El resplandor de 14 (capa 5, Brillo)",
+                codigo: &[".con(Capa::Resplandor { blur: 14, color: p.acento, alpha: 190 }, FOCO)"],
+                estilo: Estilo::vacio().con(resplandor, FOCO).con(relleno, SIEMPRE),
+                estado: NORMAL | FOCO,
+                cotas: &[resplandor],
+                vista: explosion::Vista::Entero,
+            },
+        ];
+        explosion::por_dentro(dir, p, sufijo, "boton", "El botón", &paneles);
+    }
+
     /// 4. Qué se puede tocar, y qué cambia.
     pub fn que_tocar(dir: &str, p: &Paleta, sufijo: &str) {
         let (cw, ch) = (270u32, 96u32);
@@ -617,7 +711,7 @@ mod boton_del_tensor {
 }
 
 fn main() {
-    let dir = std::env::args().nth(1).unwrap_or_else(|| "rustgraph/docs/manual/img".into());
+    let dir = std::env::args().nth(1).unwrap_or_else(|| "rustgraph/docs/por-dentro/img".into());
     std::fs::create_dir_all(&dir).unwrap();
     for (p, sufijo) in [(Paleta::oscura(), ""), (Paleta::clara(), "-claro")] {
         caja_logica(&dir, &p, sufijo);
@@ -630,6 +724,8 @@ fn main() {
         boton_del_tensor::capas(&dir, &p, sufijo);
         boton_del_tensor::vueltas(&dir, &p, sufijo);
         boton_del_tensor::que_tocar(&dir, &p, sufijo);
+        boton_del_tensor::explotado(&dir, &p, sufijo);
+        boton_del_tensor::por_dentro(&dir, &p, sufijo);
         tensores::todas_las_fichas(&dir, &p, sufijo);
     }
 }

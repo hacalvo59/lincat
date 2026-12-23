@@ -186,6 +186,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hola"
+version = "0.1.0"
+dependencies = [
+ "rustgraph-arranque",
+]
+
+[[package]]
 name = "ide"
 version = "0.1.0"
 dependencies = [
@@ -242,6 +249,25 @@ name = "rt"
 version = "0.1.0"
 dependencies = [
  "kernel",
+]
+
+[[package]]
+name = "rustgraph-arranque"
+version = "0.1.0"
+dependencies = [
+ "bus",
+ "display",
+ "input",
+ "kernel",
+ "motor",
+ "rt",
+ "rustgraph-aspecto",
+ "rustgraph-catalogo",
+ "rustgraph-interfaz",
+ "rustgraph-logica",
+ "rustgraph-render",
+ "rustgraph-teclado",
+ "rustgraph-texto",
 ]
 
 [[package]]

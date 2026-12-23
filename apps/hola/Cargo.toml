@@ -1,0 +1,16 @@
+[package]
+name = "hola"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# El primer programa del manual «Usar RustGraph»: un saludo y un botón para salir.
+
+[dependencies]
+rustgraph-arranque = { path = "../../rustgraph/arranque" }
+
+[[bin]]
+name = "hola"
+path = "src/main.rs"
+test = false  # sin libc ni std: no puede llevar el arnés de pruebas
+bench = false
