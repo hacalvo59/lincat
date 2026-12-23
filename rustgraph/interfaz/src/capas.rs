@@ -50,6 +50,10 @@ where
         Some(widget::CAMPO) => dibujar_campo(s, p, d, e),
         Some(widget::LINEA) => dibujar_linea(s, p, d, e),
         Some(widget::PROGRESO) => dibujar_progreso(s, p, d, e),
+        Some(widget::MEDIDOR) => crate::medidores::dibujar_medidor(s, p, d, e, textos),
+        Some(widget::NIVEL) => crate::medidores::dibujar_nivel(s, p, d, e),
+        Some(widget::INDICADOR) => crate::medidores::dibujar_indicador(s, p, d, e, textos),
+        Some(widget::VUMETRO) => crate::medidores::dibujar_vumetro(s, p, d, e, textos),
         Some(widget::DIVISOR) => dibujar_divisor(s, p, d, e),
         Some(widget::GLOBO | widget::VISTA | widget::ARCHIVOS) => {}
         _ => {}

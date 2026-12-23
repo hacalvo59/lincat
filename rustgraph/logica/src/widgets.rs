@@ -76,7 +76,7 @@ const fn bit(n: u8) -> u8 {
 }
 
 /// Los widgets, en el orden del catálogo.
-pub const WIDGETS: [DefWidget; 30] = [
+pub const WIDGETS: [DefWidget; 34] = [
     DefWidget {
         numero: widget::CAJA,
         logica: logica::CAJA,
@@ -471,6 +471,60 @@ pub const WIDGETS: [DefWidget; 30] = [
         valor: Valor::Sin,
         tamano: [0, 0],
         contenedor: Contenedor::Columna { arriba: 0, entre: 1 },
+    },
+    // La familia «mostrar un valor»: solo muestran; no hacen nada con el ratón (el nodo de la
+    // etiqueta). Su valor lo pone la app (`r.valor_de("x")` en la puerta de entrada, o
+    // `Director::poner_valor`); el rango, `r.rango(…)`.
+    //
+    // El medidor de arco: el arco apagado y el tramo hecho (Contenido), y el resplandor del
+    // tramo (Brillo, que el tema puede apagar). De 0 a 100 si no dice otro.
+    DefWidget {
+        numero: widget::MEDIDOR,
+        logica: logica::ETIQUETA,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::BRILLO),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: false,
+        valor: Valor::Libre { min: 0, max: 100 },
+        tamano: [140, 140],
+        contenedor: Contenedor::No,
+    },
+    // La barra de nivel: la columna y lo lleno (Contenido). De 0 a 100 si no dice otro.
+    DefWidget {
+        numero: widget::NIVEL,
+        logica: logica::ETIQUETA,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: false,
+        valor: Valor::Libre { min: 0, max: 100 },
+        tamano: [24, 120],
+        contenedor: Contenedor::No,
+    },
+    // El indicador: la luz y la etiqueta (Contenido), y el resplandor de la luz encendida
+    // (Brillo). Siempre de 0 a 2: apagada, encendida, en falla.
+    DefWidget {
+        numero: widget::INDICADOR,
+        logica: logica::ETIQUETA,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::BRILLO),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: false,
+        valor: Valor::Fijo { min: 0, max: 2 },
+        tamano: [120, 20],
+        contenedor: Contenedor::No,
+    },
+    // El vúmetro: la escala, sus rayas y la aguja (Contenido). De 0 a 100 si no dice otro.
+    DefWidget {
+        numero: widget::VUMETRO,
+        logica: logica::ETIQUETA,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: false,
+        valor: Valor::Libre { min: 0, max: 100 },
+        tamano: [180, 110],
+        contenedor: Contenedor::No,
     },
 ];
 

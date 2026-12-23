@@ -24,6 +24,7 @@ use crate::Relaciones;
 use crate::Seguir;
 use crate::Sombra;
 use crate::Textos;
+use crate::Valores;
 
 /// El primer programa del manual: un saludo y un botón para salir.
 static VENTANA: Relaciones<2, 0> = {
@@ -213,7 +214,7 @@ impl App for Contador {
         &[]
     }
 
-    fn al_tocar(&mut self, _funcion: &'static str, _textos: &mut Textos) -> Seguir {
+    fn al_tocar(&mut self, _funcion: &'static str, _textos: &mut Textos, _valores: &mut Valores) -> Seguir {
         Seguir::Si
     }
 
@@ -221,7 +222,7 @@ impl App for Contador {
         &["segundos"]
     }
 
-    fn al_pasar(&mut self, ns: u64, textos: &mut Textos) {
+    fn al_pasar(&mut self, ns: u64, textos: &mut Textos, _valores: &mut Valores) {
         let segundos = ns / 1_000_000_000;
         if segundos != self.ultimo {
             self.ultimo = segundos;
@@ -271,7 +272,7 @@ impl App for ConLuz {
         &[]
     }
 
-    fn al_tocar(&mut self, _funcion: &'static str, _textos: &mut Textos) -> Seguir {
+    fn al_tocar(&mut self, _funcion: &'static str, _textos: &mut Textos, _valores: &mut Valores) -> Seguir {
         Seguir::Si
     }
 
@@ -337,3 +338,78 @@ fn la_luz_propia_aclara_el_panel_desde_su_esquina() {
     assert_eq!(px[210 * 640 + 310] & 0xff_ffff, 0x24_2427);
 }
 
+
+/// Un medidor de la carga y una luz de marcha, con los números de la app.
+static MEDIDORES: Relaciones<2, 0> = {
+    let mut r = Relaciones::nueva();
+    declarar(r.agregar(widget::MEDIDOR, "Carga", Lugar::En([q(20), q(20), q(140), q(158)]), ""));
+    declarar(r.rango(q(0), q(200)));
+    declarar(r.valor_de("carga"));
+    declarar(r.agregar(widget::INDICADOR, "Marcha", Lugar::En([q(200), q(20), q(120), q(22)]), ""));
+    declarar(r.valor_de("marcha"));
+    r
+};
+
+/// Una app que mide: la carga sube con el tiempo y la marcha se enciende al tocar.
+struct Medidora;
+
+impl App for Medidora {
+    fn funciones(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn al_tocar(&mut self, _funcion: &'static str, _textos: &mut Textos, _valores: &mut Valores) -> Seguir {
+        Seguir::Si
+    }
+
+    fn valores(&self) -> &'static [&'static str] {
+        &["carga", "marcha"]
+    }
+
+    fn al_pasar(&mut self, ns: u64, _textos: &mut Textos, valores: &mut Valores) {
+        assert!(valores.poner("carga", q((ns / 1_000_000_000) as i64 * 50)));
+        assert!(valores.poner("marcha", q(1)));
+        assert!(!valores.poner("otro", q(1)), "un número que la app no tiene");
+    }
+}
+
+#[test]
+fn los_numeros_de_la_app_llegan_a_sus_medidores() {
+    let mut t = [TensorWidget::nuevo(), TensorWidget::nuevo()];
+    let mut app = Medidora;
+    let mut puerta = Puerta::nueva(&MEDIDORES, &app, (640, 480), &mut t).unwrap();
+    let mut px = pixeles();
+    puerta.dibujar(&lienzo(&mut px));
+    assert!(!puerta.hay_que_dibujar());
+    puerta.pasar(2_000_000_000, &mut app);
+    assert!(puerta.hay_que_dibujar(), "cambió un número: hay que dibujar");
+    assert_eq!(puerta.director().valor(0), Some(q(100)));
+    assert_eq!(puerta.director().valor(1), Some(q(1)));
+    assert_eq!(puerta.valores().valor("carga"), Some(q(100)));
+    // Se pasa del rango (200): el medidor queda en la punta, como la aguja de verdad.
+    puerta.pasar(9_000_000_000, &mut app);
+    assert_eq!(puerta.director().valor(0), Some(q(200)));
+    let antes = px.clone();
+    puerta.dibujar(&lienzo(&mut px));
+    assert_ne!(px, antes, "el arco y la luz cambiaron");
+}
+
+/// Un medidor que muestra un número que la app no tiene.
+static SIN_NUMERO: Relaciones<1, 0> = {
+    let mut r = Relaciones::nueva();
+    declarar(r.agregar(widget::MEDIDOR, "Carga", Lugar::En([q(20), q(20), q(140), q(158)]), ""));
+    declarar(r.valor_de("cargo"));
+    r
+};
+
+#[test]
+fn un_numero_que_falta_se_dice_al_cargar() {
+    let mut t = [TensorWidget::nuevo()];
+    let Err(e) = Puerta::nueva(&SIN_NUMERO, &Medidora, (640, 480), &mut t) else { panic!("tenía que fallar") };
+    assert_eq!(e.tipo, rustgraph_logica::TipoError::SinValor);
+    assert_eq!(e.sugerencia, Some("carga"), "sugiere el parecido");
+    // Lo que no lleva valor no puede mostrar un número.
+    let mut r: Relaciones<1, 0> = Relaciones::nueva();
+    r.agregar(widget::ETIQUETA, "x", Lugar::En([q(0), q(0), q(10), q(10)]), "").unwrap();
+    assert_eq!(r.valor_de("carga"), Err(rustgraph_logica::ErrorRelacion::NoLlevaValor));
+}

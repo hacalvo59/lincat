@@ -23,6 +23,7 @@
 mod entradas;
 mod puerta;
 mod textos;
+mod valores;
 
 #[cfg(test)]
 mod tests;
@@ -32,6 +33,8 @@ pub use puerta::Puerta;
 pub use puerta::Seguir;
 pub use textos::Textos;
 pub use textos::LARGO_TEXTO;
+pub use valores::Valores;
+pub use valores::MAX_VALORES;
 
 // Lo que usa una app para declarar sus widgets, para no tener que buscarlo en otras piezas.
 pub use bus::Evento;

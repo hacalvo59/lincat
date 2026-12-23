@@ -21,6 +21,7 @@ pub mod vista_archivos;
 pub mod dialogo;
 pub mod lanzador;
 pub mod lineas;
+pub mod medidores;
 pub mod menu;
 pub mod pestanas;
 pub mod puntero;

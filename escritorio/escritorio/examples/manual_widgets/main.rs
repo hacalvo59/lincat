@@ -5,7 +5,8 @@
 //!     cargo run --release -p escritorio --example manual_widgets -- rustgraph/docs/por-dentro/img
 //!
 //! `tensores.rs`: cada widget del catálogo con su tensor (punto por punto, capa por capa, vuelta
-//! por vuelta y qué se puede tocar).
+//! por vuelta y qué se puede tocar). `medidores.rs`: lo mismo para la familia «mostrar un
+//! valor», con su imagen explotada.
 //!
 //! Cada imagen sale en dos versiones: `nombre.png` (tema oscuro) y `nombre-claro.png`.
 
@@ -17,6 +18,7 @@ use rustgraph_render::{Capa, Estilo, Lado, Pintura, Rgb, Surface, FOCO, HOVER, N
 use rustgraph_texto::{dibujar_texto_con, Fuente};
 
 mod explosion;
+mod medidores;
 mod tensores;
 
 const SIEMPRE: u8 = NORMAL | HOVER | PRESIONADO | FOCO;
@@ -727,5 +729,6 @@ fn main() {
         boton_del_tensor::explotado(&dir, &p, sufijo);
         boton_del_tensor::por_dentro(&dir, &p, sufijo);
         tensores::todas_las_fichas(&dir, &p, sufijo);
+        medidores::todas_las_fichas(&dir, &p, sufijo);
     }
 }

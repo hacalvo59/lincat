@@ -96,6 +96,9 @@ pub struct Relacion {
     /// Su luz propia, si la app la pidió (`r.luz(Luz { … })`): el relleno del panel se aclara
     /// desde una esquina. Desde la versión 23.
     pub luz: Option<crate::Luz>,
+    /// El número de la app que muestra, por su nombre ("" = ninguno; `r.valor_de("carga")`):
+    /// la puerta de entrada se lo pone cada vez que la app lo cambia. Desde la versión 24.
+    pub valor_de: &'static str,
 }
 
 /// Una sombra elegida por la app: el color, cuánto se ve, cuánto se corre a lo ancho y a lo
@@ -312,7 +315,7 @@ impl ErrorRelacion {
             ErrorRelacion::AvisoDesconocido(_) => "ese aviso no lleva función propia; usá uno de rustgraph_catalogo::aviso del 2 en adelante (tocado y cambiado van al destino de la fila)",
             ErrorRelacion::SoloHerramienta => "la ayuda aparte (ayuda) es del botón con ícono (herramienta); en otro widget, el texto es su etiqueta",
             ErrorRelacion::NoSeEsconde => "este widget aparece y se esconde solo (un menú, un diálogo); no lleva ver: sacalo",
-            ErrorRelacion::SoloContextual => "los dibujos (con_iconos) y las órdenes que se esconden (ver) son del menú contextual, y el título (titulo_de) del menú contextual o de la etiqueta; en otro widget, sacalos",
+            ErrorRelacion::SoloContextual => "los dibujos (con_iconos) y las órdenes que se esconden (ver) son del menú contextual, y el título (titulo_de) del menú contextual, la etiqueta, el medidor, el vúmetro o el indicador; en otro widget, sacalos",
             ErrorRelacion::NoLlevaSombra => "el widget de arriba no tiene capa de sombra (la tienen el panel, la ventana, el botón y los que tienen fondo); sacá la sombra o ponela en el panel que lo lleva",
             ErrorRelacion::SombraFuera => "la sombra pide de más: el color va de 0x000000 a 0xFFFFFF, dx y dy de -32 a 32 píxeles y blur hasta 48; achicá el número",
             ErrorRelacion::NoLlevaLuz => "la luz propia es del panel y de la grilla (los que tienen fondo); ponela en el panel que lo lleva",
@@ -407,7 +410,7 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
             Some(DefWidget { valor: Valor::Fijo { min, max } | Valor::Libre { min, max }, .. }) => (Q64::de_entero(min), Q64::de_entero(max)),
             _ => (Q64::CERO, Q64::CERO),
         };
-        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max, filas: 1, columnas: 1, icono: 0, si: "", activo_si: "", un_clic: false, al: [""; AVISOS_AL], titulo_de: "", iconos: false, ayuda: "", ayuda_de_la_app: false, ver: "", sombra: None, luz: None });
+        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max, filas: 1, columnas: 1, icono: 0, si: "", activo_si: "", un_clic: false, al: [""; AVISOS_AL], titulo_de: "", iconos: false, ayuda: "", ayuda_de_la_app: false, ver: "", sombra: None, luz: None, valor_de: "" });
         self.n += 1;
         Ok((self.n - 1) as u8)
     }
@@ -568,13 +571,15 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
     /// El último widget declarado (un menú contextual) lleva arriba un título: el valor del
     /// texto de la app con ese nombre (lo que está elegido): `declarar(r.titulo_de("elegido"))`.
     /// En una etiqueta, lo que dice es ese texto de la app (el tiempo de la reproducción; desde
-    /// la versión 18).
+    /// la versión 18). En el medidor y el vúmetro, el número escrito como lo quiere la app
+    /// («38,2 %»); en el indicador, lo que dice al lado de la luz (desde la versión 24).
     pub const fn titulo_de(&mut self, texto_de_la_app: &'static str) -> Result<(), ErrorRelacion> {
         let mut f = match self.ultima() {
             Ok(f) => f,
             Err(e) => return Err(e),
         };
-        if f.widget != widget::CONTEXTUAL && f.widget != widget::ETIQUETA {
+        let lleva = matches!(f.widget, widget::CONTEXTUAL | widget::ETIQUETA | widget::MEDIDOR | widget::VUMETRO | widget::INDICADOR);
+        if !lleva {
             return Err(ErrorRelacion::SoloContextual);
         }
         f.titulo_de = texto_de_la_app;
@@ -701,6 +706,20 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
         fila.min = min;
         fila.max = max;
         fila.valor = min;
+        self.filas[self.n - 1] = Some(fila);
+        Ok(())
+    }
+
+    /// El último widget declarado muestra el número de la app con ese nombre (la carga, la
+    /// temperatura): `declarar(r.valor_de("carga"))`. La puerta de entrada se lo pone cada vez
+    /// que la app lo cambia; si se pasa del rango, queda en la punta (como la aguja de verdad).
+    /// Solo en un widget que lleva valor. Desde la versión 24.
+    pub const fn valor_de(&mut self, numero_de_la_app: &'static str) -> Result<(), ErrorRelacion> {
+        let (mut fila, _) = match self.ultima_con_valor() {
+            Ok(x) => x,
+            Err(e) => return Err(e),
+        };
+        fila.valor_de = numero_de_la_app;
         self.filas[self.n - 1] = Some(fila);
         Ok(())
     }

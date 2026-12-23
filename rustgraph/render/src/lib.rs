@@ -8,7 +8,9 @@
 use core::sync::atomic::{AtomicUsize, Ordering};
 use motor::Rect;
 
+pub mod arco;
 pub mod danio;
+pub use arco::{Arco, Rumbo};
 pub use danio::{Danio, DanioDoble, MAX_DANIO};
 
 // ── KPI del modelo nuevo (ObjetoUniversal) ─────────────────────────────────────

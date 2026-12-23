@@ -24,7 +24,7 @@
 
 /// La versión de todos los catálogos juntos. Sube cuando se agrega un número; nunca se cambia
 /// lo que un número ya significa.
-pub const VERSION: u16 = 23;
+pub const VERSION: u16 = 24;
 
 /// Los catálogos.
 pub mod cat {
@@ -484,9 +484,23 @@ pub mod widget {
     /// Una columna adentro de una franja: lo de adentro va uno debajo del otro (los botones
     /// chicos de la cinta, de a tres); mide lo que su más ancho (desde la versión 17).
     pub const COLUMNA: u8 = 30;
+    /// El medidor de arco: un número dentro de su rango, como un tramo encendido de un arco de
+    /// tres cuartos de vuelta (la carga, la velocidad); en el medio, el número o el texto de la
+    /// app (`titulo_de`), y abajo su etiqueta. Solo muestra (desde la versión 24).
+    pub const MEDIDOR: u8 = 31;
+    /// La barra de nivel: un número dentro de su rango, como una columna que se llena de abajo
+    /// hacia arriba (un tanque, la temperatura). Solo muestra (desde la versión 24).
+    pub const NIVEL: u8 = 32;
+    /// El indicador: una luz redonda con su etiqueta (o un texto de la app) al lado; su valor
+    /// dice cómo está: 0 apagada, 1 encendida (el acento), 2 en falla (el color de lo
+    /// destructivo). Solo muestra (desde la versión 24).
+    pub const INDICADOR: u8 = 33;
+    /// El vúmetro: una aguja sobre una escala con rayas; el último tramo de la escala, el de
+    /// peligro, va del color de lo destructivo. Solo muestra (desde la versión 24).
+    pub const VUMETRO: u8 = 34;
 }
 
-pub const WIDGETS: [Entrada; 30] = [
+pub const WIDGETS: [Entrada; 34] = [
     entrada(widget::CAJA, "caja"),
     entrada(widget::BOTON, "boton"),
     entrada(widget::ETIQUETA, "etiqueta"),
@@ -517,6 +531,10 @@ pub const WIDGETS: [Entrada; 30] = [
     entrada(widget::ARCHIVOS, "archivos"),
     entrada(widget::LINEA, "linea"),
     entrada(widget::COLUMNA, "columna"),
+    entrada(widget::MEDIDOR, "medidor"),
+    entrada(widget::NIVEL, "nivel"),
+    entrada(widget::INDICADOR, "indicador"),
+    entrada(widget::VUMETRO, "vumetro"),
 ];
 
 /// Los íconos: el número va en la casilla `ICONO` de la capa Contenido de un widget, y el

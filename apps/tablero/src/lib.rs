@@ -2,19 +2,22 @@
 //!
 //! ```text
 //!  ┌ LINCAT · TABLERO DE MÁQUINA ─────────────────────────── [ EN MARCHA ] ┐
-//!  │ ┌ EJES ──────────────┐ ┌ HUSILLO ───┐ ┌ VIBRACIÓN ──┐                 │
-//!  │ │ X    123.456  mm   │ │ 18 000 rpm │ │ 2.3 mm/s    │                 │
-//!  │ │ Y     45.120  mm   │ ├ AVANCE ────┤ ├ TEMPERATURA ┤                 │
-//!  │ │ Z     -2.500  mm   │ │ 2 400 mm/m │ │ 38.2 °C     │                 │
-//!  │ └────────────────────┘ └────────────┘ └─────────────┘                 │
-//!  │ ┌ PROGRAMA ─────────────────────────┐ ┌ MANDOS ─────┐                 │
-//!  │ │ N0120  G01 X40 Y20 F2400          │ │ Marcha      │                 │
-//!  │ │ Tiempo 00:12:34                   │ │ Pausa Salir │                 │
-//!  │ └───────────────────────────────────┘ └─────────────┘                 │
+//!  │ ┌ EJES ──────────────┐ ┌ HUSILLO ───┐ ┌ VIBRACIÓN ──────┐             │
+//!  │ │ X    123.456  mm   │ │ 18 000 rpm │ │  ╲ │ │ │ ╱▓      │             │
+//!  │ │ Y     45.120  mm   │ │   ╭━━━─╮   │ │    ╲  ╱    2,22 │             │
+//!  │ │ Z     -2.500  mm   │ │   ┃ 42 %│  │ │     ●           │             │
+//!  │ │                    │ │   CARGA    │ │ ● Normal        │             │
+//!  │ └────────────────────┘ └────────────┘ └─────────────────┘             │
+//!  │ ┌ PROGRAMA ──────────┐ ┌ TEMPERATURA┐ ┌ ● Marcha ● Refrig.┐           │
+//!  │ │ N0120  G01 X40 Y20 │ │ Husillo ▬▬─│ │ [   Marcha    ]   │           │
+//!  │ │ Avance 2 400 mm/min│ │ Motor X ▬──│ │ [Pausa] [Salir]   │           │
+//!  │ └────────────────────┘ └────────────┘ └───────────────────┘           │
 //! ```
 //!
 //! Cada recuadro es un **panel** con su lugar, su tamaño y una **sombra magenta**. Los números
-//! son **textos que cambian**: los pone la app cada décima de segundo y una etiqueta los muestra.
+//! escritos son **textos que cambian** y los medidores (el arco de la carga, el vúmetro de la
+//! vibración, las barras de las temperaturas, las luces) muestran **números que cambian**: la
+//! app los pone cada décima de segundo, por su nombre.
 //! La máquina es simulada, con cuentas enteras: da siempre lo mismo.
 
 #![no_std]
@@ -33,6 +36,7 @@ use rustgraph_arranque::Relaciones;
 use rustgraph_arranque::Seguir;
 use rustgraph_arranque::Sombra;
 use rustgraph_arranque::Textos;
+use rustgraph_arranque::Valores;
 
 #[cfg(test)]
 mod tests;
@@ -112,83 +116,91 @@ pub static TABLERO: Relaciones<WIDGETS, 0> = {
     }
 
     // ── Panel 2: el husillo ──
-    declarar(r.agregar(widget::PANEL, "", en(590, 76, 300, 140), ""));
+    declarar(r.agregar(widget::PANEL, "", en(590, 76, 300, 300), ""));
     declarar(r.sombra(SOMBRA_MAGENTA));
     declarar(r.luz(LUZ_PANEL));
     declarar(r.agregar(widget::ETIQUETA, "HUSILLO", en(612, 94, 200, 20), ""));
     declarar(r.variante(variante::TENUE));
-    declarar(r.agregar(widget::ETIQUETA, "", en(612, 120, 200, 44), ""));
+    declarar(r.agregar(widget::ETIQUETA, "", en(612, 116, 200, 44), ""));
     declarar(r.titulo_de("rpm"));
     declarar(r.variante(variante::GRANDE));
-    declarar(r.agregar(widget::ETIQUETA, "rpm", en(820, 140, 60, 20), ""));
+    declarar(r.agregar(widget::ETIQUETA, "rpm", en(820, 136, 60, 20), ""));
     declarar(r.variante(variante::TENUE));
-    declarar(r.agregar(widget::ETIQUETA, "", en(612, 176, 260, 20), ""));
+    // La carga en un medidor de arco: el número de la app «carga», escrito con su texto.
+    declarar(r.agregar(widget::MEDIDOR, "CARGA", en(665, 176, 150, 170), ""));
+    declarar(r.valor_de("carga"));
     declarar(r.titulo_de("carga"));
 
-    // ── Panel 3: el avance ──
-    declarar(r.agregar(widget::PANEL, "", en(590, 236, 300, 140), ""));
-    declarar(r.sombra(SOMBRA_MAGENTA));
-    declarar(r.luz(LUZ_PANEL));
-    declarar(r.agregar(widget::ETIQUETA, "AVANCE", en(612, 254, 200, 20), ""));
-    declarar(r.variante(variante::TENUE));
-    declarar(r.agregar(widget::ETIQUETA, "", en(612, 280, 200, 44), ""));
-    declarar(r.titulo_de("avance"));
-    declarar(r.variante(variante::GRANDE));
-    declarar(r.agregar(widget::ETIQUETA, "mm/min", en(820, 300, 70, 20), ""));
-    declarar(r.variante(variante::TENUE));
-    declarar(r.agregar(widget::ETIQUETA, "", en(612, 336, 260, 20), ""));
-    declarar(r.titulo_de("override"));
-
-    // ── Panel 4: las vibraciones ──
-    declarar(r.agregar(widget::PANEL, "", en(920, 76, 320, 140), ""));
+    // ── Panel 3: las vibraciones ──
+    declarar(r.agregar(widget::PANEL, "", en(920, 76, 320, 300), ""));
     declarar(r.sombra(SOMBRA_MAGENTA));
     declarar(r.luz(LUZ_PANEL));
     declarar(r.agregar(widget::ETIQUETA, "VIBRACIÓN", en(942, 94, 200, 20), ""));
     declarar(r.variante(variante::TENUE));
-    declarar(r.agregar(widget::ETIQUETA, "", en(942, 120, 160, 44), ""));
+    // El vúmetro: de 0 a 4 mm/s (en centésimas); el último cuarto, de 3 a 4, es de peligro.
+    declarar(r.agregar(widget::VUMETRO, "mm/s RMS", en(942, 124, 276, 190), ""));
+    declarar(r.rango(q(0), q(400)));
+    declarar(r.valor_de("vibracion"));
     declarar(r.titulo_de("vibracion"));
-    declarar(r.variante(variante::GRANDE));
-    declarar(r.agregar(widget::ETIQUETA, "mm/s RMS", en(1110, 140, 110, 20), ""));
-    declarar(r.variante(variante::TENUE));
-    declarar(r.agregar(widget::ETIQUETA, "", en(942, 176, 280, 20), ""));
+    declarar(r.agregar(widget::INDICADOR, "", en(942, 334, 276, 22), ""));
     declarar(r.titulo_de("vib_estado"));
+    declarar(r.valor_de("alarma"));
 
-    // ── Panel 5: las temperaturas ──
-    declarar(r.agregar(widget::PANEL, "", en(920, 236, 320, 140), ""));
-    declarar(r.sombra(SOMBRA_MAGENTA));
-    declarar(r.luz(LUZ_PANEL));
-    declarar(r.agregar(widget::ETIQUETA, "TEMPERATURA", en(942, 254, 200, 20), ""));
-    declarar(r.variante(variante::TENUE));
-    declarar(r.agregar(widget::ETIQUETA, "", en(942, 284, 280, 20), ""));
-    declarar(r.titulo_de("temp_husillo"));
-    declarar(r.agregar(widget::ETIQUETA, "", en(942, 312, 280, 20), ""));
-    declarar(r.titulo_de("temp_x"));
-    declarar(r.agregar(widget::ETIQUETA, "", en(942, 340, 280, 20), ""));
-    declarar(r.titulo_de("temp_z"));
-
-    // ── Panel 6: el programa ──
-    declarar(r.agregar(widget::PANEL, "", en(40, 406, 850, 150), ""));
+    // ── Panel 4: el programa y el avance ──
+    declarar(r.agregar(widget::PANEL, "", en(40, 406, 520, 170), ""));
     declarar(r.sombra(SOMBRA_MAGENTA));
     declarar(r.luz(LUZ_PANEL));
     declarar(r.agregar(widget::ETIQUETA, "PROGRAMA", en(64, 424, 200, 20), ""));
     declarar(r.variante(variante::TENUE));
-    declarar(r.agregar(widget::ETIQUETA, "", en(64, 456, 800, 44), ""));
+    declarar(r.agregar(widget::ETIQUETA, "", en(64, 452, 480, 44), ""));
     declarar(r.titulo_de("linea"));
     declarar(r.variante(variante::GRANDE));
-    declarar(r.agregar(widget::ETIQUETA, "", en(64, 516, 400, 20), ""));
+    declarar(r.agregar(widget::ETIQUETA, "", en(64, 510, 480, 20), ""));
+    declarar(r.titulo_de("avance"));
+    declarar(r.agregar(widget::ETIQUETA, "", en(64, 540, 480, 20), ""));
     declarar(r.titulo_de("tiempo"));
+    declarar(r.variante(variante::TENUE));
 
-    // ── Panel 7: los mandos ──
-    declarar(r.agregar(widget::PANEL, "", en(920, 406, 320, 150), ""));
+    // ── Panel 5: las temperaturas, cada una con su barra de 20 a 60 °C ──
+    declarar(r.agregar(widget::PANEL, "", en(590, 406, 300, 170), ""));
     declarar(r.sombra(SOMBRA_MAGENTA));
     declarar(r.luz(LUZ_PANEL));
-    declarar(r.agregar(widget::BOTON, "Marcha", en(942, 428, 276, 40), "marcha"));
+    declarar(r.agregar(widget::ETIQUETA, "TEMPERATURA", en(612, 424, 200, 20), ""));
+    declarar(r.variante(variante::TENUE));
+    let mut fila = 0;
+    while fila < 3 {
+        let y = 452 + fila * 40;
+        let nombre = match fila {
+            0 => "temp_husillo",
+            1 => "temp_x",
+            _ => "temp_z",
+        };
+        declarar(r.agregar(widget::ETIQUETA, "", en(612, y, 256, 20), ""));
+        declarar(r.titulo_de(nombre));
+        declarar(r.agregar(widget::NIVEL, "", en(612, y + 22, 256, 8), ""));
+        declarar(r.rango(q(200), q(600)));
+        declarar(r.valor_de(nombre));
+        fila += 1;
+    }
+
+    // ── Panel 6: los mandos ──
+    declarar(r.agregar(widget::PANEL, "", en(920, 406, 320, 170), ""));
+    declarar(r.sombra(SOMBRA_MAGENTA));
+    declarar(r.luz(LUZ_PANEL));
+    declarar(r.agregar(widget::INDICADOR, "Marcha", en(942, 424, 130, 22), ""));
+    declarar(r.valor_de("marcha"));
+    declarar(r.agregar(widget::INDICADOR, "Refrigerante", en(1088, 424, 130, 22), ""));
+    declarar(r.valor_de("refrigerante"));
+    declarar(r.agregar(widget::BOTON, "Marcha", en(942, 462, 276, 40), "marcha"));
     declarar(r.variante(variante::SUGERIDO));
-    declarar(r.agregar(widget::BOTON, "Pausa", en(942, 488, 130, 40), "pausa"));
-    declarar(r.agregar(widget::BOTON, "Salir", en(1088, 488, 130, 40), "salir"));
+    declarar(r.agregar(widget::BOTON, "Pausa", en(942, 516, 130, 40), "pausa"));
+    declarar(r.agregar(widget::BOTON, "Salir", en(1088, 516, 130, 40), "salir"));
 
     r
 };
+
+/// Los números que cambian: los que muestran los medidores con `valor_de`.
+pub const VALORES: &[&str] = &["carga", "vibracion", "alarma", "temp_husillo", "temp_x", "temp_z", "marcha", "refrigerante"];
 
 /// Las funciones del tablero: los destinos de los botones.
 pub const FUNCIONES: &[&str] = &["marcha", "pausa", "salir"];
@@ -202,7 +214,6 @@ pub const TEXTOS: &[&str] = &[
     "rpm",
     "carga",
     "avance",
-    "override",
     "vibracion",
     "vib_estado",
     "temp_husillo",
@@ -400,33 +411,45 @@ impl Tablero {
         self.marcha
     }
 
-    /// Pone al día todos los textos con lo que muestra la máquina ahora.
-    fn mostrar(&self, textos: &mut Textos) {
+    /// Pone al día todos los textos y los números con lo que muestra la máquina ahora.
+    fn mostrar(&self, textos: &mut Textos, valores: &mut Valores) {
         let ms = self.en_marcha_ns / 1_000_000;
         let l = leer(ms);
         let estado = if self.marcha { "EN MARCHA" } else { "EN PAUSA" };
-        // Cada `poner` devuelve false si el texto no existe o no entra: con estos nombres y
-        // estos largos no pasa (lo revisan las pruebas).
+        let marcha = self.marcha as i64;
+        // Cada `poner` devuelve false si el texto o el número no existe, o si el texto no
+        // entra: con estos nombres y estos largos no pasa (lo revisan las pruebas).
         textos.poner("estado", format_args!("{estado}"));
         textos.poner("x", format_args!("{}", Milimetros(l.x_um)));
         textos.poner("y", format_args!("{}", Milimetros(l.y_um)));
         textos.poner("z", format_args!("{}", Milimetros(l.z_um)));
-        textos.poner("rpm", format_args!("{}", Miles(if self.marcha { l.rpm } else { 0 })));
-        textos.poner("carga", format_args!("Carga {} %", if self.marcha { l.carga } else { 0 }));
-        textos.poner("avance", format_args!("{}", Miles(if self.marcha { l.avance } else { 0 })));
-        textos.poner("override", format_args!("Override 100 %"));
-        let vibracion = if self.marcha { l.vibracion_cs } else { 0 };
+        textos.poner("rpm", format_args!("{}", Miles(l.rpm * marcha)));
+        textos.poner("carga", format_args!("{} %", l.carga * marcha));
+        valores.poner("carga", q(l.carga * marcha));
+        textos.poner("avance", format_args!("Avance {} mm/min · override 100 %", Miles(l.avance * marcha)));
+        let vibracion = l.vibracion_cs * marcha;
         textos.poner("vibracion", format_args!("{}", Centesimas(vibracion)));
-        let vib_estado = if vibracion < 250 { "Normal" } else { "Alta: revisar la herramienta" };
+        valores.poner("vibracion", q(vibracion));
+        let alta = vibracion >= VIBRACION_ALTA;
+        let vib_estado = if alta { "Alta: revisar la herramienta" } else { "Normal" };
         textos.poner("vib_estado", format_args!("{vib_estado}"));
+        valores.poner("alarma", q(if alta { 2 } else { 0 }));
         textos.poner("temp_husillo", format_args!("Husillo   {} °C", Decimas(l.temp_husillo_d)));
         textos.poner("temp_x", format_args!("Motor X   {} °C", Decimas(l.temp_x_d)));
         textos.poner("temp_z", format_args!("Motor Z   {} °C", Decimas(l.temp_z_d)));
+        valores.poner("temp_husillo", q(l.temp_husillo_d));
+        valores.poner("temp_x", q(l.temp_x_d));
+        valores.poner("temp_z", q(l.temp_z_d));
+        valores.poner("marcha", q(marcha));
+        valores.poner("refrigerante", q(marcha));
         let numero = (l.linea + 1) * 10;
         textos.poner("linea", format_args!("N{numero:04}  {}", PROGRAMA[l.linea]));
         textos.poner("tiempo", format_args!("Tiempo en marcha  {}", Reloj(ms / 1_000)));
     }
 }
+
+/// Desde cuánto la vibración es alta (centésimas de mm/s): la luz de la alarma se enciende.
+pub const VIBRACION_ALTA: i64 = 250;
 
 impl Default for Tablero {
     fn default() -> Self {
@@ -443,22 +466,26 @@ impl App for Tablero {
         TEXTOS
     }
 
+    fn valores(&self) -> &'static [&'static str] {
+        VALORES
+    }
+
     fn luz(&self) -> Option<Luz> {
         Some(LUZ)
     }
 
-    fn al_tocar(&mut self, funcion: &'static str, textos: &mut Textos) -> Seguir {
+    fn al_tocar(&mut self, funcion: &'static str, textos: &mut Textos, valores: &mut Valores) -> Seguir {
         match funcion {
             "marcha" => self.marcha = true,
             "pausa" => self.marcha = false,
             "salir" => return Seguir::Salir,
             _ => {}
         }
-        self.mostrar(textos);
+        self.mostrar(textos, valores);
         Seguir::Si
     }
 
-    fn al_pasar(&mut self, ns: u64, textos: &mut Textos) {
+    fn al_pasar(&mut self, ns: u64, textos: &mut Textos, valores: &mut Valores) {
         // El tiempo en marcha corre solo en marcha.
         let paso = ns.saturating_sub(self.ultimo_ns);
         self.ultimo_ns = ns;
@@ -472,7 +499,7 @@ impl App for Tablero {
         };
         if toca {
             self.mostrado_ns = Some(ns);
-            self.mostrar(textos);
+            self.mostrar(textos, valores);
         }
     }
 }

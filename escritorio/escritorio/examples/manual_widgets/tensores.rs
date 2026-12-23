@@ -369,12 +369,12 @@ pub fn todas(dir: &str, p: &Paleta, sufijo: &str, f: &Ficha, casos: &[Caso]) {
 }
 
 /// Un caso con su rótulo.
-fn caso(rotulo: &str, f: impl Fn(&Surface, &Paleta) + 'static) -> Caso {
+pub fn caso(rotulo: &str, f: impl Fn(&Surface, &Paleta) + 'static) -> Caso {
     (rotulo.to_string(), Box::new(f))
 }
 
 /// La paleta con el acento verde.
-fn verde(p: &Paleta) -> Paleta {
+pub fn verde(p: &Paleta) -> Paleta {
     Paleta { acento: Rgb::new(40, 170, 90), ..*p }
 }
 

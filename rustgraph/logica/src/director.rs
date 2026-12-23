@@ -157,6 +157,10 @@ pub enum TipoError {
     SinTexto,
     /// La app dio más textos de los que se guardan.
     DemasiadosTextos,
+    /// La app no tiene ese número (`valor_de`; desde la versión 24).
+    SinValor,
+    /// La app dio más números de los que se guardan (desde la versión 24).
+    DemasiadosValores,
     /// La app dio más condiciones de las que entran en la máscara.
     DemasiadasCondiciones,
     /// La app dio más paneles de los que se guardan.
@@ -254,6 +258,11 @@ impl ErrorCarga {
                 sugerir(w, self.sugerencia, "agregá el texto a la app o corregí el nombre")
             }
             TipoError::DemasiadosTextos => write!(w, "la app tiene {t} textos y se guardan {e}; nombrá solo los que se muestran"),
+            TipoError::SinValor => {
+                write!(w, "no hay ningún número «{n}» en la app")?;
+                sugerir(w, self.sugerencia, "agregá el número a los valores de la app o corregí el nombre")
+            }
+            TipoError::DemasiadosValores => write!(w, "la app tiene {t} números y se guardan {e}; nombrá solo los que se muestran"),
             TipoError::DemasiadasCondiciones => write!(w, "la app tiene {t} condiciones y entran {e}; juntá las que van siempre juntas"),
             TipoError::DemasiadosPaneles => write!(w, "la app tiene {t} paneles y se guardan {e}; nombrá solo los que llevan cajas"),
             TipoError::NoEntra => write!(w, "la lista de «{n}» tiene {t} opciones y entran {e} en su lugar (el panel de la caja, la zona del menú contextual); agrandalo o sacá {}", t.saturating_sub(e)),
@@ -1965,7 +1974,9 @@ impl Nombres {
 
 /// El número de `nombre` en `lista` ("" = ninguno). Si no está, el error con el más
 /// parecido.
-fn buscar_nombre(nombre: &'static str, lista: &[&'static str], tipo: TipoError, e: u8) -> Result<u16, ErrorCarga> {
+/// El lugar de `nombre` en `lista` ([`NINGUNO`] si `nombre` es ""); si no está, el error
+/// `tipo` de la entidad `e`, con el nombre más parecido de la lista como sugerencia.
+pub fn buscar_nombre(nombre: &'static str, lista: &[&'static str], tipo: TipoError, e: u8) -> Result<u16, ErrorCarga> {
     if nombre.is_empty() {
         return Ok(NINGUNO);
     }

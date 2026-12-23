@@ -10,6 +10,7 @@ use rustgraph_arranque::Puerta;
 use rustgraph_arranque::Seguir;
 use rustgraph_arranque::TensorWidget;
 use rustgraph_arranque::Textos;
+use rustgraph_arranque::Valores;
 use rustgraph_arranque::LARGO_TEXTO;
 
 use super::*;
@@ -30,11 +31,12 @@ fn carga_sin_errores() {
 #[test]
 fn todos_los_textos_existen_y_entran() {
     let mut textos = Textos::nuevos(TEXTOS).unwrap();
+    let mut valores = Valores::nuevos(VALORES).unwrap();
     let mut app = Tablero::nuevo();
     // Una hora y media de marcha, mirando cada 7 segundos.
     let mut ns = 0;
     while ns < 5_400_000_000_000 {
-        app.al_pasar(ns, &mut textos);
+        app.al_pasar(ns, &mut textos, &mut valores);
         for n in 0..textos.len() {
             let v = textos.valor(n);
             assert!(!v.is_empty(), "el texto {} quedó vacío", TEXTOS[n]);
@@ -47,20 +49,49 @@ fn todos_los_textos_existen_y_entran() {
 #[test]
 fn en_pausa_el_tiempo_no_corre() {
     let mut textos = Textos::nuevos(TEXTOS).unwrap();
+    let mut valores = Valores::nuevos(VALORES).unwrap();
     let mut app = Tablero::nuevo();
-    app.al_pasar(3_000_000_000, &mut textos);
+    app.al_pasar(3_000_000_000, &mut textos, &mut valores);
     let x_en_marcha = textos.valor(1).to_owned();
-    assert_eq!(app.al_tocar("pausa", &mut textos), Seguir::Si);
+    assert_eq!(valores.valor("marcha"), Some(q(1)));
+    assert_eq!(app.al_tocar("pausa", &mut textos, &mut valores), Seguir::Si);
     assert!(!app.en_marcha());
     assert_eq!(textos.valor(0), "EN PAUSA");
     // Pasan diez segundos en pausa: la X no se mueve y el husillo está quieto.
-    app.al_pasar(13_000_000_000, &mut textos);
+    app.al_pasar(13_000_000_000, &mut textos, &mut valores);
     assert_eq!(textos.valor(1), x_en_marcha);
     assert_eq!(textos.valor(4), "0");
+    // En pausa: la luz de marcha apagada, la carga y la vibración en cero.
+    assert_eq!(valores.valor("marcha"), Some(q(0)));
+    assert_eq!(valores.valor("carga"), Some(q(0)));
+    assert_eq!(valores.valor("vibracion"), Some(q(0)));
     // Marcha: sigue desde donde estaba.
-    app.al_tocar("marcha", &mut textos);
+    app.al_tocar("marcha", &mut textos, &mut valores);
     assert_eq!(textos.valor(0), "EN MARCHA");
-    assert_eq!(app.al_tocar("salir", &mut textos), Seguir::Salir);
+    assert_eq!(app.al_tocar("salir", &mut textos, &mut valores), Seguir::Salir);
+}
+
+#[test]
+fn los_numeros_quedan_en_el_rango_de_sus_medidores() {
+    let mut textos = Textos::nuevos(TEXTOS).unwrap();
+    let mut valores = Valores::nuevos(VALORES).unwrap();
+    let mut app = Tablero::nuevo();
+    let mut alarmas = 0;
+    // Una hora y media de marcha, mirando cada 300 ms (la carga cambia cada 300 ms).
+    let mut ns = 0;
+    while ns < 5_400_000_000_000 {
+        app.al_pasar(ns, &mut textos, &mut valores);
+        let v = |n: &str| valores.valor(n).unwrap().piso();
+        assert!((0..=100).contains(&v("carga")), "la carga: {}", v("carga"));
+        assert!((0..=400).contains(&v("vibracion")), "la vibración: {}", v("vibracion"));
+        for t in ["temp_husillo", "temp_x", "temp_z"] {
+            assert!((200..=600).contains(&v(t)), "{t}: {}", v(t));
+        }
+        assert!([0, 2].contains(&v("alarma")));
+        alarmas += (v("alarma") == 2) as u32;
+        ns += 300_000_000;
+    }
+    assert!(alarmas > 0, "la alarma de vibración se enciende alguna vez");
 }
 
 #[test]

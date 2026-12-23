@@ -7,10 +7,13 @@
 //!         ─▶ por cada widget tocado: app.al_tocar("su destino")
 //!         ─▶ Esc sin dueño: salir
 //!
-//!  reloj  ─▶ app.al_pasar(ns)  ─▶ si cambió un texto: se vuelve a dibujar
+//!  reloj  ─▶ app.al_pasar(ns)  ─▶ si cambió un texto o un número: se vuelve a dibujar
+//!
+//!  número ─▶ valores.poner("carga", v) ─▶ cada widget con valor_de("carga") lo muestra
 //! ```
 
 use bus::Evento;
+use motor::q64::Q64;
 use motor::Point2D;
 use rustgraph_aspecto::Paleta;
 use rustgraph_interfaz::capas::dibujar_todos;
@@ -31,6 +34,9 @@ use rustgraph_teclado::Teclado;
 use crate::q;
 use crate::Luz;
 use crate::Textos;
+use crate::Valores;
+use rustgraph_logica::director::buscar_nombre;
+use rustgraph_logica::director::NINGUNO;
 
 /// Lo que responde la app después de tocar un widget.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -47,11 +53,16 @@ pub trait App {
     fn funciones(&self) -> &'static [&'static str];
 
     /// Se tocó un widget: `funcion` es el nombre de su destino. La app puede cambiar sus
-    /// textos y decide si sigue o termina.
-    fn al_tocar(&mut self, funcion: &'static str, textos: &mut Textos) -> Seguir;
+    /// textos y sus números, y decide si sigue o termina.
+    fn al_tocar(&mut self, funcion: &'static str, textos: &mut Textos, valores: &mut Valores) -> Seguir;
 
     /// Los nombres de los textos que cambian (los muestran las etiquetas con `titulo_de`).
     fn textos(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Los nombres de los números que cambian (los muestran los medidores con `valor_de`).
+    fn valores(&self) -> &'static [&'static str] {
         &[]
     }
 
@@ -67,7 +78,7 @@ pub trait App {
 
     /// Pasa el tiempo: se llama en cada vuelta con los nanosegundos desde que arrancó. Lo que
     /// cambia solo (una coordenada, una temperatura) se pone acá.
-    fn al_pasar(&mut self, _ns: u64, _textos: &mut Textos) {}
+    fn al_pasar(&mut self, _ns: u64, _textos: &mut Textos, _valores: &mut Valores) {}
 }
 
 /// La app más simple: una lista de funciones y qué hacer al tocar.
@@ -81,7 +92,7 @@ impl<F: FnMut(&'static str) -> Seguir> App for Simple<F> {
         self.funciones
     }
 
-    fn al_tocar(&mut self, funcion: &'static str, _textos: &mut Textos) -> Seguir {
+    fn al_tocar(&mut self, funcion: &'static str, _textos: &mut Textos, _valores: &mut Valores) -> Seguir {
         (self.al_tocar)(funcion)
     }
 }
@@ -94,6 +105,10 @@ pub struct Puerta<'a, const R: usize, const O: usize> {
     funciones: &'static [&'static str],
     /// Los textos que cambian, con su valor de ahora.
     textos: Textos,
+    /// Los números que cambian, con su valor de ahora.
+    valores: Valores,
+    /// El número que muestra cada widget (su lugar en `valores`; [`NINGUNO`] si ninguno).
+    valor_de: [u16; R],
     /// Los colores de todos los widgets.
     paleta: Paleta,
     /// Dónde está el puntero, en píxeles.
@@ -125,8 +140,18 @@ impl<'a, const R: usize, const O: usize> Puerta<'a, R, O> {
         tensores: &'a mut [TensorWidget],
     ) -> Result<Self, ErrorCarga> {
         let Some(textos) = Textos::nuevos(app.textos()) else {
-            return Err(demasiados_textos(app.textos().len()));
+            return Err(demasiados(TipoError::DemasiadosTextos, app.textos().len(), rustgraph_logica::director::MAX_TEXTOS));
         };
+        let Some(valores) = Valores::nuevos(app.valores()) else {
+            return Err(demasiados(TipoError::DemasiadosValores, app.valores().len(), crate::MAX_VALORES));
+        };
+        // Cada widget con `valor_de`: el número de la app que muestra (si no lo tiene, lo dice).
+        let mut valor_de = [NINGUNO; R];
+        for (e, lugar) in valor_de.iter_mut().enumerate() {
+            if let Some(fila) = relaciones.fila(e as u8) {
+                *lugar = buscar_nombre(fila.valor_de, app.valores(), TipoError::SinValor, e as u8)?;
+            }
+        }
         let datos = Aplicacion {
             funciones: app.funciones(),
             condiciones: &[],
@@ -139,6 +164,8 @@ impl<'a, const R: usize, const O: usize> Puerta<'a, R, O> {
             director,
             funciones: app.funciones(),
             textos,
+            valores,
+            valor_de,
             paleta: app.paleta(),
             puntero: Point2D::new((ancho / 2) as i32, (alto / 2) as i32),
             teclado: Teclado::nuevo(Distribucion::Us),
@@ -178,6 +205,11 @@ impl<'a, const R: usize, const O: usize> Puerta<'a, R, O> {
     /// Los textos de ahora.
     pub fn textos(&self) -> &Textos {
         &self.textos
+    }
+
+    /// Los números de ahora.
+    pub fn valores(&self) -> &Valores {
+        &self.valores
     }
 
     /// El último texto que no entró en su caja, si hubo uno. Lo pregunta y lo olvida.
@@ -222,12 +254,13 @@ impl<'a, const R: usize, const O: usize> Puerta<'a, R, O> {
             let Some(&nombre) = self.funciones.get(numero as usize) else {
                 continue;
             };
-            if app.al_tocar(nombre, &mut self.textos) == Seguir::Salir {
+            if app.al_tocar(nombre, &mut self.textos, &mut self.valores) == Seguir::Salir {
                 seguir = Seguir::Salir;
                 break;
             }
         }
         self.mostrar_textos();
+        self.mostrar_valores();
         if seguir == Seguir::Salir {
             return Seguir::Salir;
         }
@@ -240,11 +273,31 @@ impl<'a, const R: usize, const O: usize> Puerta<'a, R, O> {
         Seguir::Si
     }
 
-    /// Pasa el tiempo: `ns` nanosegundos desde que arrancó. Si la app cambió un texto, se
-    /// vuelve a dibujar.
+    /// Pasa el tiempo: `ns` nanosegundos desde que arrancó. Si la app cambió un texto o un
+    /// número, se vuelve a dibujar.
     pub fn pasar(&mut self, ns: u64, app: &mut impl App) {
-        app.al_pasar(ns, &mut self.textos);
+        app.al_pasar(ns, &mut self.textos, &mut self.valores);
         self.mostrar_textos();
+        self.mostrar_valores();
+    }
+
+    /// Si cambió algún número: se lo pone a cada widget que lo muestra. Si se pasa de su rango,
+    /// queda en la punta (como la aguja de verdad, que no sigue de largo).
+    fn mostrar_valores(&mut self) {
+        let cambios = self.valores.tomar_cambios();
+        if cambios == 0 {
+            return;
+        }
+        for (e, &n) in self.valor_de.iter().enumerate() {
+            if n == NINGUNO || cambios & (1 << n) == 0 {
+                continue;
+            }
+            let Some((min, max)) = self.director.tensor(e as u8).map(|t| t.rango()) else { continue };
+            let v = Q64(self.valores.de(n as usize).0.clamp(min.0, max.0));
+            // Ya revisado al cargar: lleva valor (`valor_de` solo va en esos) y queda en el rango.
+            let _ = self.director.poner_valor(e as u8, v);
+        }
+        self.redibujar = true;
     }
 
     /// Si cambió algún texto: se lo da al director (las cajas que dependen de su ancho se
@@ -305,14 +358,7 @@ fn pintar_luz(s: &Surface, luz: &Luz, fondo: Rgb, ancho: u32, alto: u32) {
     s.iluminar(x, y, color, luz.fuerza, luz.alcance);
 }
 
-/// El error de una app que dio más textos de los que entran.
-fn demasiados_textos(tiene: usize) -> ErrorCarga {
-    ErrorCarga {
-        tipo: TipoError::DemasiadosTextos,
-        entidad: 0,
-        nombre: "",
-        sugerencia: None,
-        tiene,
-        entran: rustgraph_logica::director::MAX_TEXTOS,
-    }
+/// El error de una app que dio más textos o números de los que entran.
+fn demasiados(tipo: TipoError, tiene: usize, entran: usize) -> ErrorCarga {
+    ErrorCarga { tipo, entidad: 0, nombre: "", sugerencia: None, tiene, entran }
 }
