@@ -43,6 +43,8 @@ pub struct MemoriaRelieve<'a> {
     pub trabajo: &'a mut [i64],
     pub huella: &'a mut [Q64],
     pub z: &'a mut [Q64],
+    /// La distancia a la línea del medio (molduras de borde a borde).
+    pub medio: &'a mut [i64],
 }
 
 /// ¿El proceso tiene operaciones de relieve activas?
@@ -78,7 +80,7 @@ pub fn rejilla(caja: (Punto2, Punto2), radio: Q64) -> Result<Rejilla, &'static s
 
 /// Arma la tabla del relieve con `croquis` (los de la cara), en la memoria `m`. `None` si no
 /// hay relieves que valgan.
-pub fn armar<'m>(croquis: &[&Croquis], p: &Proceso, b: &Biblioteca, alturas: &'m mut [Q64], dist: &'m mut [i64], trabajo: &'m mut [i64], imagen: &mut crate::imagen_relieve::CacheImagen) -> Result<Option<Tabla<'m>>, &'static str> {
+pub fn armar<'m>(croquis: &[&Croquis], p: &Proceso, b: &Biblioteca, alturas: &'m mut [Q64], dist: &'m mut [i64], trabajo: &'m mut [i64], medio: &'m mut [i64], imagen: &mut crate::imagen_relieve::CacheImagen) -> Result<Option<Tabla<'m>>, &'static str> {
     let mut caja: Option<(Punto2, Punto2)> = None;
     for c in croquis {
         if let Some((x, y)) = c.caja_relieves() {
@@ -90,7 +92,7 @@ pub fn armar<'m>(croquis: &[&Croquis], p: &Proceso, b: &Biblioteca, alturas: &'m
     }
     let Some(caja) = caja else { return Ok(None) };
     let r = rejilla(caja, radio_mayor(p, b))?;
-    let mut tabla = Tabla::nueva(r, alturas, dist, trabajo).map_err(|_| "no alcanza la memoria del relieve")?;
+    let mut tabla = Tabla::nueva(r, alturas, dist, trabajo).and_then(|t| t.con_medio(medio)).map_err(|_| "no alcanza la memoria del relieve")?;
     for c in croquis {
         let img = if c.hay_imagen() {
             if c.imagen.ruta().is_empty() {

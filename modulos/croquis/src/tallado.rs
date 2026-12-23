@@ -10,6 +10,10 @@
 //! Un contorno «en V» no entra en la tabla: es un tallado en V por la línea del medio (lo hace
 //! su propia operación del CAM); su altura es el tope (0 = el de la operación).
 //!
+//! Las molduras (bocel, media caña, gola, chaflán) siguen el borde con su ancho (sin ancho, de
+//! borde a borde: suben hasta la línea del medio, como un barrido entre dos guías) y las texturas
+//! (estrías, ondas, martelado) se repiten con su paso y su giro: ver `relieve::texturas`.
+//!
 //! Un contorno «imagen» se levanta con la imagen en grises del sketch ([`ImagenCroquis`]: la
 //! ruta del archivo y si va invertida): la imagen, lo más grande que entra en la caja del
 //! contorno sin deformarse, da lo claro de cada punto (blanco = la altura). El croquis guarda
@@ -33,9 +37,32 @@ pub enum TipoForma {
     EnV,
     /// Con la imagen en grises del sketch.
     Imagen,
+    /// Molduras que siguen el borde, de ancho [`Relieve::paso`] (0: de borde a borde, hasta la
+    /// línea del medio).
+    Bocel,
+    MediaCana,
+    Gola,
+    Chaflan,
+    /// Texturas de paso [`Relieve::paso`], giradas [`Relieve::angulo`] grados.
+    Estrias,
+    Ondas,
+    Martelado,
 }
 
-pub const FORMAS: [TipoForma; 5] = [TipoForma::Domo, TipoForma::Plano, TipoForma::Angulo, TipoForma::EnV, TipoForma::Imagen];
+pub const FORMAS: [TipoForma; 12] = [
+    TipoForma::Domo,
+    TipoForma::Plano,
+    TipoForma::Angulo,
+    TipoForma::EnV,
+    TipoForma::Imagen,
+    TipoForma::Bocel,
+    TipoForma::MediaCana,
+    TipoForma::Gola,
+    TipoForma::Chaflan,
+    TipoForma::Estrias,
+    TipoForma::Ondas,
+    TipoForma::Martelado,
+];
 
 impl TipoForma {
     pub fn nombre(self) -> &'static str {
@@ -45,7 +72,22 @@ impl TipoForma {
             TipoForma::Angulo => "en ángulo",
             TipoForma::EnV => "en V",
             TipoForma::Imagen => "imagen",
+            TipoForma::Bocel => "bocel",
+            TipoForma::MediaCana => "media caña",
+            TipoForma::Gola => "gola",
+            TipoForma::Chaflan => "chaflán",
+            TipoForma::Estrias => "estrías",
+            TipoForma::Ondas => "ondas",
+            TipoForma::Martelado => "martelado",
         }
+    }
+    /// ¿Es una moldura (sigue el borde con su ancho)?
+    pub fn es_perfil(self) -> bool {
+        matches!(self, TipoForma::Bocel | TipoForma::MediaCana | TipoForma::Gola | TipoForma::Chaflan)
+    }
+    /// ¿Es una textura (se repite con su paso y su giro)?
+    pub fn es_textura(self) -> bool {
+        matches!(self, TipoForma::Estrias | TipoForma::Ondas | TipoForma::Martelado)
     }
     pub fn clave(self) -> &'static str {
         match self {
@@ -54,6 +96,13 @@ impl TipoForma {
             TipoForma::Angulo => "angulo",
             TipoForma::EnV => "en_v",
             TipoForma::Imagen => "imagen",
+            TipoForma::Bocel => "bocel",
+            TipoForma::MediaCana => "media_cana",
+            TipoForma::Gola => "gola",
+            TipoForma::Chaflan => "chaflan",
+            TipoForma::Estrias => "estrias",
+            TipoForma::Ondas => "ondas",
+            TipoForma::Martelado => "martelado",
         }
     }
     pub fn de_clave(c: &str) -> Option<TipoForma> {
@@ -106,8 +155,11 @@ pub struct Relieve {
     pub altura: Q64,
     /// A qué altura arranca en su borde (mm).
     pub base: Q64,
-    /// Solo en ángulo: grados desde la horizontal (0 < a < 90).
+    /// En ángulo: grados desde la horizontal (0 < a < 90). En una textura: su giro (grados).
     pub angulo: Q64,
+    /// El ancho de una moldura (0: de borde a borde) o el paso de una textura (mm, > 0); 0 en
+    /// las demás.
+    pub paso: Q64,
 }
 
 impl Relieve {
@@ -120,6 +172,13 @@ impl Relieve {
                 TipoForma::Plano | TipoForma::EnV => relieve::Forma::Plano,
                 TipoForma::Angulo => relieve::Forma::Angulo(self.angulo),
                 TipoForma::Imagen => relieve::Forma::Imagen,
+                TipoForma::Bocel => relieve::Forma::Perfil(relieve::texturas::Perfil::Bocel, self.paso),
+                TipoForma::MediaCana => relieve::Forma::Perfil(relieve::texturas::Perfil::MediaCana, self.paso),
+                TipoForma::Gola => relieve::Forma::Perfil(relieve::texturas::Perfil::Gola, self.paso),
+                TipoForma::Chaflan => relieve::Forma::Perfil(relieve::texturas::Perfil::Chaflan, self.paso),
+                TipoForma::Estrias => relieve::Forma::Textura(relieve::texturas::Textura::Estrias, self.paso, self.angulo),
+                TipoForma::Ondas => relieve::Forma::Textura(relieve::texturas::Textura::Ondas, self.paso, self.angulo),
+                TipoForma::Martelado => relieve::Forma::Textura(relieve::texturas::Textura::Martelado, self.paso, self.angulo),
             },
             altura: self.altura,
             base: self.base,
@@ -140,6 +199,10 @@ impl Relieve {
         if self.forma == TipoForma::Angulo && (self.angulo <= Q64::CERO || self.angulo >= Q64::de_entero(90)) {
             return Err(ErrorRelieveCroquis::Angulo);
         }
+        // Una moldura sin ancho va de borde a borde; una textura sin paso no se puede.
+        if (self.forma.es_perfil() && self.paso < Q64::CERO) || (self.forma.es_textura() && self.paso <= Q64::CERO) {
+            return Err(ErrorRelieveCroquis::Paso);
+        }
         Ok(())
     }
 }
@@ -152,6 +215,8 @@ pub enum ErrorRelieveCroquis {
     Angulo,
     /// La ruta de la imagen está vacía, es muy larga, no es texto o tiene un salto de línea.
     Ruta,
+    /// Una textura sin paso o una moldura de ancho negativo.
+    Paso,
 }
 
 /// Lo más largo de la ruta de la imagen (bytes).
@@ -193,6 +258,7 @@ impl fmt::Display for ErrorRelieveCroquis {
             ErrorRelieveCroquis::Altura => "la altura del relieve no puede ser negativa",
             ErrorRelieveCroquis::Angulo => "el ángulo tiene que ser mayor que 0° y menor que 90°",
             ErrorRelieveCroquis::Ruta => "la ruta de la imagen no vale (vacía o de más de 255 letras)",
+            ErrorRelieveCroquis::Paso => "la textura necesita su paso (mm, mayor que 0) y el ancho de la moldura no puede ser negativo",
         })
     }
 }
@@ -367,7 +433,7 @@ mod tests {
     use crate::pruebas::{croquis, pt, q};
     use std::vec;
 
-    pub(crate) const DOMO: Relieve = Relieve { semilla: 0, forma: TipoForma::Domo, mezcla: MezclaRelieve::Mayor, viva: true, altura: Q64::de_entero(5), base: Q64::CERO, angulo: Q64::CERO };
+    pub(crate) const DOMO: Relieve = Relieve { semilla: 0, forma: TipoForma::Domo, mezcla: MezclaRelieve::Mayor, viva: true, altura: Q64::de_entero(5), base: Q64::CERO, angulo: Q64::CERO, paso: Q64::CERO };
 
     #[test]
     fn poner_cambiar_quitar_y_armar() {

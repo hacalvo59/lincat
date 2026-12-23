@@ -1007,7 +1007,7 @@ impl<'a> Diseno<'a> {
                     }
                     let r = c.relieves[i];
                     h.u64(r.forma as u64 | (r.mezcla as u64) << 8 | (n as u64) << 16);
-                    for v in [r.altura, r.base, r.angulo] {
+                    for v in [r.altura, r.base, r.angulo, r.paso] {
                         h.q64(v);
                     }
                     for p in &pol[..n] {

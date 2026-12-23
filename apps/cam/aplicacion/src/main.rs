@@ -264,6 +264,7 @@ fn run() -> i32 {
                 trabajo: reservar::<i64>(cam::tallado::LARGO_TRABAJO)?,
                 huella: reservar::<motor::q64::Q64>(cam::tallado::LARGO_HUELLA)?,
                 z: reservar::<motor::q64::Q64>(cam::tallado::CELDAS)?,
+                medio: reservar::<i64>(cam::tallado::CELDAS)?,
             },
             en_v: cam::tallado::MemoriaV {
                 dist: reservar::<i64>(cam::tallado::CELDAS)?,

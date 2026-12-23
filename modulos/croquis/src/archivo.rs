@@ -170,7 +170,11 @@ pub fn escribir(c: &Croquis, mut salida: impl FnMut(&[u8])) {
         if !x.viva {
             continue;
         }
-        emitir(format_args!("relieve {} {} {} {} {} {}", x.semilla, x.forma.clave(), x.mezcla.clave(), Num(x.altura), Num(x.base), Num(x.angulo)));
+        if x.paso != Q64::CERO {
+            emitir(format_args!("relieve {} {} {} {} {} {} {}", x.semilla, x.forma.clave(), x.mezcla.clave(), Num(x.altura), Num(x.base), Num(x.angulo), Num(x.paso)));
+        } else {
+            emitir(format_args!("relieve {} {} {} {} {} {}", x.semilla, x.forma.clave(), x.mezcla.clave(), Num(x.altura), Num(x.base), Num(x.angulo)));
+        }
     }
     if !c.imagen.ruta().is_empty() {
         emitir(format_args!("imagen {} = {}", if c.imagen.invertir { "invertida" } else { "normal" }, c.imagen.ruta()));
@@ -430,10 +434,13 @@ fn leer_en(texto: &[u8], c: &mut Croquis) -> Result<(), ErrorArchivo> {
                 let forma = TipoForma::de_clave(w.palabra()?).ok_or_else(|| w.err("forma de relieve desconocida"))?;
                 let mezcla = MezclaRelieve::de_clave(w.palabra()?).ok_or_else(|| w.err("mezcla de relieve desconocida"))?;
                 let (altura, base, angulo) = (w.num()?, w.num()?, w.num()?);
-                let r = Relieve { semilla, forma, mezcla, viva: true, altura, base, angulo };
+                // El paso (molduras y texturas) es optativo: los archivos de antes no lo tienen.
+                let paso = if w.it.clone().next().is_some() { w.num()? } else { Q64::CERO };
+                let r = Relieve { semilla, forma, mezcla, viva: true, altura, base, angulo, paso };
                 if let Err(e) = r.validar() {
                     return Err(w.err(match e {
                         crate::tallado::ErrorRelieveCroquis::Angulo => "el ángulo del relieve tiene que ser mayor que 0° y menor que 90°",
+                        crate::tallado::ErrorRelieveCroquis::Paso => "la textura del relieve necesita su paso",
                         _ => "la altura del relieve no puede ser negativa",
                     }));
                 }
@@ -581,7 +588,7 @@ mod tests {
         let c = croquis();
         let cc = c.agregar_punto(pt(0, 0)).unwrap();
         let k = c.agregar_circulo(cc, q(10), 0).unwrap();
-        let r = Relieve { semilla: 0, forma: TipoForma::Angulo, mezcla: MezclaRelieve::Restar, viva: true, altura: q(3), base: Q64::de_fraccion(1, 2), angulo: q(30) };
+        let r = Relieve { semilla: 0, forma: TipoForma::Angulo, mezcla: MezclaRelieve::Restar, viva: true, altura: q(3), base: Q64::de_fraccion(1, 2), angulo: q(30), paso: Q64::CERO };
         c.poner_relieve(k, r).unwrap();
         let texto = a_texto(c);
         assert!(texto.contains("relieve 0 angulo restar 3 0.5 30\n"), "{texto}");
@@ -593,6 +600,31 @@ mod tests {
         assert!(e.motivo.contains("ángulo"), "{e}");
         let e = leer(b"croquis 1\npunto 0 0 0\ncirculo 0 0 5 capa 0\nrelieve 0 cono sumar 1 0 0\n", c2).unwrap_err();
         assert!(e.motivo.contains("forma"), "{e}");
+    }
+
+    #[test]
+    fn molduras_y_texturas_en_el_archivo() {
+        let c = croquis();
+        let cc = c.agregar_punto(pt(0, 0)).unwrap();
+        let k = c.agregar_circulo(cc, q(10), 0).unwrap();
+        let r = Relieve { semilla: 0, forma: TipoForma::Estrias, mezcla: MezclaRelieve::Restar, viva: true, altura: q(1), base: Q64::CERO, angulo: q(30), paso: Q64::de_fraccion(5, 2) };
+        c.poner_relieve(k, r).unwrap();
+        let texto = a_texto(c);
+        assert!(texto.contains("relieve 0 estrias restar 1 0 30 2.5\n"), "{texto}");
+        let c2 = croquis();
+        leer(texto.as_bytes(), c2).unwrap();
+        assert_eq!(c2.relieves[0], c.relieves[0]);
+        assert_eq!(a_texto(c2), texto);
+        // Sin paso, una textura no vale (una moldura sí: de borde a borde); los relieves de antes
+        // (sin el número) siguen leyéndose.
+        let e = leer(b"croquis 1\npunto 0 0 0\ncirculo 0 0 5 capa 0\nrelieve 0 ondas sumar 1 0 0\n", c2).unwrap_err();
+        assert!(e.motivo.contains("paso"), "{e}");
+        leer(b"croquis 1\npunto 0 0 0\ncirculo 0 0 5 capa 0\nrelieve 0 bocel sumar 1 0 0\n", c2).unwrap();
+        leer(b"croquis 1\npunto 0 0 0\ncirculo 0 0 5 capa 0\nrelieve 0 domo sumar 1 0 0\n", c2).unwrap();
+        assert_eq!(c2.relieves[0].paso, Q64::CERO);
+        for f in crate::tallado::FORMAS {
+            assert_eq!(TipoForma::de_clave(f.clave()), Some(f));
+        }
     }
 
     #[test]

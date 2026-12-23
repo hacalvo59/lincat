@@ -68,6 +68,7 @@ fn memoria() -> Memoria<'static> {
             trabajo: reserva(vec![0i64; crate::tallado::LARGO_TRABAJO]),
             huella: q64_en_cero(crate::tallado::LARGO_HUELLA),
             z: q64_en_cero(crate::tallado::CELDAS),
+            medio: reserva(vec![0i64; crate::tallado::CELDAS]),
         },
         en_v: crate::tallado::MemoriaV {
             dist: reserva(vec![0i64; crate::tallado::CELDAS]),
@@ -6975,4 +6976,85 @@ fn contornos_de_una_imagen_al_sketch() {
         a.dibujar(&pant.s(), 0);
         rustgraph_png::guardar_surface_png(&format!("{dir}/contornos_imagen.png"), &pant.s()).ok();
     }
+}
+
+#[test]
+fn molduras_y_texturas_de_punta_a_punta() {
+    // Un panel levantado de 100 × 60 sobre un bloque de 120 × 80 × 20: alrededor un fondo
+    // plano (de 112 × 72), el panel con bocel de 3 de alto y 8 de ancho en el borde, y en un
+    // círculo del medio estrías de 1 de hondo y paso 4 restadas.
+    let mut a = app_trabajo(120, 80, 20);
+    let mut pant = Pantalla_::nueva();
+    assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
+    let fondo = rect_en_sketch(&mut a, 4, 4, 116, 76);
+    let panel = rect_en_sketch(&mut a, 10, 10, 110, 70);
+    let medio = circulo_en_sketch(&mut a, 60, 40, 15);
+    let relieve = |a: &mut App, e: u16, t: &str| {
+        a.diseno.elegir_varios(&[crate::diseno::Sel::Entidad(e)]);
+        assert!(a.diseno.aplicar_relieve(t), "{t}: {}", a.diseno.aviso());
+    };
+    relieve(&mut a, fondo, "0 plano");
+    relieve(&mut a, panel, "3 bocel 8 sumar");
+    // Sin el paso, lo dice y no cambia nada.
+    a.diseno.elegir_varios(&[crate::diseno::Sel::Entidad(medio)]);
+    assert!(!a.diseno.aplicar_relieve("1 estrías restar"));
+    assert!(a.diseno.aviso().contains("paso"), "{}", a.diseno.aviso());
+    relieve(&mut a, medio, "1 estrías 4 restar");
+    assert_eq!(a.diseno.croquis.n_relieves, 3);
+    tecla(&mut a, codigo::ESC);
+    a.ejecutar(id::MECANIZAR);
+    a.modal = Modal::Ninguno;
+    assert_eq!(a.proceso.operaciones.iter().filter(|o| o.tipo == cam_biblioteca::proceso::TipoOperacion::Relieve).count(), 2);
+    assert!(a.generar_programa(), "{:?}", a.texto_modal());
+    a.modal = Modal::Ninguno;
+    a.ejecutar(id::VERIFICAR);
+    let ch = a.sim.choques();
+    assert_eq!((ch.rapidos, ch.mordidas), (0, 0), "{ch:?}");
+    let z = |x: f64, y: f64| a.sim.altura(x, y).unwrap();
+    // Lo alto del panel toca la superficie; el bocel baja hacia el borde.
+    assert!(z(30.0, 40.0).abs() < 0.3, "lo plano del panel: {}", z(30.0, 40.0));
+    let bocel = 3.0 * (1.0 - 0.25f64).sqrt() - 3.0;
+    assert!((z(14.0, 40.0) - bocel).abs() < 0.3, "a medio bocel: {} contra {bocel}", z(14.0, 40.0));
+    assert!(z(10.5, 40.0) < -1.0, "junto al borde, abajo: {}", z(10.5, 40.0));
+    assert!((z(7.0, 40.0) + 3.0).abs() < 0.3, "el fondo alrededor: {}", z(7.0, 40.0));
+    // Las estrías: el fondo de una ranura a 1 y la cresta entre dos casi arriba.
+    assert!((z(62.0, 40.0) + 1.0).abs() < 0.3, "el fondo de la ranura: {}", z(62.0, 40.0));
+    assert!(z(60.0, 40.0) > -0.4, "la cresta: {}", z(60.0, 40.0));
+    assert!(z(2.0, 2.0).abs() < 0.01, "afuera del fondo, sin tocar");
+    if let Ok(dir) = std::env::var("CAPTURAS") {
+        a.vista.camara.isometrica();
+        a.dibujar(&pant.s(), 0);
+        rustgraph_png::guardar_surface_png(&format!("{dir}/molduras_texturas.png"), &pant.s()).ok();
+    }
+}
+
+#[test]
+fn moldura_de_borde_a_borde() {
+    // Una cuña de 80 de largo que se abre de 12 a 32 (como una hoja o el trazo de una letra), con
+    // bocel de 3 de borde a borde sobre un fondo plano: el lomo toca la superficie en la punta
+    // angosta y en la ancha.
+    let mut a = app_trabajo(120, 80, 20);
+    assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
+    let fondo = rect_en_sketch(&mut a, 5, 5, 115, 75);
+    let c = &mut *a.diseno.croquis;
+    let p = [(20, 34), (100, 24), (100, 56), (20, 46)].map(|(x, y)| c.agregar_punto(Punto2::de_enteros(x, y)).unwrap());
+    let cuna: Vec<u16> = (0..4).map(|k| c.agregar_linea(p[k], p[(k + 1) % 4], 0).unwrap()).collect();
+    for (e, t) in [(fondo, "0 plano"), (cuna[0], "3 bocel sumar")] {
+        a.diseno.elegir_varios(&[crate::diseno::Sel::Entidad(e)]);
+        assert!(a.diseno.aplicar_relieve(t), "{t}: {}", a.diseno.aviso());
+    }
+    assert_eq!(a.diseno.croquis.relieves[1].paso, Q64::CERO);
+    tecla(&mut a, codigo::ESC);
+    a.ejecutar(id::MECANIZAR);
+    a.modal = Modal::Ninguno;
+    assert!(a.generar_programa(), "{:?}", a.texto_modal());
+    a.modal = Modal::Ninguno;
+    a.ejecutar(id::VERIFICAR);
+    let ch = a.sim.choques();
+    assert_eq!((ch.rapidos, ch.mordidas), (0, 0), "{ch:?}");
+    let z = |x: f64, y: f64| a.sim.altura(x, y).unwrap();
+    for x in [30.0, 60.0, 90.0] {
+        assert!(z(x, 40.0) > -0.5, "el lomo en x = {x}: {}", z(x, 40.0));
+    }
+    assert!((z(10.0, 40.0) + 3.0).abs() < 0.3, "el fondo: {}", z(10.0, 40.0));
 }

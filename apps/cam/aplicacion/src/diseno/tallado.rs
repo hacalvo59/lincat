@@ -7,6 +7,11 @@
 //!
 //! «imagen» (o «foto») levanta el contorno con la imagen en grises del sketch (se elige con el
 //! botón Imagen); «invertida» la da vuelta (lo oscuro, alto) y «normal» la deja derecha.
+//!
+//! Las molduras siguen el borde con su ancho (el número de después): «3 bocel 10», «2 media caña
+//! 6», «4 gola 12», «2 chaflán 5»; sin ancho (o con 0) van de borde a borde, hasta la línea del
+//! medio: «3 bocel». Las texturas se repiten con su paso y su giro: «1 estrías 5»,
+//! «0,5 ondas 8 giro 45», «0,4 martelado 4».
 
 use croquis::tallado::{MezclaRelieve, Relieve, TipoForma};
 use crate::config::TextoFijo;
@@ -17,6 +22,10 @@ pub fn leer(t: &str, base: Relieve) -> Result<Relieve, &'static str> {
     let mut r = base;
     let mut altura = false;
     let mut en_v = false;
+    // El número de después de una moldura o una textura, y el giro.
+    let mut paso: Option<Q64> = None;
+    let mut giro: Option<Q64> = None;
+    let mut angulo_dado = false;
     let mut palabras = t.split(|c: char| c.is_whitespace()).filter(|p| !p.is_empty()).peekable();
     let numero = |p: &str| {
         let mut b = [0u8; 32];
@@ -56,12 +65,38 @@ pub fn leer(t: &str, base: Relieve) -> Result<Relieve, &'static str> {
                 r.forma = TipoForma::Angulo;
                 if let Some(v) = palabras.peek().and_then(|q| numero(q)) {
                     r.angulo = v;
+                    angulo_dado = true;
                     palabras.next();
                 }
-                if r.angulo <= Q64::CERO {
-                    r.angulo = Q64::de_entero(45);
+            }
+            "bocel" | "media" | "caña" | "cana" | "mediacaña" | "gola" | "talón" | "talon" | "chaflán" | "chaflan" | "estrías" | "estrias" | "estría" | "estria" | "ondas" | "onda" | "martelado" | "martillado" => {
+                // «media caña»: el «caña» que sigue es parte del nombre.
+                if pal == "media" {
+                    match palabras.peek() {
+                        Some(q) if q.eq_ignore_ascii_case("caña") || q.eq_ignore_ascii_case("cana") => {
+                            palabras.next();
+                        }
+                        _ => return Err("¿media caña? Escribí «media caña» y su ancho"),
+                    }
+                }
+                r.forma = match pal {
+                    "bocel" => TipoForma::Bocel,
+                    "gola" | "talón" | "talon" => TipoForma::Gola,
+                    "chaflán" | "chaflan" => TipoForma::Chaflan,
+                    "estrías" | "estrias" | "estría" | "estria" => TipoForma::Estrias,
+                    "ondas" | "onda" => TipoForma::Ondas,
+                    "martelado" | "martillado" => TipoForma::Martelado,
+                    _ => TipoForma::MediaCana,
+                };
+                if let Some(v) = palabras.peek().and_then(|q| numero(q)) {
+                    paso = Some(v);
+                    palabras.next();
                 }
             }
+            "giro" => match palabras.next().and_then(numero) {
+                Some(v) => giro = Some(v),
+                None => return Err("tras «giro» van los grados"),
+            },
             "base" => match palabras.next().and_then(numero) {
                 Some(v) => r.base = v,
                 None => return Err("tras «base» va un número (mm)"),
@@ -70,8 +105,18 @@ pub fn leer(t: &str, base: Relieve) -> Result<Relieve, &'static str> {
             "restar" | "resta" | "tallar" => r.mezcla = MezclaRelieve::Restar,
             "mayor" | "alta" | "alto" => r.mezcla = MezclaRelieve::Mayor,
             "menor" | "baja" | "bajo" => r.mezcla = MezclaRelieve::Menor,
-            _ => return Err("no se entiende: escribí la altura y, si querés, domo, plano, ángulo N o imagen; sumar, restar, mayor o menor; base N (o «v» para el tallado en V)"),
+            _ => return Err("no se entiende: escribí la altura y, si querés, domo, plano, ángulo N, imagen, bocel N, media caña N, gola N, chaflán N, estrías N, ondas N o martelado N; sumar, restar, mayor o menor; base N (o «v»)"),
         }
+    }
+    // El ancho y el giro: lo dicho, o lo de antes si era de la misma clase; si no, nada.
+    let misma_clase = (r.forma.es_perfil() && base.forma.es_perfil()) || (r.forma.es_textura() && base.forma.es_textura());
+    r.paso = if r.forma.es_perfil() || r.forma.es_textura() { paso.unwrap_or(if misma_clase { base.paso } else { Q64::CERO }) } else { Q64::CERO };
+    if r.forma.es_textura() {
+        r.angulo = giro.unwrap_or(if misma_clase { base.angulo } else { Q64::CERO });
+    } else if r.forma == TipoForma::Angulo && !angulo_dado && (base.forma != TipoForma::Angulo || r.angulo <= Q64::CERO) {
+        r.angulo = Q64::de_entero(45);
+    } else if giro.is_some() {
+        return Err("el giro es de las texturas (estrías, ondas, martelado)");
     }
     // En V sin número: sin tope propio (el de la operación).
     if en_v && !altura {
@@ -82,6 +127,7 @@ pub fn leer(t: &str, base: Relieve) -> Result<Relieve, &'static str> {
     }
     r.validar().map_err(|e| match e {
         croquis::tallado::ErrorRelieveCroquis::Angulo => "el ángulo tiene que ser mayor que 0° y menor que 90°",
+        croquis::tallado::ErrorRelieveCroquis::Paso => "la textura necesita su paso, el número de después («1 estrías 5»)",
         _ => "la altura no puede ser negativa",
     })?;
     Ok(r)
@@ -139,6 +185,19 @@ pub fn texto(r: &Relieve) -> TextoFijo<64> {
         }
         TipoForma::Imagen => t.agregar("imagen"),
         TipoForma::EnV => {}
+        f => {
+            // Molduras y texturas: el nombre, el ancho o el paso y, si hay, el giro.
+            t.agregar(f.nombre());
+            // Una moldura sin ancho va de borde a borde: sin número.
+            if r.paso != Q64::CERO {
+                t.agregar(" ");
+                t.agregar(r.paso.escribir_corto(3, &mut b));
+            }
+            if f.es_textura() && r.angulo != Q64::CERO {
+                t.agregar(" giro ");
+                t.agregar(r.angulo.escribir_corto(3, &mut b));
+            }
+        }
     }
     t.agregar(" ");
     t.agregar(r.mezcla.clave());
@@ -153,7 +212,7 @@ pub fn texto(r: &Relieve) -> TextoFijo<64> {
 mod tests {
     use super::*;
 
-    const DE_FABRICA: Relieve = Relieve { semilla: 0, forma: TipoForma::Domo, mezcla: MezclaRelieve::Mayor, viva: true, altura: Q64::de_entero(5), base: Q64::CERO, angulo: Q64::de_entero(45) };
+    const DE_FABRICA: Relieve = Relieve { semilla: 0, forma: TipoForma::Domo, mezcla: MezclaRelieve::Mayor, viva: true, altura: Q64::de_entero(5), base: Q64::CERO, angulo: Q64::de_entero(45), paso: Q64::CERO };
 
     #[test]
     fn leer_y_escribir() {
@@ -179,5 +238,35 @@ mod tests {
         assert_eq!(texto(&v).como_str(), "v 4");
         assert_eq!(leer(texto(&v).como_str(), DE_FABRICA), Ok(v));
         assert_eq!(leer("5 domo", v).map(|r| r.forma), Ok(TipoForma::Domo), "de V a domo");
+    }
+
+    #[test]
+    fn molduras_y_texturas() {
+        let b = leer("3 bocel 10", DE_FABRICA).unwrap();
+        assert_eq!((b.altura, b.forma, b.paso), (Q64::de_entero(3), TipoForma::Bocel, Q64::de_entero(10)));
+        assert_eq!(texto(&b).como_str(), "3 bocel 10 mayor");
+        assert_eq!(leer(texto(&b).como_str(), DE_FABRICA), Ok(b));
+        // De una moldura a otra queda el ancho; a otra clase, hay que decirlo.
+        assert_eq!(leer("Media Caña", b).map(|r| (r.forma, r.paso)), Ok((TipoForma::MediaCana, Q64::de_entero(10))));
+        assert_eq!(leer("gola 8", b).map(|r| (r.forma, r.paso)), Ok((TipoForma::Gola, Q64::de_entero(8))));
+        // Sin ancho: de borde a borde.
+        let c = leer("2 chaflán", DE_FABRICA).unwrap();
+        assert_eq!((c.forma, c.paso), (TipoForma::Chaflan, Q64::CERO));
+        assert_eq!(texto(&c).como_str(), "2 chaflán mayor");
+        assert_eq!(leer("bocel 0", b).map(|r| r.paso), Ok(Q64::CERO), "con 0, de borde a borde");
+        assert!(leer("estrías", b).unwrap_err().contains("paso"), "de moldura a textura no queda el ancho");
+        assert!(leer("media 4", DE_FABRICA).is_err());
+        let e = leer("1 estrías 5 giro 30 restar", DE_FABRICA).unwrap();
+        assert_eq!((e.forma, e.paso, e.angulo, e.mezcla), (TipoForma::Estrias, Q64::de_entero(5), Q64::de_entero(30), MezclaRelieve::Restar));
+        assert_eq!(texto(&e).como_str(), "1 estrías 5 giro 30 restar");
+        assert_eq!(leer(texto(&e).como_str(), DE_FABRICA), Ok(e));
+        assert_eq!(leer("ondas", e).map(|r| (r.forma, r.paso, r.angulo)), Ok((TipoForma::Ondas, Q64::de_entero(5), Q64::de_entero(30))));
+        let m = leer("0,4 martelado 4", DE_FABRICA).unwrap();
+        assert_eq!((m.forma, m.angulo), (TipoForma::Martelado, Q64::CERO), "el ángulo de fábrica no pasa a ser giro");
+        assert_eq!(texto(&m).como_str(), "0.4 martelado 4 mayor");
+        assert!(leer("3 domo giro 20", DE_FABRICA).is_err());
+        // De una textura girada a «ángulo» sin número: 45, no el giro.
+        assert_eq!(leer("2 ángulo", e).map(|r| r.angulo), Ok(Q64::de_entero(45)));
+        assert_eq!(leer("5 domo", e).map(|r| r.paso), Ok(Q64::CERO));
     }
 }

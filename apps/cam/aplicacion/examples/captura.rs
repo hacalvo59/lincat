@@ -64,6 +64,7 @@ fn main() {
             trabajo: Vec::leak(vec![0i64; cam::tallado::LARGO_TRABAJO]),
             huella: Vec::leak(vec![motor::q64::Q64::CERO; cam::tallado::LARGO_HUELLA]),
             z: Vec::leak(vec![motor::q64::Q64::CERO; cam::tallado::CELDAS]),
+            medio: Vec::leak(vec![0i64; cam::tallado::CELDAS]),
         },
         en_v: cam::tallado::MemoriaV {
             dist: Vec::leak(vec![0i64; cam::tallado::CELDAS]),

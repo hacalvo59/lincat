@@ -957,7 +957,7 @@ impl<'a> Diseno<'a> {
             altura_texto: Q64::de_entero(10),
             distancia_chaflan: Q64::de_entero(5),
             distancia_equidistancia: Q64::de_entero(5),
-            relieve_ultimo: Relieve { semilla: 0, forma: TipoForma::Domo, mezcla: MezclaRelieve::Mayor, viva: true, altura: Q64::de_entero(5), base: Q64::CERO, angulo: Q64::de_entero(45) },
+            relieve_ultimo: Relieve { semilla: 0, forma: TipoForma::Domo, mezcla: MezclaRelieve::Mayor, viva: true, altura: Q64::de_entero(5), base: Q64::CERO, angulo: Q64::de_entero(45), paso: Q64::CERO },
             distancia_extrusion: Q64::de_entero(18),
             direccion_extrusion: Direccion::Positiva,
             vista3d: false,
@@ -6356,11 +6356,11 @@ impl<'a> Diseno<'a> {
     }
 
     /// Texto del recuadro «Mensaje»: (texto, es error).
-    fn mensaje_comando(&self) -> (TextoFijo<200>, bool) {
+    fn mensaje_comando(&self) -> (TextoFijo<320>, bool) {
         if !self.aviso.esta_vacio() {
             return (TextoFijo::de(self.aviso.como_str()), self.aviso_error);
         }
-        let mut t: TextoFijo<200> = TextoFijo::vacio();
+        let mut t: TextoFijo<320> = TextoFijo::vacio();
         match self.entrada {
             Entrada::Material => t.agregar("Elegí el material y sus medidas (Tab pasa de una a otra). Enter lo aplica: los sketchs siguen en sus caras."),
             Entrada::Extrusion(tipo) if self.bloque.is_some() => {
@@ -6378,7 +6378,7 @@ impl<'a> Diseno<'a> {
             Entrada::Empalme => t.agregar("Escribí el radio y Enter: se redondean las esquinas elegidas."),
             Entrada::Chaflan => t.agregar("Escribí la distancia y Enter: se cortan las esquinas elegidas."),
             Entrada::Equidistancia => t.agregar("Distancia positiva hacia afuera (o a la izquierda), negativa hacia adentro. Enter aplica."),
-            Entrada::Relieve => t.agregar("Altura (mm) y: domo, plano o ángulo N; sumar, restar, mayor o menor; base N. «0 plano» es un fondo; 0 solo lo quita; «v» talla en V por el medio; «imagen», con la del botón Imagen."),
+            Entrada::Relieve => t.agregar("Altura (mm) y: domo, plano o ángulo N; sumar, restar, mayor o menor; base N. «0 plano» es un fondo; 0 solo lo quita; «v» talla en V por el medio; «imagen», con la del botón Imagen; molduras: «3 bocel 10», media caña, gola, chaflán; texturas: «1 estrías 5 giro 30», ondas, martelado."),
             Entrada::MatrizRect => t.agregar("Escribí «columnas filas dx dy» (mm) y Enter."),
             Entrada::MatrizCirc => t.agregar("Escribí «cantidad [ángulo total]» y Enter."),
             Entrada::Cota(_) => t.agregar("Escribí el valor de la cota y Enter. Esc deja el que tenía."),

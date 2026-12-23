@@ -22,6 +22,7 @@ pub mod en_v;
 pub mod fresa;
 pub mod imagen;
 pub mod pasadas;
+pub mod texturas;
 pub mod vectorizar;
 
 /// Celdas por lado, como mucho (a 0,1 mm, 819 mm).
@@ -134,6 +135,10 @@ pub enum Forma {
     /// Desde una imagen en grises: la base más la altura por lo claro de la imagen (ver
     /// [`Tabla::aplicar_imagen`]).
     Imagen,
+    /// Una moldura que sigue el borde: el perfil sobre el ancho (mm, > 0) y plana más adentro.
+    Perfil(texturas::Perfil, Q64),
+    /// Una textura que se repite: el dibujo, su paso (mm, > 0) y su giro (grados).
+    Textura(texturas::Textura, Q64, Q64),
 }
 
 /// Cómo se junta la forma con lo que ya hay en la tabla.
@@ -167,6 +172,8 @@ pub struct Tabla<'a> {
     alturas: &'a mut [Q64],
     dist: &'a mut [i64],
     trabajo: &'a mut [i64],
+    /// La distancia a la línea del medio (las molduras de borde a borde); sin ella no se puede.
+    medio: Option<&'a mut [i64]>,
 }
 
 impl<'a> Tabla<'a> {
@@ -182,7 +189,17 @@ impl<'a> Tabla<'a> {
         }
         let alturas = &mut alturas[..n];
         alturas.fill(SIN_RELIEVE);
-        Ok(Tabla { rejilla, alturas, dist: &mut dist[..n], trabajo })
+        Ok(Tabla { rejilla, alturas, dist: &mut dist[..n], trabajo, medio: None })
+    }
+
+    /// La memoria para las molduras de borde a borde (una distancia más por celda).
+    pub fn con_medio(mut self, medio: &'a mut [i64]) -> Result<Tabla<'a>, ErrorRelieve> {
+        let n = self.rejilla.celdas();
+        if medio.len() < n {
+            return Err(ErrorRelieve::Memoria);
+        }
+        self.medio = Some(&mut medio[..n]);
+        Ok(self)
     }
 
     /// La altura de la celda (i, j).
@@ -239,17 +256,33 @@ impl<'a> Tabla<'a> {
                 let (s, c) = (a.mul(Q64::PI) / Q64::de_entero(180)).sin_cos();
                 Some(s / c)
             }
+            Forma::Perfil(_, ancho) if ancho < Q64::CERO => return Err(ErrorRelieve::Forma),
+            Forma::Perfil(_, ancho) if ancho == Q64::CERO && self.medio.is_none() => return Err(ErrorRelieve::Memoria),
             _ => None,
+        };
+        let patron = match f.forma {
+            Forma::Textura(t, paso, giro) => Some(texturas::Patron::nuevo(t, paso, giro).ok_or(ErrorRelieve::Forma)?),
+            _ => None,
+        };
+        let inv_ancho = match f.forma {
+            Forma::Perfil(_, ancho) => Q64::UNO / ancho,
+            _ => Q64::CERO,
         };
         let adentro = self.marcar(poligono)?;
         if adentro == 0 {
             return Ok(0);
         }
         let r = self.rejilla;
-        // La imagen no mira el borde: no hace falta medir.
+        // La imagen y las texturas no miran el borde: no hace falta medir.
         let inv = img.map(|i| Q64::UNO / i.lado);
-        if img.is_none() {
+        let mide = img.is_none() && patron.is_none();
+        if mide {
             self.distancias();
+        }
+        // De borde a borde: la moldura sube hasta la línea del medio, esté donde esté.
+        let a_lo_ancho = matches!(f.forma, Forma::Perfil(_, ancho) if ancho == Q64::CERO);
+        if a_lo_ancho {
+            self.medir_medio();
         }
         // La distancia al borde de una celda de adentro: la de su centro al centro de afuera
         // más cercano, menos media celda (el borde pasa entre los dos).
@@ -260,7 +293,7 @@ impl<'a> Tabla<'a> {
             if d2 == 0 {
                 continue;
             }
-            let d = if img.is_none() { distancia(d2) } else { Q64::CERO };
+            let d = if mide { distancia(d2) } else { Q64::CERO };
             let h = match f.forma {
                 Forma::Plano => f.altura,
                 Forma::Imagen => match (img, inv) {
@@ -268,6 +301,15 @@ impl<'a> Tabla<'a> {
                     _ => Q64::CERO,
                 },
                 Forma::Angulo(_) => pendiente.map_or(f.altura, |p| d.mul(p).min(f.altura)),
+                Forma::Perfil(p, _) if a_lo_ancho => {
+                    // La fracción del camino del borde a la línea del medio.
+                    let m = self.medio.as_deref().map_or(0, |m| m[k]);
+                    let dm = Q64::de_entero(m).raiz().mul(r.paso);
+                    let u = if d + dm > Q64::CERO { d / (d + dm) } else { Q64::UNO };
+                    f.altura.mul(p.nivel(u))
+                }
+                Forma::Perfil(p, _) => f.altura.mul(p.nivel(d.mul(inv_ancho))),
+                Forma::Textura(..) => patron.map_or(Q64::CERO, |p| f.altura.mul(p.nivel(r.centro(k % r.nx, k / r.nx)))),
                 Forma::Domo => {
                     if mayor <= Q64::CERO {
                         f.altura
@@ -294,6 +336,56 @@ impl<'a> Tabla<'a> {
         Ok(adentro)
     }
 
+    /// La línea del medio y la distancia² de cada celda a ella, en `medio`. Una celda es del
+    /// medio si ninguna vecina (hasta dos celdas) sube más de 0,8 por cada celda de camino: en
+    /// una ladera siempre hay una que sube casi 1 (la que va hacia el medio), en la cresta de
+    /// una cuña o en la bisectriz de una esquina recta (0,71) no. Lo más hondo siempre es.
+    fn medir_medio(&mut self) {
+        let r = self.rejilla;
+        let Some(medio) = self.medio.as_deref_mut() else { return };
+        let dist = &*self.dist;
+        let mayor = dist.iter().copied().max().unwrap_or(0);
+        let d = |i: isize, j: isize| if i < 0 || j < 0 || i >= r.nx as isize || j >= r.ny as isize { 0 } else { dist[j as usize * r.nx + i as usize] };
+        // (di, dj, largo² del paso): los vecinos hasta dos celdas.
+        const VECINOS: [(isize, isize, i64); 24] = {
+            let mut v = [(0isize, 0isize, 0i64); 24];
+            let mut k = 0;
+            let mut dj = -2;
+            while dj <= 2 {
+                let mut di = -2;
+                while di <= 2 {
+                    if di != 0 || dj != 0 {
+                        v[k] = (di, dj, (di * di + dj * dj) as i64);
+                        k += 1;
+                    }
+                    di += 1;
+                }
+                dj += 1;
+            }
+            v
+        };
+        // Sube más de 0,8 por celda: √b − √c > 0,8·√l ⇔ √b > √c + 0,8·√l (en Q64, una raíz por
+        // vecino solo si hace falta: primero se descarta lo que no sube).
+        let tope = Q64::de_fraccion(4, 5);
+        for j in 0..r.ny {
+            for i in 0..r.nx {
+                let k = j * r.nx + i;
+                let c = dist[k];
+                let (ii, jj) = (i as isize, j as isize);
+                let cresta = c > 0
+                    && (c == mayor || {
+                        let rc = Q64::de_entero(c).raiz();
+                        !VECINOS.iter().any(|&(di, dj, l)| {
+                            let b = d(ii + di, jj + dj);
+                            b > c && Q64::de_entero(b).raiz() > rc + tope.mul(Q64::de_entero(l).raiz())
+                        })
+                    });
+                medio[k] = if cresta { 0 } else { LEJOS };
+            }
+        }
+        transformar(&r, medio, self.trabajo);
+    }
+
     /// Marca las celdas de adentro del polígono (regla par-impar por los centros): `dist` =
     /// LEJOS adentro, 0 afuera. Devuelve cuántas quedaron adentro.
     fn marcar(&mut self, poligono: &[Punto2]) -> Result<usize, ErrorRelieve> {
@@ -307,27 +399,7 @@ impl<'a> Tabla<'a> {
     /// por columnas (la transformada exacta de las parábolas, en enteros).
     fn distancias(&mut self) {
         let r = self.rejilla;
-        let n = r.nx.max(r.ny);
-        let (f, resto) = self.trabajo.split_at_mut(n);
-        let (d, resto) = resto.split_at_mut(n);
-        let (v, resto) = resto.split_at_mut(n);
-        let (zn, resto) = resto.split_at_mut(n + 1);
-        let (zd, arg) = resto.split_at_mut(n + 1);
-        for j in 0..r.ny {
-            let fila = &mut self.dist[j * r.nx..(j + 1) * r.nx];
-            f[..r.nx].copy_from_slice(fila);
-            parabolas(&f[..r.nx], &mut d[..r.nx], v, zn, zd, arg);
-            fila.copy_from_slice(&d[..r.nx]);
-        }
-        for i in 0..r.nx {
-            for j in 0..r.ny {
-                f[j] = self.dist[j * r.nx + i];
-            }
-            parabolas(&f[..r.ny], &mut d[..r.ny], v, zn, zd, arg);
-            for j in 0..r.ny {
-                self.dist[j * r.nx + i] = d[j];
-            }
-        }
+        transformar(&r, self.dist, self.trabajo);
         // Lo que queda fuera de la rejilla cuenta como afuera: la celda de afuera más cercana
         // más allá del borde está derecho hacia él.
         for j in 0..r.ny {
@@ -338,6 +410,32 @@ impl<'a> Tabla<'a> {
                     self.dist[k] = b * b;
                 }
             }
+        }
+    }
+}
+
+/// La transformada de distancia de `buf` en la rejilla: cada celda queda con la distancia² (en
+/// celdas) a la celda en 0 más cercana (las semillas van en 0 y el resto en [`LEJOS`]).
+fn transformar(r: &Rejilla, buf: &mut [i64], trabajo: &mut [i64]) {
+    let n = r.nx.max(r.ny);
+    let (f, resto) = trabajo.split_at_mut(n);
+    let (d, resto) = resto.split_at_mut(n);
+    let (v, resto) = resto.split_at_mut(n);
+    let (zn, resto) = resto.split_at_mut(n + 1);
+    let (zd, arg) = resto.split_at_mut(n + 1);
+    for j in 0..r.ny {
+        let fila = &mut buf[j * r.nx..(j + 1) * r.nx];
+        f[..r.nx].copy_from_slice(fila);
+        parabolas(&f[..r.nx], &mut d[..r.nx], v, zn, zd, arg);
+        fila.copy_from_slice(&d[..r.nx]);
+    }
+    for i in 0..r.nx {
+        for j in 0..r.ny {
+            f[j] = buf[j * r.nx + i];
+        }
+        parabolas(&f[..r.ny], &mut d[..r.ny], v, zn, zd, arg);
+        for j in 0..r.ny {
+            buf[j * r.nx + i] = d[j];
         }
     }
 }

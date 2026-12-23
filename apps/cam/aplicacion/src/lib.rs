@@ -1831,10 +1831,10 @@ impl<'a> App<'a> {
         let decimales = self.config.corte.decimales;
         let corrimiento = proceso.desplazamiento();
         // El relieve de la cara, si la operación es de relieve.
-        let tallado::MemoriaRelieve { alturas, dist, trabajo, huella: huella_fresa, z } = &mut self.relieve;
+        let tallado::MemoriaRelieve { alturas, dist, trabajo, huella: huella_fresa, z, medio } = &mut self.relieve;
         let imagen = &mut self.imagen;
         let tabla = if tallado::usa_relieve(&proceso) {
-            match self.diseno.con_croquis_de_cara(|cs| tallado::armar(cs, &proceso, &biblioteca, alturas, dist, trabajo, imagen)) {
+            match self.diseno.con_croquis_de_cara(|cs| tallado::armar(cs, &proceso, &biblioteca, alturas, dist, trabajo, medio, imagen)) {
                 Ok(Some(t)) => Some(t),
                 Ok(None) => {
                     self.previa.fallo(huella, "La cara no tiene relieve: Tallado → Relieve en un contorno del sketch.");
@@ -2470,10 +2470,10 @@ impl<'a> App<'a> {
         let biblioteca = self.biblioteca;
         let decimales = self.config.corte.decimales;
         // El relieve de la cara (la tabla de alturas), si hay operaciones de relieve.
-        let tallado::MemoriaRelieve { alturas, dist, trabajo, huella: huella_fresa, z } = &mut self.relieve;
+        let tallado::MemoriaRelieve { alturas, dist, trabajo, huella: huella_fresa, z, medio } = &mut self.relieve;
         let imagen = &mut self.imagen;
         let tabla = if tallado::usa_relieve(&proceso) {
-            match self.diseno.con_croquis_de_cara(|cs| tallado::armar(cs, &proceso, &biblioteca, alturas, dist, trabajo, imagen)) {
+            match self.diseno.con_croquis_de_cara(|cs| tallado::armar(cs, &proceso, &biblioteca, alturas, dist, trabajo, medio, imagen)) {
                 Ok(Some(t)) => Some(t),
                 Ok(None) => {
                     self.mensaje("No se pudo generar el G-code", "Hay operaciones de relieve pero la cara no tiene relieve: Tallado → Relieve en un contorno del sketch.", true);
