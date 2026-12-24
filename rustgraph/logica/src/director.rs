@@ -1996,6 +1996,23 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         self.rel.fila(entidad).map(|f| f.widget)
     }
 
+    /// La casilla libre de la capa 0 (la 31) de una entidad: 128 bits que la app usa a su
+    /// medida (por ejemplo, cómo se acomoda el widget cuando cambia su espacio). `false` si no
+    /// existe la entidad.
+    #[must_use = "devuelve false si la entidad no existe"]
+    pub fn poner_libre(&mut self, entidad: u8, bits: u128) -> bool {
+        if entidad as usize >= self.n {
+            return false;
+        }
+        self.tensores.as_mut()[entidad as usize].poner_bits(c0::LIBRE, bits);
+        true
+    }
+
+    /// Lo que guarda la casilla libre de la capa 0 de una entidad.
+    pub fn libre(&self, entidad: u8) -> Option<u128> {
+        self.tensor(entidad).map(|t| t.bits(c0::LIBRE))
+    }
+
     /// El tensor de una entidad (para dibujarlo o leerlo).
     pub fn tensor(&self, entidad: u8) -> Option<&TensorWidget> {
         if (entidad as usize) < self.n { Some(&self.tensores.as_ref()[entidad as usize]) } else { None }
@@ -2191,6 +2208,20 @@ mod tests {
         assert!(!d.tensor(0).unwrap().visible());
         // La vuelta siguiente no repite nada: el aviso duró una vuelta.
         assert_eq!(d.vuelta(&Entrada::en(cx, cy, Suceso::Nada), 0).n, 0);
+    }
+
+    #[test]
+    fn la_casilla_libre_guarda_lo_de_la_app() {
+        let r = ia();
+        let mut ts = tensores();
+        let mut d = Director::cargar(&r, &app(), &mut ts).unwrap();
+        assert_eq!(d.libre(0), Some(0), "nace vacía");
+        let bits = (1u128 << 127) | 0x22_0000_3c03;
+        assert!(d.poner_libre(0, bits));
+        assert_eq!(d.libre(0), Some(bits), "los 128 bits, tal cual");
+        assert_eq!(d.tensor(0).unwrap().bits(c0::LIBRE), bits, "es la casilla 31 de la capa 0");
+        assert!(!d.poner_libre(9, 1), "una entidad que no existe lo dice");
+        assert_eq!(d.libre(9), None);
     }
 
     #[test]
