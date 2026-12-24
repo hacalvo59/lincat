@@ -197,6 +197,8 @@ name = "hola"
 version = "0.1.0"
 dependencies = [
  "rustgraph-arranque",
+ "rustgraph-catalogo",
+ "rustgraph-logica",
  "x11",
 ]
 

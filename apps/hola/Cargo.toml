@@ -17,3 +17,5 @@ bench = false
 
 [dev-dependencies]
 x11 = { path = "../../escritorio/x11" }
+rustgraph-logica = { path = "../../rustgraph/logica" }
+rustgraph-catalogo = { path = "../../rustgraph/catalogo" }
