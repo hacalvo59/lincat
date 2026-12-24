@@ -49,6 +49,7 @@ pub use rustgraph_catalogo::icono;
 pub use rustgraph_catalogo::variante;
 pub use rustgraph_catalogo::widget;
 pub use rustgraph_logica::declarar;
+pub use rustgraph_logica::{Acomodo, Alinear, Direccion, Reparto};
 pub use rustgraph_logica::Esquina;
 pub use rustgraph_logica::Luz;
 pub use rustgraph_logica::LuzQueCorre;

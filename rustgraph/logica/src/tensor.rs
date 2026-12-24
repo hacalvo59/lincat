@@ -72,8 +72,9 @@ pub mod c0 {
     /// Lo que ocupa a la izquierda de cada texto el dibujo de la orden, en píxeles (0 = sin
     /// dibujos). Desde la versión 16.
     pub const IZQUIERDA: u8 = 30;
-    /// Casilla 31: libre.
-    pub const LIBRE: u8 = 31;
+    /// El acomodo: cómo se porta el widget adentro de un contenedor que reparte, y cómo reparte
+    /// si es un contenedor (bits de [`crate::acomodo`]). Desde la versión 26; antes, libre.
+    pub const ACOMODO: u8 = 31;
 }
 
 /// Las casillas de las matrices 1 a 6 (las capas de apariencia).
@@ -596,7 +597,7 @@ mod tests {
     #[test]
     fn el_control_de_la_matriz_0_no_pisa_la_transformacion() {
         assert!(c0::ESCALA < c0::LUGAR_X);
-        assert!(c0::LLAMADA_ALTO < c0::LIBRE && (c0::LIBRE as usize) <= CASILLAS);
+        assert!(c0::IZQUIERDA < c0::ACOMODO && (c0::ACOMODO as usize) < CASILLAS, "el acomodo es la última casilla");
         assert!(cn::ZONA_ALTO < cn::VALOR && cn::MAX < CASILLAS as u8);
     }
 

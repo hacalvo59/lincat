@@ -1258,7 +1258,7 @@ pub const MARGEN_CARTEL: i32 = 16;
 // ── La casilla ──────────────────────────────────────────────────────────────
 
 /// El lado del cuadrito, a lo sumo.
-pub const LADO_CASILLA: u32 = 20;
+pub const LADO_CASILLA: u32 = medida::LADO_CASILLA as u32;
 
 /// La pila de capas del cuadrito, sin marcar o marcado. Sin marcar: el contorno (Borde) y,
 /// con el puntero encima, un relleno suave (Contenido). Marcado: el relleno del acento,
@@ -1298,7 +1298,7 @@ where
         Icono::Marca.dibujar(s, cuadro.x + 2, cuadro.y + 2, lado.saturating_sub(4), p.sobre_acento);
     }
     let ty = r.y + (r.h as i32 - alto_texto() as i32) / 2;
-    dibujar_texto(s, r.x + lado as i32 + 8, ty, d.etiqueta(e).unwrap_or(""), p.texto);
+    dibujar_texto(s, r.x + lado as i32 + medida::ENTRE_CASILLA as i32, ty, d.etiqueta(e).unwrap_or(""), p.texto);
 }
 
 // ── El deslizador ───────────────────────────────────────────────────────────
@@ -1652,8 +1652,8 @@ where
 }
 
 /// El lado del ícono de un botón con ícono, y lo que lo separa del texto.
-pub const LADO_ICONO_BOTON: u32 = 18;
-pub const ENTRE_ICONO_BOTON: u32 = 8;
+pub const LADO_ICONO_BOTON: u32 = medida::LADO_ICONO_BOTON as u32;
+pub const ENTRE_ICONO_BOTON: u32 = medida::ENTRE_ICONO_BOTON as u32;
 
 /// La caja: escondida, una marca chica en el borde que la llama; a la vista, la caja de los
 /// menús con sus renglones y el resaltado sobre el marcado.

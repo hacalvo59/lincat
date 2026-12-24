@@ -1,46 +1,50 @@
-//! La prueba de los tres botones: lo mismo que la fila de GTK de `TMP/gtk/tres_botones.ui`,
-//! armado con lo nuestro. Cada botón guarda en la casilla libre de su capa 0 (la 31) las
-//! propiedades con que se acomoda, con el mismo significado que en GTK: si se estira a lo ancho
-//! y a lo alto, cómo se alinea en su espacio y su mínimo. La fila (pareja, con su separación y
-//! su margen) lee esas casillas y reparte el espacio cada vez que el escritorio lo cambia.
+//! La prueba de los tres botones: lo mismo que la fila de la biblioteca del escritorio de
+//! `TMP/gtk/tres_botones.ui`, armado con lo nuestro. Un panel que reparte en fila pareja (con
+//! su separación y su margen) y tres botones que se estiran: cada uno guarda su acomodo en la
+//! casilla 31 de su capa 0, y el director reparte cada vez que el escritorio cambia el espacio.
 //!
 //! ```text
 //! cargo run --release -p hola --example tres_botones
 //! ```
 //!
-//! Abre a 412 × 58, el tamaño de adentro de la ventana de GTK: ahí los botones tienen que
-//! quedar donde los puso GTK (leído por el canal de accesibilidad: 12/122, 146/121, 279/121).
-//! Con `RUSTGRAPH_SUELTA=1` la fila no es pareja: cada uno toma su mínimo y lo que sobra se
-//! reparte entre los que se estiran (Dos no se estira y queda centrado en su lugar).
+//! Abre a 412 × 64: a lo ancho, los botones quedan donde los puso la biblioteca del escritorio
+//! (leído por el canal de accesibilidad: 12/122, 146/121, 279/121). Con `RUSTGRAPH_SUELTA=1` la
+//! fila no es pareja: cada uno toma su mínimo (su texto) y lo que sobra se reparte entre los que
+//! se estiran (Dos no se estira y queda centrado en su lugar).
 
-#[path = "comun/acomodo.rs"]
-mod acomodo;
-
-use acomodo::{minimo_fila, repartir, Acomodo, Alinear, Fila, NoEntra};
 use rustgraph_arranque::declarar;
 use rustgraph_arranque::q;
 use rustgraph_arranque::widget;
+use rustgraph_arranque::Acomodo;
+use rustgraph_arranque::Alinear;
 use rustgraph_arranque::App;
+use rustgraph_arranque::Direccion;
 use rustgraph_arranque::Lugar;
 use rustgraph_arranque::Puerta;
 use rustgraph_arranque::Relaciones;
+use rustgraph_arranque::Reparto;
 use rustgraph_arranque::Seguir;
 use rustgraph_arranque::TensorWidget;
 use rustgraph_arranque::Textos;
 use rustgraph_arranque::Valores;
+use rustgraph_arranque::Q64;
+use rustgraph_catalogo::capa;
 
-/// Lo de `TMP/gtk/tres_botones.ui`: fila pareja, separación 12, margen 12, y los tres
-/// botones se estiran y llenan. Suelta: la fila no es pareja y Dos no se estira y va al centro.
-fn diseno(suelta: bool) -> (Fila, [Acomodo; 3]) {
-    let boton = Acomodo { estirar_ancho: true, estirar_alto: true, alinear_ancho: Alinear::Llenar, alinear_alto: Alinear::Llenar, minimo: (60, 34) };
-    let mut hijos = [boton; 3];
-    if suelta {
-        hijos[1] = Acomodo { estirar_ancho: false, estirar_alto: false, alinear_ancho: Alinear::Centro, alinear_alto: Alinear::Centro, minimo: (80, 34) };
+const ADENTRO: Lugar = Lugar::Dentro { de: 0, ancho: Q64::CERO, alto: Q64::CERO };
+
+/// La fila y sus tres botones. Suelta: no es pareja, y Dos no se estira y va al centro.
+fn relaciones(suelta: bool, (ancho, alto): (u32, u32)) -> Relaciones<4, 0> {
+    let mut r = Relaciones::nueva();
+    declarar(r.agregar(widget::PANEL, "Fila", Lugar::En([q(0), q(0), q(ancho as i64), q(alto as i64)]), ""));
+    declarar(r.reparto(Reparto { direccion: Direccion::Fila, pareja: !suelta, separacion: 12, margen: 12 }));
+    let llena = Acomodo { estirar_ancho: true, estirar_alto: true, ..Acomodo::QUIETO };
+    let quieto = Acomodo { alinear_ancho: Alinear::Centro, alinear_alto: Alinear::Centro, ..Acomodo::QUIETO };
+    for (k, n) in ["Uno", "Dos", "Tres"].into_iter().enumerate() {
+        declarar(r.agregar(widget::BOTON, n, ADENTRO, "tocar"));
+        declarar(r.acomodo(if suelta && k == 1 { quieto } else { llena }));
     }
-    (Fila { pareja: !suelta, separacion: 12, margen: 12 }, hijos)
+    r
 }
-
-const NOMBRES: [&str; 3] = ["Uno", "Dos", "Tres"];
 
 struct Tres;
 
@@ -54,9 +58,18 @@ impl App for Tres {
     }
 }
 
+/// Dice dónde quedó cada botón.
+fn decir(puerta: &mut Puerta<'_, 4, 0>, (w, h): (u32, u32)) {
+    print!("{w} × {h}:");
+    for (e, n) in [(1u8, "Uno"), (2, "Dos"), (3, "Tres")] {
+        let [x, y, w, h] = puerta.director().lugar(e).expect("existe");
+        print!("  {n} x={x} y={y} {w}×{h}");
+    }
+    println!();
+}
+
 fn main() {
     let suelta = std::env::var_os("RUSTGRAPH_SUELTA").is_some();
-    let (fila, hijos) = diseno(suelta);
     let display = std::env::var("DISPLAY").expect("hace falta un escritorio con X11 (DISPLAY)");
     let mut ruta = [0u8; x11::MAX_RUTA];
     let (largo, numero) = x11::ruta_del_display(display.as_bytes(), &mut ruta).expect("DISPLAY local");
@@ -65,67 +78,47 @@ fn main() {
         .and_then(|a| std::fs::read(a).ok())
         .and_then(|archivo| x11::llave::buscar(&archivo, numero));
     let titulo: &[u8] = if suelta { b"RustGraph: tres botones (suelta)" } else { b"RustGraph: tres botones" };
-    let mut ventana = x11::Ventana::abrir(&ruta[..largo], llave.as_ref(), x11::Clase::Principal { titulo, fijo: false }, 412, 58).expect("abre");
-    let minimo = minimo_fila(&fila, &hijos);
-    ventana.poner_minimo(minimo.0, minimo.1).expect("el mínimo");
-    println!("la fila necesita al menos {} × {}", minimo.0, minimo.1);
+    let mut ventana = x11::Ventana::abrir(&ruta[..largo], llave.as_ref(), x11::Clase::Principal { titulo, fijo: false }, 412, 64).expect("abre");
     let mut app = Tres;
+    let rel = relaciones(suelta, ventana.tamano());
+    let mut tensores: Vec<TensorWidget> = (0..4).map(|_| TensorWidget::nuevo()).collect();
+    let mut puerta = Puerta::nueva(&rel, &app, ventana.tamano(), &mut tensores).expect("carga");
+    // El panel llena la ventana: sin su sombra ni su borde.
+    let _ = puerta.director().encender(0, capa::SOMBRA, false);
+    let _ = puerta.director().encender(0, capa::BORDE, false);
+    let (mw, mh) = puerta.director().minimo(0).expect("existe");
+    ventana.poner_minimo(mw as u32, mh as u32).expect("el mínimo");
+    println!("la fila necesita al menos {mw} × {mh}");
     let inicio = std::time::Instant::now();
-    // Las relaciones: los tres botones, con un lugar que se corrige apenas se reparte.
-    let mut rel: Relaciones<3, 0> = Relaciones::nueva();
-    for n in NOMBRES {
-        declarar(rel.agregar(widget::BOTON, n, Lugar::En([q(0), q(0), q(60), q(34)]), "tocar"));
-    }
+    let mut tamano = (0, 0);
+    let mut de_nuevo = true;
     loop {
-        let tamano = ventana.tamano();
-        let mut tensores: Vec<TensorWidget> = (0..3).map(|_| TensorWidget::nuevo()).collect();
-        let mut puerta = Puerta::nueva(&rel, &app, tamano, &mut tensores).expect("carga");
-        // Cada botón guarda cómo se acomoda en su casilla 31.
-        for (e, h) in hijos.iter().enumerate() {
-            assert!(puerta.director().poner_libre(e as u8, h.bits()), "el botón {e} existe");
-        }
-        // La fila lee las casillas, no el diseño: lo que manda es el tensor.
-        let mut leidos = [hijos[0]; 3];
-        for (e, l) in leidos.iter_mut().enumerate() {
-            *l = Acomodo::de(puerta.director().libre(e as u8).expect("existe"));
-        }
-        let mut lugares = [[0u32; 4]; 3];
-        match repartir(&fila, &leidos, tamano, &mut lugares) {
-            Ok(()) => {
-                print!("{} × {}:", tamano.0, tamano.1);
-                for (e, [x, y, w, h]) in lugares.iter().enumerate() {
-                    print!("  {} x={x} y={y} {w}×{h}", NOMBRES[e]);
-                    let r = [q(*x as i64), q(*y as i64), q(*w as i64), q(*h as i64)];
-                    puerta.director().poner_lugar(e as u8, r).expect("entra");
-                }
-                println!();
+        if tamano != ventana.tamano() {
+            tamano = ventana.tamano();
+            match puerta.director().poner_lugar(0, [q(0), q(0), q(tamano.0 as i64), q(tamano.1 as i64)]) {
+                Ok(()) => decir(&mut puerta, tamano),
+                Err(e) => println!("{} × {}: no entra ({:?})", tamano.0, tamano.1, e.tipo),
             }
-            Err(NoEntra::Espacio(w, h)) => println!("{} × {}: no entran (la fila necesita {w} × {h})", tamano.0, tamano.1),
-            Err(NoEntra::Hijos) => println!("la fila tiene más hijos de los que reparte"),
+            de_nuevo = true;
         }
-        let mut de_nuevo = true;
-        loop {
-            ventana.atender().expect("el escritorio sigue");
-            while let Some(e) = ventana.leer_evento() {
-                puerta.evento(&e, &mut app);
-            }
-            if ventana.pidio_cerrar() {
-                return;
-            }
-            if ventana.tomar_cambio().is_some() {
-                break;
-            }
-            de_nuevo |= ventana.pide_dibujo();
-            puerta.pasar(inicio.elapsed().as_nanos() as u64, &mut app);
-            let lienzo = if puerta.hay_que_dibujar() || de_nuevo { ventana.lienzo() } else { None };
-            let Some(lienzo) = lienzo else {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-                continue;
-            };
-            de_nuevo = false;
-            puerta.dibujar(&lienzo);
-            ventana.presentar().expect("muestra");
+        ventana.atender().expect("el escritorio sigue");
+        while let Some(e) = ventana.leer_evento() {
+            puerta.evento(&e, &mut app);
         }
+        if ventana.pidio_cerrar() {
+            return;
+        }
+        let _ = ventana.tomar_cambio();
+        de_nuevo |= ventana.pide_dibujo();
+        puerta.pasar(inicio.elapsed().as_nanos() as u64, &mut app);
+        let lienzo = if puerta.hay_que_dibujar() || de_nuevo { ventana.lienzo() } else { None };
+        let Some(lienzo) = lienzo else {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            continue;
+        };
+        de_nuevo = false;
+        puerta.dibujar(&lienzo);
+        ventana.presentar().expect("muestra");
     }
 }
 
@@ -134,40 +127,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn queda_igual_que_la_fila_de_gtk() {
-        // Lo que dio GTK a 412 de ancho (leído por el canal de accesibilidad, sin su barra).
-        let (fila, hijos) = diseno(false);
-        let mut l = [[0; 4]; 3];
-        repartir(&fila, &hijos, (412, 58), &mut l).expect("entra");
-        assert_eq!(l, [[12, 12, 122, 34], [146, 12, 121, 34], [279, 12, 121, 34]]);
+    fn queda_igual_que_la_fila_del_escritorio() {
+        let rel = relaciones(false, (412, 64));
+        let mut ts: Vec<TensorWidget> = (0..4).map(|_| TensorWidget::nuevo()).collect();
+        let mut p = Puerta::nueva(&rel, &Tres, (412, 64), &mut ts).expect("carga");
+        let l: Vec<[i64; 4]> = (1..4).map(|e| p.director().lugar(e).unwrap()).collect();
+        assert_eq!(l, [[12, 12, 122, 40], [146, 12, 121, 40], [279, 12, 121, 40]]);
     }
 
     #[test]
-    fn la_casilla_guarda_todo_y_lo_devuelve() {
-        let (_, hijos) = diseno(true);
-        for h in hijos {
-            assert_eq!(Acomodo::de(h.bits()), h);
-            assert!(h.bits() < 1 << 40, "entra en 40 bits");
-        }
-    }
-
-    #[test]
-    fn suelta_reparte_entre_los_que_se_estiran() {
-        let (fila, hijos) = diseno(true);
-        let mut l = [[0; 4]; 3];
-        // 500: espacio 500 − 24 − 24 = 452; mínimos 60 + 80 + 60 = 200; sobran 252, 126 a cada
-        // uno de los que se estiran. Dos queda de 80 en su lugar, centrado a lo alto.
-        repartir(&fila, &hijos, (500, 100), &mut l).expect("entra");
-        assert_eq!(l[0], [12, 12, 186, 76]);
-        assert_eq!(l[1], [210, 33, 80, 34]);
-        assert_eq!(l[2], [302, 12, 186, 76]);
-    }
-
-    #[test]
-    fn si_no_entran_lo_dice() {
-        let (fila, hijos) = diseno(false);
-        let mut l = [[0; 4]; 3];
-        assert_eq!(minimo_fila(&fila, &hijos), (228, 58));
-        assert_eq!(repartir(&fila, &hijos, (227, 58), &mut l), Err(NoEntra::Espacio(228, 58)));
+    fn suelta_dos_queda_al_centro_con_su_minimo() {
+        let rel = relaciones(true, (500, 100));
+        let mut ts: Vec<TensorWidget> = (0..4).map(|_| TensorWidget::nuevo()).collect();
+        let mut p = Puerta::nueva(&rel, &Tres, (500, 100), &mut ts).expect("carga");
+        let (uno, dos, tres) = (p.director().lugar(1).unwrap(), p.director().lugar(2).unwrap(), p.director().lugar(3).unwrap());
+        // Cada uno su mínimo (su texto) más la misma parte de lo que sobra (el píxel suelto, al
+        // primero).
+        let (m1, m3) = (p.director().minimo(1).unwrap().0, p.director().minimo(3).unwrap().0);
+        let extra = (uno[2] - m1) - (tres[2] - m3);
+        assert!(extra == 0 || extra == 1, "los que se estiran reciben la misma parte de lo que sobra: {extra}");
+        assert_eq!(dos[1], 12 + (76 - dos[3]) / 2, "Dos, al centro a lo alto");
+        assert_eq!(tres[0] + tres[2], 500 - 12, "Tres, hasta el margen derecho");
     }
 }

@@ -12,6 +12,7 @@
 //! app al cargar (lo hace el director); acá se revisan los topes, y todo error se dice en
 //! castellano y con cómo arreglarlo.
 
+use crate::acomodo::{Acomodo, Reparto};
 use crate::widgets::{def, Contenedor, DefWidget, Valor};
 use rustgraph_catalogo::widget;
 use motor::q64::Q64;
@@ -104,6 +105,13 @@ pub struct Relacion {
     pub luz_que_corre: Option<crate::LuzQueCorre>,
     /// Con forma de píldora (`r.pildora()`): las puntas son medio círculo.
     pub pildora: bool,
+    /// Cómo se porta adentro de un contenedor que reparte (`r.acomodo(Acomodo { … })`): si se
+    /// estira, cómo se alinea, su mínimo. Desde la versión 26.
+    pub acomodo: Option<Acomodo>,
+    /// Si es un panel o una ventana que reparte su espacio entre lo de adentro
+    /// (`r.reparto(Reparto { … })`): fila o columna, pareja, separación, margen. Desde la
+    /// versión 26.
+    pub reparto: Option<Reparto>,
 }
 
 /// Una sombra elegida por la app: el color, cuánto se ve, cuánto se corre a lo ancho y a lo
@@ -305,6 +313,8 @@ pub enum ErrorRelacion {
     LuzQueCorreFuera,
     /// La luz pide de más: un color o un alcance fuera de lo que entra.
     LuzFuera,
+    /// Reparte su espacio algo que no es un panel ni una ventana (desde la versión 26).
+    NoReparte,
 }
 
 impl ErrorRelacion {
@@ -341,6 +351,7 @@ impl ErrorRelacion {
             ErrorRelacion::SombraFuera => "la sombra pide de más: el color va de 0x000000 a 0xFFFFFF, dx y dy de -32 a 32 píxeles y blur hasta 48; achicá el número",
             ErrorRelacion::NoLlevaLuz => "la luz propia es del panel y de la grilla (los que tienen fondo); ponela en el panel que lo lleva",
             ErrorRelacion::LuzFuera => "la luz pide de más: el color va de 0x000000 a 0xFFFFFF y el alcance de 1 a 4096 píxeles",
+            ErrorRelacion::NoReparte => "solo un panel o una ventana reparten su espacio entre lo que llevan adentro; poné el reparto debajo de uno de ellos",
             ErrorRelacion::PildoraSinBoton => "la forma de píldora es del botón; ponela después de agregar uno",
             ErrorRelacion::NoCorreLuz => "la luz que corre por el borde es del botón, del panel y de la etiqueta; ponela en uno de ellos",
             ErrorRelacion::LuzQueCorreFuera => "la luz que corre pide de más: el color va de 0x000000 a 0xFFFFFF, la fuerza de 1 a 255, la vuelta de 200 a 60000 ms, el largo de 1 a 50 por ciento y el grosor de 1 a 8 píxeles",
@@ -434,7 +445,7 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
             Some(DefWidget { valor: Valor::Fijo { min, max } | Valor::Libre { min, max }, .. }) => (Q64::de_entero(min), Q64::de_entero(max)),
             _ => (Q64::CERO, Q64::CERO),
         };
-        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max, filas: 1, columnas: 1, icono: 0, si: "", activo_si: "", un_clic: false, al: [""; AVISOS_AL], titulo_de: "", iconos: false, ayuda: "", ayuda_de_la_app: false, ver: "", sombra: None, luz: None, valor_de: "", luz_que_corre: None, pildora: false });
+        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max, filas: 1, columnas: 1, icono: 0, si: "", activo_si: "", un_clic: false, al: [""; AVISOS_AL], titulo_de: "", iconos: false, ayuda: "", ayuda_de_la_app: false, ver: "", sombra: None, luz: None, valor_de: "", luz_que_corre: None, pildora: false, acomodo: None, reparto: None });
         self.n += 1;
         Ok((self.n - 1) as u8)
     }
@@ -595,6 +606,36 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
         }
         fila.pildora = true;
         self.filas[self.n - 1] = Some(fila);
+        Ok(())
+    }
+
+    /// Cómo se porta el último widget declarado adentro de un panel o una ventana que reparte:
+    /// `declarar(r.acomodo(Acomodo { estirar_ancho: true, ..Acomodo::QUIETO }))`. Sin acomodo,
+    /// no se estira y llena su parte. Desde la versión 26.
+    pub const fn acomodo(&mut self, a: Acomodo) -> Result<(), ErrorRelacion> {
+        let mut f = match self.ultima() {
+            Ok(f) => f,
+            Err(e) => return Err(e),
+        };
+        f.acomodo = Some(a);
+        self.filas[self.n - 1] = Some(f);
+        Ok(())
+    }
+
+    /// El último panel o ventana declarado reparte su espacio entre lo que lleva adentro
+    /// (`Lugar::Dentro`), en fila o en columna, cada vez que cambia de tamaño:
+    /// `declarar(r.reparto(Reparto { direccion: Direccion::Fila, pareja: true, separacion: 12,
+    /// margen: 12 }))`. Desde la versión 26.
+    pub const fn reparto(&mut self, p: Reparto) -> Result<(), ErrorRelacion> {
+        let mut f = match self.ultima() {
+            Ok(f) => f,
+            Err(e) => return Err(e),
+        };
+        if f.widget != widget::PANEL && f.widget != widget::VENTANA {
+            return Err(ErrorRelacion::NoReparte);
+        }
+        f.reparto = Some(p);
+        self.filas[self.n - 1] = Some(f);
         Ok(())
     }
 

@@ -19,6 +19,7 @@
 //! chico de cualquier pieza); si son muchos, los da quien llama (`&mut [TensorWidget]`, del
 //! tamaño que dice [`bytes_memoria`], pedido por `main`).
 
+use crate::acomodo::{self, Acomodo, Reparto, MAX_HIJOS};
 use crate::entrada::{Entrada, Suceso};
 use crate::funciones::{funcion, Funcion};
 use crate::nodos::{nodo, MAX_FUNCIONES};
@@ -107,6 +108,14 @@ pub mod medida {
     pub const ALTO_AYUDA: i64 = 24;
     /// La ayuda: el texto, a esa distancia del borde de arriba.
     pub const ARRIBA_AYUDA: i64 = 4;
+    /// La casilla: el lado del cuadrito y lo que queda entre él y su texto.
+    pub const LADO_CASILLA: i64 = 20;
+    pub const ENTRE_CASILLA: i64 = 8;
+    /// El botón con ícono: el lado del dibujo y lo que queda entre él y su texto.
+    pub const LADO_ICONO_BOTON: i64 = 18;
+    pub const ENTRE_ICONO_BOTON: i64 = 8;
+    /// El deslizador: el riel más chico que se le deja cuando se acomoda (desde la versión 26).
+    pub const RIEL_MINIMO: i64 = 80;
 }
 
 /// El riel de un deslizador en `lugar`: a la izquierda, con lugar a la derecha para su nombre
@@ -138,14 +147,19 @@ pub fn riel_deslizador(lugar: [Q64; 4], etiqueta: &str, min: Q64, max: Q64, v: u
         let [x, y, w, h] = lugar;
         return [x + Q64::de_entero(medida::RIEL_MARGEN), y, Q64::de_entero((w.piso() - 2 * medida::RIEL_MARGEN).max(0)), h];
     }
+    let [x, y, w, h] = lugar;
+    let ancho = (w.piso() - 2 * medida::RIEL_MARGEN - texto_del_riel(etiqueta, max)).max(0);
+    [x + Q64::de_entero(medida::RIEL_MARGEN), y, Q64::de_entero(ancho), h]
+}
+
+/// Lo que ocupa a la derecha del riel de un deslizador su texto: el nombre (en la fuente normal
+/// o en negrita, la más ancha) y el número más largo (el máximo), con lo que va entre ellos.
+fn texto_del_riel(etiqueta: &str, max: Q64) -> i64 {
     let mut b = [0u8; 20];
     let n = i64_a_dec(max.piso(), &mut b);
     let numero = core::str::from_utf8(&b[..n]).unwrap_or("");
     let nombre = ancho_texto_con(etiqueta, &Fuente::NORMAL).max(ancho_texto_con(etiqueta, &Fuente::NEGRITA)) as i64;
-    let texto = medida::RIEL_TEXTO + nombre + medida::ENTRE_NOMBRE_Y_NUMERO + ancho_texto_con(numero, &Fuente::NORMAL) as i64;
-    let [x, y, w, h] = lugar;
-    let ancho = (w.piso() - 2 * medida::RIEL_MARGEN - texto).max(0);
-    [x + Q64::de_entero(medida::RIEL_MARGEN), y, Q64::de_entero(ancho), h]
+    medida::RIEL_TEXTO + nombre + medida::ENTRE_NOMBRE_Y_NUMERO + ancho_texto_con(numero, &Fuente::NORMAL) as i64
 }
 
 /// Los bytes que tiene que dar quien llama para `n` widgets.
@@ -206,6 +220,10 @@ pub enum TipoError {
     ListaNoEntra,
     /// Un widget no entra adentro de su panel, su ventana o su grilla.
     NoEntraAdentro,
+    /// Lo de adentro de un contenedor que reparte no entra en su espacio (desde la versión 26).
+    NoEntraReparto,
+    /// Un contenedor que reparte lleva más hijos de los que reparte (desde la versión 26).
+    DemasiadosHijos,
     /// Hay más widgets que tensores.
     FaltanTensores,
     /// La app dio más renglones de los que lleva el widget (las pestañas: 64).
@@ -302,6 +320,8 @@ impl ErrorCarga {
             TipoError::DemasiadosPaneles => write!(w, "la app tiene {t} paneles y se guardan {e}; nombrá solo los que llevan cajas"),
             TipoError::NoEntra => write!(w, "la lista de «{n}» tiene {t} opciones y entran {e} en su lugar (el panel de la caja, la zona del menú contextual); agrandalo o sacá {}", t.saturating_sub(e)),
             TipoError::NoEntraAdentro => write!(w, "«{n}» no entra adentro de su contenedor: se pasa {t} píxeles; agrandá el contenedor o achicá lo de adentro"),
+            TipoError::NoEntraReparto => write!(w, "lo de adentro de «{n}» no entra: necesita {t} × {e} píxeles; agrandalo (o poné ese mínimo a la ventana con Director::minimo)"),
+            TipoError::DemasiadosHijos => write!(w, "«{n}» reparte su espacio entre {t} widgets y reparte hasta {e}; agrupalos en otro panel adentro"),
             TipoError::ListaNoEntra => write!(w, "la lista de «{n}» tiene {t} opciones y entran {e} hasta el pie de la pantalla; subila o sacá {}", t.saturating_sub(e)),
             TipoError::MuyAncha => write!(w, "la lista de «{n}» no entra a lo ancho en su lugar (el panel de la caja, la zona del menú contextual); acortá los textos de sus opciones"),
             TipoError::FaltanTensores => write!(w, "hay {t} widgets y diste lugar para {e}; da más lugar (bytes_memoria)"),
@@ -460,6 +480,9 @@ pub struct Director<'a, S, const R: usize, const O: usize> {
     pantalla: [Q64; 2],
     /// Por entidad que apila (panel, ventana): el alto ya ocupado adentro, al colocar.
     apilado: [i64; R],
+    /// Por widget adentro de un contenedor que reparte: el lugar que le tocó al repartir (lo
+    /// arma el contenedor al colocarse, antes que a sus hijos).
+    repartido: [Option<[i64; 4]>; R],
     /// Por divisor: la posición de la raya con que se colocaron sus lados (si cambia, se
     /// vuelven a colocar al final de la vuelta).
     partido: [i64; R],
@@ -522,6 +545,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             n_paneles: app.paneles.len(),
             pantalla: app.pantalla,
             apilado: [0; R],
+            repartido: [None; R],
             partido: [0; R],
             captura: NINGUNO,
             puesto: [None; R],
@@ -691,6 +715,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             t.con_bits(c0::ACTIVAS, 1 << capa::RESALTADO, true);
         }
         t.poner_bits(c0::LOGICA, Clave::nueva(cat::LOGICA, nd.numero).bits() as u128);
+        t.poner_bits(c0::ACOMODO, fila.acomodo.map_or(0, |a| a.bits()) | fila.reparto.map_or(0, |r| r.bits()));
         if w.valor != Valor::Sin {
             assert!(t.poner_rango(fila.min, fila.max, fila.valor), "Relaciones revisa el rango y el valor");
         }
@@ -853,11 +878,148 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
     /// Coloca todos, en el orden de la tabla (lo de afuera antes que lo de adentro).
     fn colocar_todos(&mut self) -> Result<(), ErrorCarga> {
         self.apilado = [0; R];
+        self.repartido = [None; R];
         for e in 0..self.n {
             self.colocar(e as u8)?;
+            if self.reparto_de(e as u8).is_some() {
+                self.repartir_hijos(e as u8)?;
+            }
             if self.es_divisor(e as u8) {
                 self.partido[e] = crate::divisor::posicion(&self.tensores.as_ref()[e]);
             }
+        }
+        Ok(())
+    }
+
+    /// El reparto de una entidad, si es un contenedor que reparte (lo que guarda su casilla 31).
+    fn reparto_de(&self, e: u8) -> Option<Reparto> {
+        Reparto::de(self.tensores.as_ref()[e as usize].bits(c0::ACOMODO))
+    }
+
+    /// Lo que deja arriba un contenedor para su cabecera (la ventana).
+    fn arriba_de(&self, e: u8) -> i64 {
+        match self.rel.fila(e).and_then(|f| def(f.widget)).map(|w| w.contenedor) {
+            Some(Contenedor::Pila { arriba }) => arriba,
+            _ => 0,
+        }
+    }
+
+    /// Los hijos de `e` que van adentro suyo (`Lugar::Dentro`), en el orden de la tabla: en
+    /// `ks`. Da cuántos son (aunque no entren todos en `ks`).
+    fn hijos_de(&self, e: u8, ks: &mut [u8; MAX_HIJOS]) -> usize {
+        let mut n = 0;
+        for k in e as usize + 1..self.n {
+            if matches!(self.rel.fila(k as u8).map(|f| f.lugar), Some(Lugar::Dentro { de, .. }) if de == e) {
+                if n < MAX_HIJOS {
+                    ks[n] = k as u8;
+                }
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Cómo se porta `e` adentro de un contenedor que reparte. Un contenedor que no dice si se
+    /// estira se estira si se estira algo de lo que lleva adentro (así una fila con algo que
+    /// crece, adentro de una columna, crece con ella).
+    fn acomodo_de(&self, e: u8) -> Acomodo {
+        let b = self.tensores.as_ref()[e as usize].bits(c0::ACOMODO);
+        if let Some(a) = Acomodo::de(b) {
+            return a;
+        }
+        let mut a = Acomodo::QUIETO;
+        if Reparto::de(b).is_some() {
+            let mut ks = [0u8; MAX_HIJOS];
+            let n = self.hijos_de(e, &mut ks).min(MAX_HIJOS);
+            for &k in &ks[..n] {
+                let h = self.acomodo_de(k);
+                a.estirar_ancho |= h.estirar_ancho;
+                a.estirar_alto |= h.estirar_alto;
+            }
+        }
+        a
+    }
+
+    /// Lo menos que mide `e`: lo de [`Director::minimo`].
+    fn minimo_de(&self, e: u8) -> (i64, i64) {
+        let fila = *self.rel.fila(e).expect("la fila existe");
+        let b = self.tensores.as_ref()[e as usize].bits(c0::ACOMODO);
+        let declarado = Acomodo::de(b).map_or((0, 0), |a| (a.minimo.0 as i64, a.minimo.1 as i64));
+        let dicho = match fila.lugar {
+            Lugar::Dentro { ancho, alto, .. } => (ancho.piso(), alto.piso()),
+            _ => (0, 0),
+        };
+        let propio = match Reparto::de(b) {
+            Some(r) => {
+                let mut ks = [0u8; MAX_HIJOS];
+                let n = self.hijos_de(e, &mut ks).min(MAX_HIJOS);
+                let mut m = [(0, 0); MAX_HIJOS];
+                for (j, &k) in ks[..n].iter().enumerate() {
+                    m[j] = self.minimo_de(k);
+                }
+                let (w, h) = acomodo::minimo(&r, &m[..n]);
+                (w, h + self.arriba_de(e))
+            }
+            None => self.minimo_propio(&fila),
+        };
+        (propio.0.max(declarado.0).max(dicho.0), propio.1.max(declarado.1).max(dicho.1))
+    }
+
+    /// Lo que pide un widget por lo que muestra: su texto con su relleno, el cuadrito de la
+    /// casilla, el riel más chico del deslizador. Lo que no se mide así, su tamaño de siempre.
+    fn minimo_propio(&self, fila: &Relacion) -> (i64, i64) {
+        let [ancho, alto] = def(fila.widget).expect("Relaciones solo acepta widgets del catálogo").tamano;
+        let texto = |f: &Fuente| ancho_texto_con(fila.etiqueta, f) as i64;
+        match fila.widget {
+            widget::BOTON => {
+                let icono = if fila.icono > 0 { medida::LADO_ICONO_BOTON + medida::ENTRE_ICONO_BOTON } else { 0 };
+                (texto(&Fuente::NEGRITA) + icono + 2 * medida::RELLENO, alto)
+            }
+            widget::ETIQUETA => {
+                let f = match fila.variante {
+                    variante::TENUE => Fuente::PEQUENA,
+                    variante::NEGRITA | variante::CARTEL => Fuente::NEGRITA,
+                    _ => Fuente::NORMAL,
+                };
+                (texto(&f), alto)
+            }
+            widget::CASILLA => (medida::LADO_CASILLA + medida::ENTRE_CASILLA + texto(&Fuente::NORMAL), alto.max(medida::LADO_CASILLA)),
+            widget::DESLIZADOR if fila.variante == 0 => {
+                // Los márgenes, el nombre y el número, más el riel más chico.
+                (2 * medida::RIEL_MARGEN + texto_del_riel(fila.etiqueta, fila.max) + medida::RIEL_MINIMO, alto)
+            }
+            _ => (ancho, alto),
+        }
+    }
+
+    /// Reparte el espacio de un contenedor que reparte entre lo que lleva adentro: deja el
+    /// lugar de cada hijo en `repartido` (se colocan después, en el orden de la tabla).
+    fn repartir_hijos(&mut self, e: u8) -> Result<(), ErrorCarga> {
+        let r = self.reparto_de(e).expect("solo se llama para los que reparten");
+        let fila = *self.rel.fila(e).expect("la fila existe");
+        let [px, py, pw, ph] = self.tensores.as_ref()[e as usize].rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso());
+        let arriba = self.arriba_de(e);
+        let mut ks = [0u8; MAX_HIJOS];
+        let n = self.hijos_de(e, &mut ks);
+        if n > MAX_HIJOS {
+            return Err(ErrorCarga { nombre: fila.etiqueta, tiene: n, entran: MAX_HIJOS, ..ErrorCarga::nuevo(TipoError::DemasiadosHijos, e) });
+        }
+        let mut hijos = [Acomodo::QUIETO; MAX_HIJOS];
+        let mut minimos = [(0, 0); MAX_HIJOS];
+        for (j, &k) in ks[..n].iter().enumerate() {
+            hijos[j] = self.acomodo_de(k);
+            minimos[j] = self.minimo_de(k);
+        }
+        let mut lugares = [[0i64; 4]; MAX_HIJOS];
+        match acomodo::repartir(&r, &hijos[..n], &minimos[..n], [px, py + arriba, pw, (ph - arriba).max(0)], &mut lugares) {
+            Ok(()) => {}
+            Err(acomodo::NoEntra::Espacio(w, h)) => {
+                return Err(ErrorCarga { nombre: fila.etiqueta, tiene: w.max(0) as usize, entran: (h + arriba).max(0) as usize, ..ErrorCarga::nuevo(TipoError::NoEntraReparto, e) });
+            }
+            Err(acomodo::NoEntra::Hijos) => unreachable!("se revisó arriba"),
+        }
+        for (j, &k) in ks[..n].iter().enumerate() {
+            self.repartido[k as usize] = Some(lugares[j]);
         }
         Ok(())
     }
@@ -866,6 +1028,10 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
     /// (debajo de lo que ya tienen) o en una celda de una grilla.
     fn rect_de_lugar(&mut self, e: u8, fila: &Relacion) -> Result<[Q64; 4], ErrorCarga> {
         let q = Q64::de_entero;
+        if let (Lugar::Dentro { .. }, Some(r)) = (fila.lugar, self.repartido[e as usize]) {
+            // Adentro de un contenedor que reparte: el lugar que le tocó.
+            return Ok(r.map(q));
+        }
         let (de, afuera) = match fila.lugar {
             Lugar::Dentro { de, .. } | Lugar::Celda { de, .. } => (de, *self.rel.fila(de).expect("Relaciones lo revisó")),
             Lugar::Lado { de, lado } => {
@@ -1996,21 +2162,39 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         self.rel.fila(entidad).map(|f| f.widget)
     }
 
-    /// La casilla libre de la capa 0 (la 31) de una entidad: 128 bits que la app usa a su
-    /// medida (por ejemplo, cómo se acomoda el widget cuando cambia su espacio). `false` si no
-    /// existe la entidad.
-    #[must_use = "devuelve false si la entidad no existe"]
-    pub fn poner_libre(&mut self, entidad: u8, bits: u128) -> bool {
+    /// Cambia cómo se porta una entidad adentro de un contenedor que reparte (su casilla 31; la
+    /// parte del reparto, si es un contenedor, no se toca) y vuelve a colocar todo. Si así algo
+    /// ya no entra, lo dice y queda como estaba.
+    pub fn poner_acomodo(&mut self, entidad: u8, a: Acomodo) -> Result<(), ErrorCarga> {
         if entidad as usize >= self.n {
-            return false;
+            return Err(ErrorCarga::nuevo(TipoError::NoEsFijo, entidad));
         }
-        self.tensores.as_mut()[entidad as usize].poner_bits(c0::LIBRE, bits);
-        true
+        let t = &mut self.tensores.as_mut()[entidad as usize];
+        let antes = t.bits(c0::ACOMODO);
+        t.poner_bits(c0::ACOMODO, acomodo::sin_acomodo(antes) | a.bits());
+        if let Err(err) = self.colocar_todos() {
+            self.tensores.as_mut()[entidad as usize].poner_bits(c0::ACOMODO, antes);
+            let _ = self.colocar_todos();
+            return Err(err);
+        }
+        Ok(())
     }
 
-    /// Lo que guarda la casilla libre de la capa 0 de una entidad.
-    pub fn libre(&self, entidad: u8) -> Option<u128> {
-        self.tensor(entidad).map(|t| t.bits(c0::LIBRE))
+    /// Cómo se porta una entidad adentro de un contenedor que reparte (lo que guarda su casilla
+    /// 31); sin declarar, [`Acomodo::QUIETO`]. `None` si no existe.
+    pub fn acomodo(&self, entidad: u8) -> Option<Acomodo> {
+        self.tensor(entidad).map(|t| Acomodo::de(t.bits(c0::ACOMODO)).unwrap_or(Acomodo::QUIETO))
+    }
+
+    /// Lo menos que mide una entidad para que entre todo lo que lleva adentro: para un
+    /// contenedor que reparte, la suma de sus hijos con su margen y su separación; para lo
+    /// demás, lo que pide su texto (o su mínimo declarado, si es mayor). Sirve para ponerle a
+    /// la ventana del escritorio su tamaño mínimo. `None` si no existe.
+    pub fn minimo(&self, entidad: u8) -> Option<(i64, i64)> {
+        if entidad as usize >= self.n {
+            return None;
+        }
+        Some(self.minimo_de(entidad))
     }
 
     /// El tensor de una entidad (para dibujarlo o leerlo).
@@ -2210,18 +2394,131 @@ mod tests {
         assert_eq!(d.vuelta(&Entrada::en(cx, cy, Suceso::Nada), 0).n, 0);
     }
 
+    /// El lugar de una entidad, en enteros.
+    fn lugar<S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const O: usize>(d: &Director<S, R, O>, e: u8) -> [i64; 4] {
+        d.tensor(e).unwrap().rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso())
+    }
+
+    const ADENTRO: Lugar = Lugar::Dentro { de: 0, ancho: Q64::CERO, alto: Q64::CERO };
+    const LLENA: Acomodo = Acomodo { estirar_ancho: true, estirar_alto: true, ..Acomodo::QUIETO };
+
+    /// Un panel de `ancho` × `alto` que reparte en fila pareja (12, 12) tres botones que se
+    /// estiran, como la fila de la biblioteca del escritorio.
+    fn tres_botones(ancho: i64, alto: i64) -> Relaciones<4, 0> {
+        let mut r = Relaciones::nueva();
+        r.agregar(widget::PANEL, "Fila", Lugar::En([q(0), q(0), q(ancho), q(alto)]), "").unwrap();
+        r.reparto(Reparto { direccion: crate::Direccion::Fila, pareja: true, separacion: 12, margen: 12 }).unwrap();
+        for n in ["Uno", "Dos", "Tres"] {
+            r.agregar(widget::BOTON, n, ADENTRO, "preguntar").unwrap();
+            r.acomodo(LLENA).unwrap();
+        }
+        r
+    }
+
     #[test]
-    fn la_casilla_libre_guarda_lo_de_la_app() {
-        let r = ia();
+    fn el_panel_que_reparte_deja_los_botones_como_el_escritorio() {
+        // A 412 de ancho, los mismos que la fila del escritorio: 12/122, 146/121, 279/121. El
+        // botón mide 40 de alto (el de la biblioteca del escritorio, 34).
+        let r = tres_botones(412, 64);
+        let mut ts = tensores();
+        let d = Director::cargar(&r, &app(), &mut ts).unwrap();
+        assert_eq!([lugar(&d, 1), lugar(&d, 2), lugar(&d, 3)], [[12, 12, 122, 40], [146, 12, 121, 40], [279, 12, 121, 40]]);
+        assert_eq!(d.acomodo(1), Some(LLENA), "lo guarda su casilla 31");
+        assert_eq!(d.acomodo(0), Some(Acomodo::QUIETO), "el panel no declaró el suyo");
+    }
+
+    #[test]
+    fn al_cambiar_el_tamano_se_reparte_de_nuevo_y_si_no_entra_lo_dice() {
+        let r = tres_botones(412, 64);
         let mut ts = tensores();
         let mut d = Director::cargar(&r, &app(), &mut ts).unwrap();
-        assert_eq!(d.libre(0), Some(0), "nace vacía");
-        let bits = (1u128 << 127) | 0x22_0000_3c03;
-        assert!(d.poner_libre(0, bits));
-        assert_eq!(d.libre(0), Some(bits), "los 128 bits, tal cual");
-        assert_eq!(d.tensor(0).unwrap().bits(c0::LIBRE), bits, "es la casilla 31 de la capa 0");
-        assert!(!d.poner_libre(9, 1), "una entidad que no existe lo dice");
-        assert_eq!(d.libre(9), None);
+        d.poner_lugar(0, [q(0), q(0), q(612), q(100)]).unwrap();
+        // 612 − 48 = 564: 188 cada uno; a lo alto, 100 − 24.
+        assert_eq!([lugar(&d, 1), lugar(&d, 2), lugar(&d, 3)], [[12, 12, 188, 76], [212, 12, 188, 76], [412, 12, 188, 76]]);
+        // Lo menos: tres veces el botón más ancho (su texto en negrita con su relleno), con la
+        // separación y el margen; a lo alto, el botón y el margen.
+        let (w, h) = d.minimo(0).unwrap();
+        let boton = ancho_texto_con("Tres", &Fuente::NEGRITA) as i64 + 2 * medida::RELLENO;
+        assert_eq!((w, h), (3 * boton.max(ancho_texto_con("Uno", &Fuente::NEGRITA) as i64 + 24) + 2 * 12 + 2 * 12, 40 + 24));
+        let Err(e) = d.poner_lugar(0, [q(0), q(0), q(w - 1), q(h)]) else { panic!("uno menos no entra") };
+        assert_eq!(e.tipo, TipoError::NoEntraReparto);
+        assert!(texto(e).contains("necesita"), "{}", texto(e));
+        assert_eq!(lugar(&d, 1), [12, 12, 188, 76], "queda como estaba");
+        d.poner_lugar(0, [q(0), q(0), q(w), q(h)]).unwrap();
+    }
+
+    #[test]
+    fn la_ventana_reparte_debajo_de_su_cabecera_y_una_fila_adentro_crece_con_ella() {
+        // Una ventana que reparte en columna: arriba una fila (un panel que reparte) con un
+        // botón quieto y uno que se estira; abajo una etiqueta al centro.
+        let mut r: Relaciones<6, 0> = Relaciones::nueva();
+        r.agregar(widget::VENTANA, "Ventana", Lugar::En([q(0), q(0), q(600), q(300)]), "").unwrap();
+        r.reparto(Reparto { direccion: crate::Direccion::Columna, pareja: false, separacion: 10, margen: 10 }).unwrap();
+        r.agregar(widget::PANEL, "Fila", ADENTRO, "").unwrap();
+        r.reparto(Reparto { direccion: crate::Direccion::Fila, pareja: false, separacion: 8, margen: 0 }).unwrap();
+        let en_fila = Lugar::Dentro { de: 1, ancho: Q64::CERO, alto: Q64::CERO };
+        r.agregar(widget::BOTON, "Abrir", en_fila, "preguntar").unwrap();
+        r.agregar(widget::BOTON, "Se estira", en_fila, "explicar").unwrap();
+        r.acomodo(LLENA).unwrap();
+        r.agregar(widget::ETIQUETA, "Listo", ADENTRO, "").unwrap();
+        r.acomodo(Acomodo { alinear_ancho: crate::Alinear::Centro, ..Acomodo::QUIETO }).unwrap();
+        let mut ts: [TensorWidget; 6] = core::array::from_fn(|_| TensorWidget::nuevo());
+        let d = Director::cargar(&r, &app(), &mut ts).unwrap();
+        let cabecera = ALTO_CABECERA;
+        // La fila: debajo de la cabecera, a lo ancho de la ventana menos el margen. Se estira a
+        // lo alto porque algo de adentro se estira: se queda con lo que deja la etiqueta.
+        let fila = lugar(&d, 1);
+        assert_eq!((fila[0], fila[1], fila[2]), (10, cabecera + 10, 580));
+        assert_eq!(fila[3], 300 - cabecera - 10 - 10 - 16 - 10, "todo el alto menos la etiqueta (16), la separación y el margen");
+        // Adentro de la fila: el quieto con su mínimo; el otro, el resto.
+        let abrir = lugar(&d, 2);
+        let estira = lugar(&d, 3);
+        let ancho_abrir = ancho_texto_con("Abrir", &Fuente::NEGRITA) as i64 + 2 * medida::RELLENO;
+        assert_eq!(abrir, [10, fila[1], ancho_abrir, fila[3]]);
+        assert_eq!(estira, [10 + ancho_abrir + 8, fila[1], 580 - ancho_abrir - 8, fila[3]]);
+        // La etiqueta, al centro a lo ancho y al pie.
+        let etiqueta = lugar(&d, 4);
+        let ancho_listo = ancho_texto_con("Listo", &Fuente::NORMAL) as i64;
+        assert_eq!(etiqueta, [10 + (580 - ancho_listo) / 2, fila[1] + fila[3] + 10, ancho_listo, 16]);
+        // Lo menos de la ventana: la cabecera, los márgenes, la fila y la etiqueta.
+        let (_, h) = d.minimo(0).unwrap();
+        assert_eq!(h, cabecera + 10 + 40 + 10 + 16 + 10);
+    }
+
+    #[test]
+    fn el_acomodo_se_cambia_despues_y_se_reparte_de_nuevo() {
+        let mut r: Relaciones<4, 0> = Relaciones::nueva();
+        r.agregar(widget::PANEL, "Fila", Lugar::En([q(0), q(0), q(400), q(64)]), "").unwrap();
+        r.reparto(Reparto { direccion: crate::Direccion::Fila, pareja: false, separacion: 0, margen: 0 }).unwrap();
+        r.agregar(widget::BOTON, "A", ADENTRO, "preguntar").unwrap();
+        r.agregar(widget::BOTON, "B", ADENTRO, "explicar").unwrap();
+        let mut ts = tensores();
+        let mut d = Director::cargar(&r, &app(), &mut ts).unwrap();
+        let a = lugar(&d, 1)[2];
+        assert_eq!(lugar(&d, 2)[0], a, "nadie se estira: B pegado a A");
+        d.poner_acomodo(1, Acomodo { estirar_ancho: true, ..Acomodo::QUIETO }).unwrap();
+        assert_eq!(lugar(&d, 2)[0] + lugar(&d, 2)[2], 400, "A se estira y empuja a B contra el borde");
+        assert!(d.reparto_de(0).is_some(), "cambiar el acomodo no toca el reparto");
+        // Un mínimo que no entra: lo dice y queda como estaba.
+        let Err(e) = d.poner_acomodo(1, Acomodo { minimo: (500, 0), ..Acomodo::QUIETO }) else { panic!("no entra") };
+        assert_eq!(e.tipo, TipoError::NoEntraReparto);
+        assert_eq!(d.acomodo(1).map(|a| a.estirar_ancho), Some(true));
+    }
+
+    #[test]
+    fn solo_reparten_el_panel_y_la_ventana_y_hasta_dieciseis() {
+        let mut r: Relaciones<4, 0> = Relaciones::nueva();
+        r.agregar(widget::BOTON, "B", Lugar::En([q(0), q(0), q(100), q(40)]), "preguntar").unwrap();
+        assert_eq!(r.reparto(Reparto { direccion: crate::Direccion::Fila, pareja: true, separacion: 0, margen: 0 }), Err(ErrorRelacion::NoReparte));
+        let mut r: Relaciones<20, 0> = Relaciones::nueva();
+        r.agregar(widget::PANEL, "Lleno", Lugar::En([q(0), q(0), q(1000), q(500)]), "").unwrap();
+        r.reparto(Reparto { direccion: crate::Direccion::Columna, pareja: false, separacion: 0, margen: 0 }).unwrap();
+        for _ in 0..17 {
+            r.agregar(widget::ETIQUETA, "x", ADENTRO, "").unwrap();
+        }
+        let mut ts: [TensorWidget; 20] = core::array::from_fn(|_| TensorWidget::nuevo());
+        let Err(e) = Director::cargar(&r, &app(), &mut ts) else { panic!("17 no se reparten") };
+        assert_eq!((e.tipo, e.tiene, e.entran), (TipoError::DemasiadosHijos, 17, 16));
     }
 
     #[test]

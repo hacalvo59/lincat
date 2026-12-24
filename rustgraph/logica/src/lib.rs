@@ -18,6 +18,7 @@
 //!   vuelta del ciclo T; devuelve qué funciones de la app hay que correr.
 #![no_std]
 
+pub mod acomodo;
 pub mod arbol;
 pub mod campo;
 pub mod dialogo;
@@ -38,6 +39,7 @@ pub mod relaciones;
 pub mod tensor;
 pub mod widgets;
 
+pub use acomodo::{Acomodo, Alinear, Direccion, Reparto};
 pub use director::{bytes_memoria, Aplicacion, Director, ErrorCarga, Renglon, Salida, TipoError, LARGO_MENSAJE};
 pub use entrada::{Entrada, Suceso};
 pub use funciones::{funcion, Funcion};
