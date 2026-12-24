@@ -14,3 +14,6 @@ name = "hola"
 path = "src/main.rs"
 test = false  # sin libc ni std: no puede llevar el arnés de pruebas
 bench = false
+
+[dev-dependencies]
+x11 = { path = "../../escritorio/x11" }

@@ -111,7 +111,10 @@ const MEDIDAS_VENTANA: u32 = 40;
 const TIPO_MEDIDAS: u32 = 41;
 const CLASE_VENTANA: u32 = 67;
 // Lo que la ventana quiere oír: teclas, botones, entrar y salir, moverse, pintar, el foco.
-const OIR: u32 = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x8000 | 0x20_0000;
+// Y los cambios de tamaño (StructureNotify).
+const OIR: u32 = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x8000 | 0x2_0000 | 0x20_0000;
+/// Lo más chica que puede quedar una ventana de tamaño libre.
+const MIN_LIBRE: (u32, u32) = (160, 100);
 
 /// Los números del protocolo que da el servidor al entrar.
 #[derive(Copy, Clone, Default)]
@@ -120,6 +123,8 @@ struct Servidor {
     mascara: u32,
     raiz: u32,
     profundidad: u8,
+    /// El tamaño de la pantalla (de todos los monitores juntos).
+    pantalla: (u32, u32),
 }
 
 /// Una ventana abierta en el X11.
@@ -136,8 +141,13 @@ pub struct Ventana {
     cerrar_atomo: u32,
     entrada: [u8; ENTRADA],
     hay: usize,
+    /// El tamaño de ahora y lo que entra en cada búfer (con tamaño libre, la pantalla entera:
+    /// la memoria se pide una sola vez).
     ancho: u32,
     alto: u32,
+    capacidad: (u32, u32),
+    /// El escritorio cambió el tamaño y la app todavía no lo leyó.
+    cambio: bool,
     pixeles: *mut u8,
     largo: usize,
     ocupado: [bool; 2],
@@ -174,7 +184,11 @@ pub fn ruta_del_display<'a>(display: &'a [u8], ruta: &mut [u8; MAX_RUTA]) -> Opt
 impl Ventana {
     /// Abre una ventana de `ancho` × `alto` con el título `titulo` en el X11 cuyo socket está en
     /// `ruta`, entrando con `llave` (si el servidor la pide). El escritorio le pone su marco.
-    pub fn abrir(ruta: &[u8], llave: Option<&[u8; llave::LARGO]>, titulo: &[u8], ancho: u32, alto: u32) -> Result<Ventana, Falla> {
+    ///
+    /// Con `fijo` el tamaño no cambia. Si no, el escritorio la deja agrandar, achicar y
+    /// maximizar, y avisa el tamaño nuevo ([`Ventana::tomar_cambio`]); la memoria alcanza para
+    /// la pantalla entera.
+    pub fn abrir(ruta: &[u8], llave: Option<&[u8; llave::LARGO]>, titulo: &[u8], ancho: u32, alto: u32, fijo: bool) -> Result<Ventana, Falla> {
         if ancho == 0 || alto == 0 || ancho > MAX_LADO || alto > MAX_LADO {
             return Err(Falla::Tamano);
         }
@@ -194,6 +208,8 @@ impl Ventana {
             hay: 0,
             ancho,
             alto,
+            capacidad: (ancho, alto),
+            cambio: false,
             pixeles: core::ptr::null_mut(),
             largo: 0,
             ocupado: [false; 2],
@@ -209,7 +225,11 @@ impl Ventana {
             perdidos: 0,
         };
         v.saludar(llave)?;
-        v.preparar_ventana(titulo)?;
+        if !fijo {
+            let (pw, ph) = v.servidor.pantalla;
+            v.capacidad = (pw.max(ancho).min(MAX_LADO), ph.max(alto).min(MAX_LADO));
+        }
+        v.preparar_ventana(titulo, fijo)?;
         v.preparar_memoria()?;
         Ok(v)
     }
@@ -232,6 +252,11 @@ impl Ventana {
     /// Cuántos eventos se perdieron porque la app no los leyó a tiempo (cero, si todo bien).
     pub const fn perdidos(&self) -> u32 {
         self.perdidos
+    }
+
+    /// El tamaño nuevo, si el escritorio lo cambió desde la última vez que se preguntó.
+    pub fn tomar_cambio(&mut self) -> Option<(u32, u32)> {
+        core::mem::replace(&mut self.cambio, false).then_some((self.ancho, self.alto))
     }
 
     /// ¿El escritorio pide que se vuelva a mostrar (se destapó la ventana)? Lo pregunta y lo
@@ -272,9 +297,8 @@ impl Ventana {
         // El cuadro siguiente se cuenta desde que empieza este (no desde que termina de
         // dibujarse: si no, un dibujo largo sumaría su tiempo al período).
         self.proximo_ns = kernel::monotonic_ns() + PERIODO_NS;
-        let px = self.ancho as usize * self.alto as usize;
-        // SAFETY: la memoria mide dos búferes de ancho × alto píxeles y vive con la ventana.
-        Some(unsafe { Surface::new((self.pixeles as *mut u32).add(k * px), self.ancho, self.alto, self.ancho, 16, 8, 0) })
+        // SAFETY: la memoria mide dos búferes de la capacidad y el tamaño de ahora entra en ella.
+        Some(unsafe { Surface::new((self.pixeles as *mut u32).add(k * self.px_bufer()), self.ancho, self.alto, self.ancho, 16, 8, 0) })
     }
 
     /// Muestra lo dibujado en el último lienzo: el escritorio lo copia de la memoria compartida
@@ -284,7 +308,7 @@ impl Ventana {
         self.ocupado[k] = true;
         self.toca = (k + 1) % 2;
         let (w, h) = (self.ancho as u16, self.alto as u16);
-        let desde = (k * self.ancho as usize * self.alto as usize * 4) as u32;
+        let desde = (k * self.px_bufer() * 4) as u32;
         let p = Pedido::nuevo(self.shm, SHM_PONER_IMAGEN)
             .u32(self.ventana)
             .u32(self.pincel)
@@ -306,6 +330,11 @@ impl Ventana {
     }
 
     // ── Por dentro ──────────────────────────────────────────────────────
+
+    /// Los píxeles que entran en cada búfer.
+    const fn px_bufer(&self) -> usize {
+        self.capacidad.0 as usize * self.capacidad.1 as usize
+    }
 
     /// Entra al servidor con la llave y toma sus números: la ventana raíz, su profundidad y
     /// cómo guarda los colores.
@@ -344,6 +373,7 @@ impl Ventana {
         i += formatos * 8;
         let pantalla = d.get(i..i + 40).ok_or(Falla::Falta("una pantalla completa"))?;
         self.servidor.raiz = leer_u32(pantalla, 0);
+        self.servidor.pantalla = (leer_u16(pantalla, 20) as u32, leer_u16(pantalla, 22) as u32);
         let visual = leer_u32(pantalla, 32);
         self.servidor.profundidad = pantalla[38];
         let profundidades = pantalla[39] as usize;
@@ -374,7 +404,7 @@ impl Ventana {
 
     /// Crea la ventana, con su título, su tamaño fijo, el aviso de cerrar y un puntero
     /// invisible, y la muestra.
-    fn preparar_ventana(&mut self, titulo: &[u8]) -> Result<(), Falla> {
+    fn preparar_ventana(&mut self, titulo: &[u8], fijo: bool) -> Result<(), Falla> {
         let raiz = self.servidor.raiz;
         // El puntero invisible: un mapa de 1 × 1 en cero, de forma y de máscara.
         let mapa = self.nuevo_id();
@@ -416,7 +446,10 @@ impl Ventana {
         let mut medidas = [0u8; 18 * 4];
         let (wi, hi) = (self.ancho, self.alto);
         // flags: el mínimo y el máximo; después x, y, ancho, alto (viejos) y los dos tamaños.
-        for (k, v) in [16 | 32, 0, 0, wi, hi, wi, hi, wi, hi].iter().enumerate() {
+        // Con tamaño libre, solo un mínimo chico y el máximo de la memoria.
+        let (min_w, min_h) = if fijo { (wi, hi) } else { (MIN_LIBRE.0.min(wi), MIN_LIBRE.1.min(hi)) };
+        let (max_w, max_h) = if fijo { (wi, hi) } else { self.capacidad };
+        for (k, v) in [16 | 32, 0, 0, wi, hi, min_w, min_h, max_w, max_h].iter().enumerate() {
             medidas[k * 4..k * 4 + 4].copy_from_slice(&v.to_le_bytes());
         }
         self.poner_propiedad(MEDIDAS_VENTANA, TIPO_MEDIDAS, 32, &medidas)?;
@@ -442,7 +475,7 @@ impl Ventana {
         if (mayor, menor) < (1, 2) {
             return Err(Falla::Falta("MIT-SHM 1.2"));
         }
-        let uno = self.ancho as usize * self.alto as usize * 4;
+        let uno = self.px_bufer() * 4;
         let largo = uno * 2;
         let memfd = kernel::memfd_crear(b"rustgraph-ventana").map_err(|_| Falla::SinMemoria)?;
         if kernel::ftruncate(memfd, largo as u64).is_err() {
@@ -643,11 +676,22 @@ impl Ventana {
             10 => self.activa = false,
             // Se destapó: hay que volver a mostrar.
             12 => self.pide_dibujo = true,
+            // El escritorio cambió el tamaño o el lugar: se toma el tamaño (lo que entra).
+            22 => {
+                let w = (leer_u16(m, 20) as u32).clamp(1, self.capacidad.0);
+                let h = (leer_u16(m, 22) as u32).clamp(1, self.capacidad.1);
+                if (w, h) != (self.ancho, self.alto) {
+                    self.ancho = w;
+                    self.alto = h;
+                    self.cambio = true;
+                    self.pide_dibujo = true;
+                }
+            }
             // El escritorio pide cerrar.
             33 if leer_u32(m, 12) == self.cerrar_atomo && self.cerrar_atomo != 0 => self.cerrar = true,
             // El escritorio terminó de copiar un búfer: se puede volver a usar.
             c if c == self.shm_evento && self.shm != 0 => {
-                let px = self.ancho as usize * self.alto as usize * 4;
+                let px = self.px_bufer() * 4;
                 let desde = leer_u32(m, 16) as usize;
                 if px > 0 && desde / px < 2 {
                     self.ocupado[desde / px] = false;
