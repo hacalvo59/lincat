@@ -1,0 +1,15 @@
+[package]
+name = "wayland"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# La ventana en un escritorio Wayland, sin libc ni bibliotecas: el protocolo se habla directo
+# por el socket (mensajes binarios), los píxeles van en memoria compartida y el ratón y el
+# teclado llegan como eventos del bus.
+
+[dependencies]
+kernel = { path = "../../sistema/kernel" }
+motor = { path = "../../modulos/motor" }
+bus = { path = "../../bus/bus" }
+rustgraph-render = { path = "../../rustgraph/render" }

@@ -1,0 +1,527 @@
+//! La ventana de RustGraph en un escritorio Wayland, sin libc ni bibliotecas.
+//!
+//! En la terminal real RustGraph es dueño de la placa de video (DRM) y lee el ratón y el teclado
+//! directo (evdev). En un escritorio el dueño es el servidor de ventanas: la app pinta en su
+//! memoria, se la pasa, y el ratón y el teclado le llegan por mensajes. Este módulo es ese
+//! borde, y nada más: lo de arriba (los tensores, el bus, el dibujo) no cambia.
+//!
+//! ```text
+//!   app ─▶ puerta ─▶ lienzo() ── píxeles en memoria compartida (memfd) ──▶ servidor
+//!                    presentar() ─ attach, damage, commit ───────────────▶
+//!   app ◀─ puerta ◀─ leer_evento() ◀─ ratón y teclado (wl_pointer, wl_keyboard) ◀─
+//! ```
+//!
+//! El protocolo son mensajes binarios por un socket local (ver [`mensajes`]). Los objetos que
+//! se usan: el registro, el compositor, la memoria compartida, el gestor de ventanas (xdg), la
+//! superficie y su ventana, el asiento, el puntero y el teclado. La ventana tiene un tamaño
+//! fijo (que se pueda estirar viene después) y dos búferes que se turnan.
+
+#![no_std]
+
+pub mod mensajes;
+
+use bus::Evento;
+use mensajes::Pedido;
+use motor::Point2D;
+use rustgraph_render::Surface;
+
+/// Lo que puede fallar al abrir o al hablar con el servidor.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Falla {
+    /// No se pudo conectar al socket (el número del sistema).
+    Conectar(i32),
+    /// El servidor no ofrece algo que hace falta (su nombre).
+    FaltaGlobal(&'static str),
+    /// No hubo memoria compartida para los píxeles.
+    SinMemoria,
+    /// Se cortó la conexión o falló al enviar o recibir.
+    Conexion(i32),
+    /// El servidor dijo que hubo un error (el objeto y el código).
+    Protocolo(u32, u32),
+    /// Un pedido no entró en su lugar (un título demasiado largo).
+    PedidoLargo,
+    /// El tamaño pedido no sirve (cero o demasiado grande).
+    Tamano,
+}
+
+impl core::fmt::Display for Falla {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match *self {
+            Falla::Conectar(e) => write!(f, "no se pudo conectar al escritorio (error {e})"),
+            Falla::FaltaGlobal(n) => write!(f, "el escritorio no ofrece {n}"),
+            Falla::SinMemoria => write!(f, "no hubo memoria compartida para la ventana"),
+            Falla::Conexion(e) => write!(f, "se cortó la conexión con el escritorio (error {e})"),
+            Falla::Protocolo(o, c) => write!(f, "el escritorio dio un error (objeto {o}, código {c})"),
+            Falla::PedidoLargo => write!(f, "un pedido no entró (¿el título es muy largo?)"),
+            Falla::Tamano => write!(f, "el tamaño de la ventana no sirve"),
+        }
+    }
+}
+
+/// Lo más grande que se acepta, de lado.
+pub const MAX_LADO: u32 = 8192;
+
+/// Cuántos eventos se guardan hasta que la app los lea.
+pub const MAX_EVENTOS: usize = 128;
+
+/// Lo que se guarda de lo recibido que todavía no se leyó entero.
+const ENTRADA: usize = 16 * 1024;
+
+/// El formato de los píxeles: XRGB8888 (0x00RRGGBB, el mismo de RustGraph).
+const XRGB8888: u32 = 1;
+
+/// Los códigos de los botones del ratón (los de evdev).
+const BTN_IZQUIERDO: u32 = 0x110;
+const BTN_DERECHO: u32 = 0x111;
+const BTN_MEDIO: u32 = 0x112;
+
+/// Los números de cada objeto: el display es siempre el 1; los demás los da la app.
+#[derive(Copy, Clone, Default)]
+struct Ids {
+    registro: u32,
+    compositor: u32,
+    shm: u32,
+    wm_base: u32,
+    asiento: u32,
+    superficie: u32,
+    xdg_superficie: u32,
+    ventana: u32,
+    puntero: u32,
+    teclado: u32,
+    pool: u32,
+    buferes: [u32; 2],
+    sincro: u32,
+    cuadro: u32,
+}
+
+/// Una ventana abierta en el escritorio.
+pub struct Ventana {
+    fd: i32,
+    ids: Ids,
+    siguiente_id: u32,
+    entrada: [u8; ENTRADA],
+    hay: usize,
+    fds: [i32; kernel::MAX_FD_RECIBIDOS],
+    cuantos_fd: usize,
+    ancho: u32,
+    alto: u32,
+    pixeles: *mut u8,
+    largo: usize,
+    ocupado: [bool; 2],
+    toca: usize,
+    esperando_cuadro: bool,
+    configurada: bool,
+    sincro_hecha: bool,
+    cerrar: bool,
+    falla: Option<Falla>,
+    eventos: [Evento; MAX_EVENTOS],
+    primero: usize,
+    cuantos: usize,
+    perdidos: u32,
+    puntero: Point2D,
+}
+
+impl Ventana {
+    /// Abre una ventana de `ancho` × `alto` con el título `titulo` en el escritorio cuyo socket
+    /// está en `ruta` (`$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`). Espera a que el escritorio la
+    /// acepte (su primera configuración).
+    pub fn abrir(ruta: &[u8], titulo: &[u8], ancho: u32, alto: u32) -> Result<Ventana, Falla> {
+        if ancho == 0 || alto == 0 || ancho > MAX_LADO || alto > MAX_LADO {
+            return Err(Falla::Tamano);
+        }
+        let fd = kernel::unix_conectar(ruta).map_err(|e| Falla::Conectar(e.0))?;
+        let mut v = Ventana {
+            fd,
+            ids: Ids::default(),
+            siguiente_id: 2,
+            entrada: [0; ENTRADA],
+            hay: 0,
+            fds: [-1; kernel::MAX_FD_RECIBIDOS],
+            cuantos_fd: 0,
+            ancho,
+            alto,
+            pixeles: core::ptr::null_mut(),
+            largo: 0,
+            ocupado: [false; 2],
+            toca: 0,
+            esperando_cuadro: false,
+            configurada: false,
+            sincro_hecha: false,
+            cerrar: false,
+            falla: None,
+            eventos: [Evento::Nulo; MAX_EVENTOS],
+            primero: 0,
+            cuantos: 0,
+            perdidos: 0,
+            puntero: Point2D::new(0, 0),
+        };
+        // 1. El registro: qué ofrece el escritorio. Se ata a lo que hace falta al irlo viendo.
+        v.ids.registro = v.nuevo_id();
+        v.enviar(Pedido::nuevo(1, 1).uint(v.ids.registro), None)?;
+        v.ida_y_vuelta()?;
+        for (id, nombre) in [(v.ids.compositor, "wl_compositor"), (v.ids.shm, "wl_shm"), (v.ids.wm_base, "xdg_wm_base")] {
+            if id == 0 {
+                return Err(Falla::FaltaGlobal(nombre));
+            }
+        }
+        // 2. La superficie y su ventana, con su título y su tamaño fijo.
+        v.ids.superficie = v.nuevo_id();
+        v.enviar(Pedido::nuevo(v.ids.compositor, 0).uint(v.ids.superficie), None)?;
+        v.ids.xdg_superficie = v.nuevo_id();
+        v.enviar(Pedido::nuevo(v.ids.wm_base, 2).uint(v.ids.xdg_superficie).uint(v.ids.superficie), None)?;
+        v.ids.ventana = v.nuevo_id();
+        v.enviar(Pedido::nuevo(v.ids.xdg_superficie, 1).uint(v.ids.ventana), None)?;
+        v.enviar(Pedido::nuevo(v.ids.ventana, 2).texto(titulo), None)?;
+        v.enviar(Pedido::nuevo(v.ids.ventana, 3).texto(b"lincat.rustgraph"), None)?;
+        v.enviar(Pedido::nuevo(v.ids.ventana, 7).int(ancho as i32).int(alto as i32), None)?;
+        v.enviar(Pedido::nuevo(v.ids.ventana, 8).int(ancho as i32).int(alto as i32), None)?;
+        v.enviar(Pedido::nuevo(v.ids.superficie, 6), None)?;
+        // 3. La memoria de los píxeles: dos búferes seguidos en un archivo en memoria.
+        v.preparar_buferes()?;
+        // 4. Se espera la primera configuración.
+        while !v.configurada {
+            v.ida_y_vuelta()?;
+        }
+        Ok(v)
+    }
+
+    /// El ancho y el alto de la ventana.
+    pub const fn tamano(&self) -> (u32, u32) {
+        (self.ancho, self.alto)
+    }
+
+    /// ¿El escritorio pidió cerrarla (la cruz, Alt+F4)?
+    pub const fn pidio_cerrar(&self) -> bool {
+        self.cerrar
+    }
+
+    /// Cuántos eventos se perdieron porque la app no los leyó a tiempo (cero, si todo bien).
+    pub const fn perdidos(&self) -> u32 {
+        self.perdidos
+    }
+
+    /// Atiende lo que mandó el escritorio, sin esperar: los eventos quedan para `leer_evento`.
+    pub fn atender(&mut self) -> Result<(), Falla> {
+        self.recibir()?;
+        match self.falla {
+            Some(f) => Err(f),
+            None => Ok(()),
+        }
+    }
+
+    /// El siguiente evento del ratón o del teclado.
+    pub fn leer_evento(&mut self) -> Option<Evento> {
+        if self.cuantos == 0 {
+            return None;
+        }
+        let e = self.eventos[self.primero];
+        self.primero = (self.primero + 1) % MAX_EVENTOS;
+        self.cuantos -= 1;
+        Some(e)
+    }
+
+    /// Un lienzo libre para dibujar, si hay: el escritorio puede tener los dos en uso, o todavía
+    /// no pidió el cuadro siguiente.
+    pub fn lienzo(&mut self) -> Option<Surface> {
+        if self.esperando_cuadro || self.pixeles.is_null() {
+            return None;
+        }
+        let k = (0..2).map(|i| (self.toca + i) % 2).find(|&k| !self.ocupado[k])?;
+        self.toca = k;
+        let px = self.ancho as usize * self.alto as usize;
+        // SAFETY: la memoria mide dos búferes de ancho × alto píxeles y vive con la ventana.
+        Some(unsafe { Surface::new((self.pixeles as *mut u32).add(k * px), self.ancho, self.alto, self.ancho, 16, 8, 0) })
+    }
+
+    /// Muestra lo dibujado en el último lienzo: lo entrega entero y pide aviso del cuadro
+    /// siguiente.
+    pub fn presentar(&mut self) -> Result<(), Falla> {
+        let k = self.toca;
+        self.ocupado[k] = true;
+        self.toca = (k + 1) % 2;
+        self.ids.cuadro = self.nuevo_id();
+        self.esperando_cuadro = true;
+        let (s, b) = (self.ids.superficie, self.ids.buferes[k]);
+        self.enviar(Pedido::nuevo(s, 3).uint(self.ids.cuadro), None)?;
+        self.enviar(Pedido::nuevo(s, 1).uint(b).int(0).int(0), None)?;
+        self.enviar(Pedido::nuevo(s, 2).int(0).int(0).int(self.ancho as i32).int(self.alto as i32), None)?;
+        self.enviar(Pedido::nuevo(s, 6), None)
+    }
+
+    // ── Por dentro ──────────────────────────────────────────────────────
+
+    fn nuevo_id(&mut self) -> u32 {
+        let id = self.siguiente_id;
+        self.siguiente_id += 1;
+        id
+    }
+
+    fn enviar(&mut self, mut p: Pedido, fd: Option<i32>) -> Result<(), Falla> {
+        if p.roto {
+            return Err(Falla::PedidoLargo);
+        }
+        let b = p.bytes();
+        let mut hecho = 0;
+        let mut con_fd = fd;
+        while hecho < b.len() {
+            match kernel::enviar_con_fd(self.fd, &b[hecho..], con_fd) {
+                Ok(n) => {
+                    hecho += n;
+                    con_fd = None;
+                }
+                Err(kernel::Errno(kernel::EAGAIN)) => kernel::sleep_ns(100_000),
+                Err(e) => return Err(Falla::Conexion(e.0)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Pide una sincronía y atiende hasta que vuelve: todo lo pedido antes ya pasó.
+    fn ida_y_vuelta(&mut self) -> Result<(), Falla> {
+        self.ids.sincro = self.nuevo_id();
+        self.sincro_hecha = false;
+        self.enviar(Pedido::nuevo(1, 0).uint(self.ids.sincro), None)?;
+        let limite = kernel::monotonic_ns() + 5_000_000_000;
+        while !self.sincro_hecha {
+            self.recibir()?;
+            if let Some(f) = self.falla {
+                return Err(f);
+            }
+            if kernel::monotonic_ns() > limite {
+                return Err(Falla::Conexion(kernel::ETIMEDOUT));
+            }
+            if !self.sincro_hecha {
+                kernel::sleep_ns(200_000);
+            }
+        }
+        Ok(())
+    }
+
+    fn preparar_buferes(&mut self) -> Result<(), Falla> {
+        let uno = self.ancho as usize * self.alto as usize * 4;
+        let largo = uno * 2;
+        let memfd = kernel::memfd_crear(b"rustgraph-ventana").map_err(|_| Falla::SinMemoria)?;
+        if kernel::ftruncate(memfd, largo as u64).is_err() {
+            let _ = kernel::close(memfd);
+            return Err(Falla::SinMemoria);
+        }
+        let Ok(p) = kernel::mmap_fd(memfd, largo, 0) else {
+            let _ = kernel::close(memfd);
+            return Err(Falla::SinMemoria);
+        };
+        self.pixeles = p;
+        self.largo = largo;
+        self.ids.pool = self.nuevo_id();
+        let pedido = Pedido::nuevo(self.ids.shm, 0).uint(self.ids.pool).int(largo as i32);
+        let r = self.enviar(pedido, Some(memfd));
+        // El escritorio ya tiene su copia del fd.
+        let _ = kernel::close(memfd);
+        r?;
+        for k in 0..2 {
+            let id = self.nuevo_id();
+            self.ids.buferes[k] = id;
+            let p = Pedido::nuevo(self.ids.pool, 0)
+                .uint(id)
+                .int((k * uno) as i32)
+                .int(self.ancho as i32)
+                .int(self.alto as i32)
+                .int(self.ancho as i32 * 4)
+                .uint(XRGB8888);
+            self.enviar(p, None)?;
+        }
+        Ok(())
+    }
+
+    /// Lee lo que haya y atiende cada evento entero.
+    fn recibir(&mut self) -> Result<(), Falla> {
+        loop {
+            let mut fds = [-1; kernel::MAX_FD_RECIBIDOS];
+            let libre = &mut self.entrada[self.hay..];
+            if libre.is_empty() {
+                return Err(Falla::Conexion(0));
+            }
+            match kernel::recibir_con_fds(self.fd, libre, &mut fds) {
+                Ok((0, _)) => return Err(Falla::Conexion(0)),
+                Ok((n, k)) => {
+                    self.hay += n;
+                    for &f in &fds[..k] {
+                        if self.cuantos_fd < self.fds.len() {
+                            self.fds[self.cuantos_fd] = f;
+                            self.cuantos_fd += 1;
+                        } else {
+                            let _ = kernel::close(f);
+                        }
+                    }
+                }
+                Err(kernel::Errno(kernel::EAGAIN)) => break,
+                Err(e) => return Err(Falla::Conexion(e.0)),
+            }
+        }
+        // Cada evento entero, en orden; lo que queda a medias se corre al principio.
+        let mut i = 0;
+        while let Some((objeto, op, largo)) = mensajes::cabecera(&self.entrada[i..self.hay]) {
+            let mut copia = [0u8; 1024];
+            let n = largo.min(copia.len());
+            copia[..n].copy_from_slice(&self.entrada[i..i + n]);
+            if let Some((e, _)) = mensajes::Evento::leer(&copia[..n]) {
+                self.atender_evento(objeto, op, e)?;
+            }
+            i += largo;
+        }
+        self.entrada.copy_within(i..self.hay, 0);
+        self.hay -= i;
+        Ok(())
+    }
+
+    /// Saca el primer fd recibido.
+    fn tomar_fd(&mut self) -> Option<i32> {
+        if self.cuantos_fd == 0 {
+            return None;
+        }
+        let f = self.fds[0];
+        self.fds.copy_within(1..self.cuantos_fd, 0);
+        self.cuantos_fd -= 1;
+        Some(f)
+    }
+
+    fn poner(&mut self, e: Evento) {
+        if self.cuantos == MAX_EVENTOS {
+            self.perdidos = self.perdidos.saturating_add(1);
+            return;
+        }
+        self.eventos[(self.primero + self.cuantos) % MAX_EVENTOS] = e;
+        self.cuantos += 1;
+    }
+
+    fn atender_evento(&mut self, objeto: u32, op: u16, mut e: mensajes::Evento<'_>) -> Result<(), Falla> {
+        let ids = self.ids;
+        match (objeto, op) {
+            // wl_display.error
+            (1, 0) => {
+                let o = e.uint();
+                let c = e.uint();
+                self.falla = Some(Falla::Protocolo(o, c));
+            }
+            // wl_registry.global: se ata a lo que hace falta.
+            (o, 0) if o == ids.registro => {
+                let nombre = e.uint();
+                let interfaz = e.texto();
+                let version = e.uint();
+                let (ya, max) = match interfaz {
+                    b"wl_compositor" => (ids.compositor, 4),
+                    b"wl_shm" => (ids.shm, 1),
+                    b"xdg_wm_base" => (ids.wm_base, 1),
+                    b"wl_seat" => (ids.asiento, 4),
+                    _ => return Ok(()),
+                };
+                if ya != 0 {
+                    return Ok(());
+                }
+                let id = self.nuevo_id();
+                match interfaz {
+                    b"wl_compositor" => self.ids.compositor = id,
+                    b"wl_shm" => self.ids.shm = id,
+                    b"xdg_wm_base" => self.ids.wm_base = id,
+                    _ => self.ids.asiento = id,
+                }
+                let p = Pedido::nuevo(ids.registro, 0).uint(nombre).texto(interfaz).uint(version.min(max)).uint(id);
+                self.enviar(p, None)?;
+            }
+            // wl_callback.done: la sincronía o el aviso del cuadro.
+            (o, 0) if o == ids.sincro && o != 0 => self.sincro_hecha = true,
+            (o, 0) if o == ids.cuadro && o != 0 => self.esperando_cuadro = false,
+            // xdg_wm_base.ping → pong.
+            (o, 0) if o == ids.wm_base => {
+                let serie = e.uint();
+                self.enviar(Pedido::nuevo(ids.wm_base, 3).uint(serie), None)?;
+            }
+            // xdg_surface.configure → ack.
+            (o, 0) if o == ids.xdg_superficie => {
+                let serie = e.uint();
+                self.enviar(Pedido::nuevo(ids.xdg_superficie, 4).uint(serie), None)?;
+                self.configurada = true;
+            }
+            // xdg_toplevel.close
+            (o, 1) if o == ids.ventana => self.cerrar = true,
+            // wl_buffer.release
+            (o, 0) if o == ids.buferes[0] => self.ocupado[0] = false,
+            (o, 0) if o == ids.buferes[1] => self.ocupado[1] = false,
+            // wl_seat.capabilities: el puntero (1) y el teclado (2).
+            (o, 0) if o == ids.asiento => {
+                let que = e.uint();
+                if que & 1 != 0 && ids.puntero == 0 {
+                    self.ids.puntero = self.nuevo_id();
+                    self.enviar(Pedido::nuevo(ids.asiento, 0).uint(self.ids.puntero), None)?;
+                }
+                if que & 2 != 0 && ids.teclado == 0 {
+                    self.ids.teclado = self.nuevo_id();
+                    self.enviar(Pedido::nuevo(ids.asiento, 1).uint(self.ids.teclado), None)?;
+                }
+            }
+            // wl_pointer: enter, motion, button, axis.
+            (o, 0) if o == ids.puntero && o != 0 => {
+                let serie = e.uint();
+                let _superficie = e.uint();
+                self.puntero = Point2D::new(e.fijo(), e.fijo());
+                // RustGraph dibuja su propio puntero: el del escritorio se esconde.
+                self.enviar(Pedido::nuevo(ids.puntero, 0).uint(serie).uint(0).int(0).int(0), None)?;
+                self.poner(Evento::MouseMove(self.puntero));
+            }
+            (o, 2) if o == ids.puntero && o != 0 => {
+                let _tiempo = e.uint();
+                self.puntero = Point2D::new(e.fijo(), e.fijo());
+                self.poner(Evento::MouseMove(self.puntero));
+            }
+            (o, 3) if o == ids.puntero && o != 0 => {
+                let _serie = e.uint();
+                let _tiempo = e.uint();
+                let boton = e.uint();
+                let apretado = e.uint() == 1;
+                let p = self.puntero;
+                let ev = match (boton, apretado) {
+                    (BTN_IZQUIERDO, true) => Evento::MouseClick(p),
+                    (BTN_IZQUIERDO, false) => Evento::MouseSuelto(p),
+                    (BTN_DERECHO, true) => Evento::MouseAuxClick(p),
+                    (BTN_MEDIO, true) => Evento::MouseMedio(p),
+                    (BTN_MEDIO, false) => Evento::MouseMedioSuelto(p),
+                    _ => return Ok(()),
+                };
+                self.poner(ev);
+            }
+            (o, 4) if o == ids.puntero && o != 0 => {
+                let _tiempo = e.uint();
+                let eje = e.uint();
+                let valor = e.int();
+                // Solo la rueda vertical: para abajo es positivo; en RustGraph, -1.
+                if eje == 0 && valor != 0 {
+                    self.poner(Evento::Rueda(if valor > 0 { -1 } else { 1 }));
+                }
+            }
+            // wl_keyboard: keymap (su fd se cierra: el teclado es el propio de RustGraph) y key.
+            (o, 0) if o == ids.teclado && o != 0 => {
+                if let Some(f) = self.tomar_fd() {
+                    let _ = kernel::close(f);
+                }
+            }
+            (o, 3) if o == ids.teclado && o != 0 => {
+                let _serie = e.uint();
+                let _tiempo = e.uint();
+                let tecla = e.uint();
+                let estado = e.uint();
+                self.poner(if estado == 1 { Evento::TeclaPresionada(tecla) } else { Evento::TeclaLiberada(tecla) });
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Ventana {
+    fn drop(&mut self) {
+        if !self.pixeles.is_null() {
+            // SAFETY: la memoria se mapeó con este largo y nadie más la usa.
+            let _ = unsafe { kernel::munmap(self.pixeles, self.largo) };
+        }
+        let _ = kernel::close(self.fd);
+    }
+}

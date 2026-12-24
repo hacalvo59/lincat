@@ -116,6 +116,26 @@ pub fn arrancar_app<const R: usize, const O: usize>(
     relaciones: &'static Relaciones<R, O>,
     app: &mut impl App,
 ) -> i32 {
+    // Dentro de un escritorio (hay WAYLAND_DISPLAY) la app abre su ventana; si no, toma la
+    // pantalla entera, como en la terminal real.
+    if rt::entorno(b"WAYLAND_DISPLAY").is_some_and(|n| !n.is_empty()) {
+        en_ventana(relaciones, app)
+    } else {
+        en_pantalla(relaciones, app)
+    }
+}
+
+/// El tamaño de la ventana en el escritorio: el mismo de las fotos de las apps.
+#[cfg(not(test))]
+const VENTANA: (u32, u32) = (1280, 800);
+
+/// Lo más largo que puede ser la ruta del socket del escritorio (la de un socket Unix).
+#[cfg(not(test))]
+const MAX_RUTA: usize = 107;
+
+/// La app en toda la pantalla: la placa de video (DRM) y el ratón y el teclado (evdev).
+#[cfg(not(test))]
+fn en_pantalla<const R: usize, const O: usize>(relaciones: &'static Relaciones<R, O>, app: &mut impl App) -> i32 {
     use core::fmt::Write as _;
     use kernel::Stderr;
 
@@ -130,8 +150,119 @@ pub fn arrancar_app<const R: usize, const O: usize>(
     let ancho = pantalla.width();
     let alto = pantalla.height();
 
-    // 2. La memoria: el caché de las letras (sin él se dibuja igual, más despacio) y los
-    //    tensores de los widgets (el director los llena al cargar).
+    // 2 y 3. La memoria y los widgets.
+    let mut puerta = match preparar(relaciones, app, (ancho, alto)) {
+        Ok(p) => p,
+        Err(codigo) => return codigo,
+    };
+
+    // 4. El ratón y el teclado.
+    let mut entradas = entradas::abrir(ancho, alto, puerta.puntero());
+    if !entradas::alguna(&entradas) {
+        let _ = writeln!(Stderr, "rustgraph: {}", entradas::AYUDA_PERMISOS);
+        return salida::SIN_ENTRADA;
+    }
+
+    // 5. La vuelta.
+    let inicio = kernel::monotonic_ns();
+    loop {
+        for entrada in entradas.iter_mut().flatten() {
+            // Todos los dispositivos mueven el mismo puntero (ratón y panel táctil).
+            entrada.fijar_posicion(puerta.puntero());
+            while let Some(evento) = entrada.leer_evento() {
+                if puerta.evento(&evento, app) == Seguir::Salir {
+                    return salida::BIEN;
+                }
+            }
+        }
+        puerta.pasar(kernel::monotonic_ns() - inicio, app);
+        decir_fallo(&mut puerta);
+        if !puerta.hay_que_dibujar() {
+            kernel::sleep_ns(REPOSO_NS);
+            continue;
+        }
+        let lienzo = pantalla.back();
+        puerta.dibujar(&lienzo);
+        if let Err(e) = pantalla.present() {
+            let _ = writeln!(Stderr, "rustgraph: la pantalla falló: {e}");
+            return salida::FALLO_PANTALLA;
+        }
+    }
+}
+
+/// La app en una ventana del escritorio (Wayland): el escritorio da el ratón y el teclado, y
+/// la app dibuja igual que en la pantalla entera.
+#[cfg(not(test))]
+fn en_ventana<const R: usize, const O: usize>(relaciones: &'static Relaciones<R, O>, app: &mut impl App) -> i32 {
+    use core::fmt::Write as _;
+    use kernel::Stderr;
+
+    // 1. La ventana: el socket del escritorio y el título (el nombre del programa).
+    let mut ruta = [0u8; MAX_RUTA];
+    let Some(largo) = ruta_del_escritorio(&mut ruta) else {
+        let _ = writeln!(Stderr, "rustgraph: no se encontró el escritorio (falta XDG_RUNTIME_DIR o la ruta es muy larga)");
+        return salida::SIN_PANTALLA;
+    };
+    let mut titulo = [0u8; 64];
+    let largo_titulo = titulo_del_programa(&mut titulo);
+    let mut ventana = match wayland::Ventana::abrir(&ruta[..largo], &titulo[..largo_titulo], VENTANA.0, VENTANA.1) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = writeln!(Stderr, "rustgraph: no se pudo abrir la ventana: {e}");
+            return salida::SIN_PANTALLA;
+        }
+    };
+    let (ancho, alto) = ventana.tamano();
+
+    // 2 y 3. La memoria y los widgets.
+    let mut puerta = match preparar(relaciones, app, (ancho, alto)) {
+        Ok(p) => p,
+        Err(codigo) => return codigo,
+    };
+
+    // 4. La vuelta. Se dibuja cuando algo cambió y el escritorio ya pidió el cuadro siguiente.
+    let inicio = kernel::monotonic_ns();
+    loop {
+        if let Err(e) = ventana.atender() {
+            let _ = writeln!(Stderr, "rustgraph: el escritorio cortó: {e}");
+            return salida::FALLO_PANTALLA;
+        }
+        while let Some(evento) = ventana.leer_evento() {
+            if puerta.evento(&evento, app) == Seguir::Salir {
+                return salida::BIEN;
+            }
+        }
+        if ventana.pidio_cerrar() {
+            return salida::BIEN;
+        }
+        puerta.pasar(kernel::monotonic_ns() - inicio, app);
+        decir_fallo(&mut puerta);
+        let lienzo = if puerta.hay_que_dibujar() { ventana.lienzo() } else { None };
+        let Some(lienzo) = lienzo else {
+            kernel::sleep_ns(REPOSO_NS);
+            continue;
+        };
+        puerta.dibujar(&lienzo);
+        if let Err(e) = ventana.presentar() {
+            let _ = writeln!(Stderr, "rustgraph: la ventana falló: {e}");
+            return salida::FALLO_PANTALLA;
+        }
+    }
+}
+
+/// Lo común a las dos salidas: el caché de las letras, los tensores, los widgets cargados, el
+/// fondo con luz y los valores de los gráficos. Si algo falla lo dice y da el código de salida.
+#[cfg(not(test))]
+fn preparar<const R: usize, const O: usize>(
+    relaciones: &'static Relaciones<R, O>,
+    app: &impl App,
+    (ancho, alto): (u32, u32),
+) -> Result<Puerta<'static, R, O>, i32> {
+    use core::fmt::Write as _;
+    use kernel::Stderr;
+
+    // La memoria: el caché de las letras (sin él se dibuja igual, más despacio) y los
+    // tensores de los widgets (el director los llena al cargar).
     let cache = reservar::<rustgraph_texto::Casilla>(rustgraph_texto::CASILLAS);
     let hay_cache = cache.is_some_and(rustgraph_texto::dar_cache);
     if !hay_cache {
@@ -139,10 +270,10 @@ pub fn arrancar_app<const R: usize, const O: usize>(
     }
     let Some(tensores) = reservar::<rustgraph_logica::TensorWidget>(R) else {
         let _ = writeln!(Stderr, "rustgraph: no hay memoria para los widgets");
-        return salida::SIN_MEMORIA;
+        return Err(salida::SIN_MEMORIA);
     };
 
-    // 3. Los widgets.
+    // Los widgets.
     let mut puerta = match Puerta::nueva(relaciones, app, (ancho, alto), tensores) {
         Ok(p) => p,
         Err(e) => {
@@ -152,7 +283,7 @@ pub fn arrancar_app<const R: usize, const O: usize>(
                 Err(cortado) => cortado,
             };
             let _ = writeln!(Stderr, "rustgraph: los widgets no cargaron: {mensaje}");
-            return salida::NO_CARGO;
+            return Err(salida::NO_CARGO);
         }
     };
 
@@ -179,46 +310,52 @@ pub fn arrancar_app<const R: usize, const O: usize>(
             let _ = writeln!(Stderr, "rustgraph: sin memoria para los gráficos (muestran solo el número de ahora)");
         }
     }
+    Ok(puerta)
+}
 
-    // 4. El ratón y el teclado.
-    let mut entradas = entradas::abrir(ancho, alto, puerta.puntero());
-    if !entradas::alguna(&entradas) {
-        let _ = writeln!(Stderr, "rustgraph: {}", entradas::AYUDA_PERMISOS);
-        return salida::SIN_ENTRADA;
+/// Si un texto nuevo no entró en su caja, lo dice.
+#[cfg(not(test))]
+fn decir_fallo<const R: usize, const O: usize>(puerta: &mut Puerta<'static, R, O>) {
+    use core::fmt::Write as _;
+    if let Some(e) = puerta.tomar_fallo() {
+        let mut buf = [0u8; rustgraph_logica::LARGO_MENSAJE];
+        let mensaje = match e.escribir(&mut buf) {
+            Ok(m) => m,
+            Err(cortado) => cortado,
+        };
+        let _ = writeln!(kernel::Stderr, "rustgraph: un texto no entra: {mensaje}");
     }
+}
 
-    // 5. La vuelta.
-    let inicio = kernel::monotonic_ns();
-    loop {
-        for entrada in entradas.iter_mut().flatten() {
-            // Todos los dispositivos mueven el mismo puntero (ratón y panel táctil).
-            entrada.fijar_posicion(puerta.puntero());
-            while let Some(evento) = entrada.leer_evento() {
-                if puerta.evento(&evento, app) == Seguir::Salir {
-                    return salida::BIEN;
-                }
-            }
-        }
-        puerta.pasar(kernel::monotonic_ns() - inicio, app);
-        if let Some(e) = puerta.tomar_fallo() {
-            let mut buf = [0u8; rustgraph_logica::LARGO_MENSAJE];
-            let mensaje = match e.escribir(&mut buf) {
-                Ok(m) => m,
-                Err(cortado) => cortado,
-            };
-            let _ = writeln!(Stderr, "rustgraph: un texto no entra: {mensaje}");
-        }
-        if !puerta.hay_que_dibujar() {
-            kernel::sleep_ns(REPOSO_NS);
-            continue;
-        }
-        let lienzo = pantalla.back();
-        puerta.dibujar(&lienzo);
-        if let Err(e) = pantalla.present() {
-            let _ = writeln!(Stderr, "rustgraph: la pantalla falló: {e}");
-            return salida::FALLO_PANTALLA;
-        }
+/// La ruta del socket del escritorio en `ruta`: `WAYLAND_DISPLAY` si es absoluta, si no
+/// `XDG_RUNTIME_DIR/WAYLAND_DISPLAY`. Da el largo, o `None` si falta algo o no entra.
+#[cfg(not(test))]
+fn ruta_del_escritorio(ruta: &mut [u8; MAX_RUTA]) -> Option<usize> {
+    let nombre = rt::entorno(b"WAYLAND_DISPLAY")?;
+    if nombre.first() == Some(&b'/') {
+        return juntar(ruta, &[nombre]);
     }
+    let dir = rt::entorno(b"XDG_RUNTIME_DIR")?;
+    juntar(ruta, &[dir, b"/", nombre])
+}
+
+/// El título de la ventana: «RustGraph: » y el nombre del programa (sin su carpeta).
+#[cfg(not(test))]
+fn titulo_del_programa(titulo: &mut [u8; 64]) -> usize {
+    let programa = rt::argumentos().next().unwrap_or(b"app");
+    let nombre = programa.rsplit(|&c| c == b'/').next().unwrap_or(programa);
+    let n = nombre.len().min(titulo.len() - 11);
+    juntar(titulo, &[b"RustGraph: ", &nombre[..n]]).unwrap_or(0)
+}
+
+/// Copia los pedazos uno detrás de otro en `destino`. Da el largo, o `None` si no entran.
+fn juntar(destino: &mut [u8], pedazos: &[&[u8]]) -> Option<usize> {
+    let mut n = 0;
+    for p in pedazos {
+        destino.get_mut(n..n + p.len())?.copy_from_slice(p);
+        n += p.len();
+    }
+    Some(n)
 }
 
 /// `n` cosas de memoria nueva, pedida al sistema (llega en cero). `None` si no hay.

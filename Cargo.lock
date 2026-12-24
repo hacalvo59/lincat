@@ -276,6 +276,7 @@ dependencies = [
  "rustgraph-render",
  "rustgraph-teclado",
  "rustgraph-texto",
+ "wayland",
 ]
 
 [[package]]
@@ -464,4 +465,14 @@ dependencies = [
  "tabla",
  "taller",
  "tensor",
+]
+
+[[package]]
+name = "wayland"
+version = "0.1.0"
+dependencies = [
+ "bus",
+ "kernel",
+ "motor",
+ "rustgraph-render",
 ]

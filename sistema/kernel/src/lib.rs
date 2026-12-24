@@ -85,6 +85,9 @@ pub mod nr {
     pub const GETCPU: usize = 309;
     pub const SCHED_SETSCHEDULER: usize = 144;
     pub const MLOCKALL: usize = 151;
+    pub const SENDMSG: usize = 46;
+    pub const RECVMSG: usize = 47;
+    pub const MEMFD_CREATE: usize = 319;
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -123,6 +126,9 @@ pub mod nr {
     pub const GETCPU: usize = 168;
     pub const SCHED_SETSCHEDULER: usize = 119;
     pub const MLOCKALL: usize = 230;
+    pub const SENDMSG: usize = 211;
+    pub const RECVMSG: usize = 212;
+    pub const MEMFD_CREATE: usize = 279;
 }
 
 pub mod nucleos;
@@ -782,6 +788,143 @@ pub fn tcp_conectar(ip: [u8; 4], puerto: u16, timeout_ms: u32) -> Res<i32> {
             }
         }
     }
+}
+
+// ── Sockets locales (los de un servidor de ventanas) ───────────────────────
+
+/// Conecta a un socket local (AF_UNIX) por su ruta. Devuelve el fd.
+pub fn unix_conectar(ruta: &[u8]) -> Res<i32> {
+    const AF_UNIX: usize = 1;
+    const SOCK_STREAM: usize = 1;
+    const SOCK_CLOEXEC: usize = 0o2000000;
+    // struct sockaddr_un { u16 familia; u8 ruta[108]; }: la ruta termina en cero.
+    let mut dir = [0u8; 110];
+    if ruta.len() >= 108 {
+        return Err(Errno(ENAMETOOLONG));
+    }
+    dir[..2].copy_from_slice(&(AF_UNIX as u16).to_ne_bytes());
+    dir[2..2 + ruta.len()].copy_from_slice(ruta);
+    let fd = check(unsafe { syscall6(nr::SOCKET, AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, 0, 0, 0) })? as i32;
+    loop {
+        match check(unsafe { syscall6(nr::CONNECT, fd as usize, dir.as_ptr() as usize, 2 + ruta.len() + 1, 0, 0, 0) }) {
+            Ok(_) => return Ok(fd),
+            Err(Errno(EINTR)) => continue,
+            Err(e) => {
+                let _ = close(fd);
+                return Err(e);
+            }
+        }
+    }
+}
+
+/// `struct iovec`: un tramo de memoria.
+#[repr(C)]
+struct Iovec {
+    base: *const u8,
+    largo: usize,
+}
+
+/// `struct msghdr` (sin dirección: el socket ya está conectado).
+#[repr(C)]
+struct Msghdr {
+    nombre: *const u8,
+    largo_nombre: u32,
+    iov: *const Iovec,
+    cuantos_iov: usize,
+    control: *mut u8,
+    largo_control: usize,
+    banderas: i32,
+}
+
+/// Lo que mide la cabecera de un mensaje de control (`struct cmsghdr`) y su alineación.
+const CMSG_CABECERA: usize = core::mem::size_of::<usize>() + 8;
+const CMSG_ALINEA: usize = core::mem::size_of::<usize>();
+const SOL_SOCKET: i32 = 1;
+const SCM_RIGHTS: i32 = 1;
+const MSG_DONTWAIT: usize = 0x40;
+const MSG_NOSIGNAL: usize = 0x4000;
+const MSG_CMSG_CLOEXEC: usize = 0x4000_0000;
+
+/// Hasta cuántos fd se reciben en un mensaje.
+pub const MAX_FD_RECIBIDOS: usize = 8;
+
+/// Envía `datos` por un socket local y, si hay, el fd `fd_extra` junto (SCM_RIGHTS). Devuelve
+/// cuántos bytes salieron.
+pub fn enviar_con_fd(fd: i32, datos: &[u8], fd_extra: Option<i32>) -> Res<usize> {
+    let iov = Iovec { base: datos.as_ptr(), largo: datos.len() };
+    let mut control = [0u8; CMSG_CABECERA + 8];
+    let mut msg = Msghdr { nombre: core::ptr::null(), largo_nombre: 0, iov: &iov, cuantos_iov: 1, control: core::ptr::null_mut(), largo_control: 0, banderas: 0 };
+    if let Some(extra) = fd_extra {
+        let largo = CMSG_CABECERA + 4;
+        control[..CMSG_ALINEA].copy_from_slice(&largo.to_ne_bytes()[..CMSG_ALINEA]);
+        control[CMSG_ALINEA..CMSG_ALINEA + 4].copy_from_slice(&SOL_SOCKET.to_ne_bytes());
+        control[CMSG_ALINEA + 4..CMSG_ALINEA + 8].copy_from_slice(&SCM_RIGHTS.to_ne_bytes());
+        control[CMSG_CABECERA..CMSG_CABECERA + 4].copy_from_slice(&extra.to_ne_bytes());
+        msg.control = control.as_mut_ptr();
+        msg.largo_control = (largo + CMSG_ALINEA - 1) / CMSG_ALINEA * CMSG_ALINEA;
+    }
+    loop {
+        match check(unsafe { syscall6(nr::SENDMSG, fd as usize, &msg as *const Msghdr as usize, MSG_NOSIGNAL, 0, 0, 0) }) {
+            Err(Errno(EINTR)) => continue,
+            r => return r,
+        }
+    }
+}
+
+/// Recibe lo que haya en un socket local sin esperar: los bytes en `buf` y los fd que lleguen
+/// en `fds`. Devuelve (bytes, fd). `Err(EAGAIN)` si no hay nada; `Ok((0, 0))` si se cerró.
+pub fn recibir_con_fds(fd: i32, buf: &mut [u8], fds: &mut [i32; MAX_FD_RECIBIDOS]) -> Res<(usize, usize)> {
+    let iov = Iovec { base: buf.as_mut_ptr(), largo: buf.len() };
+    // Alineado como `usize`: ahí van las cabeceras.
+    let mut control = [0usize; (CMSG_CABECERA + 4 * MAX_FD_RECIBIDOS).div_ceil(8) + 1];
+    let largo_control = core::mem::size_of_val(&control);
+    let mut msg = Msghdr { nombre: core::ptr::null(), largo_nombre: 0, iov: &iov, cuantos_iov: 1, control: control.as_mut_ptr() as *mut u8, largo_control, banderas: 0 };
+    let n = loop {
+        match check(unsafe { syscall6(nr::RECVMSG, fd as usize, &mut msg as *mut Msghdr as usize, MSG_DONTWAIT | MSG_CMSG_CLOEXEC, 0, 0, 0) }) {
+            Err(Errno(EINTR)) => continue,
+            r => break r?,
+        }
+    };
+    // Los fd, de los mensajes de control SCM_RIGHTS.
+    let mut k = 0;
+    // SAFETY: `control` mide `largo_control` bytes y el kernel dejó `msg.largo_control` válidos.
+    let bytes = unsafe { core::slice::from_raw_parts(control.as_ptr() as *const u8, msg.largo_control.min(largo_control)) };
+    let mut i = 0;
+    while i + CMSG_CABECERA <= bytes.len() {
+        let mut largo = [0u8; 8];
+        largo[..CMSG_ALINEA].copy_from_slice(&bytes[i..i + CMSG_ALINEA]);
+        let largo = usize::from_ne_bytes(largo);
+        let nivel = i32::from_ne_bytes([bytes[i + CMSG_ALINEA], bytes[i + CMSG_ALINEA + 1], bytes[i + CMSG_ALINEA + 2], bytes[i + CMSG_ALINEA + 3]]);
+        let tipo = i32::from_ne_bytes([bytes[i + CMSG_ALINEA + 4], bytes[i + CMSG_ALINEA + 5], bytes[i + CMSG_ALINEA + 6], bytes[i + CMSG_ALINEA + 7]]);
+        if largo < CMSG_CABECERA || i + largo > bytes.len() {
+            break;
+        }
+        if nivel == SOL_SOCKET && tipo == SCM_RIGHTS {
+            let mut j = i + CMSG_CABECERA;
+            while j + 4 <= i + largo {
+                let f = i32::from_ne_bytes([bytes[j], bytes[j + 1], bytes[j + 2], bytes[j + 3]]);
+                if k < MAX_FD_RECIBIDOS {
+                    fds[k] = f;
+                    k += 1;
+                } else {
+                    // No entra: se cierra, para no perderlo abierto.
+                    let _ = close(f);
+                }
+                j += 4;
+            }
+        }
+        i += (largo + CMSG_ALINEA - 1) / CMSG_ALINEA * CMSG_ALINEA;
+    }
+    Ok((n, k))
+}
+
+/// Un archivo en memoria, sin nombre en el disco (memfd_create): para compartir píxeles.
+pub fn memfd_crear(nombre: &[u8]) -> Res<i32> {
+    const MFD_CLOEXEC: usize = 1;
+    let mut c = [0u8; 64];
+    let n = nombre.len().min(63);
+    c[..n].copy_from_slice(&nombre[..n]);
+    check(unsafe { syscall6(nr::MEMFD_CREATE, c.as_ptr() as usize, MFD_CLOEXEC, 0, 0, 0, 0) }).map(|f| f as i32)
 }
 
 /// Avisa al otro extremo que no se enviará más (shutdown de escritura).

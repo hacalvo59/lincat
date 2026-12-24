@@ -13,6 +13,7 @@ motor = { path = "../../modulos/motor" }
 kernel = { path = "../../sistema/kernel" }
 rt = { path = "../../sistema/rt" }
 display = { path = "../../escritorio/display" }
+wayland = { path = "../../escritorio/wayland" }
 input = { path = "../../escritorio/input" }
 rustgraph-render = { path = "../render" }
 rustgraph-aspecto = { path = "../aspecto" }

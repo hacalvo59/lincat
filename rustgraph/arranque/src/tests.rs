@@ -536,3 +536,13 @@ fn la_luz_que_corre_avanza_con_el_reloj() {
     puerta.pasar(3_500_000_000, &mut app);
     assert_eq!(puerta.director().tensor(0).map(|t| t.fase_luz()), fase);
 }
+
+#[test]
+fn juntar_arma_la_ruta_del_escritorio() {
+    let mut ruta = [0u8; 16];
+    assert_eq!(crate::juntar(&mut ruta, &[b"/run/1000", b"/", b"wayland-0"]), None, "no entra");
+    let mut ruta = [0u8; 32];
+    let n = crate::juntar(&mut ruta, &[b"/run/user/1000", b"/", b"wayland-0"]).expect("entra");
+    assert_eq!(&ruta[..n], b"/run/user/1000/wayland-0");
+    assert_eq!(crate::juntar(&mut ruta, &[]), Some(0));
+}
