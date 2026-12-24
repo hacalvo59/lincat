@@ -88,6 +88,7 @@ pub mod nr {
     pub const SENDMSG: usize = 46;
     pub const RECVMSG: usize = 47;
     pub const MEMFD_CREATE: usize = 319;
+    pub const GETUID: usize = 102;
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -129,6 +130,7 @@ pub mod nr {
     pub const SENDMSG: usize = 211;
     pub const RECVMSG: usize = 212;
     pub const MEMFD_CREATE: usize = 279;
+    pub const GETUID: usize = 174;
 }
 
 pub mod nucleos;
@@ -925,6 +927,13 @@ pub fn memfd_crear(nombre: &[u8]) -> Res<i32> {
     let n = nombre.len().min(63);
     c[..n].copy_from_slice(&nombre[..n]);
     check(unsafe { syscall6(nr::MEMFD_CREATE, c.as_ptr() as usize, MFD_CLOEXEC, 0, 0, 0, 0) }).map(|f| f as i32)
+}
+
+/// El número del usuario que corre el programa (getuid): por ejemplo, para presentarse en
+/// D-Bus. No falla nunca.
+pub fn usuario() -> u32 {
+    // SAFETY: getuid no toma argumentos ni toca memoria.
+    unsafe { syscall6(nr::GETUID, 0, 0, 0, 0, 0, 0) as u32 }
 }
 
 /// Avisa al otro extremo que no se enviará más (shutdown de escritura).

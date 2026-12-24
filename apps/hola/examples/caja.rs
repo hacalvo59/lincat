@@ -61,7 +61,7 @@ fn main() {
         .ok()
         .and_then(|a| std::fs::read(a).ok())
         .and_then(|archivo| x11::llave::buscar(&archivo, numero));
-    let mut ventana = x11::Ventana::abrir(&ruta[..largo], llave.as_ref(), b"RustGraph: la caja", 320, 180, false).expect("abre");
+    let mut ventana = x11::Ventana::abrir(&ruta[..largo], llave.as_ref(), x11::Clase::Principal { titulo: b"RustGraph: la caja", fijo: false }, 320, 180).expect("abre");
     let mut app = Caja { toques: 0 };
     let mut cambios = 0;
     let inicio = std::time::Instant::now();

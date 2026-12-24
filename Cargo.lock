@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "accesibilidad"
+version = "0.1.0"
+dependencies = [
+ "kernel",
+]
+
+[[package]]
 name = "bus"
 version = "0.1.0"
 dependencies = [
@@ -190,6 +197,7 @@ name = "hola"
 version = "0.1.0"
 dependencies = [
  "rustgraph-arranque",
+ "x11",
 ]
 
 [[package]]

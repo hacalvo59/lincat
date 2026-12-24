@@ -1,0 +1,12 @@
+[package]
+name = "accesibilidad"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Lee desde afuera, por el canal de accesibilidad del escritorio (D-Bus), lo que las apps
+# publican de sus widgets: su nombre, su papel y dónde quedaron. Sin libc ni bibliotecas: el
+# idioma D-Bus se habla directo por el socket.
+
+[dependencies]
+kernel = { path = "../../sistema/kernel" }

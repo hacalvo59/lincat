@@ -116,6 +116,30 @@ const OIR: u32 = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x8000 | 0x2_0000 
 /// Lo más chica que puede quedar una ventana de tamaño libre.
 const MIN_LIBRE: (u32, u32) = (160, 100);
 
+/// Qué clase de ventana se abre.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Clase<'a> {
+    /// La ventana de la app, con su título y el marco del escritorio. Con `fijo` el tamaño no
+    /// cambia; si no, el escritorio la deja estirar y avisa el tamaño nuevo.
+    Principal { titulo: &'a [u8], fijo: bool },
+    /// Una ventana de primer nivel que pide su lugar en la pantalla (el escritorio puede no
+    /// hacerle caso), con su título, el marco del escritorio y tamaño libre.
+    Suelta { titulo: &'a [u8], x: i16, y: i16 },
+    /// Una ventana dentro de otra (`padre`, el número que da [`Ventana::id`]), en un lugar fijo
+    /// respecto de ella: se mueve con ella y no lleva marco. El escritorio no la estira; si la
+    /// madre cambia de tamaño, el X11 la acomoda según su `gravedad`.
+    Hija { padre: u32, x: i16, y: i16, gravedad: Gravedad },
+}
+
+/// Dónde se queda una ventana hija cuando la madre cambia de tamaño.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Gravedad {
+    /// En su lugar, contado desde arriba a la izquierda.
+    ArribaIzquierda = 1,
+    /// A la misma distancia de la esquina de abajo a la derecha.
+    AbajoDerecha = 9,
+}
+
 /// Los números del protocolo que da el servidor al entrar.
 #[derive(Copy, Clone, Default)]
 struct Servidor {
@@ -185,10 +209,10 @@ impl Ventana {
     /// Abre una ventana de `ancho` × `alto` con el título `titulo` en el X11 cuyo socket está en
     /// `ruta`, entrando con `llave` (si el servidor la pide). El escritorio le pone su marco.
     ///
-    /// Con `fijo` el tamaño no cambia. Si no, el escritorio la deja agrandar, achicar y
-    /// maximizar, y avisa el tamaño nuevo ([`Ventana::tomar_cambio`]); la memoria alcanza para
-    /// la pantalla entera.
-    pub fn abrir(ruta: &[u8], llave: Option<&[u8; llave::LARGO]>, titulo: &[u8], ancho: u32, alto: u32, fijo: bool) -> Result<Ventana, Falla> {
+    /// Con tamaño libre (ver [`Clase`]) el escritorio la deja agrandar, achicar y maximizar, y
+    /// avisa el tamaño nuevo ([`Ventana::tomar_cambio`]); la memoria alcanza para la pantalla
+    /// entera.
+    pub fn abrir(ruta: &[u8], llave: Option<&[u8; llave::LARGO]>, clase: Clase<'_>, ancho: u32, alto: u32) -> Result<Ventana, Falla> {
         if ancho == 0 || alto == 0 || ancho > MAX_LADO || alto > MAX_LADO {
             return Err(Falla::Tamano);
         }
@@ -225,11 +249,12 @@ impl Ventana {
             perdidos: 0,
         };
         v.saludar(llave)?;
-        if !fijo {
+        let libre = matches!(clase, Clase::Principal { fijo: false, .. } | Clase::Suelta { .. });
+        if libre {
             let (pw, ph) = v.servidor.pantalla;
             v.capacidad = (pw.max(ancho).min(MAX_LADO), ph.max(alto).min(MAX_LADO));
         }
-        v.preparar_ventana(titulo, fijo)?;
+        v.preparar_ventana(clase)?;
         v.preparar_memoria()?;
         Ok(v)
     }
@@ -252,6 +277,24 @@ impl Ventana {
     /// Cuántos eventos se perdieron porque la app no los leyó a tiempo (cero, si todo bien).
     pub const fn perdidos(&self) -> u32 {
         self.perdidos
+    }
+
+    /// Le dice al escritorio lo más chica que puede quedar la ventana (de tamaño libre): el
+    /// escritorio frena el borde ahí. Por ejemplo, lo que hace falta para que lo de adentro no
+    /// se encime.
+    pub fn poner_minimo(&mut self, ancho: u32, alto: u32) -> Result<(), Falla> {
+        let (max_w, max_h) = self.capacidad;
+        let (min_w, min_h) = (ancho.min(max_w), alto.min(max_h));
+        let mut medidas = [0u8; 18 * 4];
+        for (k, v) in [16 | 32, 0, 0, self.ancho, self.alto, min_w, min_h, max_w, max_h].iter().enumerate() {
+            medidas[k * 4..k * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        self.poner_propiedad(MEDIDAS_VENTANA, TIPO_MEDIDAS, 32, &medidas)
+    }
+
+    /// El número de la ventana en el X11 (para abrirle hijas).
+    pub const fn id(&self) -> u32 {
+        self.ventana
     }
 
     /// El tamaño nuevo, si el escritorio lo cambió desde la última vez que se preguntó.
@@ -404,8 +447,13 @@ impl Ventana {
 
     /// Crea la ventana, con su título, su tamaño fijo, el aviso de cerrar y un puntero
     /// invisible, y la muestra.
-    fn preparar_ventana(&mut self, titulo: &[u8], fijo: bool) -> Result<(), Falla> {
+    fn preparar_ventana(&mut self, clase: Clase<'_>) -> Result<(), Falla> {
         let raiz = self.servidor.raiz;
+        let (padre, x, y, gravedad) = match clase {
+            Clase::Hija { padre, x, y, gravedad } => (padre, x, y, gravedad as u32),
+            Clase::Suelta { x, y, .. } => (raiz, x, y, 1),
+            Clase::Principal { .. } => (raiz, 0, 0, 1),
+        };
         // El puntero invisible: un mapa de 1 × 1 en cero, de forma y de máscara.
         let mapa = self.nuevo_id();
         self.enviar(Pedido::nuevo(CREAR_MAPA, 1).u32(mapa).u32(raiz).u16(1).u16(1), None)?;
@@ -416,27 +464,34 @@ impl Ventana {
         let p = Pedido::nuevo(CREAR_PUNTERO, 0).u32(puntero).u32(mapa).u32(mapa).u16(0).u16(0).u16(0).u16(0).u16(0).u16(0).u16(0).u16(0);
         self.enviar(p, None)?;
         self.enviar(Pedido::nuevo(BORRAR_MAPA, 0).u32(mapa), None)?;
-        // La ventana: fondo negro, lo que oye y el puntero invisible.
+        // La ventana: fondo negro, su gravedad, lo que oye y el puntero invisible.
         self.ventana = self.nuevo_id();
         let (w, h) = (self.ancho as u16, self.alto as u16);
         let p = Pedido::nuevo(CREAR_VENTANA, 0)
             .u32(self.ventana)
-            .u32(raiz)
-            .i16(0)
-            .i16(0)
+            .u32(padre)
+            .i16(x)
+            .i16(y)
             .u16(w)
             .u16(h)
             .u16(0)
             .u16(1) // la que se ve (InputOutput)
-            .u32(0) // el visual de la raíz
-            .u32(0x2 | 0x800 | 0x4000)
+            .u32(0) // el visual de la madre
+            .u32(0x2 | 0x20 | 0x800 | 0x4000)
             .u32(0)
+            .u32(gravedad)
             .u32(OIR)
             .u32(puntero);
         self.enviar(p, None)?;
         // El pincel para mostrar la imagen (sin avisos de copia).
         self.pincel = self.nuevo_id();
         self.enviar(Pedido::nuevo(CREAR_PINCEL, 0).u32(self.pincel).u32(self.ventana).u32(0x1_0000).u32(0), None)?;
+        let (titulo, fijo) = match clase {
+            // Una hija no lleva título ni marco: se muestra y listo.
+            Clase::Hija { .. } => return self.enviar(Pedido::nuevo(MOSTRAR_VENTANA, 0).u32(self.ventana), None),
+            Clase::Suelta { titulo, .. } => (titulo, false),
+            Clase::Principal { titulo, fijo } => (titulo, fijo),
+        };
         // El título (el viejo y el de UTF-8), la clase y el tamaño fijo.
         let utf8 = self.atomo(b"UTF8_STRING")?;
         let nombre_net = self.atomo(b"_NET_WM_NAME")?;
@@ -449,7 +504,9 @@ impl Ventana {
         // Con tamaño libre, solo un mínimo chico y el máximo de la memoria.
         let (min_w, min_h) = if fijo { (wi, hi) } else { (MIN_LIBRE.0.min(wi), MIN_LIBRE.1.min(hi)) };
         let (max_w, max_h) = if fijo { (wi, hi) } else { self.capacidad };
-        for (k, v) in [16 | 32, 0, 0, wi, hi, min_w, min_h, max_w, max_h].iter().enumerate() {
+        // La suelta pide además su lugar (USPosition y PPosition).
+        let (lugar, lx, ly) = if let Clase::Suelta { x, y, .. } = clase { (1 | 4, x as i32 as u32, y as i32 as u32) } else { (0, 0, 0) };
+        for (k, v) in [16 | 32 | lugar, lx, ly, wi, hi, min_w, min_h, max_w, max_h].iter().enumerate() {
             medidas[k * 4..k * 4 + 4].copy_from_slice(&v.to_le_bytes());
         }
         self.poner_propiedad(MEDIDAS_VENTANA, TIPO_MEDIDAS, 32, &medidas)?;

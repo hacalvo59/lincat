@@ -186,7 +186,7 @@ fn abrir_x11() -> Option<x11::Ventana> {
     let llave = leer_llave_x11(numero);
     let mut titulo = [0u8; 64];
     let largo_titulo = titulo_del_programa(&mut titulo);
-    match x11::Ventana::abrir(&ruta[..largo], llave.as_ref(), &titulo[..largo_titulo], VENTANA.0, VENTANA.1, true) {
+    match x11::Ventana::abrir(&ruta[..largo], llave.as_ref(), x11::Clase::Principal { titulo: &titulo[..largo_titulo], fijo: true }, VENTANA.0, VENTANA.1) {
         Ok(v) => Some(v),
         Err(e) => {
             let _ = writeln!(kernel::Stderr, "rustgraph: no se pudo abrir la ventana: {e}");
