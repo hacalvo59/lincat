@@ -72,6 +72,8 @@ const XRGB8888: u32 = 1;
 /// Con transparencia (para la sombra y las esquinas redondeadas): ARGB8888, 0xAARRGGBB con el
 /// color ya multiplicado por su opacidad.
 const ARGB8888: u32 = 0;
+/// El modo del marco en que lo dibuja el escritorio (`zxdg_toplevel_decoration_v1`).
+const MARCO_DEL_ESCRITORIO: u32 = 2;
 
 /// Los códigos de los botones del ratón (los de evdev).
 const BTN_IZQUIERDO: u32 = 0x110;
@@ -82,6 +84,9 @@ const BTN_MEDIO: u32 = 0x112;
 #[derive(Copy, Clone, Default)]
 struct Ids {
     registro: u32,
+    /// El que dibuja los marcos, si el escritorio lo ofrece (y el marco de esta ventana).
+    gestor_marcos: u32,
+    marco: u32,
     compositor: u32,
     shm: u32,
     wm_base: u32,
@@ -132,23 +137,44 @@ pub struct Ventana {
     activa: bool,
     /// El margen alrededor de la ventana para su sombra (cero: sin sombra ni transparencia).
     sombra: u32,
+    /// El escritorio dibuja el marco de la ventana (si no, lo dibuja la app).
+    marco_escritorio: bool,
+}
+
+/// Lo que mide una ventana, según quién dibuje su marco.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Medidas {
+    /// El ancho y el alto de lo de la app.
+    pub contenido: (u32, u32),
+    /// Si el marco lo dibuja la app: el alto de su barra de título y el margen de su sombra.
+    pub barra: u32,
+    pub sombra: u32,
+}
+
+impl Medidas {
+    /// El tamaño de la ventana (lo que el escritorio acomoda) y el margen de la sombra: con el
+    /// marco del escritorio, solo lo de la app y sin margen.
+    pub const fn ventana(&self, marco_escritorio: bool) -> ((u32, u32), u32) {
+        let (w, h) = self.contenido;
+        if marco_escritorio { ((w, h), 0) } else { ((w, h + self.barra), self.sombra) }
+    }
 }
 
 impl Ventana {
-    /// Abre una ventana de `ancho` × `alto` con el título `titulo` en el escritorio cuyo socket
-    /// está en `ruta` (`$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`). Espera a que el escritorio la
-    /// acepte (su primera configuración).
+    /// Abre una ventana con el título `titulo` en el escritorio cuyo socket está en `ruta`
+    /// (`$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`). Espera a que el escritorio la acepte (su primera
+    /// configuración).
     ///
-    /// Con `sombra` > 0 la memoria lleva ese margen alrededor, transparente, para dibujar la
-    /// sombra y redondear las esquinas: el escritorio sabe que la ventana es solo lo de adentro
-    /// (para acomodarla y para los clics), y los puntos del ratón llegan ya sin el margen.
-    pub fn abrir(ruta: &[u8], titulo: &[u8], ancho: u32, alto: u32, sombra: u32) -> Result<Ventana, Falla> {
-        let (ancho_m, alto_m) = (ancho + 2 * sombra, alto + 2 * sombra);
-        if ancho == 0 || alto == 0 || ancho_m > MAX_LADO || alto_m > MAX_LADO {
+    /// Primero le pregunta al escritorio si dibuja el marco ([`Ventana::marco_escritorio`]). Si
+    /// lo dibuja, la ventana mide lo de la app. Si no, la app dibuja el suyo: la ventana suma la
+    /// barra, y la memoria lleva el margen de la sombra alrededor, transparente, para dibujarla y
+    /// redondear las esquinas; el escritorio sabe que la ventana es solo lo de adentro (para
+    /// acomodarla y para los clics), y los puntos del ratón llegan ya sin el margen.
+    pub fn abrir(ruta: &[u8], titulo: &[u8], medidas: Medidas) -> Result<Ventana, Falla> {
+        let ((ancho, alto), sombra) = medidas.ventana(false);
+        if medidas.contenido.0 == 0 || medidas.contenido.1 == 0 || ancho + 2 * sombra > MAX_LADO || alto + 2 * sombra > MAX_LADO {
             return Err(Falla::Tamano);
         }
-        let (ventana_ancho, ventana_alto) = (ancho, alto);
-        let (ancho, alto) = (ancho_m, alto_m);
         let fd = kernel::unix_conectar(ruta).map_err(|e| Falla::Conectar(e.0))?;
         let mut v = Ventana {
             fd,
@@ -176,7 +202,8 @@ impl Ventana {
             puntero: Point2D::new(0, 0),
             serie_boton: 0,
             activa: false,
-            sombra,
+            sombra: 0,
+            marco_escritorio: false,
         };
         // 1. El registro: qué ofrece el escritorio. Se ata a lo que hace falta al irlo viendo.
         v.ids.registro = v.nuevo_id();
@@ -196,7 +223,24 @@ impl Ventana {
         v.enviar(Pedido::nuevo(v.ids.xdg_superficie, 1).uint(v.ids.ventana), None)?;
         v.enviar(Pedido::nuevo(v.ids.ventana, 2).texto(titulo), None)?;
         v.enviar(Pedido::nuevo(v.ids.ventana, 3).texto(b"lincat.rustgraph"), None)?;
-        let (va, vh) = (ventana_ancho as i32, ventana_alto as i32);
+        // Se le pide al escritorio que dibuje el marco, si sabe: contesta en la configuración.
+        if v.ids.gestor_marcos != 0 {
+            v.ids.marco = v.nuevo_id();
+            v.enviar(Pedido::nuevo(v.ids.gestor_marcos, 1).uint(v.ids.marco).uint(v.ids.ventana), None)?;
+            v.enviar(Pedido::nuevo(v.ids.marco, 1).uint(MARCO_DEL_ESCRITORIO), None)?;
+        }
+        v.enviar(Pedido::nuevo(v.ids.superficie, 6), None)?;
+        // 3. Se espera la primera configuración (con la respuesta sobre el marco).
+        while !v.configurada {
+            v.ida_y_vuelta()?;
+        }
+        // 4. Ya se sabe quién dibuja el marco: el tamaño fijo, la forma y la memoria. Vale desde
+        //    el primer cuadro.
+        let ((va, vh), sombra) = medidas.ventana(v.marco_escritorio);
+        v.sombra = sombra;
+        v.ancho = va + 2 * sombra;
+        v.alto = vh + 2 * sombra;
+        let (va, vh) = (va as i32, vh as i32);
         v.enviar(Pedido::nuevo(v.ids.ventana, 7).int(va).int(vh), None)?;
         v.enviar(Pedido::nuevo(v.ids.ventana, 8).int(va).int(vh), None)?;
         if sombra > 0 {
@@ -210,19 +254,19 @@ impl Ventana {
             v.enviar(Pedido::nuevo(v.ids.superficie, 5).uint(region), None)?;
             v.enviar(Pedido::nuevo(region, 0), None)?;
         }
-        v.enviar(Pedido::nuevo(v.ids.superficie, 6), None)?;
-        // 3. La memoria de los píxeles: dos búferes seguidos en un archivo en memoria.
+        // La memoria de los píxeles: dos búferes seguidos en un archivo en memoria.
         v.preparar_buferes()?;
-        // 4. Se espera la primera configuración.
-        while !v.configurada {
-            v.ida_y_vuelta()?;
-        }
         Ok(v)
     }
 
     /// El ancho y el alto de la ventana (sin el margen de la sombra).
     pub const fn tamano(&self) -> (u32, u32) {
         (self.ancho - 2 * self.sombra, self.alto - 2 * self.sombra)
+    }
+
+    /// ¿El marco lo dibuja el escritorio? Si no, lo dibuja la app.
+    pub const fn marco_escritorio(&self) -> bool {
+        self.marco_escritorio
     }
 
     /// El margen de la sombra: el lienzo es así de más grande por cada lado.
@@ -520,6 +564,7 @@ impl Ventana {
                     b"wl_shm" => (ids.shm, 1),
                     b"xdg_wm_base" => (ids.wm_base, 1),
                     b"wl_seat" => (ids.asiento, 4),
+                    b"zxdg_decoration_manager_v1" => (ids.gestor_marcos, 1),
                     _ => return Ok(()),
                 };
                 if ya != 0 {
@@ -530,7 +575,8 @@ impl Ventana {
                     b"wl_compositor" => self.ids.compositor = id,
                     b"wl_shm" => self.ids.shm = id,
                     b"xdg_wm_base" => self.ids.wm_base = id,
-                    _ => self.ids.asiento = id,
+                    b"wl_seat" => self.ids.asiento = id,
+                    _ => self.ids.gestor_marcos = id,
                 }
                 let p = Pedido::nuevo(ids.registro, 0).uint(nombre).texto(interfaz).uint(version.min(max)).uint(id);
                 self.enviar(p, None)?;
@@ -549,6 +595,8 @@ impl Ventana {
                 self.enviar(Pedido::nuevo(ids.xdg_superficie, 4).uint(serie), None)?;
                 self.configurada = true;
             }
+            // zxdg_toplevel_decoration_v1.configure: quién dibuja el marco.
+            (o, 0) if o == ids.marco && o != 0 => self.marco_escritorio = e.uint() == MARCO_DEL_ESCRITORIO,
             // xdg_toplevel.close
             (o, 1) if o == ids.ventana => self.cerrar = true,
             // wl_buffer.release
@@ -642,5 +690,17 @@ impl Drop for Ventana {
             let _ = unsafe { kernel::munmap(self.pixeles, self.largo) };
         }
         let _ = kernel::close(self.fd);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Medidas;
+
+    #[test]
+    fn las_medidas_segun_quien_dibuja_el_marco() {
+        let m = Medidas { contenido: (1280, 800), barra: 47, sombra: 28 };
+        assert_eq!(m.ventana(true), ((1280, 800), 0), "el escritorio dibuja el marco: solo la app");
+        assert_eq!(m.ventana(false), ((1280, 847), 28), "lo dibuja la app: la barra y la sombra");
     }
 }

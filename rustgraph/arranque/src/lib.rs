@@ -209,23 +209,26 @@ fn en_ventana<const R: usize, const O: usize>(relaciones: &'static Relaciones<R,
     let mut titulo = [0u8; 64];
     let largo_titulo = titulo_del_programa(&mut titulo);
     let titulo = core::str::from_utf8(&titulo[..largo_titulo]).unwrap_or("RustGraph");
-    // La ventana lleva su marco (la barra de título, las esquinas y la sombra): el escritorio
-    // solo proyecta lo que le damos.
-    let mut marco = marco::Marco::nuevo(VENTANA);
-    let (ancho, alto) = marco.ventana();
-    let mut ventana = match wayland::Ventana::abrir(&ruta[..largo], titulo.as_bytes(), ancho, alto, marco::SOMBRA) {
+    // El marco: si el escritorio sabe dibujarlo, lo dibuja él; si no (GNOME), lo dibuja
+    // RustGraph (la barra de título, las esquinas y la sombra).
+    let medidas = wayland::Medidas { contenido: VENTANA, barra: marco::BARRA, sombra: marco::SOMBRA };
+    let mut ventana = match wayland::Ventana::abrir(&ruta[..largo], titulo.as_bytes(), medidas) {
         Ok(v) => v,
         Err(e) => {
             let _ = writeln!(Stderr, "rustgraph: no se pudo abrir la ventana: {e}");
             return salida::SIN_PANTALLA;
         }
     };
+    let mut marco = if ventana.marco_escritorio() { None } else { Some(marco::Marco::nuevo(VENTANA)) };
     let (ancho_b, alto_b) = ventana.tamano_bufer();
     let forma = marco::Forma { ancho: ancho_b, alto: alto_b, margen: ventana.sombra() };
-    ventana.en_cada_bufer(|px| forma.pintar_sombra(px));
+    if marco.is_some() {
+        ventana.en_cada_bufer(|px| forma.pintar_sombra(px));
+    }
     let m = ventana.sombra() as i32;
+    let (ancho, alto) = ventana.tamano();
     let rect_ventana = Rect::new(m, m, ancho, alto);
-    let c = marco.rect_contenido();
+    let c = marco.as_ref().map_or(Rect::new(0, 0, VENTANA.0, VENTANA.1), |k| k.rect_contenido());
     let rect_app = Rect::new(m + c.x, m + c.y, c.w, c.h);
 
     // 2 y 3. La memoria y los widgets, del tamaño de lo de adentro del marco.
@@ -241,9 +244,15 @@ fn en_ventana<const R: usize, const O: usize>(relaciones: &'static Relaciones<R,
             let _ = writeln!(Stderr, "rustgraph: el escritorio cortó: {e}");
             return salida::FALLO_PANTALLA;
         }
-        marco.poner_activa(ventana.activa());
+        if let Some(k) = marco.as_mut() {
+            k.poner_activa(ventana.activa());
+        }
         while let Some(evento) = ventana.leer_evento() {
-            let pedido = match marco.evento(&evento) {
+            let reparto = match marco.as_mut() {
+                Some(k) => k.evento(&evento),
+                None => marco::Pedido::App(evento),
+            };
+            let pedido = match reparto {
                 marco::Pedido::App(e) => {
                     if puerta.evento(&e, app) == Seguir::Salir {
                         return salida::BIEN;
@@ -265,7 +274,7 @@ fn en_ventana<const R: usize, const O: usize>(relaciones: &'static Relaciones<R,
         }
         puerta.pasar(kernel::monotonic_ns() - inicio, app);
         decir_fallo(&mut puerta);
-        let hay = puerta.hay_que_dibujar() || marco.cambio();
+        let hay = puerta.hay_que_dibujar() || marco.as_ref().is_some_and(|k| k.cambio());
         let lienzo = if hay { ventana.lienzo() } else { None };
         let Some(lienzo) = lienzo else {
             kernel::sleep_ns(REPOSO_NS);
@@ -275,11 +284,13 @@ fn en_ventana<const R: usize, const O: usize>(relaciones: &'static Relaciones<R,
         if let Some(adentro) = lienzo.sub(rect_app) {
             puerta.dibujar(&adentro);
         }
-        if let Some(entera) = lienzo.sub(rect_ventana) {
-            marco.dibujar(&entera, puerta.paleta(), titulo);
-        }
-        if let Some(px) = ventana.pixeles() {
-            forma.opacar(px);
+        if let Some(k) = marco.as_mut() {
+            if let Some(entera) = lienzo.sub(rect_ventana) {
+                k.dibujar(&entera, puerta.paleta(), titulo);
+            }
+            if let Some(px) = ventana.pixeles() {
+                forma.opacar(px);
+            }
         }
         if let Err(e) = ventana.presentar() {
             let _ = writeln!(Stderr, "rustgraph: la ventana falló: {e}");
