@@ -119,12 +119,136 @@ pub fn arrancar_app<const R: usize, const O: usize>(
     relaciones: &'static Relaciones<R, O>,
     app: &mut impl App,
 ) -> i32 {
-    // Dentro de un escritorio (hay WAYLAND_DISPLAY) la app abre su ventana; si no, toma la
-    // pantalla entera, como en la terminal real.
-    if rt::entorno(b"WAYLAND_DISPLAY").is_some_and(|n| !n.is_empty()) {
-        en_ventana(relaciones, app)
-    } else {
-        en_pantalla(relaciones, app)
+    match elegir_salida() {
+        Salida::Wayland => en_ventana(relaciones, app),
+        Salida::X11 => match abrir_x11() {
+            Some(v) => en_x11(relaciones, app, v),
+            // Sin X11 que sirva, la ventana de Wayland con el marco propio.
+            None if hay_wayland() => en_ventana(relaciones, app),
+            None => salida::SIN_PANTALLA,
+        },
+        Salida::Pantalla => en_pantalla(relaciones, app),
+    }
+}
+
+/// Por dónde se muestra la app.
+#[cfg(not(test))]
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Salida {
+    /// Una ventana de Wayland (con el marco del escritorio si lo dibuja, si no el propio).
+    Wayland,
+    /// Una ventana de X11: el escritorio le pone su marco (también el X11 de un escritorio
+    /// Wayland, como GNOME).
+    X11,
+    /// La pantalla entera: la terminal real, sin escritorio.
+    Pantalla,
+}
+
+/// La salida, sola: dentro de un escritorio, una ventana con el marco del escritorio (el de
+/// Wayland si lo dibuja; si no, el del X11 que trae); si no hay ninguno de los dos, el marco
+/// propio; sin escritorio, la pantalla entera. `RUSTGRAPH_SALIDA` (wayland, x11 o pantalla)
+/// la elige a mano.
+#[cfg(not(test))]
+fn elegir_salida() -> Salida {
+    match rt::entorno(b"RUSTGRAPH_SALIDA") {
+        Some(b"wayland") => return Salida::Wayland,
+        Some(b"x11") => return Salida::X11,
+        Some(b"pantalla") => return Salida::Pantalla,
+        _ => {}
+    }
+    let hay_x11 = rt::entorno(b"DISPLAY").is_some_and(|d| !d.is_empty());
+    if hay_wayland() {
+        let mut ruta = [0u8; MAX_RUTA];
+        let marcos = ruta_del_escritorio(&mut ruta).is_some_and(|n| wayland::Ventana::ofrece_marcos(&ruta[..n]) == Ok(true));
+        return if marcos || !hay_x11 { Salida::Wayland } else { Salida::X11 };
+    }
+    if hay_x11 { Salida::X11 } else { Salida::Pantalla }
+}
+
+/// ¿Corre dentro de un escritorio Wayland?
+#[cfg(not(test))]
+fn hay_wayland() -> bool {
+    rt::entorno(b"WAYLAND_DISPLAY").is_some_and(|n| !n.is_empty())
+}
+
+/// Abre la ventana en el X11 de `DISPLAY`, con la llave de `XAUTHORITY` (o `~/.Xauthority`).
+/// Si no se puede, lo dice.
+#[cfg(not(test))]
+fn abrir_x11() -> Option<x11::Ventana> {
+    use core::fmt::Write as _;
+    let display = rt::entorno(b"DISPLAY").unwrap_or(b"");
+    let mut ruta = [0u8; x11::MAX_RUTA];
+    let Some((largo, numero)) = x11::ruta_del_display(display, &mut ruta) else {
+        let _ = writeln!(kernel::Stderr, "rustgraph: DISPLAY no es una pantalla de esta máquina");
+        return None;
+    };
+    let llave = leer_llave_x11(numero);
+    let mut titulo = [0u8; 64];
+    let largo_titulo = titulo_del_programa(&mut titulo);
+    match x11::Ventana::abrir(&ruta[..largo], llave.as_ref(), &titulo[..largo_titulo], VENTANA.0, VENTANA.1) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            let _ = writeln!(kernel::Stderr, "rustgraph: no se pudo abrir la ventana: {e}");
+            None
+        }
+    }
+}
+
+/// La llave del X11 para la pantalla `numero`, del archivo de llaves del usuario.
+#[cfg(not(test))]
+fn leer_llave_x11(numero: &[u8]) -> Option<[u8; x11::llave::LARGO]> {
+    let mut ruta = [0u8; 256];
+    let largo = match rt::entorno(b"XAUTHORITY") {
+        Some(a) if !a.is_empty() => juntar(&mut ruta, &[a, b"\0"])?,
+        _ => juntar(&mut ruta, &[rt::entorno(b"HOME")?, b"/.Xauthority\0"])?,
+    };
+    let mut archivo = [0u8; 8 * 1024];
+    let n = kernel::leer_archivo(&ruta[..largo], &mut archivo).ok()?;
+    x11::llave::buscar(&archivo[..n], numero)
+}
+
+/// La app en una ventana de X11: el escritorio le pone su marco y da el ratón y el teclado; la
+/// app dibuja igual que en la pantalla entera.
+#[cfg(not(test))]
+fn en_x11<const R: usize, const O: usize>(relaciones: &'static Relaciones<R, O>, app: &mut impl App, mut ventana: x11::Ventana) -> i32 {
+    use core::fmt::Write as _;
+    use kernel::Stderr;
+
+    let mut puerta = match preparar(relaciones, app, ventana.tamano()) {
+        Ok(p) => p,
+        Err(codigo) => return codigo,
+    };
+    let inicio = kernel::monotonic_ns();
+    // El escritorio puede pedir que se muestre de nuevo (se destapó): se dibuja aunque la app
+    // no haya cambiado.
+    let mut de_nuevo = true;
+    loop {
+        if let Err(e) = ventana.atender() {
+            let _ = writeln!(Stderr, "rustgraph: el escritorio cortó: {e}");
+            return salida::FALLO_PANTALLA;
+        }
+        while let Some(evento) = ventana.leer_evento() {
+            if puerta.evento(&evento, app) == Seguir::Salir {
+                return salida::BIEN;
+            }
+        }
+        if ventana.pidio_cerrar() {
+            return salida::BIEN;
+        }
+        de_nuevo |= ventana.pide_dibujo();
+        puerta.pasar(kernel::monotonic_ns() - inicio, app);
+        decir_fallo(&mut puerta);
+        let lienzo = if puerta.hay_que_dibujar() || de_nuevo { ventana.lienzo() } else { None };
+        let Some(lienzo) = lienzo else {
+            kernel::sleep_ns(REPOSO_NS);
+            continue;
+        };
+        de_nuevo = false;
+        puerta.dibujar(&lienzo);
+        if let Err(e) = ventana.presentar() {
+            let _ = writeln!(Stderr, "rustgraph: la ventana falló: {e}");
+            return salida::FALLO_PANTALLA;
+        }
     }
 }
 

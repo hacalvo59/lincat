@@ -175,45 +175,7 @@ impl Ventana {
         if medidas.contenido.0 == 0 || medidas.contenido.1 == 0 || ancho + 2 * sombra > MAX_LADO || alto + 2 * sombra > MAX_LADO {
             return Err(Falla::Tamano);
         }
-        let fd = kernel::unix_conectar(ruta).map_err(|e| Falla::Conectar(e.0))?;
-        let mut v = Ventana {
-            fd,
-            ids: Ids::default(),
-            siguiente_id: 2,
-            entrada: [0; ENTRADA],
-            hay: 0,
-            fds: [-1; kernel::MAX_FD_RECIBIDOS],
-            cuantos_fd: 0,
-            ancho,
-            alto,
-            pixeles: core::ptr::null_mut(),
-            largo: 0,
-            ocupado: [false; 2],
-            toca: 0,
-            esperando_cuadro: false,
-            configurada: false,
-            sincro_hecha: false,
-            cerrar: false,
-            falla: None,
-            eventos: [Evento::Nulo; MAX_EVENTOS],
-            primero: 0,
-            cuantos: 0,
-            perdidos: 0,
-            puntero: Point2D::new(0, 0),
-            serie_boton: 0,
-            activa: false,
-            sombra: 0,
-            marco_escritorio: false,
-        };
-        // 1. El registro: qué ofrece el escritorio. Se ata a lo que hace falta al irlo viendo.
-        v.ids.registro = v.nuevo_id();
-        v.enviar(Pedido::nuevo(1, 1).uint(v.ids.registro), None)?;
-        v.ida_y_vuelta()?;
-        for (id, nombre) in [(v.ids.compositor, "wl_compositor"), (v.ids.shm, "wl_shm"), (v.ids.wm_base, "xdg_wm_base")] {
-            if id == 0 {
-                return Err(Falla::FaltaGlobal(nombre));
-            }
-        }
+        let mut v = Ventana::conectar(ruta)?;
         // 2. La superficie y su ventana, con su título y su tamaño fijo.
         v.ids.superficie = v.nuevo_id();
         v.enviar(Pedido::nuevo(v.ids.compositor, 0).uint(v.ids.superficie), None)?;
@@ -256,6 +218,56 @@ impl Ventana {
         }
         // La memoria de los píxeles: dos búferes seguidos en un archivo en memoria.
         v.preparar_buferes()?;
+        Ok(v)
+    }
+
+    /// ¿El escritorio de `ruta` sabe dibujar el marco de las ventanas? Se pregunta sin abrir
+    /// ninguna (se conecta, mira lo que ofrece y se va).
+    pub fn ofrece_marcos(ruta: &[u8]) -> Result<bool, Falla> {
+        Ok(Ventana::conectar(ruta)?.ids.gestor_marcos != 0)
+    }
+
+    /// Se conecta al escritorio y se ata a lo que hace falta de lo que ofrece.
+    fn conectar(ruta: &[u8]) -> Result<Ventana, Falla> {
+        let fd = kernel::unix_conectar(ruta).map_err(|e| Falla::Conectar(e.0))?;
+        let mut v = Ventana {
+            fd,
+            ids: Ids::default(),
+            siguiente_id: 2,
+            entrada: [0; ENTRADA],
+            hay: 0,
+            fds: [-1; kernel::MAX_FD_RECIBIDOS],
+            cuantos_fd: 0,
+            ancho: 0,
+            alto: 0,
+            pixeles: core::ptr::null_mut(),
+            largo: 0,
+            ocupado: [false; 2],
+            toca: 0,
+            esperando_cuadro: false,
+            configurada: false,
+            sincro_hecha: false,
+            cerrar: false,
+            falla: None,
+            eventos: [Evento::Nulo; MAX_EVENTOS],
+            primero: 0,
+            cuantos: 0,
+            perdidos: 0,
+            puntero: Point2D::new(0, 0),
+            serie_boton: 0,
+            activa: false,
+            sombra: 0,
+            marco_escritorio: false,
+        };
+        // 1. El registro: qué ofrece el escritorio. Se ata a lo que hace falta al irlo viendo.
+        v.ids.registro = v.nuevo_id();
+        v.enviar(Pedido::nuevo(1, 1).uint(v.ids.registro), None)?;
+        v.ida_y_vuelta()?;
+        for (id, nombre) in [(v.ids.compositor, "wl_compositor"), (v.ids.shm, "wl_shm"), (v.ids.wm_base, "xdg_wm_base")] {
+            if id == 0 {
+                return Err(Falla::FaltaGlobal(nombre));
+            }
+        }
         Ok(v)
     }
 

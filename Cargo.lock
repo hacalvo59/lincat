@@ -277,6 +277,7 @@ dependencies = [
  "rustgraph-teclado",
  "rustgraph-texto",
  "wayland",
+ "x11",
 ]
 
 [[package]]
@@ -469,6 +470,16 @@ dependencies = [
 
 [[package]]
 name = "wayland"
+version = "0.1.0"
+dependencies = [
+ "bus",
+ "kernel",
+ "motor",
+ "rustgraph-render",
+]
+
+[[package]]
+name = "x11"
 version = "0.1.0"
 dependencies = [
  "bus",
