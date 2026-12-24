@@ -134,7 +134,13 @@ pub mod cn {
     pub const DESPV: u8 = 29;
     pub const ANCHO_UTIL: u8 = 30;
     pub const MODO: u8 = 31;
+    /// En la capa Contenido de la dona (desde la versión 24): lo que vale cada porción, de la 9
+    /// a la 14 (una por opción, en Q64; ver [`super::MAX_PARTES`]).
+    pub const PARTES: u8 = 9;
 }
+
+/// Las porciones de una dona, a lo sumo (sus casillas: `cn::PARTES` en adelante).
+pub const MAX_PARTES: usize = 6;
 
 /// Las casillas de la capa Sombra (matriz 2) cuando la app pide una sombra propia
 /// (`r.sombra`; desde la versión 23). Sin sombra propia quedan en cero y se usa la del tema.
@@ -163,6 +169,24 @@ pub mod cb {
     /// La esquina por donde entra (0 a 3, ver `Luz::numero_esquina`).
     pub const DESDE: u8 = 3;
     /// El bit que dice que hay luz propia.
+    pub const HAY: u128 = 1 << 32;
+}
+
+/// Las casillas de la capa Resaltado (matriz 4) cuando la app le da una luz que corre por el
+/// borde (`r.luz_que_corre`; desde la versión 24). Sin ella quedan en cero.
+pub mod cr {
+    /// El color y la fuerza: bit 32 = hay luz que corre; bits 24-31 la fuerza; bits 0-23 el
+    /// color 0xRRGGBB.
+    pub const COLOR: u8 = 1;
+    /// Lo que tarda una vuelta, en milisegundos.
+    pub const VUELTA: u8 = 2;
+    /// Cuánto de la vuelta ocupa cada cometa, en por ciento.
+    pub const LARGO: u8 = 3;
+    /// Lo ancho del núcleo, en píxeles.
+    pub const GROSOR: u8 = 4;
+    /// Dónde va la cabeza ahora: la fracción de la vuelta, de 0 a 1 (la pone el reloj).
+    pub const FASE: u8 = 5;
+    /// El bit que dice que hay luz que corre.
     pub const HAY: u128 = 1 << 32;
 }
 
@@ -329,6 +353,46 @@ impl TensorWidget {
         assert!(self.escribir(Dir::nueva(capa::BRILLO, cb::DESDE), Q64::de_entero(l.numero_esquina() as i64)), "la casilla existe");
     }
 
+    /// Guarda la luz que corre por el borde (con la fase en cero).
+    pub fn poner_luz_que_corre(&mut self, l: crate::LuzQueCorre) {
+        let color = cr::HAY | (l.fuerza as u128) << 24 | (l.color & 0xFF_FFFF) as u128;
+        let c = capa::RESALTADO;
+        assert!(self.escribir(Dir::nueva(c, cr::COLOR), Q64(color as i128)), "la casilla existe");
+        assert!(self.escribir(Dir::nueva(c, cr::VUELTA), Q64::de_entero(l.vuelta_ms as i64)), "la casilla existe");
+        assert!(self.escribir(Dir::nueva(c, cr::LARGO), Q64::de_entero(l.largo as i64)), "la casilla existe");
+        assert!(self.escribir(Dir::nueva(c, cr::GROSOR), Q64::de_entero(l.grosor as i64)), "la casilla existe");
+        assert!(self.escribir(Dir::nueva(c, cr::FASE), Q64::CERO), "la casilla existe");
+    }
+
+    /// La luz que corre por el borde, si la app le dio una.
+    pub const fn luz_que_corre(&self) -> Option<crate::LuzQueCorre> {
+        let c = capa::RESALTADO;
+        let color = self.leer(Dir::nueva(c, cr::COLOR)).0 as u128;
+        if color & cr::HAY == 0 {
+            return None;
+        }
+        Some(crate::LuzQueCorre {
+            color: (color & 0xFF_FFFF) as u32,
+            fuerza: (color >> 24) as u8,
+            vuelta_ms: self.leer(Dir::nueva(c, cr::VUELTA)).piso() as u32,
+            largo: self.leer(Dir::nueva(c, cr::LARGO)).piso() as u8,
+            grosor: self.leer(Dir::nueva(c, cr::GROSOR)).piso() as u8,
+        })
+    }
+
+    /// Dónde va la cabeza de la luz que corre: la fracción de la vuelta, de 0 a 1.
+    pub const fn fase_luz(&self) -> Q64 {
+        self.leer(Dir::nueva(capa::RESALTADO, cr::FASE))
+    }
+
+    /// Mueve la luz que corre a la fase `f` (de 0 a 1). `false` si no tiene o no cambió.
+    pub fn poner_fase_luz(&mut self, f: Q64) -> bool {
+        if self.luz_que_corre().is_none() || self.fase_luz() == f {
+            return false;
+        }
+        self.escribir(Dir::nueva(capa::RESALTADO, cr::FASE), f)
+    }
+
     /// La luz propia, si la app le dio una.
     pub const fn luz(&self) -> Option<crate::Luz> {
         let color = self.leer(Dir::nueva(capa::BRILLO, cb::COLOR)).0 as u128;
@@ -388,6 +452,22 @@ impl TensorWidget {
     }
 
     /// El mínimo y el máximo de su valor.
+    /// Lo que vale la porción `k` de la dona (cero si no existe).
+    pub const fn parte(&self, k: usize) -> Q64 {
+        if k >= MAX_PARTES {
+            return Q64::CERO;
+        }
+        self.leer(Dir::nueva(capa::CONTENIDO, cn::PARTES + k as u8))
+    }
+
+    /// Pone lo que vale la porción `k` de la dona. `false` si no existe o es negativo.
+    pub fn poner_parte(&mut self, k: usize, v: Q64) -> bool {
+        if k >= MAX_PARTES || v.0 < 0 {
+            return false;
+        }
+        self.escribir(Dir::nueva(capa::CONTENIDO, cn::PARTES + k as u8), v)
+    }
+
     pub const fn rango(&self) -> (Q64, Q64) {
         (self.leer(Dir::nueva(capa::CONTENIDO, cn::MIN)), self.leer(Dir::nueva(capa::CONTENIDO, cn::MAX)))
     }

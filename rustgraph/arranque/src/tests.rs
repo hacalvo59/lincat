@@ -15,6 +15,7 @@ use rustgraph_teclado::codigo;
 use crate::declarar;
 use crate::puerta::Simple;
 use crate::q;
+use crate::Q64;
 use crate::variante;
 use crate::widget;
 use crate::App;
@@ -412,4 +413,126 @@ fn un_numero_que_falta_se_dice_al_cargar() {
     let mut r: Relaciones<1, 0> = Relaciones::nueva();
     r.agregar(widget::ETIQUETA, "x", Lugar::En([q(0), q(0), q(10), q(10)]), "").unwrap();
     assert_eq!(r.valor_de("carga"), Err(rustgraph_logica::ErrorRelacion::NoLlevaValor));
+}
+
+/// Un gráfico de la carga.
+static GRAFICO: Relaciones<1, 0> = {
+    let mut r = Relaciones::nueva();
+    declarar(r.agregar(widget::GRAFICO, "Carga", Lugar::En([q(20), q(20), q(300), q(140)]), ""));
+    declarar(r.valor_de("carga"));
+    r
+};
+
+#[test]
+fn el_grafico_suma_un_punto_por_cada_numero_que_llega() {
+    let mut t = [TensorWidget::nuevo()];
+    let mut app = Medidora;
+    let mut puerta = Puerta::nueva(&GRAFICO, &app, (640, 480), &mut t).unwrap();
+    assert_eq!(puerta.puntos_que_pide(), crate::PUNTOS_GRAFICO);
+    // Sin memoria: el número llega, el punto no se guarda y lo dice una vez.
+    puerta.pasar(1_000_000_000, &mut app);
+    let fallo = puerta.tomar_fallo().expect("dice que falta la memoria");
+    assert_eq!(fallo.tipo, rustgraph_logica::TipoError::SinMemoriaGrafico);
+    puerta.pasar(2_000_000_000, &mut app);
+    assert!(puerta.tomar_fallo().is_none(), "lo dice una sola vez");
+    // Con memoria de otro tamaño no la toma; con la justa, sí.
+    let mut chica = vec![Q64::CERO; 3];
+    assert!(!puerta.dar_historias(&mut chica));
+    let mut memoria = vec![Q64::CERO; crate::PUNTOS_GRAFICO];
+    assert!(puerta.dar_historias(&mut memoria));
+    let mut px = pixeles();
+    puerta.dibujar(&lienzo(&mut px));
+    let vacio = px.clone();
+    // El mismo valor dos veces son dos puntos: la línea aparece.
+    puerta.pasar(2_000_000_000, &mut app);
+    puerta.pasar(2_100_000_000, &mut app);
+    assert!(puerta.hay_que_dibujar());
+    puerta.dibujar(&lienzo(&mut px));
+    assert_ne!(px, vacio, "la línea con sus dos puntos");
+    drop(puerta);
+    assert_eq!(memoria[0], q(100), "el primer punto quedó en la memoria");
+    assert_eq!(memoria[1], q(100));
+}
+
+/// Nueve gráficos: uno de más.
+static NUEVE_GRAFICOS: Relaciones<9, 0> = {
+    let mut r = Relaciones::nueva();
+    let mut k = 0;
+    while k < 9 {
+        declarar(r.agregar(widget::GRAFICO, "", Lugar::En([q(0), q(k * 50), q(100), q(48)]), ""));
+        k += 1;
+    }
+    r
+};
+
+#[test]
+fn los_graficos_de_mas_se_dicen_al_cargar() {
+    let mut t: Vec<TensorWidget> = (0..9).map(|_| TensorWidget::nuevo()).collect();
+    let Err(e) = Puerta::nueva(&NUEVE_GRAFICOS, &Medidora, (640, 480), &mut t) else { panic!("tenía que fallar") };
+    assert_eq!(e.tipo, rustgraph_logica::TipoError::DemasiadosGraficos);
+    assert_eq!((e.tiene, e.entran), (9, crate::MAX_GRAFICOS));
+}
+
+/// Una dona con dos porciones de los números de la app.
+static DONA: Relaciones<1, 2> = {
+    let mut r = Relaciones::nueva();
+    declarar(r.agregar(widget::DONA, "Tiempo", Lugar::En([q(20), q(20), q(300), q(140)]), ""));
+    declarar(r.opcion(rustgraph_logica::Opcion::parte("Carga", "carga")));
+    declarar(r.opcion(rustgraph_logica::Opcion::parte("Marcha", "marcha")));
+    r
+};
+
+#[test]
+fn las_porciones_de_la_dona_siguen_a_sus_numeros() {
+    let mut t = [TensorWidget::nuevo()];
+    let mut app = Medidora;
+    let mut puerta = Puerta::nueva(&DONA, &app, (640, 480), &mut t).unwrap();
+    puerta.pasar(2_000_000_000, &mut app);
+    let partes = puerta.director().tensor(0).map(|t| (t.parte(0), t.parte(1)));
+    assert_eq!(partes, Some((q(100), q(1))));
+}
+
+/// Una dona con una porción de un número que la app no tiene.
+static DONA_SIN_NUMERO: Relaciones<1, 1> = {
+    let mut r = Relaciones::nueva();
+    declarar(r.agregar(widget::DONA, "Tiempo", Lugar::En([q(20), q(20), q(300), q(140)]), ""));
+    declarar(r.opcion(rustgraph_logica::Opcion::parte("Corte", "cargo")));
+    r
+};
+
+#[test]
+fn una_porcion_sin_numero_se_dice_al_cargar() {
+    let mut t = [TensorWidget::nuevo()];
+    let Err(e) = Puerta::nueva(&DONA_SIN_NUMERO, &Medidora, (640, 480), &mut t) else { panic!("tenía que fallar") };
+    assert_eq!(e.tipo, TipoError::SinValor);
+    assert_eq!(e.sugerencia, Some("carga"));
+}
+
+/// Un botón con una luz que corre por el borde.
+static CON_LUZ_QUE_CORRE: Relaciones<1, 0> = {
+    let mut r = Relaciones::nueva();
+    declarar(r.agregar(widget::BOTON, "Marcha", Lugar::En([q(40), q(40), q(200), q(50)]), ""));
+    declarar(r.luz_que_corre(crate::LuzQueCorre { color: 0xFFFFFF, fuerza: 220, vuelta_ms: 3000, largo: 18, grosor: 2 }));
+    r
+};
+
+#[test]
+fn la_luz_que_corre_avanza_con_el_reloj() {
+    let mut t = [TensorWidget::nuevo()];
+    let mut app = Medidora;
+    let mut puerta = Puerta::nueva(&CON_LUZ_QUE_CORRE, &app, (640, 480), &mut t).unwrap();
+    let mut px = pixeles();
+    puerta.dibujar(&lienzo(&mut px));
+    assert!(!puerta.hay_que_dibujar());
+    // Medio segundo: la luz avanzó un sexto de la vuelta y hay que dibujar.
+    puerta.pasar(500_000_000, &mut app);
+    assert!(puerta.hay_que_dibujar());
+    let fase = puerta.director().tensor(0).map(|t| t.fase_luz());
+    assert_eq!(fase, Some(Q64::de_fraccion(500, 3000)));
+    let antes = px.clone();
+    puerta.dibujar(&lienzo(&mut px));
+    assert_ne!(px, antes, "la luz se ve en otro lugar");
+    // Una vuelta entera después está en el mismo lugar.
+    puerta.pasar(3_500_000_000, &mut app);
+    assert_eq!(puerta.director().tensor(0).map(|t| t.fase_luz()), fase);
 }

@@ -16,7 +16,7 @@
 use motor::q64::Q64;
 use motor::Rect;
 use rustgraph_aspecto::{mezclar, Paleta};
-use rustgraph_catalogo::capa;
+use rustgraph_catalogo::{capa, variante};
 use rustgraph_logica::tensor::c0;
 use rustgraph_logica::{Dir, Director, TensorWidget};
 use rustgraph_render::{Arco, Rgb, Rumbo, Surface};
@@ -261,6 +261,10 @@ where
     if !t.encendida(capa::CONTENIDO) {
         return;
     }
+    if t.variante(capa::CONTENIDO) == variante::DIGITAL {
+        dibujar_vumetro_digital(s, p, d, e, t, r, textos);
+        return;
+    }
     s.fill_rounded_rect(r, 6, mezclar(p.texto, p.vista, 14));
     // La aguja cuelga de un eje abajo en el medio; su largo, lo que entra a lo ancho (a 45°) y
     // a lo alto (con lugar arriba para la etiqueta).
@@ -309,6 +313,97 @@ where
     s.disco(centro, 5 * D, p.texto, 255);
     if let Some(etiqueta) = d.etiqueta(e) {
         dibujar_texto_con(s, r.x + 8, r.y + 5, etiqueta, &Fuente::PEQUENA, p.texto_tenue);
+    }
+}
+
+/// El verde, el amarillo y el rojo del vúmetro digital: los de un semáforo, iguales en los dos
+/// temas (el rojo es el de lo destructivo de la paleta).
+pub mod digital {
+    use rustgraph_render::Rgb;
+    /// Lo normal.
+    pub const VERDE: Rgb = Rgb::new(46, 190, 90);
+    /// Cerca del tope.
+    pub const AMARILLO: Rgb = Rgb::new(240, 196, 40);
+    /// Hasta el 60 % del rango, verde; hasta el 85 %, amarillo; después, rojo.
+    pub const HASTA_VERDE: i64 = 60;
+    pub const HASTA_AMARILLO: i64 = 85;
+    /// El ancho de un segmento y el hueco entre dos, en píxeles.
+    pub const SEGMENTO: i32 = 8;
+    pub const HUECO: i32 = 3;
+    /// Lo menos y lo más de segmentos.
+    pub const MIN: i32 = 4;
+    pub const MAX: i32 = 48;
+}
+
+/// El color del segmento `i` de `n` (contando desde 0): verde, amarillo o rojo según dónde
+/// termina en el rango.
+fn color_segmento(p: &Paleta, i: i32, n: i32) -> Rgb {
+    let hasta = (i as i64 + 1) * 100;
+    if hasta <= digital::HASTA_VERDE * n as i64 {
+        digital::VERDE
+    } else if hasta <= digital::HASTA_AMARILLO * n as i64 {
+        digital::AMARILLO
+    } else {
+        p.destructivo
+    }
+}
+
+/// Cuántos segmentos se encienden de `n`: lo que va del rango, redondeado.
+fn encendidos(t: &TensorWidget, n: i32) -> i32 {
+    ((fraccion(t).0 * n as i128 + (1i128 << 63)) >> 64) as i32
+}
+
+/// El vúmetro digital (variante [`variante::DIGITAL`]): la etiqueta arriba a la izquierda, el
+/// número arriba a la derecha y debajo la fila de segmentos. Más alto que ancho, los segmentos
+/// van en columna, de abajo hacia arriba, y el número abajo. Los apagados quedan del mismo
+/// color, muy tenues: se ve dónde está el tope.
+#[allow(clippy::too_many_arguments)]
+fn dibujar_vumetro_digital<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, t: &TensorWidget, r: Rect, textos: &[&str])
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    use digital::{HUECO, MAX, MIN, SEGMENTO};
+    s.fill_rounded_rect(r, 6, mezclar(p.texto, p.vista, 14));
+    let mut buf = [0u8; 24];
+    let numero = texto_del_medio(d, e, t, textos, &mut buf);
+    let f = &Fuente::TITULO;
+    let wn = ancho_texto_con(numero, f) as i32;
+    let parado = r.h > r.w * 3 / 2;
+    if let Some(etiqueta) = d.etiqueta(e) {
+        dibujar_texto_con(s, r.x + 8, r.y + 5, etiqueta, &Fuente::PEQUENA, p.texto_tenue);
+    }
+    // La zona de los segmentos y cuántos entran.
+    let (zona, largo) = if parado {
+        let y0 = r.y + 24;
+        let y1 = r.y + r.h as i32 - 12 - f.alto as i32;
+        (Rect::new(r.x + 8, y0, r.w.saturating_sub(16), (y1 - y0).max(0) as u32), y1 - y0)
+    } else {
+        let y0 = r.y + 12 + f.alto as i32;
+        (Rect::new(r.x + 10, y0, r.w.saturating_sub(20), (r.y + r.h as i32 - 10 - y0).max(0) as u32), r.w as i32 - 20)
+    };
+    if parado {
+        centrado(s, r.x + r.w as i32 / 2, r.y + r.h as i32 - 8 - f.alto as i32, numero, f, p.texto);
+    } else {
+        dibujar_texto_con(s, r.x + r.w as i32 - 10 - wn, r.y + 6, numero, f, p.texto);
+    }
+    let n = ((largo + HUECO) / (SEGMENTO + HUECO)).min(MAX);
+    if n < MIN || zona.is_empty() {
+        return;
+    }
+    // Los segmentos se reparten parejo: el sobrante va a los huecos de las puntas.
+    let usado = n * SEGMENTO + (n - 1) * HUECO;
+    let margen = (largo - usado) / 2;
+    let prendidos = encendidos(t, n);
+    for i in 0..n {
+        let color = color_segmento(p, i, n);
+        let color = if i < prendidos { color } else { mezclar(color, p.vista, 16) };
+        let paso = margen + i * (SEGMENTO + HUECO);
+        let seg = if parado {
+            Rect::new(zona.x, zona.y + zona.h as i32 - paso - SEGMENTO, zona.w, SEGMENTO as u32)
+        } else {
+            Rect::new(zona.x + paso, zona.y, SEGMENTO as u32, zona.h)
+        };
+        s.fill_rounded_rect(seg, 2, color);
     }
 }
 
@@ -466,5 +561,38 @@ mod tests {
         let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
         assert!(d.poner_valor(0, q(2)));
         assert!(!d.poner_valor(0, q(3)), "no hay estado 3");
+    }
+
+    #[test]
+    fn el_vumetro_digital_va_de_verde_a_rojo() {
+        let p = Paleta::oscura();
+        let pintar_digital = |v: i64| {
+            let mut r: Relaciones<1, 1> = Relaciones::nueva();
+            r.agregar(widget::VUMETRO, "nivel", Lugar::En([20, 20, 200, 70].map(q)), "").unwrap();
+            r.variante(variante::DIGITAL).unwrap();
+            let app = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(ANCHO as i64), q(ALTO as i64)] };
+            let mut d = Director::cargar(&r, &app, [TensorWidget::nuevo()]).unwrap();
+            assert!(d.poner_valor(0, q(v)));
+            let mut px = std::vec![0u32; (ANCHO * ALTO) as usize];
+            // SAFETY: `px` vive toda la prueba.
+            let s = unsafe { Surface::new(px.as_mut_ptr(), ANCHO, ALTO, ANCHO, 16, 8, 0) };
+            s.clear(p.fondo);
+            dibujar_todos(&s, &p, &d, &[]);
+            px
+        };
+        // 180 px de largo: 16 segmentos (16·8 + 15·3 = 173), margen 3. El segmento i empieza en
+        // 30 + 3 + 11·i; la fila de segmentos, en y = 20 + 12 + 21 hasta abajo.
+        let n = 16;
+        let x = |i: i32| (33 + 11 * i + 4) as u32;
+        let y = 70;
+        let poco = pintar_digital(30);
+        assert!(es(&poco, x(0), y, digital::VERDE), "el primero, verde");
+        assert!(!es(&poco, x(8), y, digital::VERDE), "con 30, el noveno está apagado");
+        let tope = pintar_digital(100);
+        assert!(es(&tope, x(8), y, digital::VERDE), "con 100, el noveno (hasta 56 %) es verde");
+        assert!(es(&tope, x(11), y, digital::AMARILLO), "el duodécimo (hasta 75 %) es amarillo");
+        assert!(es(&tope, x(n - 1), y, p.destructivo), "el último, rojo");
+        assert!(!es(&poco, x(n - 1), y, p.destructivo), "con 30, el último está apagado");
+        assert_eq!(color_segmento(&p, 9, 16), digital::AMARILLO, "hasta 62,5 %: ya amarillo");
     }
 }

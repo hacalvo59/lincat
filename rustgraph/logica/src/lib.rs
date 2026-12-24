@@ -41,7 +41,7 @@ pub mod widgets;
 pub use director::{bytes_memoria, Aplicacion, Director, ErrorCarga, Renglon, Salida, TipoError, LARGO_MENSAJE};
 pub use entrada::{Entrada, Suceso};
 pub use funciones::{funcion, Funcion};
-pub use luz::{Esquina, Luz};
+pub use luz::{Esquina, Luz, LuzQueCorre, MAX_GROSOR_LUZ, VUELTA_MAX_MS, VUELTA_MIN_MS};
 pub use nodos::{nodo, Nodo};
 pub use relaciones::{declarar, EnLugar, ErrorRelacion, Lugar, Opcion, Relacion, Relaciones, Sombra, MAX_ALCANCE_LUZ, MAX_BLUR_SOMBRA, MAX_DY_SOMBRA};
 pub use tensor::{Dir, TensorWidget};

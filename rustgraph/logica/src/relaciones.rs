@@ -99,6 +99,11 @@ pub struct Relacion {
     /// El número de la app que muestra, por su nombre ("" = ninguno; `r.valor_de("carga")`):
     /// la puerta de entrada se lo pone cada vez que la app lo cambia. Desde la versión 24.
     pub valor_de: &'static str,
+    /// La luz que corre por su borde, si la app la pidió (`r.luz_que_corre(LuzQueCorre { … })`).
+    /// Desde la versión 24.
+    pub luz_que_corre: Option<crate::LuzQueCorre>,
+    /// Con forma de píldora (`r.pildora()`): las puntas son medio círculo.
+    pub pildora: bool,
 }
 
 /// Una sombra elegida por la app: el color, cuánto se ve, cuánto se corre a lo ancho y a lo
@@ -163,6 +168,9 @@ pub struct Opcion {
     /// contextual: los renglones que se ven se juntan; la raya de una escondida no se ve, y
     /// arriba de todo no va ninguna. Desde la versión 16.
     pub ver: &'static str,
+    /// En la dona: el número de la app que dice cuánto vale esta porción ("" = ninguno; la
+    /// app la pone con `Director::poner_parte`). Desde la versión 24.
+    pub valor_de: &'static str,
 }
 
 /// La opción que va en lugar de otra ("" en `texto` = ninguna).
@@ -180,7 +188,13 @@ impl EnLugar {
 impl Opcion {
     /// Una opción con su texto y adónde lleva; lo demás, nada.
     pub const fn nueva(texto: &'static str, destino: &'static str) -> Opcion {
-        Opcion { texto, atajo: "", atajo_de: "", si: "", destino, en_lugar: EnLugar::NINGUNA, raya: false, ver: "" }
+        Opcion { texto, atajo: "", atajo_de: "", si: "", destino, en_lugar: EnLugar::NINGUNA, raya: false, ver: "", valor_de: "" }
+    }
+
+    /// Una porción de la dona: su nombre y el número de la app que dice cuánto vale:
+    /// `r.opcion(Opcion::parte("Cortando", "cortando"))`. Desde la versión 24.
+    pub const fn parte(texto: &'static str, valor_de: &'static str) -> Opcion {
+        Opcion { valor_de, ..Opcion::nueva(texto, "") }
     }
 
     pub const fn atajo(mut self, atajo: &'static str) -> Opcion {
@@ -282,6 +296,13 @@ pub enum ErrorRelacion {
     SombraFuera,
     /// La luz propia es del panel y de la grilla (desde la versión 23).
     NoLlevaLuz,
+    /// La luz que corre es del botón, del panel y de la etiqueta (desde la versión 24).
+    NoCorreLuz,
+    /// La forma de píldora es del botón.
+    PildoraSinBoton,
+    /// La luz que corre pide de más: un color, una vuelta, un largo, un grosor o una fuerza
+    /// fuera de lo que entra.
+    LuzQueCorreFuera,
     /// La luz pide de más: un color o un alcance fuera de lo que entra.
     LuzFuera,
 }
@@ -315,11 +336,14 @@ impl ErrorRelacion {
             ErrorRelacion::AvisoDesconocido(_) => "ese aviso no lleva función propia; usá uno de rustgraph_catalogo::aviso del 2 en adelante (tocado y cambiado van al destino de la fila)",
             ErrorRelacion::SoloHerramienta => "la ayuda aparte (ayuda) es del botón con ícono (herramienta); en otro widget, el texto es su etiqueta",
             ErrorRelacion::NoSeEsconde => "este widget aparece y se esconde solo (un menú, un diálogo); no lleva ver: sacalo",
-            ErrorRelacion::SoloContextual => "los dibujos (con_iconos) y las órdenes que se esconden (ver) son del menú contextual, y el título (titulo_de) del menú contextual, la etiqueta, el medidor, el vúmetro o el indicador; en otro widget, sacalos",
+            ErrorRelacion::SoloContextual => "los dibujos (con_iconos) y las órdenes que se esconden (ver) son del menú contextual, y el título (titulo_de) del menú contextual, la etiqueta, el medidor, el vúmetro, el indicador, el gráfico o la dona; en otro widget, sacalos",
             ErrorRelacion::NoLlevaSombra => "el widget de arriba no tiene capa de sombra (la tienen el panel, la ventana, el botón y los que tienen fondo); sacá la sombra o ponela en el panel que lo lleva",
             ErrorRelacion::SombraFuera => "la sombra pide de más: el color va de 0x000000 a 0xFFFFFF, dx y dy de -32 a 32 píxeles y blur hasta 48; achicá el número",
             ErrorRelacion::NoLlevaLuz => "la luz propia es del panel y de la grilla (los que tienen fondo); ponela en el panel que lo lleva",
             ErrorRelacion::LuzFuera => "la luz pide de más: el color va de 0x000000 a 0xFFFFFF y el alcance de 1 a 4096 píxeles",
+            ErrorRelacion::PildoraSinBoton => "la forma de píldora es del botón; ponela después de agregar uno",
+            ErrorRelacion::NoCorreLuz => "la luz que corre por el borde es del botón, del panel y de la etiqueta; ponela en uno de ellos",
+            ErrorRelacion::LuzQueCorreFuera => "la luz que corre pide de más: el color va de 0x000000 a 0xFFFFFF, la fuerza de 1 a 255, la vuelta de 200 a 60000 ms, el largo de 1 a 50 por ciento y el grosor de 1 a 8 píxeles",
             ErrorRelacion::ValorFueraDeRango => "el valor queda fuera del rango; da un valor entre el mínimo y el máximo (el rango primero; en la desplegable, después de sus opciones)",
         }
     }
@@ -410,7 +434,7 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
             Some(DefWidget { valor: Valor::Fijo { min, max } | Valor::Libre { min, max }, .. }) => (Q64::de_entero(min), Q64::de_entero(max)),
             _ => (Q64::CERO, Q64::CERO),
         };
-        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max, filas: 1, columnas: 1, icono: 0, si: "", activo_si: "", un_clic: false, al: [""; AVISOS_AL], titulo_de: "", iconos: false, ayuda: "", ayuda_de_la_app: false, ver: "", sombra: None, luz: None, valor_de: "" });
+        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max, filas: 1, columnas: 1, icono: 0, si: "", activo_si: "", un_clic: false, al: [""; AVISOS_AL], titulo_de: "", iconos: false, ayuda: "", ayuda_de_la_app: false, ver: "", sombra: None, luz: None, valor_de: "", luz_que_corre: None, pildora: false });
         self.n += 1;
         Ok((self.n - 1) as u8)
     }
@@ -435,6 +459,9 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
         }
         if self.n_opciones >= O {
             return Err(ErrorRelacion::SinLugarParaOpciones);
+        }
+        if !o.valor_de.is_empty() && fila.widget != widget::DONA {
+            return Err(ErrorRelacion::NoLlevaValor);
         }
         if !o.en_lugar.texto.is_empty() && o.en_lugar.si.is_empty() {
             return Err(ErrorRelacion::SinCondicionEnLugar);
@@ -526,6 +553,51 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
         Ok(())
     }
 
+    /// Una luz que corre por el borde del último widget declarado (un botón, un panel o una
+    /// etiqueta): `declarar(r.luz_que_corre(LuzQueCorre { color: 0xFFFFFF, fuerza: 220,
+    /// vuelta_ms: 3000, largo: 18, grosor: 2 }))`. Lo que no corresponde lo dice. Desde la
+    /// versión 24.
+    pub const fn luz_que_corre(&mut self, l: crate::LuzQueCorre) -> Result<(), ErrorRelacion> {
+        let mut fila = match self.ultima() {
+            Ok(f) => f,
+            Err(e) => return Err(e),
+        };
+        let lleva = matches!(fila.widget, widget::BOTON | widget::PANEL | widget::ETIQUETA);
+        if !lleva {
+            return Err(ErrorRelacion::NoCorreLuz);
+        }
+        let fuera = l.color > 0xFF_FFFF
+            || l.fuerza == 0
+            || l.vuelta_ms < crate::VUELTA_MIN_MS
+            || l.vuelta_ms > crate::VUELTA_MAX_MS
+            || l.largo == 0
+            || l.largo > 50
+            || l.grosor == 0
+            || l.grosor > crate::MAX_GROSOR_LUZ;
+        if fuera {
+            return Err(ErrorRelacion::LuzQueCorreFuera);
+        }
+        fila.luz_que_corre = Some(l);
+        self.filas[self.n - 1] = Some(fila);
+        Ok(())
+    }
+
+    /// Le da forma de píldora al último botón declarado: las puntas son medio círculo
+    /// (`declarar(r.pildora())`). Se suma a su variante: un botón sugerido puede ser píldora.
+    /// Desde la versión 25.
+    pub const fn pildora(&mut self) -> Result<(), ErrorRelacion> {
+        let mut fila = match self.ultima() {
+            Ok(f) => f,
+            Err(e) => return Err(e),
+        };
+        if fila.widget != widget::BOTON {
+            return Err(ErrorRelacion::PildoraSinBoton);
+        }
+        fila.pildora = true;
+        self.filas[self.n - 1] = Some(fila);
+        Ok(())
+    }
+
     /// Le da un ícono al último widget declarado: `declarar(r.icono(icono::GUARDAR))`.
     pub const fn icono(&mut self, n: u8) -> Result<(), ErrorRelacion> {
         if !rustgraph_catalogo::existe(rustgraph_catalogo::Clave::nueva(rustgraph_catalogo::cat::ICONOS, n)) {
@@ -578,7 +650,7 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
             Ok(f) => f,
             Err(e) => return Err(e),
         };
-        let lleva = matches!(f.widget, widget::CONTEXTUAL | widget::ETIQUETA | widget::MEDIDOR | widget::VUMETRO | widget::INDICADOR);
+        let lleva = matches!(f.widget, widget::CONTEXTUAL | widget::ETIQUETA | widget::MEDIDOR | widget::VUMETRO | widget::INDICADOR | widget::GRAFICO | widget::DONA);
         if !lleva {
             return Err(ErrorRelacion::SoloContextual);
         }
@@ -983,5 +1055,31 @@ mod tests {
         // Un botón no lleva luz propia.
         r.agregar(widget::BOTON, "Sí", lugar, "").unwrap();
         assert_eq!(r.luz(luz), Err(ErrorRelacion::NoLlevaLuz));
+    }
+
+    #[test]
+    fn la_pildora_es_del_boton() {
+        let mut r: Relaciones<2, 0> = Relaciones::nueva();
+        assert_eq!(r.pildora(), Err(ErrorRelacion::SinWidgetArriba));
+        assert!(r.agregar(widget::BOTON, "Contacto", Lugar::En([Q64::CERO; 4]), "contacto").is_ok());
+        assert_eq!(r.pildora(), Ok(()));
+        assert!(r.agregar(widget::ETIQUETA, "Hola", Lugar::En([Q64::CERO; 4]), "").is_ok());
+        assert_eq!(r.pildora(), Err(ErrorRelacion::PildoraSinBoton));
+    }
+
+    #[test]
+    fn la_luz_que_corre_va_en_el_boton_y_dice_lo_que_no_entra() {
+        use crate::LuzQueCorre;
+        let l = LuzQueCorre { color: 0xFFFFFF, fuerza: 220, vuelta_ms: 3000, largo: 18, grosor: 2 };
+        let mut r: Relaciones<2, 0> = Relaciones::nueva();
+        r.agregar(widget::BOTON, "Marcha", Lugar::En([Q64::CERO; 4]), "").unwrap();
+        assert_eq!(r.luz_que_corre(l), Ok(()));
+        assert_eq!(r.luz_que_corre(LuzQueCorre { vuelta_ms: 100, ..l }), Err(ErrorRelacion::LuzQueCorreFuera));
+        assert_eq!(r.luz_que_corre(LuzQueCorre { largo: 51, ..l }), Err(ErrorRelacion::LuzQueCorreFuera));
+        assert_eq!(r.luz_que_corre(LuzQueCorre { grosor: 9, ..l }), Err(ErrorRelacion::LuzQueCorreFuera));
+        assert_eq!(r.luz_que_corre(LuzQueCorre { fuerza: 0, ..l }), Err(ErrorRelacion::LuzQueCorreFuera));
+        assert_eq!(r.luz_que_corre(LuzQueCorre { color: 0x100_0000, ..l }), Err(ErrorRelacion::LuzQueCorreFuera));
+        r.agregar(widget::CASILLA, "x", Lugar::En([Q64::CERO; 4]), "").unwrap();
+        assert_eq!(r.luz_que_corre(l), Err(ErrorRelacion::NoCorreLuz));
     }
 }

@@ -21,6 +21,8 @@ pub struct Valores {
     valores: [Q64; MAX_VALORES],
     /// Cuáles cambiaron desde la última vez que se mostraron (bit n = el número n).
     cambios: u16,
+    /// Cuáles llegaron, aunque sea con el mismo valor (los gráficos suman un punto por cada uno).
+    llegadas: u16,
 }
 
 impl Valores {
@@ -29,11 +31,12 @@ impl Valores {
         if nombres.len() > MAX_VALORES {
             return None;
         }
-        Some(Valores { nombres, valores: [Q64::CERO; MAX_VALORES], cambios: 0 })
+        Some(Valores { nombres, valores: [Q64::CERO; MAX_VALORES], cambios: 0, llegadas: 0 })
     }
 
     /// Le da un valor nuevo al número `nombre`: `valores.poner("carga", q(38))`. Devuelve
-    /// `false` si no hay ningún número con ese nombre.
+    /// `false` si no hay ningún número con ese nombre. Cada `poner` es un punto nuevo en los
+    /// gráficos que lo muestran, aunque el valor sea el mismo.
     pub fn poner(&mut self, nombre: &str, v: Q64) -> bool {
         let Some(n) = self.nombres.iter().position(|&x| x == nombre) else {
             return false;
@@ -42,6 +45,7 @@ impl Valores {
             self.valores[n] = v;
             self.cambios |= 1 << n;
         }
+        self.llegadas |= 1 << n;
         true
     }
 
@@ -66,14 +70,27 @@ impl Valores {
     }
 
     /// El valor del número `n` (en el orden de los nombres).
+    /// Pone el número `n` (por su lugar) como si lo hubiera puesto la app: lo usa la puerta
+    /// cuando la persona mueve un widget que se toca (un fader, una casilla) con `valor_de`.
+    pub(crate) fn poner_de(&mut self, n: usize, v: Q64) {
+        if n < self.nombres.len() && self.valores[n] != v {
+            self.valores[n] = v;
+            self.cambios |= 1 << n;
+            self.llegadas |= 1 << n;
+        }
+    }
+
+    /// El valor del número `n` (por su lugar).
     pub(crate) fn de(&self, n: usize) -> Q64 {
         self.valores[n]
     }
 
-    /// Cuáles cambiaron desde la última vez (bit n = el número n). Lo pregunta y lo olvida.
-    pub(crate) fn tomar_cambios(&mut self) -> u16 {
-        let c = self.cambios;
+    /// Cuáles cambiaron y cuáles llegaron desde la última vez (bit n = el número n). Lo
+    /// pregunta y lo olvida.
+    pub(crate) fn tomar_cambios(&mut self) -> (u16, u16) {
+        let c = (self.cambios, self.llegadas);
         self.cambios = 0;
+        self.llegadas = 0;
         c
     }
 }

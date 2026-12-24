@@ -65,3 +65,34 @@ impl Luz {
         }
     }
 }
+
+/// Una luz que corre por el borde de un widget, dando la vuelta sin parar: dos cometas de luz
+/// enfrentados (cuando uno va arriba, el otro va abajo). Va en la capa Resaltado, que el tema
+/// puede apagar (el de CNC la apaga). Desde la versión 24.
+///
+/// ```text
+///      cola ░▒▓█ →            vuelta_ms: lo que tarda en dar una vuelta entera
+///    ╭─────────────────╮      largo: cuánto de la vuelta ocupa cada cometa (por ciento)
+///    │     Marcha      │      grosor: lo ancho del núcleo, en píxeles
+///    ╰─────────────────╯      fuerza: cuánto brilla la cabeza (0 a 255)
+///             ← █▓▒░ cola
+/// ```
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct LuzQueCorre {
+    /// El color de la luz, como 0xRRGGBB.
+    pub color: u32,
+    /// Cuánto brilla la cabeza: de 1 a 255.
+    pub fuerza: u8,
+    /// Lo que tarda una vuelta entera, en milisegundos (de 200 a 60 000).
+    pub vuelta_ms: u32,
+    /// Cuánto de la vuelta ocupa cada cometa, en por ciento (de 1 a 50).
+    pub largo: u8,
+    /// Lo ancho del núcleo, en píxeles (de 1 a 8).
+    pub grosor: u8,
+}
+
+/// Lo más rápido y lo más lento que da la vuelta una luz que corre, en milisegundos.
+pub const VUELTA_MIN_MS: u32 = 200;
+pub const VUELTA_MAX_MS: u32 = 60_000;
+/// Lo más ancho de su núcleo, en píxeles.
+pub const MAX_GROSOR_LUZ: u8 = 8;

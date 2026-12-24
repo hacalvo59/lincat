@@ -30,6 +30,8 @@ mod tests;
 
 pub use puerta::App;
 pub use puerta::Puerta;
+pub use puerta::MAX_GRAFICOS;
+pub use puerta::PUNTOS_GRAFICO;
 pub use puerta::Seguir;
 pub use textos::Textos;
 pub use textos::LARGO_TEXTO;
@@ -47,7 +49,9 @@ pub use rustgraph_catalogo::widget;
 pub use rustgraph_logica::declarar;
 pub use rustgraph_logica::Esquina;
 pub use rustgraph_logica::Luz;
+pub use rustgraph_logica::LuzQueCorre;
 pub use rustgraph_logica::Lugar;
+pub use rustgraph_logica::Opcion;
 pub use rustgraph_logica::Relaciones;
 pub use rustgraph_logica::Sombra;
 pub use rustgraph_logica::TensorWidget;
@@ -164,6 +168,18 @@ pub fn arrancar_app<const R: usize, const O: usize>(
         }
     }
 
+    // Los valores de antes de los gráficos que corren, en su propia memoria.
+    let puntos = puerta.puntos_que_pide();
+    if puntos > 0 {
+        let dado = match reservar::<Q64>(puntos) {
+            Some(m) => puerta.dar_historias(m),
+            None => false,
+        };
+        if !dado {
+            let _ = writeln!(Stderr, "rustgraph: sin memoria para los gráficos (muestran solo el número de ahora)");
+        }
+    }
+
     // 4. El ratón y el teclado.
     let mut entradas = entradas::abrir(ancho, alto, puerta.puntero());
     if !entradas::alguna(&entradas) {
@@ -210,8 +226,8 @@ pub fn arrancar_app<const R: usize, const O: usize>(
 fn reservar<T>(n: usize) -> Option<&'static mut [T]> {
     let bytes = n.checked_mul(core::mem::size_of::<T>())?.max(1);
     let p = kernel::mmap_anon(bytes).ok()?;
-    // SAFETY: memoria nueva, alineada a página, en cero y válida todo el programa. Las dos cosas
-    // que se piden (casillas del caché y tensores) aceptan el cero: el director llena los
-    // tensores al cargar.
+    // SAFETY: memoria nueva, alineada a página, en cero y válida todo el programa. Todo lo que se
+    // pide (casillas del caché, tensores, píxeles del fondo y valores Q64 de los gráficos) acepta
+    // el cero: el director llena los tensores al cargar.
     Some(unsafe { core::slice::from_raw_parts_mut(p as *mut T, n) })
 }

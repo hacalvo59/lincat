@@ -317,6 +317,18 @@ const T_MALLA: &[Trazo] = &[
             ];
 
 const T_REPRODUCIR: &[Trazo] = &[l(11, 8, 11, 24), l(11, 8, 24, 16), l(24, 16, 11, 24), l(13, 12, 13, 20), l(13, 12, 20, 16), l(20, 16, 13, 20)];
+/// Un círculo abierto arriba (de 40° a 320°, en catorce tramos, en octavos de la grilla para
+/// que quede redondo) y la raya que entra por el hueco.
+const T_ENCENDER: &[Trazo] = &[
+                Trazo::Linea(179, 75, 197, 96), Trazo::Linea(197, 96, 207, 122),
+                Trazo::Linea(207, 122, 207, 150), Trazo::Linea(207, 150, 197, 176),
+                Trazo::Linea(197, 176, 179, 197), Trazo::Linea(179, 197, 155, 211),
+                Trazo::Linea(155, 211, 128, 216), Trazo::Linea(128, 216, 101, 211),
+                Trazo::Linea(101, 211, 77, 197), Trazo::Linea(77, 197, 59, 176),
+                Trazo::Linea(59, 176, 49, 150), Trazo::Linea(49, 150, 49, 122),
+                Trazo::Linea(49, 122, 59, 96), Trazo::Linea(59, 96, 77, 75),
+                l(16, 4, 16, 15),
+];
 const T_PAUSA: &[Trazo] = &[l(11, 8, 11, 24), l(21, 8, 21, 24)];
 const T_DETENER: &[Trazo] = &[l(9, 9, 23, 9), l(23, 9, 23, 23), l(23, 23, 9, 23), l(9, 23, 9, 9), l(13, 13, 19, 13), l(13, 16, 19, 16), l(13, 19, 19, 19)];
 const T_PASO: &[Trazo] = &[l(8, 9, 18, 16), l(18, 16, 8, 23), l(8, 23, 8, 9), l(23, 9, 23, 23)];
@@ -367,17 +379,19 @@ pub enum Icono {
     TrianguloDerecha,
     /// Un cangrejo (los archivos y proyectos de Rust).
     Cangrejo,
+    /// El de encendido de los aparatos.
+    Encender,
 }
 
 impl Icono {
-    pub const TODOS: [Icono; 30] = [
+    pub const TODOS: [Icono; 31] = [
         Icono::Cerrar, Icono::Minimizar, Icono::Maximizar, Icono::Restaurar, Icono::Menu,
         Icono::Buscar, Icono::Atras, Icono::Adelante, Icono::Arriba, Icono::Abajo,
         Icono::Marca, Icono::Mas, Icono::Menos, Icono::Ajustes, Icono::Carpeta,
         Icono::Documento, Icono::Inicio, Icono::Info, Icono::Advertencia, Icono::Malla,
         Icono::Reproducir, Icono::Pausa, Icono::Detener, Icono::Paso, Icono::AlInicio,
         Icono::Guardar, Icono::Exportar,
-        Icono::TrianguloAbajo, Icono::TrianguloDerecha, Icono::Cangrejo,
+        Icono::TrianguloAbajo, Icono::TrianguloDerecha, Icono::Cangrejo, Icono::Encender,
     ];
 
     /// El ícono de un número del catálogo de íconos (`rustgraph_catalogo::icono`): el lugar en
@@ -405,6 +419,7 @@ impl Icono {
             Icono::TrianguloAbajo => T_TRIANGULO_ABAJO,
             Icono::TrianguloDerecha => T_TRIANGULO_DERECHA,
             Icono::Cangrejo => T_CANGREJO,
+            Icono::Encender => T_ENCENDER,
             Icono::Marca => T_MARCA,
             Icono::Mas => T_MAS,
             Icono::Menos => T_MENOS,

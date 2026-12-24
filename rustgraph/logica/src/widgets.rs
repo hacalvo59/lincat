@@ -76,7 +76,7 @@ const fn bit(n: u8) -> u8 {
 }
 
 /// Los widgets, en el orden del catálogo.
-pub const WIDGETS: [DefWidget; 34] = [
+pub const WIDGETS: [DefWidget; 36] = [
     DefWidget {
         numero: widget::CAJA,
         logica: logica::CAJA,
@@ -524,6 +524,33 @@ pub const WIDGETS: [DefWidget; 34] = [
         enfocable: false,
         valor: Valor::Libre { min: 0, max: 100 },
         tamano: [180, 110],
+        contenedor: Contenedor::No,
+    },
+    // El gráfico que corre: la cara, las rayas, la línea y el número de ahora (Contenido), y el
+    // velo bajo la línea (Brillo, que el tema puede apagar). Su valor es el último que llegó;
+    // la línea de los de antes la da quien lo dibuja (`Renglones::serie`).
+    DefWidget {
+        numero: widget::GRAFICO,
+        logica: logica::ETIQUETA,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::BRILLO),
+        max_opciones: 0,
+        nace_vivo: true,
+        enfocable: false,
+        valor: Valor::Libre { min: 0, max: 100 },
+        tamano: [240, 120],
+        contenedor: Contenedor::No,
+    },
+    // La dona: el anillo partido en porciones y, al lado, sus nombres con el por ciento
+    // (Contenido). Cada porción es una opción; lo que vale va en el tensor (`cn::PARTES`).
+    DefWidget {
+        numero: widget::DONA,
+        logica: logica::ETIQUETA,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO),
+        max_opciones: crate::tensor::MAX_PARTES as i64,
+        nace_vivo: true,
+        enfocable: false,
+        valor: Valor::Sin,
+        tamano: [260, 120],
         contenedor: Contenedor::No,
     },
 ];

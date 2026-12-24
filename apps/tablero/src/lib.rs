@@ -12,6 +12,9 @@
 //!  │ │ N0120  G01 X40 Y20 │ │ Husillo ▬▬─│ │ [   Marcha    ]   │           │
 //!  │ │ Avance 2 400 mm/min│ │ Motor X ▬──│ │ [Pausa] [Salir]   │           │
 //!  │ └────────────────────┘ └────────────┘ └───────────────────┘           │
+//!  │ ┌ VIBRACIÓN · ÚLTIMOS 24 s ────────────────┐ ┌ TIEMPO ─────────┐         │
+//!  │ │ ╱╲  ╱╲╱╲      ╱╲    ╱╲   ●              │ │  ◜◝  ■ Cortando │         │
+//!  │ └──────────────────────────────────────────┘ └─────────────────┘         │
 //! ```
 //!
 //! Cada recuadro es un **panel** con su lugar, su tamaño y una **sombra magenta**. Los números
@@ -27,11 +30,13 @@ use core::fmt;
 use rustgraph_arranque::declarar;
 use rustgraph_arranque::Esquina;
 use rustgraph_arranque::Luz;
+use rustgraph_arranque::LuzQueCorre;
 use rustgraph_arranque::q;
 use rustgraph_arranque::variante;
 use rustgraph_arranque::widget;
 use rustgraph_arranque::App;
 use rustgraph_arranque::Lugar;
+use rustgraph_arranque::Opcion;
 use rustgraph_arranque::Relaciones;
 use rustgraph_arranque::Seguir;
 use rustgraph_arranque::Sombra;
@@ -71,16 +76,28 @@ pub const LUZ_PANEL: Luz = Luz {
     desde: Esquina::AbajoDerecha,
 };
 
+/// La luz que corre por el borde del botón Marcha: dos cometas blancos enfrentados, uno por
+/// arriba y otro por abajo, que dan la vuelta entera en tres segundos.
+pub const LUZ_MARCHA: LuzQueCorre = LuzQueCorre {
+    color: 0xFF_FF_FF,
+    fuerza: 220,
+    vuelta_ms: 3_000,
+    largo: 18,
+    grosor: 2,
+};
+
 /// Un rectángulo en píxeles: x, y, ancho, alto.
 const fn en(x: i64, y: i64, ancho: i64, alto: i64) -> Lugar {
     Lugar::En([q(x), q(y), q(ancho), q(alto)])
 }
 
 /// Cuántos widgets tiene el tablero.
-pub const WIDGETS: usize = 41;
+pub const WIDGETS: usize = 49;
+/// Cuántas opciones: las porciones de la dona del tiempo.
+pub const OPCIONES: usize = 3;
 
 /// Los widgets del tablero: los paneles, sus títulos, sus números y los mandos.
-pub static TABLERO: Relaciones<WIDGETS, 0> = {
+pub static TABLERO: Relaciones<WIDGETS, OPCIONES> = {
     let mut r = Relaciones::nueva();
 
     // El título y el estado de la máquina.
@@ -110,10 +127,21 @@ pub static TABLERO: Relaciones<WIDGETS, 0> = {
         declarar(r.agregar(widget::ETIQUETA, "", en(140, y, 330, 44), ""));
         declarar(r.titulo_de(texto));
         declarar(r.variante(variante::GRANDE));
-        declarar(r.agregar(widget::ETIQUETA, "mm", en(490, y + 20, 50, 20), ""));
+        declarar(r.agregar(widget::ETIQUETA, "mm", en(346, y + 20, 40, 20), ""));
         declarar(r.variante(variante::TENUE));
         fila += 1;
     }
+    // Los override del avance y del husillo, en dos faders: de 0 a 150 %, arrancan en 100.
+    declarar(r.agregar(widget::DESLIZADOR, "AVANCE %", en(400, 92, 70, 270), "override"));
+    declarar(r.variante(variante::FADER));
+    declarar(r.rango(q(0), q(150)));
+    declarar(r.valor(q(100)));
+    declarar(r.valor_de("override_avance"));
+    declarar(r.agregar(widget::DESLIZADOR, "HUSILLO %", en(476, 92, 70, 270), "override"));
+    declarar(r.variante(variante::FADER));
+    declarar(r.rango(q(50), q(120)));
+    declarar(r.valor(q(100)));
+    declarar(r.valor_de("override_husillo"));
 
     // ── Panel 2: el husillo ──
     declarar(r.agregar(widget::PANEL, "", en(590, 76, 300, 300), ""));
@@ -160,6 +188,17 @@ pub static TABLERO: Relaciones<WIDGETS, 0> = {
     declarar(r.agregar(widget::ETIQUETA, "", en(64, 540, 480, 20), ""));
     declarar(r.titulo_de("tiempo"));
     declarar(r.variante(variante::TENUE));
+    // La vibración otra vez, en un vúmetro digital parado: verde, amarillo y rojo cuando pasa
+    // del 85 % (2,55 mm/s, justo arriba de la alarma).
+    declarar(r.agregar(widget::VUMETRO, "VIB.", en(372, 420, 64, 146), ""));
+    declarar(r.variante(variante::DIGITAL));
+    declarar(r.rango(q(0), q(300)));
+    declarar(r.valor_de("vibracion"));
+    declarar(r.titulo_de("vibracion"));
+    // El botón redondo de encendido del refrigerante: se da vuelta con un clic.
+    declarar(r.agregar(widget::CASILLA, "Refrigerante", en(452, 424, 92, 116), "refrigerante"));
+    declarar(r.variante(variante::ENCENDIDO));
+    declarar(r.valor_de("llave_refrigerante"));
 
     // ── Panel 5: las temperaturas, cada una con su barra de 20 a 60 °C ──
     declarar(r.agregar(widget::PANEL, "", en(590, 406, 300, 170), ""));
@@ -193,17 +232,38 @@ pub static TABLERO: Relaciones<WIDGETS, 0> = {
     declarar(r.valor_de("refrigerante"));
     declarar(r.agregar(widget::BOTON, "Marcha", en(942, 462, 276, 40), "marcha"));
     declarar(r.variante(variante::SUGERIDO));
+    declarar(r.pildora());
+    declarar(r.luz_que_corre(LUZ_MARCHA));
     declarar(r.agregar(widget::BOTON, "Pausa", en(942, 516, 130, 40), "pausa"));
     declarar(r.agregar(widget::BOTON, "Salir", en(1088, 516, 130, 40), "salir"));
+
+    // ── Panel 7: la vibración en el tiempo ──
+    declarar(r.agregar(widget::PANEL, "", en(40, 606, 850, 170), ""));
+    declarar(r.sombra(SOMBRA_MAGENTA));
+    declarar(r.luz(LUZ_PANEL));
+    // Un punto cada décima de segundo: los 240 que guarda son los últimos 24 segundos.
+    declarar(r.agregar(widget::GRAFICO, "VIBRACIÓN · ÚLTIMOS 24 s", en(60, 622, 810, 138), ""));
+    declarar(r.rango(q(0), q(400)));
+    declarar(r.valor_de("vibracion"));
+    declarar(r.titulo_de("vibracion"));
+
+    // ── Panel 8: en qué se fue el tiempo ──
+    declarar(r.agregar(widget::PANEL, "", en(920, 606, 320, 170), ""));
+    declarar(r.sombra(SOMBRA_MAGENTA));
+    declarar(r.luz(LUZ_PANEL));
+    declarar(r.agregar(widget::DONA, "TIEMPO", en(940, 626, 280, 130), ""));
+    declarar(r.opcion(Opcion::parte("Cortando", "cortando")));
+    declarar(r.opcion(Opcion::parte("Moviéndose", "moviendo")));
+    declarar(r.opcion(Opcion::parte("Parada", "parada")));
 
     r
 };
 
 /// Los números que cambian: los que muestran los medidores con `valor_de`.
-pub const VALORES: &[&str] = &["carga", "vibracion", "alarma", "temp_husillo", "temp_x", "temp_z", "marcha", "refrigerante"];
+pub const VALORES: &[&str] = &["carga", "vibracion", "alarma", "temp_husillo", "temp_x", "temp_z", "marcha", "refrigerante", "llave_refrigerante", "override_avance", "override_husillo", "cortando", "moviendo", "parada"];
 
 /// Las funciones del tablero: los destinos de los botones.
-pub const FUNCIONES: &[&str] = &["marcha", "pausa", "salir"];
+pub const FUNCIONES: &[&str] = &["marcha", "pausa", "salir", "refrigerante", "override"];
 
 /// Los textos que cambian: los que muestran las etiquetas con `titulo_de`.
 pub const TEXTOS: &[&str] = &[
@@ -392,18 +452,29 @@ impl fmt::Display for Reloj {
 pub struct Tablero {
     /// En marcha (si no, en pausa).
     marcha: bool,
+    /// La llave del refrigerante (el botón redondo): el refrigerante sale si está prendida y la
+    /// máquina en marcha.
+    pub refrigerante: bool,
+    /// Los override del avance y del husillo, en por ciento (los dos faders).
+    pub override_avance: i64,
+    pub override_husillo: i64,
     /// Cuánto lleva en marcha, en nanosegundos (en pausa no corre).
     en_marcha_ns: u64,
     /// El último momento que se miró el reloj.
     ultimo_ns: u64,
     /// El último momento que se pusieron al día los números (`None`: nunca).
     mostrado_ns: Option<u64>,
+    /// En qué se fue el tiempo, en nanosegundos: cortando (G01, G02), moviéndose en rápido
+    /// (G00) y parada (en pausa).
+    cortando_ns: u64,
+    moviendo_ns: u64,
+    parada_ns: u64,
 }
 
 impl Tablero {
     /// El tablero, con la máquina en marcha desde cero.
     pub const fn nuevo() -> Tablero {
-        Tablero { marcha: true, en_marcha_ns: 0, ultimo_ns: 0, mostrado_ns: None }
+        Tablero { marcha: true, refrigerante: true, override_avance: 100, override_husillo: 100, en_marcha_ns: 0, ultimo_ns: 0, mostrado_ns: None, cortando_ns: 0, moviendo_ns: 0, parada_ns: 0 }
     }
 
     /// ¿Está en marcha?
@@ -423,10 +494,13 @@ impl Tablero {
         textos.poner("x", format_args!("{}", Milimetros(l.x_um)));
         textos.poner("y", format_args!("{}", Milimetros(l.y_um)));
         textos.poner("z", format_args!("{}", Milimetros(l.z_um)));
-        textos.poner("rpm", format_args!("{}", Miles(l.rpm * marcha)));
+        textos.poner("rpm", format_args!("{}", Miles(l.rpm * marcha * self.override_husillo / 100)));
         textos.poner("carga", format_args!("{} %", l.carga * marcha));
         valores.poner("carga", q(l.carga * marcha));
-        textos.poner("avance", format_args!("Avance {} mm/min · override 100 %", Miles(l.avance * marcha)));
+        let avance = l.avance * marcha * self.override_avance / 100;
+        textos.poner("avance", format_args!("Avance {} mm/min · override {} %", Miles(avance), self.override_avance));
+        valores.poner("override_avance", q(self.override_avance));
+        valores.poner("override_husillo", q(self.override_husillo));
         let vibracion = l.vibracion_cs * marcha;
         textos.poner("vibracion", format_args!("{}", Centesimas(vibracion)));
         valores.poner("vibracion", q(vibracion));
@@ -441,7 +515,12 @@ impl Tablero {
         valores.poner("temp_x", q(l.temp_x_d));
         valores.poner("temp_z", q(l.temp_z_d));
         valores.poner("marcha", q(marcha));
-        valores.poner("refrigerante", q(marcha));
+        valores.poner("refrigerante", q(marcha * self.refrigerante as i64));
+        valores.poner("llave_refrigerante", q(self.refrigerante as i64));
+        // En qué se fue el tiempo, en milisegundos (la dona reparte por lo que pesa cada uno).
+        valores.poner("cortando", q((self.cortando_ns / 1_000_000) as i64));
+        valores.poner("moviendo", q((self.moviendo_ns / 1_000_000) as i64));
+        valores.poner("parada", q((self.parada_ns / 1_000_000) as i64));
         let numero = (l.linea + 1) * 10;
         textos.poner("linea", format_args!("N{numero:04}  {}", PROGRAMA[l.linea]));
         textos.poner("tiempo", format_args!("Tiempo en marcha  {}", Reloj(ms / 1_000)));
@@ -478,6 +557,13 @@ impl App for Tablero {
         match funcion {
             "marcha" => self.marcha = true,
             "pausa" => self.marcha = false,
+            "refrigerante" => self.refrigerante = !self.refrigerante,
+            // Un fader se movió: su número ya está al día en los valores.
+            "override" => {
+                let leer = |n: &str| valores.valor(n).map(|v| v.piso());
+                self.override_avance = leer("override_avance").unwrap_or(self.override_avance);
+                self.override_husillo = leer("override_husillo").unwrap_or(self.override_husillo);
+            }
             "salir" => return Seguir::Salir,
             _ => {}
         }
@@ -490,7 +576,16 @@ impl App for Tablero {
         let paso = ns.saturating_sub(self.ultimo_ns);
         self.ultimo_ns = ns;
         if self.marcha {
+            // La línea de ahora dice si corta o se mueve en rápido.
+            let linea = leer(self.en_marcha_ns / 1_000_000).linea;
+            if PROGRAMA[linea].starts_with("G00") {
+                self.moviendo_ns += paso;
+            } else {
+                self.cortando_ns += paso;
+            }
             self.en_marcha_ns += paso;
+        } else {
+            self.parada_ns += paso;
         }
         // Los números, cada décima de segundo.
         let toca = match self.mostrado_ns {

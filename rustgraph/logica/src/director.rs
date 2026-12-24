@@ -63,6 +63,12 @@ pub mod medida {
     /// El deslizador: entre el riel y su texto, y entre el nombre y el número.
     pub const RIEL_TEXTO: i64 = 8;
     pub const ENTRE_NOMBRE_Y_NUMERO: i64 = 6;
+    /// El fader (el deslizador parado): lo de arriba para el nombre, lo de abajo para el
+    /// número, y el alto y el ancho más grande de su tapa.
+    pub const FADER_ARRIBA: i64 = 24;
+    pub const FADER_ABAJO: i64 = 30;
+    pub const FADER_TAPA: i64 = 22;
+    pub const FADER_TAPA_ANCHO: i64 = 44;
     /// La desplegable y el menú: entre la cabeza y la lista.
     pub const SEPARACION_LISTA: i64 = 4;
     /// El ancho mínimo de la lista de la desplegable y de la del menú.
@@ -104,6 +110,13 @@ pub mod medida {
 /// (en la fuente normal o en negrita, la más ancha) y el número más largo (el máximo). Todo
 /// adentro del lugar. (x, y, ancho, alto). Con la variante `RIEL`, el riel va de lado a lado.
 pub fn riel_deslizador(lugar: [Q64; 4], etiqueta: &str, max: Q64, v: u8) -> [Q64; 4] {
+    if v == variante::FADER {
+        // Parado: la zona es lo que recorre el medio de la tapa, de abajo (el mínimo) hacia
+        // arriba (el máximo).
+        let [x, y, w, h] = lugar;
+        let alto = (h.piso() - medida::FADER_ARRIBA - medida::FADER_ABAJO - medida::FADER_TAPA).max(0);
+        return [x, y + Q64::de_entero(medida::FADER_ARRIBA + medida::FADER_TAPA / 2), w, Q64::de_entero(alto)];
+    }
     if v == variante::RIEL {
         // Solo el riel: de lado a lado, sin el nombre ni el número.
         let [x, y, w, h] = lugar;
@@ -161,6 +174,10 @@ pub enum TipoError {
     SinValor,
     /// La app dio más números de los que se guardan (desde la versión 24).
     DemasiadosValores,
+    /// Hay más gráficos que corren de los que se guardan (desde la versión 24).
+    DemasiadosGraficos,
+    /// Un gráfico que corre no tiene memoria para sus valores de antes (desde la versión 24).
+    SinMemoriaGrafico,
     /// La app dio más condiciones de las que entran en la máscara.
     DemasiadasCondiciones,
     /// La app dio más paneles de los que se guardan.
@@ -263,6 +280,8 @@ impl ErrorCarga {
                 sugerir(w, self.sugerencia, "agregá el número a los valores de la app o corregí el nombre")
             }
             TipoError::DemasiadosValores => write!(w, "la app tiene {t} números y se guardan {e}; nombrá solo los que se muestran"),
+            TipoError::DemasiadosGraficos => write!(w, "hay {t} gráficos que corren y se guardan {e}; repartilos en otra ventana"),
+            TipoError::SinMemoriaGrafico => write!(w, "el gráfico de la fila {} no tiene memoria para sus valores de antes; dásela con dar_historias (arrancar_app la pide sola)", self.entidad),
             TipoError::DemasiadasCondiciones => write!(w, "la app tiene {t} condiciones y entran {e}; juntá las que van siempre juntas"),
             TipoError::DemasiadosPaneles => write!(w, "la app tiene {t} paneles y se guardan {e}; nombrá solo los que llevan cajas"),
             TipoError::NoEntra => write!(w, "la lista de «{n}» tiene {t} opciones y entran {e} en su lugar (el panel de la caja, la zona del menú contextual); agrandalo o sacá {}", t.saturating_sub(e)),
@@ -641,12 +660,19 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         *t = TensorWidget::nuevo();
         t.poner_bits(c0::ACTIVAS, w.activas as u128 | if w.nace_vivo { VIVO } else { 0 });
         assert!(t.poner_variante(capa::CONTENIDO, fila.variante));
+        if fila.pildora {
+            assert!(t.poner_variante(capa::BORDE, variante::PILDORA));
+        }
         if let Some(sombra) = fila.sombra {
             t.poner_sombra(sombra);
         }
         if let Some(luz) = fila.luz {
             t.poner_luz(luz);
             t.con_bits(c0::ACTIVAS, 1 << capa::BRILLO, true);
+        }
+        if let Some(l) = fila.luz_que_corre {
+            t.poner_luz_que_corre(l);
+            t.con_bits(c0::ACTIVAS, 1 << capa::RESALTADO, true);
         }
         t.poner_bits(c0::LOGICA, Clave::nueva(cat::LOGICA, nd.numero).bits() as u128);
         if w.valor != Valor::Sin {
@@ -1896,6 +1922,37 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             t.poner_entero(c0::ELEGIDO, v.piso());
         }
         true
+    }
+
+    /// El texto de la opción `k` (en el orden de la tabla) de una entidad: el nombre de una
+    /// porción de la dona. `None` si no existe.
+    pub fn texto_opcion(&self, entidad: u8, k: usize) -> Option<&'static str> {
+        self.rel.opciones_de(entidad).nth(k).map(|o| o.texto)
+    }
+
+    /// Cuántas opciones tiene una entidad (las porciones de una dona).
+    pub fn cuantas_opciones(&self, entidad: u8) -> usize {
+        self.rel.fila(entidad).map_or(0, |f| f.opciones as usize)
+    }
+
+    /// La app pone lo que vale la porción `k` de la dona `entidad`. `false` si no es una dona,
+    /// no tiene esa porción o el valor es negativo.
+    #[must_use = "devuelve false si no es una dona, no tiene esa porción o el valor es negativo"]
+    pub fn poner_parte(&mut self, entidad: u8, k: usize, v: Q64) -> bool {
+        if self.widget(entidad) != Some(widget::DONA) || k >= self.cuantas_opciones(entidad) {
+            return false;
+        }
+        self.tensores.as_mut()[entidad as usize].poner_parte(k, v)
+    }
+
+    /// Mueve la luz que corre por el borde de una entidad al momento `ms` (milisegundos desde
+    /// que arrancó): la fase es lo que va de la vuelta. `false` si no tiene luz que corre o si
+    /// la luz no se movió (no hace falta dibujar).
+    pub fn mover_luz(&mut self, entidad: u8, ms: u64) -> bool {
+        let Some(l) = self.tensor(entidad).and_then(|t| t.luz_que_corre()) else { return false };
+        let vuelta = l.vuelta_ms.max(1) as u64;
+        let fase = Q64::de_fraccion((ms % vuelta) as i64, vuelta as i64);
+        self.tensores.as_mut()[entidad as usize].poner_fase_luz(fase)
     }
 
     /// La etiqueta de una entidad (el texto de su fila: «Guardar»).

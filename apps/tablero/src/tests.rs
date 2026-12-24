@@ -116,3 +116,55 @@ fn los_numeros_se_escriben_bien() {
     assert_eq!(std::format!("{}", Miles(950)), "950");
     assert_eq!(std::format!("{}", Reloj(754)), "00:12:34");
 }
+
+#[test]
+fn el_boton_redondo_corta_el_refrigerante() {
+    use rustgraph_arranque::Evento;
+    use rustgraph_arranque::Point2D;
+    let mut t = tensores();
+    let mut app = Tablero::nuevo();
+    let mut puerta = Puerta::nueva(&TABLERO, &app, (1280, 800), &mut t).unwrap();
+    puerta.pasar(0, &mut app);
+    // La entidad del botón y de la luz «Refrigerante».
+    let llave = (0..WIDGETS as u8).find(|&e| puerta.director().widget(e) == Some(widget::CASILLA)).unwrap();
+    let valor = |p: &mut Puerta<'_, WIDGETS, OPCIONES>, e: u8| p.director().tensor(e).map(|t| t.valor().piso());
+    assert_eq!(valor(&mut puerta, llave), Some(1), "arranca prendido");
+    // Un clic en el medio del círculo (452 + 46, 424 + 46).
+    let medio = Point2D::new(498, 470);
+    puerta.evento(&Evento::MouseMove(medio), &mut app);
+    puerta.evento(&Evento::MouseClick(medio), &mut app);
+    puerta.evento(&Evento::MouseSuelto(medio), &mut app);
+    puerta.pasar(200_000_000, &mut app);
+    assert_eq!(valor(&mut puerta, llave), Some(0), "un clic lo apaga");
+    assert!(!app.refrigerante, "y la app se entera");
+    puerta.evento(&Evento::MouseClick(medio), &mut app);
+    puerta.evento(&Evento::MouseSuelto(medio), &mut app);
+    puerta.pasar(400_000_000, &mut app);
+    assert_eq!(valor(&mut puerta, llave), Some(1), "otro clic lo prende");
+    assert!(app.refrigerante);
+}
+
+#[test]
+fn el_fader_cambia_el_avance() {
+    use rustgraph_arranque::Evento;
+    use rustgraph_arranque::Point2D;
+    let mut t = tensores();
+    let mut app = Tablero::nuevo();
+    let mut puerta = Puerta::nueva(&TABLERO, &app, (1280, 800), &mut t).unwrap();
+    puerta.pasar(0, &mut app);
+    assert_eq!(app.override_avance, 100);
+    // El fader del avance: lugar (400, 92, 70, 270); recorre de 92 + 24 + 11 = 127 a 127 + 194
+    // = 321. En 100 de 150, la tapa está en 321 − 194·100/150 = 191 (redondeado abajo: 192).
+    let x = 435;
+    let tapa = Point2D::new(x, 192);
+    puerta.evento(&Evento::MouseMove(tapa), &mut app);
+    puerta.evento(&Evento::MouseClick(tapa), &mut app);
+    // Arrastrar hasta el medio del recorrido: 75 %.
+    let medio = Point2D::new(x, 224);
+    puerta.evento(&Evento::MouseMove(medio), &mut app);
+    puerta.evento(&Evento::MouseSuelto(medio), &mut app);
+    assert_eq!(app.override_avance, 75, "el fader en el medio: 75 %");
+    assert_eq!(app.override_husillo, 100, "el otro no se movió");
+    puerta.pasar(200_000_000, &mut app);
+    assert_eq!(app.override_avance, 75, "y el reloj no lo pisa");
+}

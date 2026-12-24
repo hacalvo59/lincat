@@ -4,10 +4,12 @@
 //! ```text
 //!  evento ─▶ puntero y teclado al día
 //!         ─▶ vuelta del director (los widgets responden)
+//!         ─▶ lo que la persona movió (un fader, una casilla con valor_de) sube a los números
 //!         ─▶ por cada widget tocado: app.al_tocar("su destino")
 //!         ─▶ Esc sin dueño: salir
 //!
 //!  reloj  ─▶ app.al_pasar(ns)  ─▶ si cambió un texto o un número: se vuelve a dibujar
+//!         ─▶ las luces que corren por el borde avanzan ─▶ también se vuelve a dibujar
 //!
 //!  número ─▶ valores.poner("carga", v) ─▶ cada widget con valor_de("carga") lo muestra
 //! ```
@@ -16,7 +18,11 @@ use bus::Evento;
 use motor::q64::Q64;
 use motor::Point2D;
 use rustgraph_aspecto::Paleta;
-use rustgraph_interfaz::capas::dibujar_todos;
+use rustgraph_interfaz::capas::dibujar_todos_con;
+use rustgraph_interfaz::capas::Renglones;
+use rustgraph_interfaz::graficos::Anillo;
+use rustgraph_interfaz::graficos::Serie;
+use rustgraph_logica::tensor::MAX_PARTES;
 use rustgraph_interfaz::puntero::dibujar_puntero;
 use rustgraph_logica::Aplicacion;
 use rustgraph_logica::Director;
@@ -27,6 +33,7 @@ use rustgraph_logica::TensorWidget;
 use rustgraph_logica::TipoError;
 use rustgraph_render::Rgb;
 use rustgraph_render::Surface;
+use rustgraph_catalogo::widget;
 use rustgraph_teclado::codigo;
 use rustgraph_teclado::Distribucion;
 use rustgraph_teclado::Teclado;
@@ -37,6 +44,13 @@ use crate::Textos;
 use crate::Valores;
 use rustgraph_logica::director::buscar_nombre;
 use rustgraph_logica::director::NINGUNO;
+
+/// Cuántos valores de antes guarda cada gráfico que corre: los que reparte a lo ancho.
+pub const PUNTOS_GRAFICO: usize = 240;
+/// Cuántos gráficos que corren puede tener una app.
+pub const MAX_GRAFICOS: usize = 8;
+/// Ningún gráfico.
+const SIN_GRAFICO: u8 = u8::MAX;
 
 /// Lo que responde la app después de tocar un widget.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -109,6 +123,16 @@ pub struct Puerta<'a, const R: usize, const O: usize> {
     valores: Valores,
     /// El número que muestra cada widget (su lugar en `valores`; [`NINGUNO`] si ninguno).
     valor_de: [u16; R],
+    /// El número de cada porción de una dona (su lugar en `valores`; [`NINGUNO`] si ninguno).
+    parte_de: [[u16; MAX_PARTES]; R],
+    /// El gráfico que corre de cada widget (su lugar en `anillos`; `SIN_GRAFICO` si no es uno).
+    grafico_de: [u8; R],
+    /// Cuántos gráficos que corren hay.
+    graficos: usize,
+    /// Los valores de antes de cada gráfico, en la memoria que dio `dar_historias`.
+    anillos: [Option<Anillo<'a>>; MAX_GRAFICOS],
+    /// Ya se dijo que falta la memoria de los gráficos (se dice una vez).
+    dicho_sin_memoria: bool,
     /// Los colores de todos los widgets.
     paleta: Paleta,
     /// Dónde está el puntero, en píxeles.
@@ -146,10 +170,24 @@ impl<'a, const R: usize, const O: usize> Puerta<'a, R, O> {
             return Err(demasiados(TipoError::DemasiadosValores, app.valores().len(), crate::MAX_VALORES));
         };
         // Cada widget con `valor_de`: el número de la app que muestra (si no lo tiene, lo dice).
+        // Y cada gráfico que corre, su lugar para los valores de antes.
         let mut valor_de = [NINGUNO; R];
-        for (e, lugar) in valor_de.iter_mut().enumerate() {
-            if let Some(fila) = relaciones.fila(e as u8) {
-                *lugar = buscar_nombre(fila.valor_de, app.valores(), TipoError::SinValor, e as u8)?;
+        let mut grafico_de = [SIN_GRAFICO; R];
+        let mut parte_de = [[NINGUNO; MAX_PARTES]; R];
+        let mut graficos = 0;
+        for e in 0..R {
+            let Some(fila) = relaciones.fila(e as u8) else { continue };
+            valor_de[e] = buscar_nombre(fila.valor_de, app.valores(), TipoError::SinValor, e as u8)?;
+            // Las porciones de una dona: el número de cada una.
+            for (k, o) in relaciones.opciones_de(e as u8).enumerate().take(MAX_PARTES) {
+                parte_de[e][k] = buscar_nombre(o.valor_de, app.valores(), TipoError::SinValor, e as u8)?;
+            }
+            if fila.widget == widget::GRAFICO {
+                if graficos == MAX_GRAFICOS {
+                    return Err(ErrorCarga { tipo: TipoError::DemasiadosGraficos, entidad: e as u8, nombre: "", sugerencia: None, tiene: graficos + 1, entran: MAX_GRAFICOS });
+                }
+                grafico_de[e] = graficos as u8;
+                graficos += 1;
             }
         }
         let datos = Aplicacion {
@@ -166,6 +204,11 @@ impl<'a, const R: usize, const O: usize> Puerta<'a, R, O> {
             textos,
             valores,
             valor_de,
+            parte_de,
+            grafico_de,
+            graficos,
+            anillos: core::array::from_fn(|_| None),
+            dicho_sin_memoria: false,
             paleta: app.paleta(),
             puntero: Point2D::new((ancho / 2) as i32, (alto / 2) as i32),
             teclado: Teclado::nuevo(Distribucion::Us),
@@ -189,6 +232,27 @@ impl<'a, const R: usize, const O: usize> Puerta<'a, R, O> {
         self.fondo = Some(memoria);
         self.fondo_listo = false;
         self.redibujar = true;
+        true
+    }
+
+    /// Cuántos valores pide para los gráficos que corren ([`PUNTOS_GRAFICO`] por cada uno): lo
+    /// que hay que darle con [`Self::dar_historias`]. 0 si no tiene gráficos.
+    pub fn puntos_que_pide(&self) -> usize {
+        self.graficos * PUNTOS_GRAFICO
+    }
+
+    /// La memoria para los valores de antes de los gráficos que corren: justo
+    /// [`Self::puntos_que_pide`] valores. Devuelve `false` (y no la usa) si no mide eso. Sin ella,
+    /// los gráficos muestran solo el número de ahora y la puerta lo dice (`tomar_fallo`).
+    pub fn dar_historias(&mut self, mut memoria: &'a mut [Q64]) -> bool {
+        if memoria.len() != self.puntos_que_pide() {
+            return false;
+        }
+        for k in 0..self.graficos {
+            let (este, resto) = memoria.split_at_mut(PUNTOS_GRAFICO);
+            self.anillos[k] = Some(Anillo::nuevo(este));
+            memoria = resto;
+        }
         true
     }
 
@@ -247,6 +311,7 @@ impl<'a, const R: usize, const O: usize> Puerta<'a, R, O> {
         // Los widgets responden.
         let entrada = Entrada::de_evento(evento, self.puntero).con_teclado(self.teclado);
         let respuesta = self.director.vuelta(&entrada, 0);
+        self.subir_valores();
 
         // La app corre lo que se tocó, en orden.
         let mut seguir = Seguir::Si;
@@ -275,29 +340,83 @@ impl<'a, const R: usize, const O: usize> Puerta<'a, R, O> {
 
     /// Pasa el tiempo: `ns` nanosegundos desde que arrancó. Si la app cambió un texto o un
     /// número, se vuelve a dibujar.
+    ///
+    /// Las luces que corren por el borde (`r.luz_que_corre`) se mueven acá: si alguna se movió,
+    /// también se vuelve a dibujar.
     pub fn pasar(&mut self, ns: u64, app: &mut impl App) {
         app.al_pasar(ns, &mut self.textos, &mut self.valores);
         self.mostrar_textos();
         self.mostrar_valores();
+        let ms = ns / 1_000_000;
+        for e in 0..self.director.len() as u8 {
+            if self.director.mover_luz(e, ms) {
+                self.redibujar = true;
+            }
+        }
     }
 
     /// Si cambió algún número: se lo pone a cada widget que lo muestra. Si se pasa de su rango,
     /// queda en la punta (como la aguja de verdad, que no sigue de largo).
+    ///
+    /// Un gráfico que corre suma un punto por cada número que llega, aunque sea el mismo valor.
+    /// Lo que la persona movió sube a los números de la app: un widget que se toca (un fader,
+    /// una casilla) con `valor_de` pone su valor en el número, antes de `al_tocar`. Los que solo
+    /// muestran no suben nada (un número fuera de su rango no se pisa con la punta).
+    fn subir_valores(&mut self) {
+        for (e, &n) in self.valor_de.iter().enumerate() {
+            if n == NINGUNO {
+                continue;
+            }
+            let se_toca = self.director.widget(e as u8).and_then(rustgraph_logica::widgets::def).is_some_and(|w| w.enfocable);
+            if !se_toca {
+                continue;
+            }
+            let Some(v) = self.director.tensor(e as u8).map(|t| t.valor()) else { continue };
+            if v != self.valores.de(n as usize) {
+                self.valores.poner_de(n as usize, v);
+            }
+        }
+    }
+
     fn mostrar_valores(&mut self) {
-        let cambios = self.valores.tomar_cambios();
-        if cambios == 0 {
+        let (cambios, llegadas) = self.valores.tomar_cambios();
+        if llegadas == 0 {
             return;
         }
+        // Las porciones de las donas: las que cambiaron (una porción no es negativa).
+        for e in 0..R {
+            for k in 0..MAX_PARTES {
+                let n = self.parte_de[e][k];
+                if n == NINGUNO || cambios & (1 << n) == 0 {
+                    continue;
+                }
+                let v = Q64(self.valores.de(n as usize).0.max(0));
+                let _ = self.director.poner_parte(e as u8, k, v);
+                self.redibujar = true;
+            }
+        }
         for (e, &n) in self.valor_de.iter().enumerate() {
-            if n == NINGUNO || cambios & (1 << n) == 0 {
+            if n == NINGUNO || llegadas & (1 << n) == 0 {
+                continue;
+            }
+            let grafico = self.grafico_de[e];
+            if grafico == SIN_GRAFICO && cambios & (1 << n) == 0 {
                 continue;
             }
             let Some((min, max)) = self.director.tensor(e as u8).map(|t| t.rango()) else { continue };
             let v = Q64(self.valores.de(n as usize).0.clamp(min.0, max.0));
             // Ya revisado al cargar: lleva valor (`valor_de` solo va en esos) y queda en el rango.
             let _ = self.director.poner_valor(e as u8, v);
+            self.redibujar = true;
+            if grafico == SIN_GRAFICO {
+                continue;
+            }
+            let guardado = self.anillos[grafico as usize].as_mut().is_some_and(|a| a.sumar(v));
+            if !guardado && !self.dicho_sin_memoria {
+                self.dicho_sin_memoria = true;
+                self.fallo = Some(ErrorCarga { tipo: TipoError::SinMemoriaGrafico, entidad: e as u8, nombre: "", sugerencia: None, tiene: 0, entran: PUNTOS_GRAFICO });
+            }
         }
-        self.redibujar = true;
     }
 
     /// Si cambió algún texto: se lo da al director (las cajas que dependen de su ancho se
@@ -320,7 +439,8 @@ impl<'a, const R: usize, const O: usize> Puerta<'a, R, O> {
         self.pintar_fondo(lienzo);
         let valores = self.textos.todos();
         let n = self.textos.len();
-        dibujar_todos(lienzo, &self.paleta, &self.director, &valores[..n]);
+        let historias = Historias { anillos: &self.anillos, grafico_de: &self.grafico_de };
+        dibujar_todos_con(lienzo, &self.paleta, &self.director, &valores[..n], &historias);
         dibujar_puntero(lienzo, self.puntero);
         self.redibujar = false;
     }
@@ -347,6 +467,23 @@ impl<'a, const R: usize, const O: usize> Puerta<'a, R, O> {
             self.fondo_listo = true;
         }
         lienzo.copiar_de(&fondo);
+    }
+}
+
+/// Los valores de antes de cada gráfico, para el dibujo.
+struct Historias<'b, 'a> {
+    anillos: &'b [Option<Anillo<'a>>],
+    grafico_de: &'b [u8],
+}
+
+impl Renglones for Historias<'_, '_> {
+    fn texto(&self, _e: u8, _k: usize) -> &str {
+        ""
+    }
+
+    fn serie(&self, e: u8) -> Option<Serie<'_>> {
+        let k = *self.grafico_de.get(e as usize)?;
+        self.anillos.get(k as usize)?.as_ref().map(|a| a.serie())
     }
 }
 

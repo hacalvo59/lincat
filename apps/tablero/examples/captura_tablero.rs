@@ -14,14 +14,32 @@ use tablero::WIDGETS;
 
 /// El tamaño de la foto.
 const ANCHO: u32 = 1280;
-const ALTO: u32 = 600;
+const ALTO: u32 = 800;
 
 fn main() {
     let ruta = std::env::args().nth(1).unwrap_or_else(|| "tablero.png".into());
     let mut tensores: Vec<TensorWidget> = (0..WIDGETS).map(|_| TensorWidget::nuevo()).collect();
     let mut app = Tablero::nuevo();
     let mut puerta = Puerta::nueva(&TABLERO, &app, (ANCHO, ALTO), &mut tensores).expect("el tablero carga");
-    // Doce minutos y medio de marcha: las temperaturas ya subieron.
+    let mut historias = vec![rustgraph_arranque::Q64::CERO; puerta.puntos_que_pide()];
+    assert!(puerta.dar_historias(&mut historias));
+    // Doce minutos y medio de marcha, con un minuto de pausa en el medio: las temperaturas ya
+    // subieron. Los últimos 24 segundos, de a una décima: la línea de la vibración.
+    let mut ns = 0;
+    while ns < 754_300_000_000 {
+        puerta.pasar(ns, &mut app);
+        if ns == 300_000_000_000 {
+            puerta.evento(&Evento::MouseMove(Point2D::new(1000, 536)), &mut app);
+            puerta.evento(&Evento::MouseClick(Point2D::new(1000, 536)), &mut app);
+            puerta.evento(&Evento::MouseSuelto(Point2D::new(1000, 536)), &mut app);
+        }
+        if ns == 360_000_000_000 {
+            puerta.evento(&Evento::MouseMove(Point2D::new(1080, 482)), &mut app);
+            puerta.evento(&Evento::MouseClick(Point2D::new(1080, 482)), &mut app);
+            puerta.evento(&Evento::MouseSuelto(Point2D::new(1080, 482)), &mut app);
+        }
+        ns += if ns + 30_000_000_000 > 754_300_000_000 { 100_000_000 } else { 1_000_000_000 };
+    }
     puerta.pasar(754_300_000_000, &mut app);
     // El puntero, a un costado, para que no tape nada.
     let costado = Point2D::new(ANCHO as i32 - 30, ALTO as i32 - 30);

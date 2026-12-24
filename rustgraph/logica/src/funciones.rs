@@ -9,7 +9,7 @@ use crate::{arbol, campo, dialogo, divisor, globo, linea, lista, pedir, vista};
 use crate::pestanas;
 use crate::tensor::{c0, cn, estado, Dir, TensorWidget, ALTO_RAYA, NINGUNO, VIVO};
 use motor::q64::Q64;
-use rustgraph_catalogo::{aviso, capa, funcion as f};
+use rustgraph_catalogo::{aviso, capa, funcion as f, variante};
 use rustgraph_teclado::codigo;
 
 /// La firma de todas las funciones.
@@ -558,7 +558,7 @@ fn alternar(t: &mut TensorWidget, e: &Entrada) {
     }
 }
 
-/// `DESLIZAR`: el riel es la zona de la capa Contenido. Un clic encima, o mover lo hundido
+/// `DESLIZAR`: el riel es la zona de la capa Contenido (en el fader, parado: abajo el mínimo). Un clic encima, o mover lo hundido
 /// (arrastrar, aunque el puntero salga), pone el valor donde está el puntero:
 /// `mín + ⌊rango · (x − riel) / ancho del riel⌋`, siempre adentro del rango. Las flechas con el
 /// foco lo mueven un décimo del rango (al menos 1). Va de a enteros. Avisa «cambiado»; mientras
@@ -571,8 +571,14 @@ fn deslizar(t: &mut TensorWidget, e: &Entrada) {
     let rango = max - min;
     let hundido = esta(t, estado::PRESIONADO);
     if (e.suceso == Suceso::Clic && esta(t, estado::ENCIMA)) || (e.suceso == Suceso::Movio && hundido) {
-        let [x, _, w, _] = t.rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X));
-        if w > Q64::CERO {
+        let [x, y, w, h] = t.rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X));
+        if t.variante(capa::CONTENIDO) == variante::FADER {
+            // El fader, parado: abajo el mínimo, arriba el máximo.
+            if h > Q64::CERO {
+                let rel = (y + h - e.y).clamp(Q64::CERO, h);
+                cambiar_valor(t, min + Q64::de_entero(rango.mul_div(rel, h).piso()));
+            }
+        } else if w > Q64::CERO {
             let rel = (e.x - x).clamp(Q64::CERO, w);
             cambiar_valor(t, min + Q64::de_entero(rango.mul_div(rel, w).piso()));
         }

@@ -31,7 +31,9 @@ where
         Some(widget::CAJA) => dibujar_caja(s, p, d, e, t, textos),
         Some(widget::BOTON) => dibujar_boton_con(s, p, d, e, &estilo_boton(p, t.variante(capa::CONTENIDO))),
         Some(widget::ETIQUETA) => dibujar_etiqueta(s, p, d, e, textos),
+        Some(widget::CASILLA) if d.tensor(e).is_some_and(crate::interruptor::es_encendido) => crate::interruptor::dibujar_encendido(s, p, d, e),
         Some(widget::CASILLA) => dibujar_casilla_con(s, p, d, e, &estilo_casilla(p, false), &estilo_casilla(p, true)),
+        Some(widget::DESLIZADOR) if d.tensor(e).is_some_and(crate::fader::es_fader) => crate::fader::dibujar_fader(s, p, d, e, textos),
         Some(widget::DESLIZADOR) => dibujar_deslizador_con(s, p, d, e, &estilo_riel(p), &estilo_pomo(p)),
         Some(widget::DESPLEGABLE) => dibujar_desplegable_con(s, p, d, e, &estilo_boton(p, variante::NORMAL), &estilo_lista(p)),
         Some(widget::MENU) => dibujar_menu_con(s, p, d, e, &estilo_boton(p, variante::NORMAL), &estilo_lista(p)),
@@ -54,6 +56,8 @@ where
         Some(widget::NIVEL) => crate::medidores::dibujar_nivel(s, p, d, e),
         Some(widget::INDICADOR) => crate::medidores::dibujar_indicador(s, p, d, e, textos),
         Some(widget::VUMETRO) => crate::medidores::dibujar_vumetro(s, p, d, e, textos),
+        Some(widget::GRAFICO) => crate::graficos::dibujar_grafico(s, p, d, e, textos, None),
+        Some(widget::DONA) => crate::graficos::dibujar_dona(s, p, d, e, textos),
         Some(widget::DIVISOR) => dibujar_divisor(s, p, d, e),
         Some(widget::GLOBO | widget::VISTA | widget::ARCHIVOS) => {}
         _ => {}
@@ -119,6 +123,11 @@ pub trait Renglones {
     /// dibujos (`con_iconos`), con el centro en (`cx`, `cy`) y `lado` píxeles: la base en el
     /// color `base` y lo que resalta en `acento` (los dos cambian bajo el puntero).
     fn dibujar_icono(&self, _e: u8, _k: usize, _s: &Surface, _cx: i32, _cy: i32, _lado: u32, _base: Rgb, _acento: Rgb) {}
+    /// El gráfico que corre `e`: los valores de antes (el último a la derecha). `None`: sin
+    /// línea, queda la cara y el número. Desde la versión 24.
+    fn serie(&self, _e: u8) -> Option<crate::graficos::Serie<'_>> {
+        None
+    }
 }
 
 /// Sin renglones de la app.
@@ -258,31 +267,47 @@ impl Pase {
     const TODOS: [Pase; 5] = [Pase::Widgets, Pase::Listas, Pase::Contextuales, Pase::Globos, Pase::Dialogos];
 }
 
+/// Lo de abajo de cada widget (el pase de los widgets).
+#[allow(clippy::too_many_arguments)]
+fn dibujar_pase_widgets<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, textos: &[&str], renglones: &dyn Renglones, w: Option<u8>, t: Option<&TensorWidget>)
+where
+    S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
+{
+    match (w, t) {
+        (Some(widget::PESTANAS), _) => dibujar_pestanas(s, p, d, e, renglones),
+        (Some(widget::LISTA), _) => dibujar_lista_app(s, p, d, e, renglones),
+        (Some(widget::ARBOL), _) => dibujar_arbol(s, p, d, e, renglones),
+        (Some(widget::VISTA), Some(t)) => {
+            if let Some(r) = lugar_visible(t).filter(|_| t.encendida(capa::CONTENIDO)) {
+                renglones.dibujar_vista(e, s, p, r);
+            }
+        }
+        // La desplegable y el menú, sin su lista (va después).
+        (Some(widget::DESPLEGABLE), Some(t)) => dibujar_desplegable_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), true, false, renglones),
+        (Some(widget::MENU), Some(t)) => dibujar_menu_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), true, false),
+        (Some(widget::CONTEXTUAL), _) => {}
+        (Some(widget::HERRAMIENTA), _) => dibujar_herramienta(s, p, d, e, renglones),
+        (Some(widget::TITULO), _) => dibujar_titulo_partes(s, p, d, e, textos, true, false),
+        (Some(widget::ETIQUETA), _) => dibujar_etiqueta_con_color(s, p, d, e, textos, renglones.color(e)),
+        (Some(widget::GRAFICO), _) => crate::graficos::dibujar_grafico(s, p, d, e, textos, renglones.serie(e)),
+        _ => dibujar(s, p, d, e, textos),
+    }
+}
+
 /// Lo del widget `e` que va en el pase `pase`.
 fn dibujar_pase<S, const R: usize, const O: usize>(s: &Surface, p: &Paleta, d: &Director<S, R, O>, e: u8, textos: &[&str], renglones: &dyn Renglones, pase: Pase)
 where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
 {
     let (w, t) = (d.widget(e), d.tensor(e));
+    // La luz que corre por el borde (capa Resaltado), encima del widget, después de pintarlo.
+    if pase == Pase::Widgets {
+        dibujar_pase_widgets(s, p, d, e, textos, renglones, w, t);
+        crate::luz_borde::dibujar_luz_que_corre(s, d, e);
+        return;
+    }
     match pase {
-        Pase::Widgets => match (w, t) {
-            (Some(widget::PESTANAS), _) => dibujar_pestanas(s, p, d, e, renglones),
-            (Some(widget::LISTA), _) => dibujar_lista_app(s, p, d, e, renglones),
-            (Some(widget::ARBOL), _) => dibujar_arbol(s, p, d, e, renglones),
-            (Some(widget::VISTA), Some(t)) => {
-                if let Some(r) = lugar_visible(t).filter(|_| t.encendida(capa::CONTENIDO)) {
-                    renglones.dibujar_vista(e, s, p, r);
-                }
-            }
-            // La desplegable y el menú, sin su lista (va después).
-            (Some(widget::DESPLEGABLE), Some(t)) => dibujar_desplegable_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), true, false, renglones),
-            (Some(widget::MENU), Some(t)) => dibujar_menu_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), true, false),
-            (Some(widget::CONTEXTUAL), _) => {}
-            (Some(widget::HERRAMIENTA), _) => dibujar_herramienta(s, p, d, e, renglones),
-            (Some(widget::TITULO), _) => dibujar_titulo_partes(s, p, d, e, textos, true, false),
-            (Some(widget::ETIQUETA), _) => dibujar_etiqueta_con_color(s, p, d, e, textos, renglones.color(e)),
-            _ => dibujar(s, p, d, e, textos),
-        },
+        Pase::Widgets => {}
         Pase::Listas => match (w, t) {
             (Some(widget::DESPLEGABLE), Some(t)) => dibujar_desplegable_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), false, true, renglones),
             (Some(widget::MENU), Some(t)) => dibujar_menu_partes(s, p, d, e, t, &estilo_boton(p, variante::NORMAL), &estilo_lista(p), false, true),
@@ -1572,6 +1597,16 @@ pub const fn estado_del_tensor(t: &TensorWidget) -> u8 {
     if b & estado::FOCO != 0 { base | FOCO } else { base }
 }
 
+/// El radio de las esquinas de un botón: [`RADIO_BOTON`], o la mitad del alto si es una
+/// píldora (`r.pildora()`, la variante [`variante::PILDORA`] de su capa Borde).
+pub fn radio_boton(t: &TensorWidget, r: Rect) -> u32 {
+    if t.variante(capa::BORDE) == variante::PILDORA {
+        r.h.min(r.w) / 2
+    } else {
+        RADIO_BOTON
+    }
+}
+
 /// El botón de la entidad `e` con la pila de capas `estilo` (la de siempre es
 /// [`estilo_boton`]). Todo sale del tensor: el lugar, si está a la vista, el estado, la
 /// variante y qué capas están encendidas. El texto es su etiqueta, en negrita y al medio; con
@@ -1591,7 +1626,7 @@ where
     }
     // 2. El estado (matriz 0, casilla 15) y las capas encendidas (casilla 12).
     let estado = estado_del_tensor(t);
-    s.pintar_estilo(r, RADIO_BOTON, &solo_encendidas(estilo, t), estado);
+    s.pintar_estilo(r, radio_boton(t, r), &solo_encendidas(estilo, t), estado);
     // 3. El texto es Contenido: con esa capa apagada no se escribe.
     if !t.encendida(capa::CONTENIDO) {
         return;
@@ -3068,7 +3103,7 @@ mod tests {
         let mut r3: Relaciones<2, 0> = Relaciones::nueva();
         assert!(r3.icono(1).is_err(), "sin widget arriba");
         r3.agregar(widget::HERRAMIENTAS, "", Lugar::En([q(0), q(0), q(500), q(44)]), "").unwrap();
-        assert!(r3.icono(0).is_err() && r3.icono(31).is_err());
+        assert!(r3.icono(0).is_err() && r3.icono(32).is_err());
         // Más de las que entran en la barra: lo dice.
         let mut r4: Relaciones<4, 0> = Relaciones::nueva();
         r4.agregar(widget::HERRAMIENTAS, "", Lugar::En([q(0), q(0), q(100), q(44)]), "").unwrap();

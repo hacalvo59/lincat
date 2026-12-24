@@ -24,7 +24,7 @@
 
 /// La versión de todos los catálogos juntos. Sube cuando se agrega un número; nunca se cambia
 /// lo que un número ya significa.
-pub const VERSION: u16 = 24;
+pub const VERSION: u16 = 25;
 
 /// Los catálogos.
 pub mod cat {
@@ -498,9 +498,18 @@ pub mod widget {
     /// El vúmetro: una aguja sobre una escala con rayas; el último tramo de la escala, el de
     /// peligro, va del color de lo destructivo. Solo muestra (desde la versión 24).
     pub const VUMETRO: u8 = 34;
+    /// El gráfico que corre: la línea de los últimos valores de un número, el más nuevo a la
+    /// derecha, que corre a la izquierda cada vez que llega uno (la vibración, una
+    /// temperatura). Su valor es el último; los de antes los guarda quien lo muestra (la puerta
+    /// de entrada). Solo muestra (desde la versión 24).
+    pub const GRAFICO: u8 = 35;
+    /// La dona: un anillo partido en porciones, una por opción (cortando, moviéndose, parada),
+    /// con lo que pesa cada una y al lado sus nombres con el por ciento. Lo que vale cada
+    /// porción lo pone la app (`Opcion::valor_de`). Solo muestra (desde la versión 24).
+    pub const DONA: u8 = 36;
 }
 
-pub const WIDGETS: [Entrada; 34] = [
+pub const WIDGETS: [Entrada; 36] = [
     entrada(widget::CAJA, "caja"),
     entrada(widget::BOTON, "boton"),
     entrada(widget::ETIQUETA, "etiqueta"),
@@ -535,6 +544,8 @@ pub const WIDGETS: [Entrada; 34] = [
     entrada(widget::NIVEL, "nivel"),
     entrada(widget::INDICADOR, "indicador"),
     entrada(widget::VUMETRO, "vumetro"),
+    entrada(widget::GRAFICO, "grafico"),
+    entrada(widget::DONA, "dona"),
 ];
 
 /// Los íconos: el número va en la casilla `ICONO` de la capa Contenido de un widget, y el
@@ -571,9 +582,11 @@ pub mod icono {
     pub const TRIANGULO_ABAJO: u8 = 28;
     pub const TRIANGULO_DERECHA: u8 = 29;
     pub const CANGREJO: u8 = 30;
+    /// El de encendido: un círculo abierto arriba con una raya al medio (desde la versión 25).
+    pub const ENCENDER: u8 = 31;
 }
 
-pub const ICONOS: [Entrada; 30] = [
+pub const ICONOS: [Entrada; 31] = [
     entrada(icono::CERRAR, "cerrar"),
     entrada(icono::MINIMIZAR, "minimizar"),
     entrada(icono::MAXIMIZAR, "maximizar"),
@@ -604,6 +617,7 @@ pub const ICONOS: [Entrada; 30] = [
     entrada(icono::TRIANGULO_ABAJO, "triangulo abajo"),
     entrada(icono::TRIANGULO_DERECHA, "triangulo derecha"),
     entrada(icono::CANGREJO, "cangrejo"),
+    entrada(icono::ENCENDER, "encender"),
 ];
 
 /// Las variantes de un widget: qué aspecto toma con el mismo código (la casilla `VARIANTE` de
@@ -641,8 +655,21 @@ pub mod variante {
     /// La etiqueta como cartel: un rectángulo redondeado del acento con su texto en negrita
     /// centrado (lo que espera un comando, un aviso sobre el lienzo; desde la versión 22).
     pub const CARTEL: u8 = 11;
+    /// La forma de píldora: las puntas son medio círculo (el radio, la mitad del alto). Va en
+    /// la capa Borde del botón, así se suma a la variante del Contenido (`r.pildora()`; desde la
+    /// versión 25).
+    pub const PILDORA: u8 = 12;
+    /// El vúmetro digital: una fila de segmentos que se encienden en verde, siguen en amarillo
+    /// y terminan en rojo cuando está a tope (desde la versión 25).
+    pub const DIGITAL: u8 = 13;
+    /// La casilla como botón redondo de encendido, el de los aparatos: un círculo con el ícono
+    /// de encendido que se prende (con su resplandor) al darlo vuelta (desde la versión 25).
+    pub const ENCENDIDO: u8 = 14;
+    /// El deslizador parado, como los de una consola de sonido: una ranura con su escala y una
+    /// tapa con estrías que sube y baja (desde la versión 25).
+    pub const FADER: u8 = 15;
     /// Cuántas hay.
-    pub const N: u8 = 12;
+    pub const N: u8 = 16;
 }
 
 /// Los nodos de lógica: qué funciones corren y en qué orden (en `rustgraph-logica`, `nodos`).

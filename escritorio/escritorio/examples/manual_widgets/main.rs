@@ -18,6 +18,9 @@ use rustgraph_render::{Capa, Estilo, Lado, Pintura, Rgb, Surface, FOCO, HOVER, N
 use rustgraph_texto::{dibujar_texto_con, Fuente};
 
 mod explosion;
+mod encendido;
+mod fader;
+mod luz_que_corre;
 mod medidores;
 mod tensores;
 
@@ -730,5 +733,8 @@ fn main() {
         boton_del_tensor::por_dentro(&dir, &p, sufijo);
         tensores::todas_las_fichas(&dir, &p, sufijo);
         medidores::todas_las_fichas(&dir, &p, sufijo);
+        luz_que_corre::todas_las_fichas(&dir, &p, sufijo);
+        encendido::todas_las_fichas(&dir, &p, sufijo);
+        fader::todas_las_fichas(&dir, &p, sufijo);
     }
 }
