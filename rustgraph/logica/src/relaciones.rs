@@ -555,7 +555,7 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
 
     /// Una luz que corre por el borde del último widget declarado (un botón, un panel o una
     /// etiqueta): `declarar(r.luz_que_corre(LuzQueCorre { color: 0xFFFFFF, fuerza: 220,
-    /// vuelta_ms: 3000, largo: 18, grosor: 2 }))`. Lo que no corresponde lo dice. Desde la
+    /// vuelta_ms: 3000, largo: 18, grosor: 1 }))`. Lo que no corresponde lo dice. Desde la
     /// versión 24.
     pub const fn luz_que_corre(&mut self, l: crate::LuzQueCorre) -> Result<(), ErrorRelacion> {
         let mut fila = match self.ultima() {

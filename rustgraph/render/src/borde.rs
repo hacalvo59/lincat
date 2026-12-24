@@ -126,8 +126,9 @@ impl Surface {
             let a = (fuerza as i64 * queda * queda / 65536) as u32;
             let p = borde.punto(s);
             // El resplandor y el núcleo. Cada punto se pisa con los de al lado: la luz se suma.
-            self.disco(p, grosor * 2, c, (a / 10) as u8);
-            self.disco(p, grosor / 2 + 4, c, (a / 2) as u8);
+            // Fino: el resplandor apenas pasa del grosor (una vez y media) y el núcleo es la mitad.
+            self.disco(p, grosor + grosor / 2, c, (a / 8) as u8);
+            self.disco(p, grosor / 2 + 2, c, (a * 3 / 5) as u8);
         }
     }
 }

@@ -13,7 +13,7 @@ fn en(x: i64, y: i64, w: i64, h: i64) -> Lugar {
 }
 
 /// La luz del ejemplo: la misma del botón Marcha del tablero.
-const LUZ: LuzQueCorre = LuzQueCorre { color: 0xFF_FF_FF, fuerza: 220, vuelta_ms: 3_000, largo: 18, grosor: 2 };
+const LUZ: LuzQueCorre = LuzQueCorre { color: 0xFF_FF_FF, fuerza: 220, vuelta_ms: 3_000, largo: 18, grosor: 1 };
 
 /// El tamaño de cada cuadro de las tiras y dónde va el botón.
 const TAM: (u32, u32) = (280, 90);
@@ -57,10 +57,10 @@ pub fn todas_las_fichas(dir: &str, p: &Paleta, sufijo: &str) {
     );
     // 2. Qué se puede tocar: una cosa por vez.
     let casos: [(&str, LuzQueCorre, bool, Option<u8>); 8] = [
-        ("la de siempre: largo 18, grosor 2", LUZ, true, None),
+        ("la de siempre: largo 18, grosor 1", LUZ, true, None),
         ("largo: 40 (más cola)", LuzQueCorre { largo: 40, ..LUZ }, true, None),
         ("largo: 6 (una chispa)", LuzQueCorre { largo: 6, ..LUZ }, true, None),
-        ("grosor: 5", LuzQueCorre { grosor: 5, ..LUZ }, true, None),
+        ("grosor: 3", LuzQueCorre { grosor: 3, ..LUZ }, true, None),
         ("color: 0xFFD27F (cálida)", LuzQueCorre { color: 0xFF_D2_7F, ..LUZ }, true, None),
         ("fuerza: 90 (tenue)", LuzQueCorre { fuerza: 90, ..LUZ }, true, None),
         ("sin r.pildora(): esquinas de 6 px", LUZ, false, None),

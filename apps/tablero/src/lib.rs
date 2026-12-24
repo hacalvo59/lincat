@@ -83,7 +83,7 @@ pub const LUZ_MARCHA: LuzQueCorre = LuzQueCorre {
     fuerza: 220,
     vuelta_ms: 3_000,
     largo: 18,
-    grosor: 2,
+    grosor: 1,
 };
 
 /// Un rectángulo en píxeles: x, y, ancho, alto.
