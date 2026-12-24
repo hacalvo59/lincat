@@ -460,7 +460,7 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
         if self.n_opciones >= O {
             return Err(ErrorRelacion::SinLugarParaOpciones);
         }
-        if !o.valor_de.is_empty() && fila.widget != widget::DONA {
+        if !o.valor_de.is_empty() && fila.widget != widget::DONA && fila.widget != widget::BRAZO {
             return Err(ErrorRelacion::NoLlevaValor);
         }
         if !o.en_lugar.texto.is_empty() && o.en_lugar.si.is_empty() {

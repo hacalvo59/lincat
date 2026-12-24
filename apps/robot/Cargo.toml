@@ -1,0 +1,23 @@
+[package]
+name = "robot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Un brazo robot de ejemplo: el brazo visto de costado con el ángulo de cada articulación
+# flotando encima, un jog por articulación y el modo automático que recorre unas poses.
+
+[dependencies]
+rustgraph-arranque = { path = "../../rustgraph/arranque" }
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "robot"
+path = "src/main.rs"
+test = false  # sin libc ni std: no puede llevar el arnés de pruebas
+bench = false
+
+[dev-dependencies]
+rustgraph-png = { path = "../../rustgraph/png" }

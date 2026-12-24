@@ -69,6 +69,9 @@ pub mod medida {
     pub const FADER_ABAJO: i64 = 30;
     pub const FADER_TAPA: i64 = 22;
     pub const FADER_TAPA_ANCHO: i64 = 44;
+    /// El jog: el ancho de la cajita del número y lo que queda entre las partes.
+    pub const JOG_CAJA: i64 = 64;
+    pub const JOG_ENTRE: i64 = 8;
     /// La desplegable y el menú: entre la cabeza y la lista.
     pub const SEPARACION_LISTA: i64 = 4;
     /// El ancho mínimo de la lista de la desplegable y de la del menú.
@@ -109,7 +112,20 @@ pub mod medida {
 /// El riel de un deslizador en `lugar`: a la izquierda, con lugar a la derecha para su nombre
 /// (en la fuente normal o en negrita, la más ancha) y el número más largo (el máximo). Todo
 /// adentro del lugar. (x, y, ancho, alto). Con la variante `RIEL`, el riel va de lado a lado.
-pub fn riel_deslizador(lugar: [Q64; 4], etiqueta: &str, max: Q64, v: u8) -> [Q64; 4] {
+pub fn riel_deslizador(lugar: [Q64; 4], etiqueta: &str, min: Q64, max: Q64, v: u8) -> [Q64; 4] {
+    if v == variante::JOG {
+        // El jog: la cajita del número a la izquierda, después el mínimo, el riel y el máximo.
+        let [x, y, w, h] = lugar;
+        let ancho_de = |n: Q64| {
+            let mut b = [0u8; 20];
+            let k = i64_a_dec(n.piso(), &mut b);
+            ancho_texto_con(core::str::from_utf8(&b[..k]).unwrap_or(""), &Fuente::PEQUENA) as i64
+        };
+        let izquierda = medida::JOG_CAJA + medida::JOG_ENTRE + ancho_de(min) + medida::JOG_ENTRE;
+        let derecha = medida::JOG_ENTRE + ancho_de(max);
+        let ancho = (w.piso() - izquierda - derecha).max(0);
+        return [x + Q64::de_entero(izquierda), y, Q64::de_entero(ancho), h];
+    }
     if v == variante::FADER {
         // Parado: la zona es lo que recorre el medio de la tapa, de abajo (el mínimo) hacia
         // arriba (el máximo).
@@ -959,7 +975,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                 }
                 if fila.widget == widget::DESLIZADOR {
                     // El riel es la zona de su capa Contenido: ahí lo busca DESLIZAR.
-                    t.poner_rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X), riel_deslizador(r, fila.etiqueta, fila.max, fila.variante));
+                    t.poner_rect(Dir::nueva(capa::CONTENIDO, cn::ZONA_X), riel_deslizador(r, fila.etiqueta, fila.min, fila.max, fila.variante));
                 }
                 if fila.widget == widget::TITULO {
                     // La lista, debajo del título (al pie de la barra): la zona de su capa Contenido.
@@ -1939,7 +1955,12 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
     /// no tiene esa porción o el valor es negativo.
     #[must_use = "devuelve false si no es una dona, no tiene esa porción o el valor es negativo"]
     pub fn poner_parte(&mut self, entidad: u8, k: usize, v: Q64) -> bool {
-        if self.widget(entidad) != Some(widget::DONA) || k >= self.cuantas_opciones(entidad) {
+        let lleva = match self.widget(entidad) {
+            Some(widget::DONA) => v.0 >= 0,
+            Some(widget::BRAZO) => true,
+            _ => false,
+        };
+        if !lleva || k >= self.cuantas_opciones(entidad) {
             return false;
         }
         self.tensores.as_mut()[entidad as usize].poner_parte(k, v)

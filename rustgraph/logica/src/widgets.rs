@@ -76,7 +76,7 @@ const fn bit(n: u8) -> u8 {
 }
 
 /// Los widgets, en el orden del catálogo.
-pub const WIDGETS: [DefWidget; 36] = [
+pub const WIDGETS: [DefWidget; 37] = [
     DefWidget {
         numero: widget::CAJA,
         logica: logica::CAJA,
@@ -551,6 +551,20 @@ pub const WIDGETS: [DefWidget; 36] = [
         enfocable: false,
         valor: Valor::Sin,
         tamano: [260, 120],
+        contenedor: Contenedor::No,
+    },
+    // El brazo: los eslabones y la herramienta (Contenido), su sombra en el piso (Sombra) y el
+    // anillo con el ángulo de cada articulación (Resaltado; el tema de CNC lo puede apagar).
+    // Cada articulación es una opción; su ángulo, en grados, va en el tensor (`cn::PARTES`).
+    DefWidget {
+        numero: widget::BRAZO,
+        logica: logica::ETIQUETA,
+        activas: bit(capa::TRANSFORMACION) | bit(capa::CONTENIDO) | bit(capa::SOMBRA) | bit(capa::RESALTADO),
+        max_opciones: crate::tensor::MAX_PARTES as i64,
+        nace_vivo: true,
+        enfocable: false,
+        valor: Valor::Sin,
+        tamano: [420, 360],
         contenedor: Contenedor::No,
     },
 ];

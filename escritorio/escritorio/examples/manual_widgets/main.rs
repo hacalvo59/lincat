@@ -22,6 +22,7 @@ mod encendido;
 mod fader;
 mod luz_que_corre;
 mod medidores;
+mod robot;
 mod tensores;
 
 const SIEMPRE: u8 = NORMAL | HOVER | PRESIONADO | FOCO;
@@ -736,5 +737,6 @@ fn main() {
         luz_que_corre::todas_las_fichas(&dir, &p, sufijo);
         encendido::todas_las_fichas(&dir, &p, sufijo);
         fader::todas_las_fichas(&dir, &p, sufijo);
+        robot::todas_las_fichas(&dir, &p, sufijo);
     }
 }

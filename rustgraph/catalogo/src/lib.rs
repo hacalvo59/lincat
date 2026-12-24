@@ -507,9 +507,13 @@ pub mod widget {
     /// con lo que pesa cada una y al lado sus nombres con el por ciento. Lo que vale cada
     /// porción lo pone la app (`Opcion::valor_de`). Solo muestra (desde la versión 24).
     pub const DONA: u8 = 36;
+    /// El brazo robot visto de costado: sus eslabones, cada uno girado por un número de la app
+    /// (una opción por articulación, como las porciones de la dona), con el ángulo de cada
+    /// articulación en un anillo que flota encima (desde la versión 25).
+    pub const BRAZO: u8 = 37;
 }
 
-pub const WIDGETS: [Entrada; 36] = [
+pub const WIDGETS: [Entrada; 37] = [
     entrada(widget::CAJA, "caja"),
     entrada(widget::BOTON, "boton"),
     entrada(widget::ETIQUETA, "etiqueta"),
@@ -546,6 +550,7 @@ pub const WIDGETS: [Entrada; 36] = [
     entrada(widget::VUMETRO, "vumetro"),
     entrada(widget::GRAFICO, "grafico"),
     entrada(widget::DONA, "dona"),
+    entrada(widget::BRAZO, "brazo"),
 ];
 
 /// Los íconos: el número va en la casilla `ICONO` de la capa Contenido de un widget, y el
@@ -668,8 +673,12 @@ pub mod variante {
     /// El deslizador parado, como los de una consola de sonido: una ranura con su escala y una
     /// tapa con estrías que sube y baja (desde la versión 25).
     pub const FADER: u8 = 15;
+    /// El deslizador del jog: el cero en el medio, lo lleno sale del cero hacia el valor, con el
+    /// número en una cajita a la izquierda y el mínimo y el máximo a los costados (desde la
+    /// versión 25).
+    pub const JOG: u8 = 16;
     /// Cuántas hay.
-    pub const N: u8 = 16;
+    pub const N: u8 = 17;
 }
 
 /// Los nodos de lógica: qué funciones corren y en qué orden (en `rustgraph-logica`, `nodos`).

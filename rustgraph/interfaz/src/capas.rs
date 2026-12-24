@@ -34,6 +34,7 @@ where
         Some(widget::CASILLA) if d.tensor(e).is_some_and(crate::interruptor::es_encendido) => crate::interruptor::dibujar_encendido(s, p, d, e),
         Some(widget::CASILLA) => dibujar_casilla_con(s, p, d, e, &estilo_casilla(p, false), &estilo_casilla(p, true)),
         Some(widget::DESLIZADOR) if d.tensor(e).is_some_and(crate::fader::es_fader) => crate::fader::dibujar_fader(s, p, d, e, textos),
+        Some(widget::DESLIZADOR) if d.tensor(e).is_some_and(crate::jog::es_jog) => crate::jog::dibujar_jog(s, p, d, e, textos),
         Some(widget::DESLIZADOR) => dibujar_deslizador_con(s, p, d, e, &estilo_riel(p), &estilo_pomo(p)),
         Some(widget::DESPLEGABLE) => dibujar_desplegable_con(s, p, d, e, &estilo_boton(p, variante::NORMAL), &estilo_lista(p)),
         Some(widget::MENU) => dibujar_menu_con(s, p, d, e, &estilo_boton(p, variante::NORMAL), &estilo_lista(p)),
@@ -58,6 +59,7 @@ where
         Some(widget::VUMETRO) => crate::medidores::dibujar_vumetro(s, p, d, e, textos),
         Some(widget::GRAFICO) => crate::graficos::dibujar_grafico(s, p, d, e, textos, None),
         Some(widget::DONA) => crate::graficos::dibujar_dona(s, p, d, e, textos),
+        Some(widget::BRAZO) => crate::brazo::dibujar_brazo(s, p, d, e),
         Some(widget::DIVISOR) => dibujar_divisor(s, p, d, e),
         Some(widget::GLOBO | widget::VISTA | widget::ARCHIVOS) => {}
         _ => {}

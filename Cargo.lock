@@ -245,6 +245,14 @@ name = "ring"
 version = "0.1.0"
 
 [[package]]
+name = "robot"
+version = "0.1.0"
+dependencies = [
+ "rustgraph-arranque",
+ "rustgraph-png",
+]
+
+[[package]]
 name = "rt"
 version = "0.1.0"
 dependencies = [

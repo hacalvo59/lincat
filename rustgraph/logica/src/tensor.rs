@@ -460,9 +460,10 @@ impl TensorWidget {
         self.leer(Dir::nueva(capa::CONTENIDO, cn::PARTES + k as u8))
     }
 
-    /// Pone lo que vale la porción `k` de la dona. `false` si no existe o es negativo.
+    /// Pone lo que vale la parte `k`: la porción de la dona (el director no la deja negativa)
+    /// o el ángulo de la articulación del brazo (con signo). `false` si no existe.
     pub fn poner_parte(&mut self, k: usize, v: Q64) -> bool {
-        if k >= MAX_PARTES || v.0 < 0 {
+        if k >= MAX_PARTES {
             return false;
         }
         self.escribir(Dir::nueva(capa::CONTENIDO, cn::PARTES + k as u8), v)

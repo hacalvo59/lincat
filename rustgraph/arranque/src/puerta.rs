@@ -383,14 +383,16 @@ impl<'a, const R: usize, const O: usize> Puerta<'a, R, O> {
         if llegadas == 0 {
             return;
         }
-        // Las porciones de las donas: las que cambiaron (una porción no es negativa).
+        // Las porciones de las donas (no negativas) y los ángulos de los brazos: los que
+        // cambiaron.
         for e in 0..R {
             for k in 0..MAX_PARTES {
                 let n = self.parte_de[e][k];
                 if n == NINGUNO || cambios & (1 << n) == 0 {
                     continue;
                 }
-                let v = Q64(self.valores.de(n as usize).0.max(0));
+                let crudo = self.valores.de(n as usize);
+                let v = if self.director.widget(e as u8) == Some(widget::DONA) { Q64(crudo.0.max(0)) } else { crudo };
                 let _ = self.director.poner_parte(e as u8, k, v);
                 self.redibujar = true;
             }
