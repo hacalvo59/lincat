@@ -266,6 +266,11 @@ impl<'a, const R: usize, const O: usize> Puerta<'a, R, O> {
         self.redibujar
     }
 
+    /// Los colores de la app.
+    pub fn paleta(&self) -> &Paleta {
+        &self.paleta
+    }
+
     /// Los textos de ahora.
     pub fn textos(&self) -> &Textos {
         &self.textos

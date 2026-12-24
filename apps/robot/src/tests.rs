@@ -89,3 +89,13 @@ fn los_textos_entran() {
         assert!(textos.poner("modo", format_args!("{m}")));
     }
 }
+
+#[test]
+fn el_modo_se_ve_desde_la_primera_vuelta() {
+    // Al arrancar de verdad el reloj ya corrió: la primera vuelta no llega en cero.
+    let mut t = tensores();
+    let mut app = Robot::nuevo();
+    let mut puerta = Puerta::nueva(&ROBOT, &app, (1280, 800), &mut t).expect("carga");
+    puerta.pasar(3_700_000, &mut app);
+    assert_eq!(puerta.textos().valor(0), "MANUAL");
+}

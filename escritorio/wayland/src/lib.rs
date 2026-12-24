@@ -69,6 +69,9 @@ const ENTRADA: usize = 16 * 1024;
 
 /// El formato de los píxeles: XRGB8888 (0x00RRGGBB, el mismo de RustGraph).
 const XRGB8888: u32 = 1;
+/// Con transparencia (para la sombra y las esquinas redondeadas): ARGB8888, 0xAARRGGBB con el
+/// color ya multiplicado por su opacidad.
+const ARGB8888: u32 = 0;
 
 /// Los códigos de los botones del ratón (los de evdev).
 const BTN_IZQUIERDO: u32 = 0x110;
@@ -93,6 +96,10 @@ struct Ids {
     sincro: u32,
     cuadro: u32,
 }
+
+/// Dónde queda el puntero cuando sale de la ventana: lejos de todo, para que nada quede
+/// resaltado.
+pub const FUERA: Point2D = Point2D::new(-10_000, -10_000);
 
 /// Una ventana abierta en el escritorio.
 pub struct Ventana {
@@ -119,16 +126,29 @@ pub struct Ventana {
     cuantos: usize,
     perdidos: u32,
     puntero: Point2D,
+    /// La serie del último botón apretado: el escritorio la pide para arrastrar la ventana.
+    serie_boton: u32,
+    /// Tiene el teclado: es la ventana de adelante.
+    activa: bool,
+    /// El margen alrededor de la ventana para su sombra (cero: sin sombra ni transparencia).
+    sombra: u32,
 }
 
 impl Ventana {
     /// Abre una ventana de `ancho` × `alto` con el título `titulo` en el escritorio cuyo socket
     /// está en `ruta` (`$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`). Espera a que el escritorio la
     /// acepte (su primera configuración).
-    pub fn abrir(ruta: &[u8], titulo: &[u8], ancho: u32, alto: u32) -> Result<Ventana, Falla> {
-        if ancho == 0 || alto == 0 || ancho > MAX_LADO || alto > MAX_LADO {
+    ///
+    /// Con `sombra` > 0 la memoria lleva ese margen alrededor, transparente, para dibujar la
+    /// sombra y redondear las esquinas: el escritorio sabe que la ventana es solo lo de adentro
+    /// (para acomodarla y para los clics), y los puntos del ratón llegan ya sin el margen.
+    pub fn abrir(ruta: &[u8], titulo: &[u8], ancho: u32, alto: u32, sombra: u32) -> Result<Ventana, Falla> {
+        let (ancho_m, alto_m) = (ancho + 2 * sombra, alto + 2 * sombra);
+        if ancho == 0 || alto == 0 || ancho_m > MAX_LADO || alto_m > MAX_LADO {
             return Err(Falla::Tamano);
         }
+        let (ventana_ancho, ventana_alto) = (ancho, alto);
+        let (ancho, alto) = (ancho_m, alto_m);
         let fd = kernel::unix_conectar(ruta).map_err(|e| Falla::Conectar(e.0))?;
         let mut v = Ventana {
             fd,
@@ -154,6 +174,9 @@ impl Ventana {
             cuantos: 0,
             perdidos: 0,
             puntero: Point2D::new(0, 0),
+            serie_boton: 0,
+            activa: false,
+            sombra,
         };
         // 1. El registro: qué ofrece el escritorio. Se ata a lo que hace falta al irlo viendo.
         v.ids.registro = v.nuevo_id();
@@ -173,8 +196,20 @@ impl Ventana {
         v.enviar(Pedido::nuevo(v.ids.xdg_superficie, 1).uint(v.ids.ventana), None)?;
         v.enviar(Pedido::nuevo(v.ids.ventana, 2).texto(titulo), None)?;
         v.enviar(Pedido::nuevo(v.ids.ventana, 3).texto(b"lincat.rustgraph"), None)?;
-        v.enviar(Pedido::nuevo(v.ids.ventana, 7).int(ancho as i32).int(alto as i32), None)?;
-        v.enviar(Pedido::nuevo(v.ids.ventana, 8).int(ancho as i32).int(alto as i32), None)?;
+        let (va, vh) = (ventana_ancho as i32, ventana_alto as i32);
+        v.enviar(Pedido::nuevo(v.ids.ventana, 7).int(va).int(vh), None)?;
+        v.enviar(Pedido::nuevo(v.ids.ventana, 8).int(va).int(vh), None)?;
+        if sombra > 0 {
+            // La ventana es lo de adentro del margen: para acomodarla y para recibir los clics
+            // (un clic en la sombra va a lo que esté detrás).
+            let m = sombra as i32;
+            v.enviar(Pedido::nuevo(v.ids.xdg_superficie, 3).int(m).int(m).int(va).int(vh), None)?;
+            let region = v.nuevo_id();
+            v.enviar(Pedido::nuevo(v.ids.compositor, 1).uint(region), None)?;
+            v.enviar(Pedido::nuevo(region, 1).int(m).int(m).int(va).int(vh), None)?;
+            v.enviar(Pedido::nuevo(v.ids.superficie, 5).uint(region), None)?;
+            v.enviar(Pedido::nuevo(region, 0), None)?;
+        }
         v.enviar(Pedido::nuevo(v.ids.superficie, 6), None)?;
         // 3. La memoria de los píxeles: dos búferes seguidos en un archivo en memoria.
         v.preparar_buferes()?;
@@ -185,14 +220,71 @@ impl Ventana {
         Ok(v)
     }
 
-    /// El ancho y el alto de la ventana.
+    /// El ancho y el alto de la ventana (sin el margen de la sombra).
     pub const fn tamano(&self) -> (u32, u32) {
+        (self.ancho - 2 * self.sombra, self.alto - 2 * self.sombra)
+    }
+
+    /// El margen de la sombra: el lienzo es así de más grande por cada lado.
+    pub const fn sombra(&self) -> u32 {
+        self.sombra
+    }
+
+    /// El ancho y el alto de cada búfer: la ventana más el margen de la sombra.
+    pub const fn tamano_bufer(&self) -> (u32, u32) {
         (self.ancho, self.alto)
+    }
+
+    /// Hace `pintar` en los píxeles de los dos búferes: para lo que no cambia nunca, como la
+    /// sombra, que se pinta una sola vez en cada uno.
+    pub fn en_cada_bufer(&mut self, mut pintar: impl FnMut(&mut [u32])) {
+        for k in 0..2 {
+            if let Some(px) = self.bufer(k) {
+                pintar(px);
+            }
+        }
+    }
+
+    /// Los píxeles del último lienzo dado por `lienzo` (para retocarlos antes de presentar).
+    pub fn pixeles(&mut self) -> Option<&mut [u32]> {
+        self.bufer(self.toca)
+    }
+
+    /// Que el escritorio abra su menú de la ventana (minimizar, mover…) en el punto `p` de la
+    /// ventana. Se llama al apretar el botón derecho sobre la barra.
+    pub fn menu(&mut self, p: Point2D) -> Result<(), Falla> {
+        let (v, a, serie) = (self.ids.ventana, self.ids.asiento, self.serie_boton);
+        if a == 0 {
+            return Ok(());
+        }
+        let m = self.sombra as i32;
+        self.enviar(Pedido::nuevo(v, 4).uint(a).uint(serie).int(p.x + m).int(p.y + m), None)
     }
 
     /// ¿El escritorio pidió cerrarla (la cruz, Alt+F4)?
     pub const fn pidio_cerrar(&self) -> bool {
         self.cerrar
+    }
+
+    /// ¿Es la ventana de adelante (la que recibe el teclado)?
+    pub const fn activa(&self) -> bool {
+        self.activa
+    }
+
+    /// El escritorio mueve la ventana con el ratón hasta que se suelte el botón. Se llama al
+    /// apretar sobre la barra de título.
+    pub fn arrastrar(&mut self) -> Result<(), Falla> {
+        let (v, a, serie) = (self.ids.ventana, self.ids.asiento, self.serie_boton);
+        if a == 0 {
+            return Ok(());
+        }
+        self.enviar(Pedido::nuevo(v, 5).uint(a).uint(serie), None)
+    }
+
+    /// La ventana se esconde en el escritorio (sigue abierta).
+    pub fn minimizar(&mut self) -> Result<(), Falla> {
+        let v = self.ids.ventana;
+        self.enviar(Pedido::nuevo(v, 13), None)
     }
 
     /// Cuántos eventos se perdieron porque la app no los leyó a tiempo (cero, si todo bien).
@@ -249,6 +341,22 @@ impl Ventana {
     }
 
     // ── Por dentro ──────────────────────────────────────────────────────
+
+    /// Los píxeles del búfer `k`.
+    fn bufer(&mut self, k: usize) -> Option<&mut [u32]> {
+        if self.pixeles.is_null() {
+            return None;
+        }
+        let px = self.ancho as usize * self.alto as usize;
+        // SAFETY: la memoria mide dos búferes de ancho × alto píxeles, alineada a página, y vive
+        // con la ventana; el préstamo de `self` impide pedir otro a la vez.
+        Some(unsafe { core::slice::from_raw_parts_mut((self.pixeles as *mut u32).add(k * px), px) })
+    }
+
+    /// Un punto de la superficie, en la ventana (sin el margen de la sombra).
+    const fn sin_margen(&self, x: i32, y: i32) -> Point2D {
+        Point2D::new(x - self.sombra as i32, y - self.sombra as i32)
+    }
 
     fn nuevo_id(&mut self) -> u32 {
         let id = self.siguiente_id;
@@ -326,7 +434,7 @@ impl Ventana {
                 .int(self.ancho as i32)
                 .int(self.alto as i32)
                 .int(self.ancho as i32 * 4)
-                .uint(XRGB8888);
+                .uint(if self.sombra > 0 { ARGB8888 } else { XRGB8888 });
             self.enviar(p, None)?;
         }
         Ok(())
@@ -462,21 +570,29 @@ impl Ventana {
             (o, 0) if o == ids.puntero && o != 0 => {
                 let serie = e.uint();
                 let _superficie = e.uint();
-                self.puntero = Point2D::new(e.fijo(), e.fijo());
+                self.puntero = self.sin_margen(e.fijo(), e.fijo());
                 // RustGraph dibuja su propio puntero: el del escritorio se esconde.
                 self.enviar(Pedido::nuevo(ids.puntero, 0).uint(serie).uint(0).int(0).int(0), None)?;
                 self.poner(Evento::MouseMove(self.puntero));
             }
+            // wl_pointer.leave: el puntero salió de la ventana.
+            (o, 1) if o == ids.puntero && o != 0 => {
+                self.puntero = FUERA;
+                self.poner(Evento::MouseMove(FUERA));
+            }
             (o, 2) if o == ids.puntero && o != 0 => {
                 let _tiempo = e.uint();
-                self.puntero = Point2D::new(e.fijo(), e.fijo());
+                self.puntero = self.sin_margen(e.fijo(), e.fijo());
                 self.poner(Evento::MouseMove(self.puntero));
             }
             (o, 3) if o == ids.puntero && o != 0 => {
-                let _serie = e.uint();
+                let serie = e.uint();
                 let _tiempo = e.uint();
                 let boton = e.uint();
                 let apretado = e.uint() == 1;
+                if apretado {
+                    self.serie_boton = serie;
+                }
                 let p = self.puntero;
                 let ev = match (boton, apretado) {
                     (BTN_IZQUIERDO, true) => Evento::MouseClick(p),
@@ -503,6 +619,9 @@ impl Ventana {
                     let _ = kernel::close(f);
                 }
             }
+            // wl_keyboard.enter y leave: la ventana pasa adelante o atrás.
+            (o, 1) if o == ids.teclado && o != 0 => self.activa = true,
+            (o, 2) if o == ids.teclado && o != 0 => self.activa = false,
             (o, 3) if o == ids.teclado && o != 0 => {
                 let _serie = e.uint();
                 let _tiempo = e.uint();

@@ -12,7 +12,7 @@ fn main() {
     let nombre = std::env::var("WAYLAND_DISPLAY").expect("WAYLAND_DISPLAY");
     let ruta = if nombre.starts_with('/') { nombre } else { format!("{dir}/{nombre}") };
     let segundos: u64 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(3);
-    let mut v = Ventana::abrir(ruta.as_bytes(), b"RustGraph: prueba de ventana", 480, 300).expect("abre");
+    let mut v = Ventana::abrir(ruta.as_bytes(), b"RustGraph: prueba de ventana", 480, 300, 0).expect("abre");
     println!("abierta: {:?}", v.tamano());
     let inicio = std::time::Instant::now();
     let (mut cuadros, mut eventos) = (0u32, 0u32);

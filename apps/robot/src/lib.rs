@@ -167,6 +167,8 @@ pub struct Robot {
     quieto_desde: Option<u64>,
     /// El último momento que se miró el reloj.
     ultimo_ns: u64,
+    /// Ya se mostraron los textos y los números (en la primera vuelta, sea la hora que sea).
+    mostrado: bool,
 }
 
 impl Default for Robot {
@@ -191,7 +193,7 @@ pub const fn acercar(ahora: i64, destino: i64, paso_ns: u64, v: i64) -> i64 {
 impl Robot {
     /// El robot parado derecho, en manual.
     pub const fn nuevo() -> Robot {
-        Robot { ahora: [0; JUNTAS], destino: [0; JUNTAS], automatico: false, pose: 0, quieto_desde: None, ultimo_ns: 0 }
+        Robot { ahora: [0; JUNTAS], destino: [0; JUNTAS], automatico: false, pose: 0, quieto_desde: None, ultimo_ns: 0, mostrado: false }
     }
 
     /// ¿Llegó a su destino?
@@ -281,7 +283,9 @@ impl App for Robot {
                 Some(_) => {}
             }
         }
-        if self.ahora != antes || ns == 0 {
+        // La primera vuelta no llega en cero (el reloj ya corrió al arrancar): se muestra igual.
+        if self.ahora != antes || !self.mostrado {
+            self.mostrado = true;
             self.mostrar(textos, valores);
         }
     }
