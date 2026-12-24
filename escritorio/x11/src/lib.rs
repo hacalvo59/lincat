@@ -269,6 +269,9 @@ impl Ventana {
         }
         let k = (0..2).map(|i| (self.toca + i) % 2).find(|&k| !self.ocupado[k])?;
         self.toca = k;
+        // El cuadro siguiente se cuenta desde que empieza este (no desde que termina de
+        // dibujarse: si no, un dibujo largo sumaría su tiempo al período).
+        self.proximo_ns = kernel::monotonic_ns() + PERIODO_NS;
         let px = self.ancho as usize * self.alto as usize;
         // SAFETY: la memoria mide dos búferes de ancho × alto píxeles y vive con la ventana.
         Some(unsafe { Surface::new((self.pixeles as *mut u32).add(k * px), self.ancho, self.alto, self.ancho, 16, 8, 0) })
@@ -280,7 +283,6 @@ impl Ventana {
         let k = self.toca;
         self.ocupado[k] = true;
         self.toca = (k + 1) % 2;
-        self.proximo_ns = kernel::monotonic_ns() + PERIODO_NS;
         let (w, h) = (self.ancho as u16, self.alto as u16);
         let desde = (k * self.ancho as usize * self.alto as usize * 4) as u32;
         let p = Pedido::nuevo(self.shm, SHM_PONER_IMAGEN)

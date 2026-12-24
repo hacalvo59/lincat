@@ -22,6 +22,7 @@
 
 mod entradas;
 mod marco;
+mod medir;
 mod puerta;
 mod textos;
 mod valores;
@@ -219,6 +220,7 @@ fn en_x11<const R: usize, const O: usize>(relaciones: &'static Relaciones<R, O>,
         Err(codigo) => return codigo,
     };
     let inicio = kernel::monotonic_ns();
+    let mut medidor = medidor_nuevo();
     // El escritorio puede pedir que se muestre de nuevo (se destapó): se dibuja aunque la app
     // no haya cambiado.
     let mut de_nuevo = true;
@@ -238,17 +240,20 @@ fn en_x11<const R: usize, const O: usize>(relaciones: &'static Relaciones<R, O>,
         de_nuevo |= ventana.pide_dibujo();
         puerta.pasar(kernel::monotonic_ns() - inicio, app);
         decir_fallo(&mut puerta);
+        medir(&mut medidor, "x11");
         let lienzo = if puerta.hay_que_dibujar() || de_nuevo { ventana.lienzo() } else { None };
         let Some(lienzo) = lienzo else {
             kernel::sleep_ns(REPOSO_NS);
             continue;
         };
         de_nuevo = false;
+        let t0 = kernel::monotonic_ns();
         puerta.dibujar(&lienzo);
         if let Err(e) = ventana.presentar() {
             let _ = writeln!(Stderr, "rustgraph: la ventana falló: {e}");
             return salida::FALLO_PANTALLA;
         }
+        medidor.cuadro(kernel::monotonic_ns() - t0);
     }
 }
 
@@ -292,6 +297,7 @@ fn en_pantalla<const R: usize, const O: usize>(relaciones: &'static Relaciones<R
 
     // 5. La vuelta.
     let inicio = kernel::monotonic_ns();
+    let mut medidor = medidor_nuevo();
     loop {
         for entrada in entradas.iter_mut().flatten() {
             // Todos los dispositivos mueven el mismo puntero (ratón y panel táctil).
@@ -304,16 +310,19 @@ fn en_pantalla<const R: usize, const O: usize>(relaciones: &'static Relaciones<R
         }
         puerta.pasar(kernel::monotonic_ns() - inicio, app);
         decir_fallo(&mut puerta);
+        medir(&mut medidor, "pantalla");
         if !puerta.hay_que_dibujar() {
             kernel::sleep_ns(REPOSO_NS);
             continue;
         }
+        let t0 = kernel::monotonic_ns();
         let lienzo = pantalla.back();
         puerta.dibujar(&lienzo);
         if let Err(e) = pantalla.present() {
             let _ = writeln!(Stderr, "rustgraph: la pantalla falló: {e}");
             return salida::FALLO_PANTALLA;
         }
+        medidor.cuadro(kernel::monotonic_ns() - t0);
     }
 }
 
@@ -363,6 +372,7 @@ fn en_ventana<const R: usize, const O: usize>(relaciones: &'static Relaciones<R,
 
     // 4. La vuelta. Se dibuja cuando algo cambió y el escritorio ya pidió el cuadro siguiente.
     let inicio = kernel::monotonic_ns();
+    let mut medidor = medidor_nuevo();
     loop {
         if let Err(e) = ventana.atender() {
             let _ = writeln!(Stderr, "rustgraph: el escritorio cortó: {e}");
@@ -398,6 +408,7 @@ fn en_ventana<const R: usize, const O: usize>(relaciones: &'static Relaciones<R,
         }
         puerta.pasar(kernel::monotonic_ns() - inicio, app);
         decir_fallo(&mut puerta);
+        medir(&mut medidor, "wayland");
         let hay = puerta.hay_que_dibujar() || marco.as_ref().is_some_and(|k| k.cambio());
         let lienzo = if hay { ventana.lienzo() } else { None };
         let Some(lienzo) = lienzo else {
@@ -405,6 +416,7 @@ fn en_ventana<const R: usize, const O: usize>(relaciones: &'static Relaciones<R,
             continue;
         };
         // Los dos búferes se turnan: cada cuadro se dibuja entero, la app y su marco.
+        let t0 = kernel::monotonic_ns();
         if let Some(adentro) = lienzo.sub(rect_app) {
             puerta.dibujar(&adentro);
         }
@@ -420,6 +432,7 @@ fn en_ventana<const R: usize, const O: usize>(relaciones: &'static Relaciones<R,
             let _ = writeln!(Stderr, "rustgraph: la ventana falló: {e}");
             return salida::FALLO_PANTALLA;
         }
+        medidor.cuadro(kernel::monotonic_ns() - t0);
     }
 }
 
@@ -484,6 +497,22 @@ fn preparar<const R: usize, const O: usize>(
         }
     }
     Ok(puerta)
+}
+
+/// El medidor de la vuelta: mide si `RUSTGRAPH_MEDIR=1` (ver [`medir`]).
+#[cfg(not(test))]
+fn medidor_nuevo() -> medir::Medidor {
+    let activo = rt::entorno(b"RUSTGRAPH_MEDIR") == Some(b"1");
+    medir::Medidor::nuevo(activo, kernel::monotonic_ns())
+}
+
+/// Una vuelta más: si pasó un segundo y se mide, dice cómo anduvo la salida `nombre`.
+#[cfg(not(test))]
+fn medir(medidor: &mut medir::Medidor, nombre: &str) {
+    use core::fmt::Write as _;
+    if let Some(s) = medidor.vuelta(kernel::monotonic_ns()) {
+        let _ = writeln!(kernel::Stderr, "rustgraph {nombre}: {s}");
+    }
 }
 
 /// Si un texto nuevo no entró en su caja, lo dice.
