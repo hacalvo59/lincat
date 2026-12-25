@@ -6,10 +6,17 @@
 //! muestra el motivo y la ficha queda como estaba.
 //!
 //! Es una tabla del catálogo: el fondo, el título, los seis botones (los que no tienen sentido
-//! se apagan), la lista de la biblioteca (sus filas las da la ventana), los veintiún
-//! controles (campos de una línea y listas desplegables, con su nombre al lado; las medidas de
-//! la punta se ven según el tipo de punta) y el renglón de abajo (la ayuda o el error). El foco
-//! pasa con Tab; Enter en un campo pasa al siguiente.
+//! se apagan), la lista de la biblioteca (sus filas las da la ventana), la barra de pestañas
+//! (Herramienta, Forma, Corte y Porta), los controles de la ficha en una columna (campos de una
+//! línea y listas desplegables, con su nombre al lado; se ven los de la pestaña elegida, y las
+//! medidas de la punta según el tipo de punta) y el renglón de abajo (la ayuda o el error). A la
+//! derecha de la columna va la herramienta dibujada de vidrio, con sus cotas
+//! (`herramienta_dibujo`). El foco pasa con Tab (salta lo que no se ve); Enter en un campo pasa
+//! al siguiente. Enfocar un control de otra pestaña la pone a la vista.
+//!
+//! La pestaña Forma lleva lo que dibuja el perfil: el largo total y el vástago (los dos o
+//! ninguno), la hélice, el recubrimiento, las plaquitas y la brida de la sierra. El perfil
+//! escrito de las especiales se escribe en `herramientas.conf`, no acá.
 //!
 //! Vc y fz son optativos (vacíos, no se usan): con Vc las rpm salen solas y con fz el avance;
 //! sus campos muestran lo calculado. No hay topes ni avisos: son datos del taller. El material
@@ -28,6 +35,7 @@ use bus::Evento;
 use cam_biblioteca::biblioteca::{leer_decimal, Biblioteca, ClasePunta, DatosCorte, Ficha, Filtro, MaterialHerramienta, Porta, MATERIALES, TIPOS};
 use cam_biblioteca::herramienta::{CorteLateral, Entrada, Herramienta, TipoHerramienta, TipoPunta};
 use cam_biblioteca::nombre::Nombre;
+use cam_biblioteca::perfil::{Cuerpo, Helice, Plaquitas, Recubrimiento, SentidoHelice, FORMAS_PLAQUITA, RECUBRIMIENTOS, SENTIDOS_HELICE};
 use rustgraph_catalogo::{aviso, variante, widget};
 use rustgraph_entrada_texto::linea::CampoLinea;
 use rustgraph_interfaz::capas::Renglones;
@@ -49,31 +57,97 @@ const F_TIPO_UI: &[&str] = &["Todos los tipos", "Fresa", "Broca", "Sierra", "Agr
 const F_PUNTA_UI: &[&str] = &["Toda punta", "Plana", "Esférica", "Cónica"];
 const F_MATERIAL_UI: &[&str] = &["Todo material", "Metal duro", "HSS", "Cobalto", "Diamante", "Cerámica"];
 
-/// Controles del formulario, en orden de tabulación.
+/// La hélice: «Sin decir» y después los de `SENTIDOS_HELICE`, en su orden.
+const HELICE_UI: &[&str] = &["Sin decir", "Hacia arriba", "Hacia abajo", "Compresión", "Recta"];
+/// El recubrimiento, en el orden de `RECUBRIMIENTOS`.
+const RECUBRIMIENTO_UI: &[&str] = &["Ninguno", "TiN", "TiCN", "TiAlN", "AlTiN", "DLC", "Diamante"];
+/// La forma de las plaquitas, en el orden de `FORMAS_PLAQUITA`.
+const PLAQUITA_UI: &[&str] = &["Redonda", "Cuadrada", "Triangular", "Rómbica"];
+
+/// Las pestañas del formulario: cada control vive en una (los del filtro, en ninguna).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Pestana {
+    Herramienta,
+    Forma,
+    Corte,
+    Porta,
+}
+
+impl Pestana {
+    const TODAS: [Pestana; 4] = [Pestana::Herramienta, Pestana::Forma, Pestana::Corte, Pestana::Porta];
+
+    const fn titulo(self) -> &'static str {
+        match self {
+            Pestana::Herramienta => "Herramienta",
+            Pestana::Forma => "Forma",
+            Pestana::Corte => "Corte",
+            Pestana::Porta => "Porta",
+        }
+    }
+
+    /// La función que corre al tocarla.
+    const fn funcion(self) -> &'static str {
+        match self {
+            Pestana::Herramienta => "a_herramienta",
+            Pestana::Forma => "a_forma",
+            Pestana::Corte => "a_corte",
+            Pestana::Porta => "a_porta",
+        }
+    }
+
+    /// La condición que se cumple con ella a la vista (la marca y muestra sus controles).
+    const fn condicion(self) -> &'static str {
+        match self {
+            Pestana::Herramienta => "pest_herramienta",
+            Pestana::Forma => "pest_forma",
+            Pestana::Corte => "pest_corte",
+            Pestana::Porta => "pest_porta",
+        }
+    }
+
+    const fn fila(self) -> u8 {
+        fila::PESTANAS + 1 + self as u8
+    }
+}
+
+/// Controles del formulario, en orden de tabulación (pestaña por pestaña, y el filtro).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Control {
+    // Herramienta.
     Numero,
     Nombre,
     Tipo,
     Diametro,
     Largo,
+    Filos,
+    Material,
+    Comentario,
     Punta,
     PuntaRadio,
     PuntaAngulo,
     PuntaLargo,
+    // Forma.
+    LargoTotal,
+    Vastago,
+    Helice,
+    HeliceAngulo,
+    Recubrimiento,
+    PlaqCantidad,
+    PlaqForma,
+    PlaqAtaque,
+    Brida,
+    // Corte.
     Lateral,
     Entrada,
     Avance,
     AvanceZ,
     Rpm,
     PasoZ,
-    CorrectorH,
-    CorrectorD,
-    Filos,
     Vc,
     Fz,
-    Comentario,
-    Material,
+    CorrectorH,
+    CorrectorD,
+    // Porta.
     PortaDiametro,
     PortaLargo,
     Voladizo,
@@ -85,29 +159,38 @@ enum Control {
     FHasta,
 }
 
-const CONTROLES: [Control; 30] = [
+const CONTROLES: [Control; 39] = [
     Control::Numero,
     Control::Nombre,
     Control::Tipo,
     Control::Diametro,
     Control::Largo,
+    Control::Filos,
+    Control::Material,
+    Control::Comentario,
     Control::Punta,
     Control::PuntaRadio,
     Control::PuntaAngulo,
     Control::PuntaLargo,
+    Control::LargoTotal,
+    Control::Vastago,
+    Control::Helice,
+    Control::HeliceAngulo,
+    Control::Recubrimiento,
+    Control::PlaqCantidad,
+    Control::PlaqForma,
+    Control::PlaqAtaque,
+    Control::Brida,
     Control::Lateral,
     Control::Entrada,
     Control::Avance,
     Control::AvanceZ,
     Control::Rpm,
     Control::PasoZ,
-    Control::CorrectorH,
-    Control::CorrectorD,
-    Control::Filos,
     Control::Vc,
     Control::Fz,
-    Control::Comentario,
-    Control::Material,
+    Control::CorrectorH,
+    Control::CorrectorD,
     Control::PortaDiametro,
     Control::PortaLargo,
     Control::Voladizo,
@@ -146,6 +229,15 @@ impl Control {
             Control::PortaDiametro => "Porta Ø (mm)",
             Control::PortaLargo => "Porta largo (mm)",
             Control::Voladizo => "Voladizo (mm)",
+            Control::LargoTotal => "Largo total (mm)",
+            Control::Vastago => "Ø del vástago (mm)",
+            Control::Helice => "Hélice",
+            Control::HeliceAngulo => "Ángulo de hélice (°)",
+            Control::Recubrimiento => "Recubrimiento",
+            Control::PlaqCantidad => "Plaquitas",
+            Control::PlaqForma => "Forma de plaquita",
+            Control::PlaqAtaque => "Ángulo de ataque (°)",
+            Control::Brida => "Ø de la brida (mm)",
             Control::FTipo => "Filtrar por tipo",
             Control::FPunta => "Filtrar por punta",
             Control::FMaterial => "Filtrar por material",
@@ -184,6 +276,12 @@ impl Control {
             Control::Voladizo => 19,
             Control::FDesde => 20,
             Control::FHasta => 21,
+            Control::LargoTotal => 22,
+            Control::Vastago => 23,
+            Control::HeliceAngulo => 24,
+            Control::PlaqCantidad => 25,
+            Control::PlaqAtaque => 26,
+            Control::Brida => 27,
             _ => return None,
         })
     }
@@ -196,6 +294,9 @@ impl Control {
             Control::Lateral => LATERAL_UI,
             Control::Entrada => ENTRADA_UI,
             Control::Material => MATERIAL_UI,
+            Control::Helice => HELICE_UI,
+            Control::Recubrimiento => RECUBRIMIENTO_UI,
+            Control::PlaqForma => PLAQUITA_UI,
             Control::FTipo => F_TIPO_UI,
             Control::FPunta => F_PUNTA_UI,
             Control::FMaterial => F_MATERIAL_UI,
@@ -203,12 +304,47 @@ impl Control {
         }
     }
 
-    /// La condición sin la cual no se ve ("" = siempre): las medidas de la punta.
+    /// La pestaña donde vive (los del filtro, en ninguna: se ven siempre).
+    const fn pestana(self) -> Option<Pestana> {
+        use Control::*;
+        match self {
+            Numero | Nombre | Tipo | Diametro | Largo | Filos | Material | Comentario | Punta | PuntaRadio | PuntaAngulo | PuntaLargo => Some(Pestana::Herramienta),
+            LargoTotal | Vastago | Helice | HeliceAngulo | Recubrimiento | PlaqCantidad | PlaqForma | PlaqAtaque | Brida => Some(Pestana::Forma),
+            Lateral | Entrada | Avance | AvanceZ | Rpm | PasoZ | Vc | Fz | CorrectorH | CorrectorD => Some(Pestana::Corte),
+            PortaDiametro | PortaLargo | Voladizo => Some(Pestana::Porta),
+            FTipo | FPunta | FMaterial | FDesde | FHasta => None,
+        }
+    }
+
+    /// Su renglón dentro de la pestaña (las medidas de la punta comparten el suyo).
+    const fn renglon(self) -> i32 {
+        use Control::*;
+        match self {
+            Numero | LargoTotal | Lateral | PortaDiametro => 0,
+            Nombre | Vastago | Entrada | PortaLargo => 1,
+            Tipo | Helice | Avance | Voladizo => 2,
+            Diametro | HeliceAngulo | AvanceZ => 3,
+            Largo | Recubrimiento | Rpm => 4,
+            Filos | PlaqCantidad | PasoZ => 5,
+            Material | PlaqForma | Vc => 6,
+            Comentario | PlaqAtaque | Fz => 7,
+            Punta | Brida | CorrectorH => 8,
+            PuntaRadio | PuntaAngulo | CorrectorD => 9,
+            PuntaLargo => 10,
+            FTipo | FPunta | FMaterial | FDesde | FHasta => 0,
+        }
+    }
+
+    /// La condición sin la cual no se ve ("" = siempre): su pestaña, y las medidas de la punta
+    /// además según el tipo de punta.
     const fn ver(self) -> &'static str {
         match self {
-            Control::PuntaRadio => "punta_esferica",
-            Control::PuntaAngulo | Control::PuntaLargo => "punta_conica",
-            _ => "",
+            Control::PuntaRadio => "ver_radio",
+            Control::PuntaAngulo | Control::PuntaLargo => "ver_conica",
+            _ => match self.pestana() {
+                Some(p) => p.condicion(),
+                None => "",
+            },
         }
     }
 
@@ -265,6 +401,12 @@ pub enum RespuestaHerramientas {
 
 const ALTO_FILA: i32 = 40;
 const ANCHO_LISTA: i32 = 290;
+/// El nombre de cada control y el control, en la columna.
+const ETIQUETA: i32 = 150;
+const ANCHO_CAMPO: i32 = 200;
+/// Donde empiezan los controles (debajo de la barra de las pestañas).
+const ARRIBA_CONTROLES: i32 = 100;
+const ANCHO_PESTANA: i32 = 104;
 
 /// Las filas de la tabla.
 mod fila {
@@ -273,8 +415,10 @@ mod fila {
     /// Cancelar, Guardar, Nueva, Duplicar, Borrar, Usar.
     pub const BOTONES: u8 = 2;
     pub const LISTA: u8 = 8;
-    /// Los treinta controles (los de la ficha y los del filtro), en el orden de `CONTROLES`.
-    pub const CONTROLES: u8 = 9;
+    /// La barra de las pestañas; detrás, las cuatro pestañas (en el orden de `Pestana::TODAS`).
+    pub const PESTANAS: u8 = 9;
+    /// Los controles (los de la ficha y los del filtro), en el orden de `CONTROLES`.
+    pub const CONTROLES: u8 = PESTANAS + 1 + super::Pestana::TODAS.len() as u8;
     /// Sus nombres, en el mismo orden.
     pub const NOMBRES: u8 = CONTROLES + super::CONTROLES.len() as u8;
     pub const AYUDA: u8 = NOMBRES + super::CONTROLES.len() as u8;
@@ -294,9 +438,11 @@ const O: usize = {
     n
 };
 
-const FUNCIONES: [&str; 10] = ["cancelar", "guardar", "nueva", "duplicar", "borrar", "usar", "elegir", "cambio", "siguiente", "filtrar"];
-/// «nunca» no se cumple nunca: esconde los nombres de las listas del filtro.
-const CONDICIONES: [&str; 6] = ["sin_error", "hay", "punta_esferica", "punta_conica", "hay_error", "nunca"];
+const FUNCIONES: [&str; 14] = ["cancelar", "guardar", "nueva", "duplicar", "borrar", "usar", "elegir", "cambio", "siguiente", "filtrar", "a_herramienta", "a_forma", "a_corte", "a_porta"];
+/// «nunca» no se cumple nunca: esconde los nombres de las listas del filtro. «ver_radio» y
+/// «ver_conica»: la pestaña Herramienta a la vista con esa punta. Las `pest_…`, en el orden de
+/// `Pestana::TODAS` (sus bits van desde el 6).
+const CONDICIONES: [&str; 10] = ["sin_error", "hay", "ver_radio", "ver_conica", "hay_error", "nunca", "pest_herramienta", "pest_forma", "pest_corte", "pest_porta"];
 const TEXTOS: [&str; 2] = ["ayuda", "error"];
 
 const fn q(v: i64) -> Q64 {
@@ -324,7 +470,17 @@ static TABLA: Relaciones<N, O> = {
     declarar(r.agregar(widget::BOTON, "Usar", CERO, "usar"));
     declarar(r.si("hay"));
     declarar(r.agregar(widget::LISTA, "", Lugar::En([Q64(0), Q64(0), q(278), q(400)]), "elegir"));
+    declarar(r.agregar(widget::HERRAMIENTAS, "", CERO, ""));
+    declarar(r.variante(variante::PESTANA));
     let mut i = 0;
+    while i < Pestana::TODAS.len() {
+        let p = Pestana::TODAS[i];
+        declarar(r.agregar(widget::HERRAMIENTA, p.titulo(), CERO, p.funcion()));
+        declarar(r.variante(variante::PESTANA));
+        declarar(r.activo_si(p.condicion()));
+        i += 1;
+    }
+    i = 0;
     while i < CONTROLES.len() {
         let c = CONTROLES[i];
         if c.campo().is_some() {
@@ -375,6 +531,8 @@ pub struct VentanaHerramientas<'a> {
     n_vista: usize,
     /// El último filtro con que se eligió.
     filtro_aplicado: Filtro,
+    /// La pestaña a la vista.
+    pestana: Pestana,
     d: Director<'static, &'a mut [TensorWidget], N, O>,
     error: TextoFijo<200>,
     pub teclado: Teclado,
@@ -442,13 +600,14 @@ impl<'a> VentanaHerramientas<'a> {
                 panic!("la ventana de herramientas no se pudo cargar: {t}")
             }
         };
-        Self { biblioteca: Biblioteca::vacia(), elegida: 0, vista: [0; cam_biblioteca::biblioteca::MAX_HERRAMIENTAS], n_vista: 0, filtro_aplicado: Filtro { tipo: None, punta: None, material: None, desde: None, hasta: None }, d, error: TextoFijo::vacio(), teclado, area: Rect::new(0, 0, 0, 0), puntero: Point2D::new(-1, -1) }
+        Self { biblioteca: Biblioteca::vacia(), elegida: 0, vista: [0; cam_biblioteca::biblioteca::MAX_HERRAMIENTAS], n_vista: 0, filtro_aplicado: Filtro { tipo: None, punta: None, material: None, desde: None, hasta: None }, pestana: Pestana::Herramienta, d, error: TextoFijo::vacio(), teclado, area: Rect::new(0, 0, 0, 0), puntero: Point2D::new(-1, -1) }
     }
 
     /// Abre con una copia de `b`, elegida la herramienta activa (la lista con el foco).
     pub fn abrir(&mut self, b: &Biblioteca) {
         self.biblioteca.clone_from(b);
         self.elegida = b.activa.and_then(|t| b.posicion(t)).unwrap_or(0);
+        self.pestana = Pestana::Herramienta;
         self.cargar_controles();
         self.enfocar(None);
         self.sincronizar_lista();
@@ -482,8 +641,22 @@ impl<'a> VentanaHerramientas<'a> {
         let _ = self.d.poner_valor(c.fila(), Q64::de_entero(i as i64));
     }
 
-    /// El foco a un control, o a la lista.
+    /// Lo escrito en el campo del control `c`.
+    fn texto_de(&self, c: Control) -> CampoLinea {
+        self.linea(c.campo().unwrap_or(0) as u8)
+    }
+
+    fn poner_en(&mut self, c: Control, texto: &str) {
+        if let Some(e) = c.campo() {
+            self.poner_texto(e as u8, texto);
+        }
+    }
+
+    /// El foco a un control (y su pestaña a la vista), o a la lista.
     fn enfocar(&mut self, c: Option<Control>) {
+        if let Some(p) = c.and_then(Control::pestana) {
+            self.pestana = p;
+        }
         let e = c.map_or(fila::LISTA, Control::fila);
         if !self.d.enfocar(e) {
             self.d.sin_foco();
@@ -499,7 +672,8 @@ impl<'a> VentanaHerramientas<'a> {
     fn condiciones(&self) -> u128 {
         let sin_error = self.error.esta_vacio();
         let punta = self.indice(Control::Punta);
-        (sin_error as u128) | ((!self.biblioteca.esta_vacia()) as u128) << 1 | ((punta == 1) as u128) << 2 | ((punta == 2) as u128) << 3 | ((!sin_error) as u128) << 4
+        let datos = self.pestana == Pestana::Herramienta;
+        (sin_error as u128) | ((!self.biblioteca.esta_vacia()) as u128) << 1 | ((datos && punta == 1) as u128) << 2 | ((datos && punta == 2) as u128) << 3 | ((!sin_error) as u128) << 4 | 1 << (6 + self.pestana as u32)
     }
 
     pub fn error(&self) -> &str {
@@ -562,6 +736,20 @@ impl<'a> VentanaHerramientas<'a> {
             TipoPunta::Pasante { .. } => 2,
         });
         self.poner_indice(Control::Material, MATERIALES.iter().position(|(m, _)| *m == f.material).map_or(0, |i| i + 1));
+        // La forma.
+        let vacio = TextoFijo::vacio();
+        let (largo_total, vastago) = f.cuerpo.map_or((vacio, vacio), |c| (texto_q(c.largo_total), texto_q(c.diametro_vastago)));
+        self.poner_en(Control::LargoTotal, largo_total.como_str());
+        self.poner_en(Control::Vastago, vastago.como_str());
+        let angulo_helice = f.helice.filter(|h| h.sentido != SentidoHelice::Recta).map_or(vacio, |h| texto_q(h.angulo));
+        self.poner_en(Control::HeliceAngulo, angulo_helice.como_str());
+        self.poner_indice(Control::Helice, f.helice.and_then(|h| SENTIDOS_HELICE.iter().position(|(s, _)| *s == h.sentido)).map_or(0, |i| i + 1));
+        self.poner_indice(Control::Recubrimiento, RECUBRIMIENTOS.iter().position(|(r, _)| *r == f.recubrimiento).unwrap_or(0));
+        let (cantidad, ataque) = f.plaquitas.map_or((vacio, vacio), |p| (texto_u(p.cantidad), texto_q(p.angulo_ataque)));
+        self.poner_en(Control::PlaqCantidad, cantidad.como_str());
+        self.poner_en(Control::PlaqAtaque, ataque.como_str());
+        self.poner_indice(Control::PlaqForma, f.plaquitas.and_then(|p| FORMAS_PLAQUITA.iter().position(|(x, _)| *x == p.forma)).unwrap_or(0));
+        self.poner_en(Control::Brida, f.brida.map_or(vacio, texto_q).como_str());
         self.poner_indice(Control::Lateral, if h.corte_lateral == CorteLateral::Si { 0 } else { 1 });
         self.poner_indice(Control::Entrada, match h.entrada {
             Entrada::Directa => 0,
@@ -581,9 +769,25 @@ impl<'a> VentanaHerramientas<'a> {
         let ent = |c: Control| self.linea(c.campo().unwrap_or(0) as u8).texto().trim().parse::<u32>().map_err(|_| mal(c));
         // Vacío: no se usa.
         let opcional = |c: Control| {
-            let t = self.linea(c.campo().unwrap_or(0) as u8);
+            let t = self.texto_de(c);
             let t = t.texto().trim();
             if t.is_empty() { Ok(None) } else { leer_decimal(t).map(Some).ok_or_else(|| mal(c)) }
+        };
+        let hay = |c: Control| !self.texto_de(c).texto().trim().is_empty();
+        let helice = match self.indice(Control::Helice).checked_sub(1).and_then(|i| SENTIDOS_HELICE.get(i)) {
+            None => None,
+            // La recta no lleva ángulo; las demás, el escrito (vacío: cero, y la ficha lo dice).
+            Some(&(SentidoHelice::Recta, _)) => Some(Helice { sentido: SentidoHelice::Recta, angulo: Q64::CERO }),
+            Some(&(sentido, _)) => Some(Helice { sentido, angulo: opcional(Control::HeliceAngulo)?.unwrap_or(Q64::CERO) }),
+        };
+        let plaquitas = if hay(Control::PlaqCantidad) || hay(Control::PlaqAtaque) {
+            Some(Plaquitas {
+                cantidad: ent(Control::PlaqCantidad)?,
+                forma: FORMAS_PLAQUITA.get(self.indice(Control::PlaqForma)).map_or(FORMAS_PLAQUITA[0].0, |(x, _)| *x),
+                angulo_ataque: dec(Control::PlaqAtaque)?,
+            })
+        } else {
+            None
         };
         let tipo_punta = match self.indice(Control::Punta) {
             0 => TipoPunta::Plana,
@@ -620,8 +824,17 @@ impl<'a> VentanaHerramientas<'a> {
                 (None, None, None) => None,
                 (d, l, v) => Some(Porta { diametro: d.unwrap_or(Q64::CERO), largo: l.unwrap_or(Q64::CERO), voladizo: v.unwrap_or(Q64::CERO) }),
             },
-            // Lo que el formulario todavía no muestra (el cuerpo, la hélice, el recubrimiento,
-            // las plaquitas, la brida y el perfil escrito) sigue como estaba en la ficha.
+            // Los dos vacíos: sin cuerpo (la herramienta es su filo). Uno solo queda en cero y
+            // la ficha lo dice.
+            cuerpo: match (opcional(Control::LargoTotal)?, opcional(Control::Vastago)?) {
+                (None, None) => None,
+                (l, v) => Some(Cuerpo { largo_total: l.unwrap_or(Q64::CERO), diametro_vastago: v.unwrap_or(Q64::CERO) }),
+            },
+            helice,
+            recubrimiento: RECUBRIMIENTOS.get(self.indice(Control::Recubrimiento)).map_or(Recubrimiento::Ninguno, |(r, _)| *r),
+            plaquitas,
+            brida: opcional(Control::Brida)?,
+            // El perfil escrito no se edita acá: sigue como estaba en la ficha.
             ..self.biblioteca.en(self.elegida).copied().unwrap_or_else(|| Ficha::nueva(1, herramienta))
         })
     }
@@ -769,38 +982,33 @@ impl<'a> VentanaHerramientas<'a> {
             Control::FHasta => return Rect::new(fx + 230, f2, 48, 32),
             _ => {}
         }
-        let x0 = a.x + ANCHO_LISTA + 24;
-        let ancho_col = ((a.w as i32 - ANCHO_LISTA - 48) / 2).max(200);
-        let (col, fila) = match c {
-            Control::Numero => (0, 0),
-            Control::Nombre => (0, 1),
-            Control::Tipo => (0, 2),
-            Control::Diametro => (0, 3),
-            Control::Largo => (0, 4),
-            Control::Punta => (0, 5),
-            Control::PuntaRadio | Control::PuntaAngulo => (0, 6),
-            Control::PuntaLargo => (0, 7),
-            Control::Lateral => (1, 0),
-            Control::Entrada => (1, 1),
-            Control::Avance => (1, 2),
-            Control::AvanceZ => (1, 3),
-            Control::Rpm => (1, 4),
-            Control::PasoZ => (1, 5),
-            Control::CorrectorH => (1, 6),
-            Control::CorrectorD => (1, 7),
-            Control::Filos => (0, 8),
-            Control::Comentario => (0, 9),
-            Control::Vc => (1, 8),
-            Control::Fz => (1, 9),
-            Control::Material => (0, 10),
-            Control::PortaDiametro => (0, 11),
-            Control::PortaLargo => (1, 10),
-            Control::Voladizo => (1, 11),
-            Control::FTipo | Control::FPunta | Control::FMaterial | Control::FDesde | Control::FHasta => (0, 0),
-        };
-        let etiqueta = 150;
-        let x = x0 + col * (ancho_col + 12) + etiqueta;
-        Rect::new(x, a.y + 60 + fila * ALTO_FILA, (ancho_col - etiqueta) as u32, 32)
+        let x = self.x_columna() + ETIQUETA;
+        Rect::new(x, a.y + ARRIBA_CONTROLES + c.renglon() * ALTO_FILA, ANCHO_CAMPO as u32, 32)
+    }
+
+    /// Donde empieza la columna de los controles (con sus nombres).
+    fn x_columna(&self) -> i32 {
+        self.area.x + ANCHO_LISTA + 24
+    }
+
+    /// La barra de las pestañas, sobre la columna y el dibujo.
+    fn rect_barra(&self) -> Rect {
+        let a = self.area;
+        let x = self.x_columna();
+        Rect::new(x, a.y + 56, (a.right() as i32 - 12 - x).max(0) as u32, 32)
+    }
+
+    fn rect_pestana(&self, p: Pestana) -> Rect {
+        let b = self.rect_barra();
+        Rect::new(b.x + p as i32 * (ANCHO_PESTANA + 4), b.y, ANCHO_PESTANA as u32, b.h)
+    }
+
+    /// El dibujo de la herramienta: a la derecha de la columna, hasta el renglón de abajo.
+    fn rect_dibujo(&self) -> Rect {
+        let a = self.area;
+        let x = self.x_columna() + ETIQUETA + ANCHO_CAMPO + 16;
+        let y = a.y + ARRIBA_CONTROLES;
+        Rect::new(x, y, (a.right() as i32 - 12 - x).max(0) as u32, (a.bottom() as i32 - 56 - y).max(0) as u32)
     }
 
     /// Pone cada cosa en su lugar dentro de `area` (solo si cambió; sin lugar, queda donde
@@ -817,6 +1025,10 @@ impl<'a> VentanaHerramientas<'a> {
             lugares[2 + k] = (b.fila(), self.rect_boton(b));
         }
         lugares[8] = (fila::LISTA, self.rect_lista());
+        lugares[fila::PESTANAS as usize] = (fila::PESTANAS, self.rect_barra());
+        for p in Pestana::TODAS {
+            lugares[p.fila() as usize] = (p.fila(), self.rect_pestana(p));
+        }
         for (k, c) in CONTROLES.into_iter().enumerate() {
             let r = self.rect_control(c);
             lugares[fila::CONTROLES as usize + k] = (c.fila(), r);
@@ -825,7 +1037,7 @@ impl<'a> VentanaHerramientas<'a> {
                 let w = ancho_texto_con(c.etiqueta(), &Fuente::PEQUENA) as i32;
                 Rect::new(r.x - w - 5, r.y + 7, w as u32, Fuente::PEQUENA.alto)
             } else {
-                Rect::new(r.x - 150, r.y + 7, 145, Fuente::PEQUENA.alto)
+                Rect::new(r.x - ETIQUETA, r.y + 7, (ETIQUETA - 5) as u32, Fuente::PEQUENA.alto)
             };
             lugares[fila::NOMBRES as usize + k] = (c.fila_nombre(), nombre);
         }
@@ -896,6 +1108,15 @@ impl<'a> VentanaHerramientas<'a> {
                 Some("cambio") => aplicar = true,
                 Some("filtrar") => filtrar = true,
                 Some("siguiente") => siguiente = true,
+                Some(nombre) => {
+                    if let Some(p) = Pestana::TODAS.into_iter().find(|p| p.funcion() == nombre) {
+                        // El foco no se queda en un control que se esconde.
+                        if CONTROLES.into_iter().any(|c| c.pestana().is_some_and(|q| q != p) && self.d.tiene_foco(c.fila())) {
+                            self.enfocar(None);
+                        }
+                        self.pestana = p;
+                    }
+                }
                 _ => {}
             }
         }
@@ -984,6 +1205,10 @@ impl<'a> VentanaHerramientas<'a> {
         rustgraph_interfaz::capas::dibujar_widgets_con(s, p, &self.d, &textos, &filas);
         // La raya bajo el título.
         s.fill_rect(Rect::new(area.x, area.y + 47, area.w, 1), p.borde());
+        // La herramienta elegida, de vidrio y con sus medidas.
+        if let Some(f) = self.biblioteca.en(self.elegida) {
+            crate::herramienta_dibujo::dibujar(s, p, self.rect_dibujo(), f, &self.biblioteca.perfil_de(f));
+        }
         // Encima: la lista abierta de una desplegable.
         rustgraph_interfaz::capas::dibujar_listas(s, p, &self.d, &textos);
     }
@@ -1116,8 +1341,9 @@ mod tests {
         v.enfocar(Some(Control::Punta));
         tecla(&mut v, codigo::TAB);
         assert_eq!(v.foco(), Some(Control::PuntaRadio));
+        // Lo demás de la pestaña está escondido: Enter pasa al filtro de la lista.
         tecla(&mut v, codigo::ENTER);
-        assert_eq!(v.foco(), Some(Control::Lateral));
+        assert_eq!(v.foco(), Some(Control::FTipo));
     }
 
     #[test]
@@ -1270,5 +1496,133 @@ mod tests {
         v.procesar(&Evento::MouseMove(Point2D::new(AREA.x + 500, AREA.bottom() as i32 - 60)), AREA);
         assert!(!v.procesar(&Evento::MouseMove(Point2D::new(AREA.x + 501, AREA.bottom() as i32 - 60)), AREA).0);
         assert_eq!(v.procesar(&Evento::TeclaPresionada(codigo::ESC), AREA).1, Some(RespuestaHerramientas::Cancelar));
+    }
+
+    /// Las pestañas: cada una muestra sus controles; tocarla con el puntero la elige.
+    #[test]
+    fn las_pestanas_muestran_lo_suyo() {
+        let mut v = ventana();
+        assert!(v.visible(Control::Diametro) && !v.visible(Control::Avance) && !v.visible(Control::LargoTotal));
+        assert!(v.visible(Control::FTipo), "el filtro se ve siempre");
+        // Con el foco en el diámetro, otra pestaña se lo saca.
+        v.enfocar(Some(Control::Diametro));
+        let p = v.rect_pestana(Pestana::Corte).centro();
+        clic(&mut v, p);
+        assert_eq!(v.pestana, Pestana::Corte);
+        assert!(v.visible(Control::Avance) && !v.visible(Control::Diametro));
+        assert_eq!(v.foco(), None, "el foco no queda en lo escondido");
+        // Las medidas de la punta solo con la pestaña Herramienta.
+        v.enfocar(Some(Control::Punta));
+        tecla(&mut v, codigo::ABAJO); // Esférica
+        assert!(v.visible(Control::PuntaRadio));
+        let p = v.rect_pestana(Pestana::Porta).centro();
+        clic(&mut v, p);
+        assert!(!v.visible(Control::PuntaRadio) && v.visible(Control::Voladizo));
+        // Enfocar un control de otra pestaña la pone a la vista.
+        v.enfocar(Some(Control::Brida));
+        v.refrescar();
+        assert_eq!(v.pestana, Pestana::Forma);
+        assert!(v.visible(Control::Brida));
+        // Al abrir de nuevo, la primera.
+        let b = v.biblioteca.clone();
+        v.abrir(&b);
+        assert_eq!(v.pestana, Pestana::Herramienta);
+    }
+
+    /// La pestaña Forma va a la ficha, y vuelve al cargarla.
+    #[test]
+    fn la_forma_va_a_la_ficha() {
+        let mut v = ventana();
+        // El cuerpo: uno solo se dice; los dos van.
+        escribir(&mut v, Control::LargoTotal, &[7, 11]); // 60
+        assert!(v.error().contains("vástago"), "{}", v.error());
+        assert_eq!(v.ficha().unwrap().cuerpo, None);
+        escribir(&mut v, Control::Vastago, &[7]); // 6
+        assert_eq!(v.error(), "");
+        assert_eq!(v.ficha().unwrap().cuerpo, Some(Cuerpo { largo_total: Q64::de_entero(60), diametro_vastago: Q64::de_entero(6) }));
+        // La hélice: hacia abajo sin ángulo no (solo la recta lleva 0°); con 30, sí.
+        elegir_opcion(&mut v, Control::Helice, 2);
+        assert!(v.error().contains("hélice"), "{}", v.error());
+        escribir(&mut v, Control::HeliceAngulo, &[4, 11]); // 30
+        assert_eq!(v.error(), "");
+        assert_eq!(v.ficha().unwrap().helice, Some(Helice { sentido: SentidoHelice::Abajo, angulo: Q64::de_entero(30) }));
+        // Recta: sin ángulo aunque esté escrito.
+        elegir_opcion(&mut v, Control::Helice, 4);
+        assert_eq!(v.ficha().unwrap().helice, Some(Helice { sentido: SentidoHelice::Recta, angulo: Q64::CERO }));
+        elegir_opcion(&mut v, Control::Recubrimiento, 3);
+        assert_eq!(v.ficha().unwrap().recubrimiento, Recubrimiento::TiAlN);
+        // Las plaquitas: la cantidad sola no alcanza.
+        escribir(&mut v, Control::PlaqCantidad, &[5]); // 4
+        assert!(v.error().contains("ataque"), "{}", v.error());
+        escribir(&mut v, Control::PlaqAtaque, &[5, 6]); // 45
+        elegir_opcion(&mut v, Control::PlaqForma, 1);
+        assert_eq!(v.error(), "");
+        let pl = v.ficha().unwrap().plaquitas.unwrap();
+        assert_eq!((pl.cantidad, pl.forma, pl.angulo_ataque), (4, FORMAS_PLAQUITA[1].0, Q64::de_entero(45)));
+        // Otra y de vuelta: se carga lo guardado.
+        let l = v.rect_lista();
+        let alto = rustgraph_logica::lista::ALTO_FILA as i32;
+        clic(&mut v, Point2D::new(l.x + 40, l.y + alto + 10));
+        assert_eq!(v.texto_de(Control::LargoTotal).texto(), "");
+        assert_eq!(v.indice(Control::Helice), 0);
+        clic(&mut v, Point2D::new(l.x + 40, l.y + 10));
+        assert_eq!(v.texto_de(Control::Vastago).texto(), "6");
+        assert_eq!(v.indice(Control::Helice), 5 - 1);
+        assert_eq!(v.indice(Control::Recubrimiento), 3);
+        assert_eq!(v.texto_de(Control::PlaqAtaque).texto(), "45");
+        assert_eq!(v.indice(Control::PlaqForma), 1);
+        // Vaciar todo: sin cuerpo ni plaquitas.
+        for c in [Control::LargoTotal, Control::Vastago, Control::PlaqCantidad, Control::PlaqAtaque] {
+            escribir(&mut v, c, &[]);
+            tecla(&mut v, codigo::RETROCESO);
+        }
+        assert_eq!(v.error(), "");
+        assert_eq!((v.ficha().unwrap().cuerpo, v.ficha().unwrap().plaquitas), (None, None));
+        assert_eq!(apretar(&mut v, Boton::Guardar), Some(RespuestaHerramientas::Guardar));
+    }
+
+    /// El dibujo de la herramienta sale en su lugar y cambia con la ficha; una captura por
+    /// pestaña.
+    #[test]
+    fn el_dibujo_sigue_a_la_ficha() {
+        let texto = b"[T1]\nnombre = Compresion 8\ndiametro = 8\nlargo_corte = 22\nlargo_total = 64\nvastago = 8\nhelice = compresion 25\nrecubrimiento = altin\nporta.diametro = 32\nporta.largo = 40\nporta.voladizo = 36\n[T2]\nnombre = Bola 6\ndiametro = 6\nlargo_corte = 15\npunta = esferica\npunta_radio = 3\n";
+        let mut v = ventana();
+        v.abrir(&Biblioteca::leer(texto).unwrap());
+        let (w, h) = (1100u32, 700u32);
+        let pintar = |v: &mut VentanaHerramientas| {
+            let mut px = std::vec![0u32; (w * h) as usize];
+            // SAFETY: el buffer mide w × h y vive mientras se usa la vista.
+            let s = unsafe { Surface::new(px.as_mut_ptr(), w, h, w, 16, 8, 0) };
+            v.dibujar(&s, &Paleta::oscura(), AREA);
+            px
+        };
+        let zona = |px: &[u32], r: Rect| -> std::vec::Vec<u32> {
+            (r.y..r.bottom() as i32).flat_map(|y| (r.x..r.right() as i32).map(move |x| (x, y))).map(|(x, y)| px[(y as u32 * w + x as u32) as usize]).collect()
+        };
+        let r = v.rect_dibujo();
+        assert!(r.w >= 200 && r.h >= 300, "lugar para el dibujo: {r:?}");
+        let capturas = std::env::var("CAPTURAS").unwrap_or_else(|_| "/tmp".into());
+        let mut anterior = std::vec::Vec::new();
+        for (k, p) in Pestana::TODAS.into_iter().enumerate() {
+            let c = v.rect_pestana(p).centro();
+            clic(&mut v, c);
+            let px = pintar(&mut v);
+            let z = zona(&px, r);
+            assert!(z.iter().filter(|&&c| c != z[0]).count() > 2000, "se dibuja la herramienta");
+            if k > 0 {
+                assert_eq!(z, anterior, "la pestaña no cambia el dibujo");
+            }
+            anterior = z;
+            let mut px = px;
+            // SAFETY: el buffer mide w × h.
+            let s = unsafe { Surface::new(px.as_mut_ptr(), w, h, w, 16, 8, 0) };
+            rustgraph_png::guardar_surface_png(&std::format!("{capturas}/herramientas_{}.png", p.titulo().to_lowercase()), &s).ok();
+        }
+        // Otra herramienta: otro dibujo.
+        let l = v.rect_lista();
+        let alto = rustgraph_logica::lista::ALTO_FILA as i32;
+        clic(&mut v, Point2D::new(l.x + 40, l.y + alto + 10));
+        assert_eq!(v.ficha().unwrap().numero_t, 2);
+        assert_ne!(zona(&pintar(&mut v), r), anterior);
     }
 }

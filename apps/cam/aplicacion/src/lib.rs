@@ -27,6 +27,7 @@ pub mod diseno;
 pub mod ensamble;
 pub mod gestor;
 pub mod herramientas;
+mod herramienta_dibujo;
 pub mod iconos;
 pub mod masa;
 pub mod material;
