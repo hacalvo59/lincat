@@ -1,5 +1,5 @@
 //! Configuración de la máquina CNC: ejes, cinemática, puestos de herramienta,
-//! grupos de cabezales y zonas de seguridad. Registros fijos, Q64.32, sin alloc.
+//! grupos de cabezales y zonas de seguridad. Registros fijos, Q64.64, sin alloc.
 //! Ángulos en grados, cotas en mm.
 
 use crate::herramienta::{ErrorHerramienta, Herramienta};

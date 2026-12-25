@@ -1,4 +1,4 @@
-//! Herramientas de corte (registro fijo, Q64.32, sin alloc).
+//! Herramientas de corte (registro fijo, Q64.64, sin alloc).
 
 use fijos::nombre::Nombre;
 use core::fmt;

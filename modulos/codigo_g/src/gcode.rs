@@ -6,7 +6,7 @@
 //!
 //! Reglas: comentarios entre paréntesis y desde `;` hasta el final; líneas
 //! vacías y `%` se ignoran; `N123` es el número de bloque; las letras se pasan
-//! a mayúscula; los valores se leen en decimal exacto (Q64.32).
+//! a mayúscula; los valores se leen en decimal exacto (Q64.64).
 
 use core::fmt;
 use motor::q64::Q64;

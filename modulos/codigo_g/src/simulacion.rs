@@ -6,7 +6,7 @@
 //!   animar la herramienta y resaltar la línea del G-code. Avanza hacia adelante
 //!   sin memoria extra; volver atrás reinicia desde el principio.
 //!
-//! Tiempos en segundos, avances en mm/min, todo Q64.32.
+//! Tiempos en segundos, avances en mm/min, todo Q64.64.
 
 use crate::gcode::Lineas;
 use crate::trayectoria::{ErrorTrayectoria, Interprete, Movimiento, TipoMovimiento};

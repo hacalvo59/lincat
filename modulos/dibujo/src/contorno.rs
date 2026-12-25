@@ -1,4 +1,4 @@
-//! Geometría 2D de contornos (Q64.32, sin alloc): figuras (recta, arco),
+//! Geometría 2D de contornos (Q64.64, sin alloc): figuras (recta, arco),
 //! encadenado de piezas sueltas en contornos, orientación y offset
 //! (compensación del radio de herramienta).
 

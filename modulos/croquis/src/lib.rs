@@ -1,6 +1,6 @@
 //! Croquis 2D paramétrico: puntos, líneas, círculos y arcos unidos por
 //! restricciones geométricas (horizontal, paralelo, tangente, simetría…) y
-//! cotas que mueven la geometría. Todo en Q64.32, sin asignación dinámica y
+//! cotas que mueven la geometría. Todo en Q64.64, sin asignación dinámica y
 //! con capacidad fija.
 //!
 //! - Los extremos compartidos son el **mismo punto** (coincidencia = fusión).

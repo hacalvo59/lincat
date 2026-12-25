@@ -1,10 +1,10 @@
-//! Lo de abajo de la pantalla: las pestañas del trabajo (Trabajo F2 y Programa F3) y la barra
+//! Lo de abajo de la pantalla: las pestañas del trabajo (Trabajo y Programa) y la barra
 //! de estado (a la izquierda qué hacer o el último aviso; a la derecha el estado y las unidades).
 //!
 //! ```text
-//!  ┌───────────┐ Programa  F3
-//!  │ Trabajo F2│
-//!  └━━━━━━━━━━━┘
+//!  ┌─────────┐ Programa
+//!  │ Trabajo │
+//!  └━━━━━━━━━┘
 //!  Dibujá en la cara…                         Plano constr. Sketch 1   Z 18      mm
 //! ```
 //!
@@ -12,6 +12,9 @@
 //! y sus dos textos. La app dice dónde va cada cosa (la capa 0), cuál es la parte del trabajo
 //! elegida y, al dibujar, los dos textos y su color (un aviso en rojo). El texto de la izquierda
 //! se corta para no pisar el de la derecha.
+//!
+//! Las pestañas no dicen tecla: F2 y F3 son de la vista (alejar) y del análisis; se pasa de una a
+//! otra con un clic o desde el menú Trabajo (Ir al trabajo, Ir al programa).
 
 use crate::Modo;
 use bus::Evento;
@@ -62,10 +65,10 @@ static TABLA: Relaciones<TENSORES, 0> = {
     let mut r = Relaciones::nueva();
     declarar(r.agregar(widget::HERRAMIENTAS, "", CERO, ""));
     declarar(r.variante(variante::PESTANA));
-    declarar(r.agregar(widget::HERRAMIENTA, "Trabajo  F2", CERO, NOMBRES[0]));
+    declarar(r.agregar(widget::HERRAMIENTA, "Trabajo", CERO, NOMBRES[0]));
     declarar(r.variante(variante::PESTANA));
     declarar(r.activo_si(NOMBRES[0]));
-    declarar(r.agregar(widget::HERRAMIENTA, "Programa  F3", CERO, NOMBRES[1]));
+    declarar(r.agregar(widget::HERRAMIENTA, "Programa", CERO, NOMBRES[1]));
     declarar(r.variante(variante::PESTANA));
     declarar(r.activo_si(NOMBRES[1]));
     // La barra de estado: del color de la cabecera (sin rayas: la de arriba es la de abajo de
@@ -187,7 +190,7 @@ impl<'a> Abajo<'a> {
     /// Lo dibuja con la parte del trabajo `m` elegida y los dos textos de la barra de estado,
     /// cada uno con su color (`None`: tenue). El de la izquierda se corta si pisa al otro.
     pub fn dibujar(&mut self, s: &Surface, p: &Paleta, m: Modo, izquierda: (&str, Option<Rgb>), derecha: (&str, Option<Rgb>)) {
-        // Una vuelta quieta: la pestaña elegida sigue a la parte del trabajo (F2, F3).
+        // Una vuelta quieta: la pestaña elegida sigue a la parte del trabajo.
         self.d.vuelta(&Entrada::en(self.raton.x as i64, self.raton.y as i64, Suceso::Nada), Self::condiciones(m));
         let a = self.estado;
         let f = &Fuente::PEQUENA;

@@ -33,7 +33,7 @@
 //! datos del taller y los usa quien maquina. El portaherramientas sirve para ver choques en el
 //! simulador; el material de la herramienta y el [`Filtro`], para buscarla en la lista.
 //!
-//! Registros fijos, Q64.32, sin alloc. Los decimales aceptan coma o punto.
+//! Registros fijos, Q64.64, sin alloc. Los decimales aceptan coma o punto.
 
 use crate::herramienta::{CorteLateral, Entrada, ErrorHerramienta, Herramienta, TipoHerramienta, TipoPunta};
 use fijos::nombre::Nombre;

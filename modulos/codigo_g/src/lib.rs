@@ -1,5 +1,5 @@
 //! codigo-g: leer, interpretar y simular código G (en streaming, sin asignación
-//! dinámica, en Q64.32). Lo usan el CAM (para verificar lo que escribe), el CNC (para importar un
+//! dinámica, en Q64.64). Lo usan el CAM (para verificar lo que escribe), el CNC (para importar un
 //! programa) y las herramientas de prueba.
 //!
 //! - `gcode`: la lectura línea a línea.

@@ -7058,3 +7058,69 @@ fn moldura_de_borde_a_borde() {
     }
     assert!((z(10.0, 40.0) + 3.0).abs() < 0.3, "el fondo: {}", z(10.0, 40.0));
 }
+
+#[test]
+fn manual_la_tapa_de_punta_a_punta() {
+    // La pieza del capítulo 1 del manual de uso, paso por paso: una tapa de 180 × 100 sacada de
+    // un bloque de MDF de 200 × 120 × 18, con un rebaje de 60 × 40 y 6 de hondo en el medio y
+    // cuatro agujeros pasantes de Ø5 en las esquinas. Lo que dice el manual sale de acá.
+    use crate::trayectorias::AccionTray;
+    let mut a = app_trabajo(200, 120, 18);
+    assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
+    let pieza = rect_en_sketch(&mut a, 10, 10, 190, 110);
+    let rebaje = rect_en_sketch(&mut a, 70, 40, 130, 80);
+    let agujeros = [(25, 25), (175, 25), (25, 95), (175, 95)].map(|(x, y)| {
+        let c = &mut *a.diseno.croquis;
+        let p = c.agregar_punto(Punto2::de_enteros(x, y)).unwrap();
+        c.agregar_circulo(p, Q64::de_fraccion(5, 2), 0).unwrap()
+    });
+    assert!(maquinar(&mut a, &[rebaje], TipoExtrusion::Corte, 6), "{}", a.diseno.aviso());
+    assert!(maquinar(&mut a, &agujeros, TipoExtrusion::Corte, 18), "{}", a.diseno.aviso());
+    // A los agujeros se les elige la broca de su diámetro en el panel del corte.
+    let vistas = elegir_herramienta(&mut a, &agujeros, "T4 Broca 5");
+    assert!(vistas.last().unwrap().contains("T4 Broca 5"), "{vistas:?}");
+    tecla(&mut a, codigo::ENTER);
+    assert_eq!(a.diseno.herr_de_fila("Agujero Ø5 pasante").as_deref(), Some("T4 Broca 5"));
+    assert!(maquinar(&mut a, &[pieza], TipoExtrusion::Saliente, 18), "{}", a.diseno.aviso());
+    tecla(&mut a, codigo::ESC);
+    // Máquina → Fresadora: una operación por maquinado.
+    a.ejecutar(id::MAQUINA_FRESADORA);
+    let n = a.gestor.as_ref().unwrap().ops().len();
+    let titulos: Vec<String> = (0..n).map(|i| a.gestor.as_ref().unwrap().titulo(i).como_str().to_string()).collect();
+    eprintln!("operaciones: {titulos:#?}");
+    assert_eq!(n, 3, "{titulos:?}");
+    assert!(titulos.iter().any(|t| t.contains("Vaciado")), "{titulos:?}");
+    assert!(titulos.iter().any(|t| t.contains("Perforado")), "{titulos:?}");
+    assert!(titulos.iter().any(|t| t.contains("Contorno")), "{titulos:?}");
+    // El contorno de la pieza es el último (lo que suelta la pieza va al final) y lleva puentes.
+    assert!(titulos[n - 1].contains("Contorno"), "{titulos:?}");
+    use cam_biblioteca::proceso::TipoOperacion as T;
+    let ext = a.proceso.operaciones.iter().find(|o| o.tipo == T::ContornoExterior).unwrap();
+    assert!(ext.puentes > 0, "la pieza queda sujeta");
+    // Regenerar: el programa.
+    a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
+    a.modal = Modal::Ninguno;
+    let g = String::from_utf8_lossy(a.editor.texto()).into_owned();
+    eprintln!("{}", g.lines().take(30).collect::<Vec<_>>().join("\n"));
+    assert!(g.starts_with("%\n(generado por RustGraph CAM)\nG21 G90 G17 G54\n"), "{g}");
+    assert!(g.contains("T4 M6"), "la broca de 5: {g}");
+    assert!(g.contains("T1 M6"), "la fresa de 6: {g}");
+    assert!(g.trim_end().ends_with("M30\n%") || g.trim_end().ends_with("%"), "{g}");
+    assert!(!a.sucias().iter().any(|&s| s), "regeneradas");
+    // Verify: sin choques, el rebaje a 6, los agujeros y el contorno pasantes.
+    a.accion_trayectorias(AccionTray::Verificar);
+    a.modal = Modal::Ninguno;
+    let c = a.sim.choques();
+    assert_eq!((c.rapidos, c.mordidas), (0, 0), "{c:?}");
+    let z = |x: f64, y: f64| a.sim.altura(x, y).unwrap();
+    assert!((z(100.0, 60.0) + 6.0).abs() < 0.2, "el rebaje: {}", z(100.0, 60.0));
+    for (x, y) in [(25.0, 25.0), (175.0, 95.0)] {
+        assert!(z(x, y) < -17.9, "agujero en ({x}, {y}): {}", z(x, y));
+    }
+    assert!(z(50.0, 30.0) > -0.1, "la cara de la tapa queda: {}", z(50.0, 30.0));
+    // Post: pide dónde guardar, con el nombre de Propiedades → Archivos.
+    a.fijar_modo(Modo::Diseno);
+    a.accion_trayectorias(AccionTray::Post);
+    assert!(matches!(a.modal, Modal::Dialogo(_)), "{:?}", a.texto_modal());
+    eprintln!("post: {}", a.nombre_programa_post().como_str());
+}

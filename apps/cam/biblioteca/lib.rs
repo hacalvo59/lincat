@@ -12,7 +12,7 @@
 //!
 //! Filosofía RustGraph: `no_std`, sin alloc, registros de tamaño fijo y punto
 //! fijo Q64.64 (`motor::q64`): determinista y sin límite práctico de
-//! rango (±2·10⁹ mm, resolución 2⁻³²). Los programas se procesan en streaming,
+//! rango (±9·10¹⁸ mm, resolución 2⁻⁶⁴). Los programas se procesan en streaming,
 //! así que su tamaño no está acotado por la memoria.
 //!
 //! Pendientes (llegaron sin código y quedan fuera del árbol): cinematica,

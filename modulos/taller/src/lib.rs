@@ -1,4 +1,4 @@
-//! taller: lo que hay en el taller (Q64.32, sin asignación dinámica). Lo usa sobre todo
+//! taller: lo que hay en el taller (Q64.64, sin asignación dinámica). Lo usa sobre todo
 //! el CNC: el operador elige con qué herramienta maquina (el CAM no sabe de ellas).
 //!
 //! - `herramienta`: las herramientas de corte (registro fijo).

@@ -1,4 +1,4 @@
-//! Intérprete de G-code → movimientos (Q64.32, sin alloc, en streaming).
+//! Intérprete de G-code → movimientos (Q64.64, sin alloc, en streaming).
 //!
 //! `Interprete` es una máquina de estados: recibe una `LineaGcode` y devuelve
 //! su primer `Movimiento` (registro fijo); un ciclo fijo da varios, y los que

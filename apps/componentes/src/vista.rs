@@ -2,7 +2,7 @@
 //!
 //! - `Camara`: órbita libre (cuaternión, como la capa 0 del objeto universal),
 //!   desplazamiento, zoom hacia el puntero, las siete vistas estándar y encuadre.
-//!   Todo en Q64.32: posición, escala y la orientación (`motor::q64::Cuaternion`,
+//!   Todo en Q64.64: posición, escala y la orientación (`motor::q64::Cuaternion`,
 //!   el mismo tipo que la capa 0).
 //! - `VistaTrayectoria`: dibuja el programa en una CAPA propia (buffer que da la
 //!   app). La capa se rehace solo si cambia la cámara o el programa; durante la
