@@ -282,7 +282,11 @@ pub struct Fuente {
 /// Un grupo de máquina con todo lo suyo.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct GrupoMaquina {
+    /// La clase de la máquina (la que decide lo de fábrica del programa: los ciclos fijos).
     pub maquina: TipoMaquina,
+    /// El nombre de su ficha en las máquinas del taller (`maquinas.conf`); de fábrica, el de
+    /// la clase («Fresadora», «Router»).
+    pub nombre_maquina: TextoFijo<32>,
     pub archivos: Archivos,
     pub herramientas: AjustesHerramientas,
     /// Propiedades → Stock: origen, cara, Z seguro, sobrepasada (las medidas
@@ -360,6 +364,7 @@ impl GrupoMaquina {
     pub fn nuevo(maquina: TipoMaquina, stock: Setup) -> Self {
         let mut g = GrupoMaquina {
             maquina,
+            nombre_maquina: TextoFijo::de(maquina.nombre()),
             archivos: Archivos { nombre_nc: TextoFijo::vacio(), extension: TextoFijo::de("nc"), post: TextoFijo::vacio(), ciclos_fijos: maquina == TipoMaquina::Fresadora },
             herramientas: AjustesHerramientas { avance: CalculoAvance::DeLaHerramienta, secuencial: true, avisar_repetidas: true, programa: 1000, secuencia_inicio: 10, secuencia_paso: 10 },
             stock,
@@ -1061,6 +1066,7 @@ impl GrupoMaquina {
         };
         let si = |b: bool| if b { "si" } else { "no" };
         linea(format_args!("maquina {}", self.maquina.clave()));
+        linea(format_args!("maquina.nombre = {}", self.nombre_maquina.como_str()));
         linea(format_args!("archivos.nc = {}", self.archivos.nombre_nc.como_str()));
         linea(format_args!("archivos.extension = {}", self.archivos.extension.como_str()));
         linea(format_args!("archivos.post = {}", self.archivos.post.como_str()));
@@ -1240,8 +1246,9 @@ impl GrupoMaquina {
                     "router" => TipoMaquina::Router,
                     _ => return Err(error("máquina desconocida")),
                 };
-                // Lo de fábrica de la máquina (un archivo viejo no trae la clave).
+                // Lo de fábrica de la máquina (un archivo viejo no trae las claves).
                 g.archivos.ciclos_fijos = g.maquina == TipoMaquina::Fresadora;
+                g.nombre_maquina = TextoFijo::de(g.maquina.nombre());
                 continue;
             }
             if l == "[op]" {
@@ -1263,6 +1270,7 @@ impl GrupoMaquina {
             };
             if !en_op {
                 match clave {
+                    "maquina.nombre" if !valor.is_empty() => g.nombre_maquina = TextoFijo::de(valor),
                     "archivos.nc" => g.archivos.nombre_nc = TextoFijo::de(valor),
                     "archivos.extension" => g.archivos.extension = TextoFijo::de(valor),
                     "archivos.post" => g.archivos.post = TextoFijo::de(valor),
@@ -1758,6 +1766,7 @@ mod tests {
         o.firma = 0xDEAD_BEEF_0123_4567;
         g.archivos.nombre_nc = TextoFijo::de("tapa 3");
         g.archivos.ciclos_fijos = false;
+        g.nombre_maquina = TextoFijo::de("Router con perforado");
         {
             let o = g.op_mut(1).unwrap();
             o.tipo_manual = true;
@@ -1811,5 +1820,8 @@ mod tests {
         let e = GrupoMaquina::leer(&malo).unwrap_err();
         assert_eq!(e.motivo, "tipo de operación desconocido");
         assert_eq!(malo.lines().nth(e.linea as usize - 1).unwrap().trim(), "tipo = taladrar");
+        // Un archivo de antes de las fichas de máquina no trae su nombre: el de la clase.
+        let viejo: std::string::String = texto.lines().filter(|l| !l.starts_with("maquina.nombre")).map(|l| std::format!("{l}\n")).collect();
+        assert_eq!(GrupoMaquina::leer(&viejo).unwrap().nombre_maquina.como_str(), "Router");
     }
 }

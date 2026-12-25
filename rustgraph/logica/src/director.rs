@@ -24,7 +24,7 @@ use crate::entrada::{Entrada, Suceso};
 use crate::funciones::{funcion, Funcion};
 use crate::nodos::{nodo, MAX_FUNCIONES};
 use crate::pestanas;
-use crate::relaciones::{Lugar, Relacion, Relaciones, AVISOS_AL, MAX_ENTIDADES};
+use crate::relaciones::{Lugar, Opcion, Relacion, Relaciones, AVISOS_AL, MAX_ENTIDADES};
 use crate::tensor::{self, c0, estado, Dir, TensorWidget, ALTO_RAYA, CAMBIO, CASILLAS, MATRICES, VIVO};
 use crate::widgets::{def, Contenedor, Valor, ALTO_CABECERA, RELLENO};
 use core::fmt::Write;
@@ -459,6 +459,8 @@ pub struct Director<'a, S, const R: usize, const O: usize> {
     op_alt_si: [u16; O],
     op_alt_destino: [u16; O],
     op_atajo_de: [u16; O],
+    /// El texto de la app que va en lugar del texto de cada opción (`texto_de`), o `NINGUNO`.
+    op_texto_de: [u16; O],
     /// Por opción: la condición sin la cual no se ve (en el menú contextual).
     op_ver: [u16; O],
     /// Por entidad: el texto de la app que es su título (el menú contextual), y si alguna de
@@ -533,6 +535,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             op_alt_si: [NINGUNO; O],
             op_alt_destino: [NINGUNO; O],
             op_atajo_de: [NINGUNO; O],
+            op_texto_de: [NINGUNO; O],
             op_ver: [NINGUNO; O],
             titulo_de: [NINGUNO; R],
             con_ver: [false; R],
@@ -688,6 +691,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             self.op_alt_si[j] = buscar_nombre(o.en_lugar.si, app.condiciones, TipoError::SinCondicion, e)?;
             self.op_alt_destino[j] = buscar_nombre(o.en_lugar.destino, app.funciones, TipoError::SinDestino, e)?;
             self.op_atajo_de[j] = buscar_nombre(o.atajo_de, app.textos, TipoError::SinTexto, e)?;
+            self.op_texto_de[j] = buscar_nombre(o.texto_de, app.textos, TipoError::SinTexto, e)?;
             self.op_ver[j] = buscar_nombre(o.ver, app.condiciones, TipoError::SinCondicion, e)?;
             self.con_ver[e as usize] |= self.op_ver[j] != NINGUNO;
         }
@@ -1172,7 +1176,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                 let mut cuantas = 0;
                 for (k, o) in self.rel.opciones_de(e).enumerate() {
                     // El más ancho de sus dos textos (el suyo y el que va en su lugar).
-                    let mut a = (ancho_texto_con(o.texto, &Fuente::NORMAL) as i64).max(ancho_texto_con(o.en_lugar.texto, &Fuente::NORMAL) as i64);
+                    let mut a = self.ancho_opcion(fila.primera as usize + k, o).max(ancho_texto_con(o.en_lugar.texto, &Fuente::NORMAL) as i64);
                     let atajo = match self.op_atajo_de[fila.primera as usize + k] {
                         NINGUNO if o.atajo.is_empty() => 0,
                         NINGUNO => ancho_texto_con(o.atajo, &Fuente::PEQUENA) as i64,
@@ -1234,6 +1238,15 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         Ok(())
     }
 
+    /// El ancho del texto de la opción `j` (la fila de opciones de la tabla), en la letra normal:
+    /// el de la app si lo da (`texto_de`), si no el suyo.
+    fn ancho_opcion(&self, j: usize, o: &Opcion) -> i64 {
+        match self.op_texto_de[j] {
+            NINGUNO => ancho_texto_con(o.texto, &Fuente::NORMAL) as i64,
+            i => self.ancho_texto_normal[i as usize],
+        }
+    }
+
     /// El ancho de la lista de un título de la barra: el texto más ancho con su atajo (en la
     /// fuente chica, con tres rellenos antes), dos rellenos y 8; al menos 180.
     fn ancho_lista_titulo(&self, e: u8, fila: &Relacion) -> i64 {
@@ -1245,7 +1258,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                 i => self.ancho_texto[i as usize],
             };
             let atajo = if atajo > 0 { atajo + 3 * medida::RELLENO } else { 0 };
-            ancho = ancho.max(ancho_texto_con(o.texto, &Fuente::NORMAL) as i64 + atajo);
+            ancho = ancho.max(self.ancho_opcion(fila.primera as usize + k, o) + atajo);
         }
         (ancho + 2 * medida::RELLENO + 8).max(medida::ANCHO_LISTA_BARRA)
     }
@@ -1324,7 +1337,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
             if mascara & (1 << k) == 0 {
                 continue;
             }
-            texto = texto.max(ancho_texto_con(o.texto, &Fuente::NORMAL) as i64).max(ancho_texto_con(o.en_lugar.texto, &Fuente::NORMAL) as i64);
+            texto = texto.max(self.ancho_opcion(fila.primera as usize + k, o)).max(ancho_texto_con(o.en_lugar.texto, &Fuente::NORMAL) as i64);
             let a = match self.op_atajo_de[fila.primera as usize + k] {
                 NINGUNO => ancho_texto_con(o.atajo, &Fuente::NORMAL) as i64,
                 i => self.ancho_texto_normal[i as usize],
@@ -1811,7 +1824,14 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         let t = self.tensor(e)?;
         let j = fila.primera as usize + ko;
         let alterna = t.bits(c0::ALTERNAS) & (1 << k) != 0;
-        let texto = if alterna { o.en_lugar.texto } else { o.texto };
+        let texto = if alterna {
+            o.en_lugar.texto
+        } else {
+            match self.op_texto_de[j] {
+                NINGUNO => o.texto,
+                i => textos.get(i as usize).copied().unwrap_or(o.texto),
+            }
+        };
         let atajo = match self.op_atajo_de[j] {
             NINGUNO => o.atajo,
             i => textos.get(i as usize).copied().unwrap_or(""),
@@ -2672,6 +2692,26 @@ mod tests {
         let (cx, cy) = centro(&d, 0, 0);
         assert_eq!(d.vuelta(&Entrada::en(cx, cy, Suceso::Clic), CORRIENDO).funciones(), [4]);
         assert_eq!(d.renglon(0, 9, &textos), None);
+    }
+
+    #[test]
+    fn el_texto_del_renglon_lo_da_la_app() {
+        // Una caja con dos renglones cuyo texto es de la app (las máquinas del taller): sin
+        // valor, el suyo; con valor, el de la app, y la caja se ensancha con él.
+        let mut r: Relaciones<1, 4> = Relaciones::nueva();
+        r.agregar(widget::CAJA, "", Lugar::BordeDerecho("IA"), "").unwrap();
+        r.opcion(Opcion::nueva("Máquina 1", "preguntar").texto_de("modelo")).unwrap();
+        r.opcion(Opcion::nueva("Otra", "parar")).unwrap();
+        let mut d = Director::cargar(&r, &app(), [TensorWidget::nuevo()]).unwrap();
+        let ancho = |d: &Director<[TensorWidget; 1], 1, 4>| d.tensor(0).unwrap().rect(Dir::c0(c0::LUGAR_X))[2];
+        let antes = ancho(&d);
+        d.vuelta(&Entrada::en(990, 700, Suceso::Movio), 0);
+        assert_eq!(d.renglon(0, 0, &[]).unwrap().texto, "Máquina 1", "sin valor, el suyo");
+        let largo = "Router del taller con cabezal de cinco ejes";
+        d.poner_textos(&[largo]).unwrap();
+        assert!(ancho(&d) > antes, "la caja se ensancha con el texto de la app");
+        assert_eq!(d.renglon(0, 0, &[largo]).unwrap().texto, largo);
+        assert_eq!(d.renglon(0, 1, &[largo]).unwrap().texto, "Otra");
     }
 
     #[test]

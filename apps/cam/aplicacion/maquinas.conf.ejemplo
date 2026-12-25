@@ -1,0 +1,51 @@
+# Las máquinas del taller (hasta cuatro). Se eligen en la pestaña Máquina del CAM,
+# con el botón «Máquina». Copiá este archivo como maquinas.conf junto a cam.conf
+# (o indicá «maquinas = ruta» en cam.conf). Sin archivo, el CAM trae una
+# fresadora y un router de tres ejes.
+#
+# Cada máquina empieza con su nombre entre corchetes. Las claves:
+#   clase      = fresadora | router (o pantografo) | torno
+#   cinematica = tres_ejes | cabezal_ab | mesa_ab | mixta
+#   cambio     = ninguno | manual | automatico | cabezal_fijo
+#   eje        = letra y recorrido; un rotativo dice además alrededor de qué
+#                eje gira y si va en el cabezal o en la mesa (y «continuo»)
+#   puesto     = T de la biblioteca, hacia dónde apunta (vertical | +x | -x |
+#                +y | -y | sierra ángulo) y su distancia al husillo en X Y Z
+#   grupo      = nombre, simultaneo | individual, y sus T
+#   zona       = nombre, esquina mínima y esquina máxima (X Y Z)
+#
+# Con lo que dice cada máquina el CAM sabe qué caras alcanza sin dar vuelta la
+# pieza: la de arriba con el husillo, un canto con una mecha horizontal que lo
+# mire o con el cabezal que se inclina. La cara de abajo, nunca (está apoyada).
+
+[Router con perforado]
+clase = router
+cambio = automatico
+eje = X 0 2800
+eje = Y 0 1300
+eje = Z -150 0
+puesto = 1 vertical 0 0 0
+puesto = 21 +x 0 -32 -50
+puesto = 22 +y 32 0 -50
+puesto = 23 -x 0 32 -50
+puesto = 24 -y -32 0 -50
+grupo = Horizontales individual 21 22 23 24
+zona = Grampas 0 0 -20 100 1300 0
+
+[Router de cinco ejes]
+clase = router
+cinematica = cabezal_ab
+cambio = manual
+eje = X 0 2800
+eje = Y 0 1300
+eje = Z -150 0
+eje = A Z 0 360 cabezal continuo
+eje = B X -90 90 cabezal
+
+[Torno]
+clase = torno
+cambio = manual
+
+[Fresadora]
+clase = fresadora
+cambio = manual

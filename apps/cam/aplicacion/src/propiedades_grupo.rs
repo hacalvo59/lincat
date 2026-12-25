@@ -445,7 +445,7 @@ impl<'a> VentanaPropiedades<'a> {
 
     fn titulo(&self) -> TextoFijo<64> {
         let mut t: TextoFijo<64> = TextoFijo::vacio();
-        let _ = write!(t, "Propiedades del grupo de máquina - {}", self.grupo.maquina.nombre());
+        let _ = write!(t, "Propiedades del grupo de máquina - {}", self.grupo.nombre_maquina.como_str());
         t
     }
 

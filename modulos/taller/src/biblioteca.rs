@@ -659,26 +659,40 @@ fn aplicar(f: &mut Ficha, clave: &str, v: &str) -> Result<(), TipoErrorBibliotec
 }
 
 /// Línea de salida en un buffer fijo.
-struct Linea {
+/// Un renglón de un archivo del taller, armado sin asignación dinámica.
+pub(crate) struct Linea {
     b: [u8; 160],
-    n: usize,
+    pub(crate) n: usize,
 }
 
 impl Linea {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self { b: [0; 160], n: 0 }
     }
-    fn push(&mut self, t: &str) {
+    pub(crate) fn push(&mut self, t: &str) {
         let k = t.len().min(self.b.len() - self.n);
         self.b[self.n..self.n + k].copy_from_slice(&t.as_bytes()[..k]);
         self.n += k;
     }
-    fn num(&mut self, v: u32) {
+    pub(crate) fn letra(&mut self, c: char) {
+        let mut b = [0u8; 4];
+        self.push(c.encode_utf8(&mut b));
+    }
+    /// Un número corto (hasta 4 decimales, sin ceros de más).
+    pub(crate) fn q(&mut self, v: Q64) {
+        let mut b = [0u8; 48];
+        let t = v.escribir_corto(4, &mut b);
+        let mut tmp = [0u8; 48];
+        let n = t.len();
+        tmp[..n].copy_from_slice(t.as_bytes());
+        self.push(core::str::from_utf8(&tmp[..n]).unwrap_or("0"));
+    }
+    pub(crate) fn num(&mut self, v: u32) {
         let mut b = [0u8; 12];
         let n = codigo_g::trayectoria::escribir_entero(v, &mut b);
         self.push(core::str::from_utf8(&b[..n]).unwrap_or("0"));
     }
-    fn par(&mut self, clave: &str, valor: &str) {
+    pub(crate) fn par(&mut self, clave: &str, valor: &str) {
         self.push(clave);
         self.push(" = ");
         self.push(valor);
@@ -691,7 +705,7 @@ impl Linea {
         tmp[..n].copy_from_slice(t.as_bytes());
         self.par(clave, core::str::from_utf8(&tmp[..n]).unwrap_or("0"));
     }
-    fn bytes(&self) -> &[u8] {
+    pub(crate) fn bytes(&self) -> &[u8] {
         &self.b[..self.n]
     }
 }

@@ -1,8 +1,34 @@
-//! Configuración de la máquina CNC: ejes, cinemática, puestos de herramienta,
-//! grupos de cabezales y zonas de seguridad. Registros fijos, Q64.64, sin alloc.
-//! Ángulos en grados, cotas en mm.
+//! Las máquinas del taller: su clase (fresadora, router o pantógrafo, torno), sus ejes y su
+//! cinemática, sus puestos de herramienta (el T de la biblioteca, hacia dónde apunta y su
+//! distancia al husillo), sus grupos de cabezales y sus zonas de seguridad. Registros fijos,
+//! Q64.64, sin alloc. Ángulos en grados, cotas en mm.
+//!
+//! **La máquina no guarda herramientas:** un puesto nombra un T de la biblioteca del taller
+//! (`herramientas.conf`); los datos de la herramienta viven ahí una sola vez.
+//!
+//! **Qué caras alcanza** ([`Maquina::alcanza`]): el CAM entrega la intención por caras y le
+//! pregunta a la máquina si puede maquinar una cara sin dar vuelta la pieza, y con qué: el
+//! husillo de arriba, un puesto horizontal (las mechas del bloque de perforado) o el cabezal
+//! (o la mesa) que se inclina. Cómo se mueven los ejes para lograrlo lo resuelve el CNC.
+//!
+//! El archivo `maquinas.conf` (se lee y se escribe; `#` comenta):
+//!
+//! ```text
+//! [Router del taller]
+//! clase = router                 # fresadora | router (o pantografo) | torno
+//! cinematica = tres_ejes         # tres_ejes | cabezal_ab | mesa_ab | mixta
+//! cambio = automatico            # ninguno | manual | automatico | cabezal_fijo
+//! eje = X 0 2800                 # eje lineal y su recorrido (optativo)
+//! eje = Y 0 1300
+//! eje = Z -150 0
+//! eje = A Z 0 360 cabezal continuo   # rotativo: eje, gira alrededor de, recorrido, cabezal | mesa
+//! eje = B X -90 90 cabezal
+//! puesto = 21 +x 0 -32 -50       # T, hacia dónde apunta (vertical | +x | -x | +y | -y | sierra Á),
+//!                                # y su distancia al husillo en X Y Z
+//! grupo = Perforado simultaneo 1 2 3     # nombre, simultaneo | individual, los T
+//! zona = Grampas 0 0 -20 100 1300 0      # nombre, esquina mínima y máxima
+//! ```
 
-use crate::herramienta::{ErrorHerramienta, Herramienta};
 use fijos::lista::ListaFija;
 use fijos::nombre::Nombre;
 use core::fmt;
@@ -15,7 +41,8 @@ pub const MAX_PUESTOS: usize = 64;
 pub const MAX_GRUPOS: usize = 8;
 pub const MAX_PUESTOS_GRUPO: usize = 16;
 pub const MAX_ZONAS: usize = 16;
-pub const MAX_SEGMENTOS_PORTA: usize = 8;
+/// Las máquinas de un taller.
+pub const MAX_MAQUINAS: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CambioHerramienta {
@@ -164,7 +191,21 @@ impl ConfiguracionEjes {
         }
     }
 
+    /// Un torno: el eje X (hacia el centro de la pieza) y el Z (a lo largo).
+    pub fn torno() -> Self {
+        Self {
+            ejes: ListaFija::de(&[EjeConfigurado::nuevo(EjeMaquina::X), EjeConfigurado::nuevo(EjeMaquina::Z)]),
+            cinematica: TipoCinematica::TresEjes,
+        }
+    }
+
+    /// Valida con X, Y y Z obligatorios.
     pub fn validar(&self) -> Result<(), ErrorMaquina> {
+        self.validar_con(&[EjeMaquina::X, EjeMaquina::Y, EjeMaquina::Z])
+    }
+
+    /// Valida con los ejes lineales `requeridos` (un torno pide X y Z).
+    pub fn validar_con(&self, requeridos: &[EjeMaquina]) -> Result<(), ErrorMaquina> {
         if self.ejes.esta_vacia() {
             return Err(ErrorMaquina::SinEjes);
         }
@@ -204,7 +245,7 @@ impl ConfiguracionEjes {
                 }
             }
         }
-        for eje in [EjeMaquina::X, EjeMaquina::Y, EjeMaquina::Z] {
+        for &eje in requeridos {
             if !self.tiene(eje) {
                 return Err(ErrorMaquina::FaltaEje(eje));
             }
@@ -273,73 +314,59 @@ impl GrupoCabezales {
     }
 }
 
+/// Hacia dónde apunta un sentido horizontal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Orientacion {
-    Vertical,
-    HorizontalX,
-    HorizontalY,
-    Sierra { angulo: Q64 },
+pub enum Sentido {
+    MasX,
+    MenosX,
+    MasY,
+    MenosY,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Sujecion {
-    Pinza,
-    Cono,
-    Electroiman,
-    Manual,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UbicacionPuesto {
-    Caliseta { indice: u32, angulo: Q64 },
-    Puente(Punto3),
-    Fijo(Punto3),
-    Manual,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SegmentoPortaherramienta {
-    pub radio: Q64,
-    pub desde_punta: Q64,
-    pub hasta_punta: Q64,
-}
-
-impl SegmentoPortaherramienta {
-    pub const fn nuevo(radio: Q64, desde_punta: Q64, hasta_punta: Q64) -> Self {
-        Self { radio, desde_punta, hasta_punta }
+impl Sentido {
+    /// La dirección en que apunta la herramienta, en enteros.
+    pub const fn vector(self) -> [i8; 3] {
+        match self {
+            Sentido::MasX => [1, 0, 0],
+            Sentido::MenosX => [-1, 0, 0],
+            Sentido::MasY => [0, 1, 0],
+            Sentido::MenosY => [0, -1, 0],
+        }
     }
 }
 
+/// Hacia dónde apunta la herramienta de un puesto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Orientacion {
+    /// Para abajo, como el husillo.
+    Vertical,
+    /// Acostada, hacia un lado: una mecha horizontal del bloque de perforado.
+    Horizontal(Sentido),
+    /// Un disco de sierra en un agregado, girado `angulo` grados alrededor de Z.
+    Sierra { angulo: Q64 },
+}
+
+/// Un puesto de herramienta de la máquina: qué T de la biblioteca lleva, hacia dónde apunta y
+/// dónde está su punta respecto del husillo principal (el CNC le suma esa distancia).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PuestoHerramienta {
     pub numero_t: u32,
-    pub herramienta: Herramienta,
+    pub orientacion: Orientacion,
+    pub desplazamiento: Punto3,
     pub corrector_h: u32,
     pub corrector_d: u32,
-    pub orientacion: Orientacion,
-    pub sujecion: Sujecion,
-    pub ubicacion: UbicacionPuesto,
-    pub segmentos_portaherramienta: ListaFija<SegmentoPortaherramienta, MAX_SEGMENTOS_PORTA>,
 }
 
 impl PuestoHerramienta {
+    /// Un puesto con sus correctores en el mismo número que el T.
+    pub const fn nuevo(numero_t: u32, orientacion: Orientacion, desplazamiento: Punto3) -> Self {
+        Self { numero_t, orientacion, desplazamiento, corrector_h: numero_t, corrector_d: numero_t }
+    }
+
     pub fn validar(&self) -> Result<(), ErrorMaquina> {
-        let t = self.numero_t;
-        self.herramienta.validar().map_err(|error| ErrorMaquina::Herramienta { t, error })?;
-        let mut anterior = self.herramienta.longitud_corte;
-        for (indice, s) in self.segmentos_portaherramienta.iter().enumerate() {
-            if s.radio <= Q64::CERO
-                || s.desde_punta < self.herramienta.longitud_corte
-                || s.desde_punta < anterior
-                || s.hasta_punta <= s.desde_punta
-            {
-                return Err(ErrorMaquina::SegmentoInvalido { t, indice });
-            }
-            anterior = s.hasta_punta;
-        }
         if let Orientacion::Sierra { angulo } = self.orientacion {
-            if angulo <= Q64::CERO || angulo >= Q64::de_entero(180) {
-                return Err(ErrorMaquina::AnguloSierra(t));
+            if angulo < Q64::CERO || angulo >= Q64::de_entero(180) {
+                return Err(ErrorMaquina::AnguloSierra(self.numero_t));
             }
         }
         Ok(())
@@ -368,8 +395,43 @@ impl ZonaSeguridad {
     }
 }
 
+/// La clase de máquina. Router y pantógrafo son la misma.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ConfiguracionMaquina {
+pub enum Clase {
+    Fresadora,
+    Router,
+    /// La pieza gira; las herramientas van en la torreta y se mueven solo en X y Z.
+    Torno,
+}
+
+impl Clase {
+    pub const fn nombre(self) -> &'static str {
+        match self {
+            Clase::Fresadora => "fresadora",
+            Clase::Router => "router",
+            Clase::Torno => "torno",
+        }
+    }
+}
+
+/// Con qué alcanza la máquina una cara (ver [`Maquina::alcanza`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Alcance {
+    /// El husillo, para abajo: la cara de arriba.
+    Husillo,
+    /// Un puesto acostado (su T) que apunta a la cara.
+    Puesto(u32),
+    /// El cabezal se inclina (y gira, si hace falta) hasta apuntar a la cara.
+    Cabezal,
+    /// La mesa se inclina hasta poner la cara arriba.
+    Mesa,
+}
+
+/// Una máquina del taller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Maquina {
+    pub nombre: Nombre,
+    pub clase: Clase,
     pub ejes: ConfiguracionEjes,
     pub cambio: CambioHerramienta,
     pub puestos: ListaFija<PuestoHerramienta, MAX_PUESTOS>,
@@ -377,16 +439,19 @@ pub struct ConfiguracionMaquina {
     pub zonas_seguridad: ListaFija<ZonaSeguridad, MAX_ZONAS>,
 }
 
-impl Default for ConfiguracionMaquina {
+impl Default for Maquina {
     fn default() -> Self {
-        Self::tres_ejes(CambioHerramienta::Manual)
+        Self::tres_ejes("Fresadora", Clase::Fresadora, CambioHerramienta::Manual)
     }
 }
 
-impl ConfiguracionMaquina {
-    pub fn tres_ejes(cambio: CambioHerramienta) -> Self {
+impl Maquina {
+    /// Una máquina de tres ejes sin puestos (el husillo solo).
+    pub fn tres_ejes(nombre: &str, clase: Clase, cambio: CambioHerramienta) -> Self {
         Self {
-            ejes: ConfiguracionEjes::tres_ejes(),
+            nombre: Nombre::nuevo(nombre),
+            clase,
+            ejes: if clase == Clase::Torno { ConfiguracionEjes::torno() } else { ConfiguracionEjes::tres_ejes() },
             cambio,
             puestos: ListaFija::nueva(),
             grupos: ListaFija::nueva(),
@@ -395,7 +460,11 @@ impl ConfiguracionMaquina {
     }
 
     pub fn validar(&self) -> Result<(), ErrorMaquina> {
-        self.ejes.validar()?;
+        if self.nombre.esta_en_blanco() {
+            return Err(ErrorMaquina::SinNombre);
+        }
+        let requeridos: &[EjeMaquina] = if self.clase == Clase::Torno { &[EjeMaquina::X, EjeMaquina::Z] } else { &[EjeMaquina::X, EjeMaquina::Y, EjeMaquina::Z] };
+        self.ejes.validar_con(requeridos)?;
         for zona in self.zonas_seguridad.iter() {
             zona.validar()?;
         }
@@ -426,8 +495,99 @@ impl ConfiguracionMaquina {
         self.puestos.iter().find(|p| p.numero_t == numero_t)
     }
 
-    pub fn herramienta(&self, numero_t: u32) -> Option<&Herramienta> {
-        self.puesto(numero_t).map(|p| &p.herramienta)
+    /// ¿Puede maquinar, sin dar vuelta la pieza, la cara cuya normal hacia afuera es `normal`
+    /// (en los ejes de la máquina, con la pieza apoyada en la mesa: arriba es `[0, 0, 1]`)? Dice
+    /// con qué, en este orden: el husillo, un puesto acostado, el cabezal o la mesa. La cara de
+    /// abajo (apoyada) no se alcanza nunca. Un torno no trabaja por caras: `None`.
+    pub fn alcanza(&self, normal: [i8; 3]) -> Option<Alcance> {
+        if self.clase == Clase::Torno || normal[2] < 0 {
+            return None;
+        }
+        if normal == [0, 0, 1] {
+            return Some(Alcance::Husillo);
+        }
+        // La herramienta tiene que apuntar contra la cara.
+        let contra = [-normal[0], -normal[1], -normal[2]];
+        if let Some(p) = self.puestos.iter().find(|p| matches!(p.orientacion, Orientacion::Horizontal(s) if s.vector() == contra)) {
+            return Some(Alcance::Puesto(p.numero_t));
+        }
+        if self.inclina_hasta(MontajeRotativo::Cabezal, contra, 1) {
+            return Some(Alcance::Cabezal);
+        }
+        // La mesa lleva la cara hasta arriba: girar la pieza θ para que la normal llegue a +Z es
+        // lo mismo que girar −θ la herramienta hasta apuntar contra la cara.
+        if self.inclina_hasta(MontajeRotativo::Mesa, contra, -1) {
+            return Some(Alcance::Mesa);
+        }
+        None
+    }
+
+    /// ¿Los ejes rotativos montados en `montaje` llevan la dirección (0, 0, −1) hasta `destino`
+    /// (una dirección horizontal)? Se prueban los giros de 90° en 90° dentro de cada recorrido: un
+    /// eje que gira alrededor de Z orienta, uno que gira alrededor de X o de Y inclina. `signo` −1:
+    /// el eje gira la pieza, no la herramienta (la mesa), y el giro que se le pide es el opuesto.
+    fn inclina_hasta(&self, montaje: MontajeRotativo, destino: [i8; 3], signo: i64) -> bool {
+        let mut inclina: [Option<&EjeConfigurado>; 2] = [None, None];
+        let mut orienta: Option<&EjeConfigurado> = None;
+        for c in self.ejes.ejes.iter().filter(|c| c.montaje == Some(montaje)) {
+            match c.eje_rotacion {
+                Some(EjeMaquina::Z) => orienta = Some(c),
+                Some(_) if inclina[0].is_none() => inclina[0] = Some(c),
+                Some(_) => inclina[1] = Some(c),
+                None => {}
+            }
+        }
+        let cuartos = [0i64, 90, 180, 270, -90, -180, -270];
+        for t in inclina.iter().flatten() {
+            for &a in &cuartos {
+                if a == 0 || !permite(t, signo * a) {
+                    continue;
+                }
+                let d = girar([0, 0, -1], t.eje_rotacion.unwrap_or(EjeMaquina::X), a);
+                if d == destino {
+                    return true;
+                }
+                if let Some(o) = orienta {
+                    for &b in &cuartos {
+                        if permite(o, signo * b) && girar(d, EjeMaquina::Z, b) == destino {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+/// ¿El recorrido del eje deja girar `grados`? Un eje continuo, o sin recorrido dicho, siempre.
+fn permite(c: &EjeConfigurado, grados: i64) -> bool {
+    if c.continua {
+        return true;
+    }
+    match c.rango {
+        None => true,
+        Some(r) => {
+            let g = Q64::de_entero(grados);
+            r.minimo <= g && g <= r.maximo
+        }
+    }
+}
+
+/// Gira el vector `v` `grados` (múltiplo de 90) alrededor del eje cartesiano `eje`, en enteros.
+fn girar(v: [i8; 3], eje: EjeMaquina, grados: i64) -> [i8; 3] {
+    let k = grados.rem_euclid(360) / 90;
+    let (s, c): (i8, i8) = match k {
+        0 => (0, 1),
+        1 => (1, 0),
+        2 => (0, -1),
+        _ => (-1, 0),
+    };
+    let [x, y, z] = v;
+    match eje {
+        EjeMaquina::X => [x, c * y - s * z, s * y + c * z],
+        EjeMaquina::Y => [c * x + s * z, y, -s * x + c * z],
+        _ => [c * x - s * y, s * x + c * y, z],
     }
 }
 
@@ -450,9 +610,8 @@ pub enum ErrorMaquina {
     GrupoSinPuestos(Nombre),
     GrupoSimultaneoUnPuesto(Nombre),
     GrupoRepiteT(Nombre, u32),
-    Herramienta { t: u32, error: ErrorHerramienta },
-    SegmentoInvalido { t: u32, indice: usize },
     AnguloSierra(u32),
+    SinNombre,
     ZonaSinNombre,
     ZonaLimites(Nombre),
     AutomaticoSinPuestos,
@@ -483,9 +642,8 @@ impl fmt::Display for ErrorMaquina {
             GrupoSinPuestos(n) => write!(f, "el grupo '{n}' no tiene puestos"),
             GrupoSimultaneoUnPuesto(n) => write!(f, "el grupo simultáneo '{n}' requiere al menos dos puestos"),
             GrupoRepiteT(n, t) => write!(f, "el grupo '{n}' repite el número T{t}"),
-            Herramienta { t, error } => write!(f, "T{t}: {error}"),
-            SegmentoInvalido { t, indice } => write!(f, "T{t}: el segmento {indice} del portaherramientas no es válido"),
             AnguloSierra(t) => write!(f, "T{t}: el ángulo de la sierra debe estar entre 0 y 180 grados"),
+            SinNombre => write!(f, "la máquina debe tener nombre"),
             ZonaSinNombre => write!(f, "la zona de seguridad debe tener nombre"),
             ZonaLimites(n) => write!(f, "los límites de la zona '{n}' no son válidos"),
             AutomaticoSinPuestos => write!(f, "el cambio automático requiere al menos un puesto"),
@@ -499,23 +657,13 @@ impl fmt::Display for ErrorMaquina {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::herramienta::{CorteLateral, Entrada, TipoHerramienta, TipoPunta};
 
     fn n(v: i64) -> Q64 {
         Q64::de_entero(v)
     }
 
     fn puesto(t: u32) -> PuestoHerramienta {
-        PuestoHerramienta {
-            numero_t: t,
-            herramienta: Herramienta::nueva("Fresa 6", TipoHerramienta::Fresa, n(6), n(20), TipoPunta::Plana, CorteLateral::Si, Entrada::Directa),
-            corrector_h: t,
-            corrector_d: t,
-            orientacion: Orientacion::Vertical,
-            sujecion: Sujecion::Pinza,
-            ubicacion: UbicacionPuesto::Manual,
-            segmentos_portaherramienta: ListaFija::nueva(),
-        }
+        PuestoHerramienta::nuevo(t, Orientacion::Vertical, Punto3::ORIGEN)
     }
 
     #[test]
@@ -523,7 +671,8 @@ mod tests {
         assert_eq!(ConfiguracionEjes::tres_ejes().validar(), Ok(()));
         assert_eq!(ConfiguracionEjes::cinco_ejes_cabezal_ab().validar(), Ok(()));
         assert!(ConfiguracionEjes::cinco_ejes_cabezal_ab().es_multieje());
-        assert_eq!(ConfiguracionMaquina::default().validar(), Ok(()));
+        assert_eq!(Maquina::default().validar(), Ok(()));
+        assert_eq!(Maquina::tres_ejes("T", Clase::Torno, CambioHerramienta::Manual).validar(), Ok(()), "el torno no pide Y");
     }
 
     #[test]
@@ -550,37 +699,41 @@ mod tests {
 
     #[test]
     fn puestos_grupos_y_zonas() {
-        let mut m = ConfiguracionMaquina::tres_ejes(CambioHerramienta::Automatico);
+        let mut m = Maquina::tres_ejes("R", Clase::Router, CambioHerramienta::Automatico);
         assert_eq!(m.validar(), Err(ErrorMaquina::AutomaticoSinPuestos));
         m.puestos.agregar(puesto(1)).unwrap();
         m.puestos.agregar(puesto(2)).unwrap();
         assert_eq!(m.validar(), Ok(()));
-        assert_eq!(m.herramienta(2).unwrap().diametro, n(6));
 
         m.grupos.agregar(GrupoCabezales { nombre: Nombre::nuevo("Doble"), puestos: ListaFija::de(&[1, 2]), modo: ModoGrupo::Simultaneo }).unwrap();
         assert_eq!(m.validar(), Ok(()));
         m.grupos.agregar(GrupoCabezales { nombre: Nombre::nuevo("Otro"), puestos: ListaFija::de(&[2]), modo: ModoGrupo::Individual }).unwrap();
         assert_eq!(m.validar(), Err(ErrorMaquina::TEnVariosGrupos(2)));
 
-        let mut m = ConfiguracionMaquina::default();
+        let mut m = Maquina::default();
         m.puestos.agregar(puesto(5)).unwrap();
         m.puestos.agregar(puesto(5)).unwrap();
         assert_eq!(m.validar(), Err(ErrorMaquina::TRepetido(5)));
 
-        let mut m = ConfiguracionMaquina::default();
+        let mut m = Maquina::default();
+        m.puestos.agregar(PuestoHerramienta::nuevo(7, Orientacion::Sierra { angulo: n(180) }, Punto3::ORIGEN)).unwrap();
+        assert_eq!(m.validar(), Err(ErrorMaquina::AnguloSierra(7)));
+
+        let mut m = Maquina::default();
         let mal = Caja3::new(Punto3::de_enteros(10, 0, 0), Punto3::de_enteros(0, 10, 10));
         m.zonas_seguridad.agregar(ZonaSeguridad::nueva("Morsa", mal)).unwrap();
         assert_eq!(m.validar(), Err(ErrorMaquina::ZonaLimites(Nombre::nuevo("Morsa"))));
         extern crate std;
         assert_eq!(std::format!("{}", m.validar().unwrap_err()), "máquina: los límites de la zona 'Morsa' no son válidos");
+        std::eprintln!("una máquina ocupa {} bytes", core::mem::size_of::<Maquina>());
     }
 
     #[test]
-    fn segmentos_del_portaherramientas() {
-        let mut p = puesto(3);
-        p.segmentos_portaherramienta.agregar(SegmentoPortaherramienta::nuevo(n(5), n(20), n(40))).unwrap();
-        assert_eq!(p.validar(), Ok(()));
-        p.segmentos_portaherramienta.agregar(SegmentoPortaherramienta::nuevo(n(8), n(30), n(50))).unwrap();
-        assert_eq!(p.validar(), Err(ErrorMaquina::SegmentoInvalido { t: 3, indice: 1 }));
+    fn girar_de_a_cuartos() {
+        assert_eq!(girar([0, 0, -1], EjeMaquina::X, 90), [0, 1, 0]);
+        assert_eq!(girar([0, 0, -1], EjeMaquina::Y, 90), [-1, 0, 0]);
+        assert_eq!(girar([1, 0, 0], EjeMaquina::Z, 90), [0, 1, 0]);
+        assert_eq!(girar([1, 0, 0], EjeMaquina::Z, -90), [0, -1, 0]);
+        assert_eq!(girar([0, 1, 0], EjeMaquina::Z, 360), [0, 1, 0]);
     }
 }

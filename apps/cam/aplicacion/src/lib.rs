@@ -53,6 +53,8 @@ use herramientas::{RespuestaHerramientas, VentanaHerramientas};
 use proceso_ui::{RespuestaProceso, VentanaProceso};
 use cam_biblioteca::proceso::{capas_del_dibujo, generar_proceso_con, Proceso, PuntoCapa, RelieveCara};
 use cam_biblioteca::biblioteca::Biblioteca;
+use cam_biblioteca::maquina::{Clase, Maquina};
+use cam_biblioteca::maquinas::Maquinas;
 use cam_biblioteca::contorno::{Contorno, Elemento};
 use cam_biblioteca::dxf::{self, ItemDxf};
 use componentes::dialogo::{DialogoArchivo, ModoDialogo, RespuestaDialogo};
@@ -168,9 +170,11 @@ pub mod id {
     /// Sombreado (Alt+S) y translucidez (Ctrl+T).
     pub const ALTERNAR_SOMBREADO: u16 = 127;
     pub const ALTERNAR_TRANSLUCIDEZ: u16 = 128;
-    /// Máquina → Fresadora / Router (crea el grupo de máquina).
-    pub const MAQUINA_FRESADORA: u16 = 129;
-    pub const MAQUINA_ROUTER: u16 = 130;
+    /// Máquina → la máquina 1, 2, 3 o 4 del taller (crea el grupo de máquina con ella).
+    pub const MAQUINA_1: u16 = 129;
+    pub const MAQUINA_2: u16 = 130;
+    pub const MAQUINA_3: u16 = 147;
+    pub const MAQUINA_4: u16 = 148;
     /// Muestra u oculta el gestor de trayectorias (Alt+O).
     pub const GESTOR_TRAYECTORIAS: u16 = 131;
     /// Mostrar u ocultar las trayectorias de las elegidas (Alt+T).
@@ -194,6 +198,8 @@ pub mod id {
     pub const BORRAR_SKETCH: u16 = 112;
     /// El botón «Línea» de la cinta: abre la caja con la línea y las especiales.
     pub const MENU_LINEA: u16 = 143;
+    /// El botón «Máquina» de la cinta: abre la caja con las máquinas del taller.
+    pub const MENU_MAQUINA: u16 = 149;
     /// El informe de la simulación y su hoja de setup.
     pub const INFORME: u16 = 144;
     /// Tallado → Imagen: levantar el contorno elegido con una imagen en grises.
@@ -503,6 +509,8 @@ pub struct App<'a> {
     vista_archivos: VistaArchivos,
     /// Herramientas del taller y la activa.
     pub biblioteca: Biblioteca,
+    /// Las máquinas del taller (`maquinas.conf`; sin archivo, las de fábrica).
+    pub maquinas: Maquinas,
     ventana_herramientas: VentanaHerramientas<'a>,
     /// Propiedades del grupo de máquina (Archivos, Herramientas, Stock).
     ventana_propiedades: propiedades_grupo::VentanaPropiedades<'a>,
@@ -706,6 +714,7 @@ impl<'a> App<'a> {
             dialogo,
             vista_archivos: VistaArchivos::nuevo(),
             biblioteca: Biblioteca::de_fabrica(),
+            maquinas: Maquinas::de_fabrica(),
             ventana_herramientas: VentanaHerramientas::nueva(Teclado::nuevo(config.teclado), tomar(&mut campos, herramientas::CAMPOS)),
             ventana_operacion: dialogo_operacion::VentanaOperacion::nueva(Teclado::nuevo(config.teclado), gestor::GrupoMaquina::nuevo(gestor::TipoMaquina::Fresadora, Proceso::default().setup), tomar(&mut campos, dialogo_operacion::CAMPOS)),
             previa: previa::Previa::nueva(m.previa),
@@ -1443,6 +1452,114 @@ impl<'a> App<'a> {
         true
     }
 
+    /// Carga las máquinas del taller desde el texto de `maquinas.conf` (`None` si el archivo
+    /// no existe: quedan las de fábrica). Con error, avisa y usa las de fábrica.
+    pub fn cargar_maquinas(&mut self, texto: Option<&[u8]>) {
+        self.maquinas = match texto.map(Maquinas::leer) {
+            None => Maquinas::de_fabrica(),
+            Some(Ok(m)) if m.len() > 0 => m,
+            Some(Ok(_)) => {
+                self.mensaje("Máquinas del taller", "El archivo de máquinas no tiene ninguna. Se cargaron las de fábrica.", true);
+                Maquinas::de_fabrica()
+            }
+            Some(Err(e)) => {
+                let mut t: TextoFijo<240> = TextoFijo::vacio();
+                let _ = write!(t, "{e}. Se cargaron las máquinas de fábrica (una fresadora y un router de tres ejes).");
+                self.mensaje("Máquinas del taller", t.como_str(), true);
+                Maquinas::de_fabrica()
+            }
+        };
+        self.contextual.poner_maquinas(self.maquinas.iter().map(|m| m.nombre.como_str()));
+        self.sucio = true;
+    }
+
+    /// Máquina → la máquina `n` del taller: crea el grupo de máquina con ella (o se la cambia) y
+    /// avisa el trabajo en caras que no alcanza sin dar vuelta la pieza. El torno todavía no:
+    /// el CAM trabaja piezas por caras.
+    pub fn elegir_maquina_del_taller(&mut self, n: usize) {
+        let Some(m) = self.maquinas.get(n) else { return };
+        let tipo = match m.clase {
+            Clase::Fresadora => gestor::TipoMaquina::Fresadora,
+            Clase::Router => gestor::TipoMaquina::Router,
+            Clase::Torno => {
+                self.mensaje("Torno", "El torno todavía no: el CAM trabaja piezas por caras (fresadora y router).", false);
+                return;
+            }
+        };
+        let nombre = TextoFijo::de(m.nombre.como_str());
+        self.elegir_maquina(tipo);
+        if let Some(g) = self.gestor.as_mut() {
+            g.nombre_maquina = nombre;
+        }
+        self.avisar_caras_sin_alcance();
+    }
+
+    /// El grupo de máquina que se crea sin elegir máquina (Mecanizar): con la primera del taller
+    /// que trabaja por caras (si no hay ninguna, una fresadora).
+    fn grupo_de_fabrica(&self) -> gestor::GrupoMaquina {
+        let primera = self.maquinas.iter().find_map(|m| {
+            let tipo = match m.clase {
+                Clase::Fresadora => gestor::TipoMaquina::Fresadora,
+                Clase::Router => gestor::TipoMaquina::Router,
+                Clase::Torno => return None,
+            };
+            Some((tipo, TextoFijo::de(m.nombre.como_str())))
+        });
+        let (tipo, nombre) = primera.unwrap_or((gestor::TipoMaquina::Fresadora, TextoFijo::de("Fresadora")));
+        let mut g = gestor::GrupoMaquina::nuevo(tipo, self.proceso.setup);
+        g.nombre_maquina = nombre;
+        g
+    }
+
+    /// La ficha de la máquina del grupo: la del taller con su nombre; si el taller ya no la
+    /// tiene (un trabajo de otro taller), una de tres ejes de su clase.
+    pub fn ficha_maquina(&self) -> Option<Maquina> {
+        let g = self.gestor.as_ref()?;
+        if let Some(m) = self.maquinas.buscar(g.nombre_maquina.como_str()) {
+            return Some(m.clone());
+        }
+        let clase = match g.maquina {
+            gestor::TipoMaquina::Fresadora => Clase::Fresadora,
+            gestor::TipoMaquina::Router => Clase::Router,
+        };
+        Some(Maquina::tres_ejes(g.nombre_maquina.como_str(), clase, cam_biblioteca::maquina::CambioHerramienta::Manual))
+    }
+
+    /// Las caras con trabajo que la máquina del grupo no alcanza sin dar vuelta la pieza (bit =
+    /// posición en `CARAS_MECANIZADO`; sin grupo, ninguna).
+    pub fn caras_sin_alcance(&self) -> u8 {
+        let Some(m) = self.ficha_maquina() else { return 0 };
+        let caras = self.diseno.caras_con_trabajo();
+        let mut fuera = 0;
+        for (i, c) in cam_biblioteca::proceso::CARAS_MECANIZADO.iter().enumerate() {
+            if caras & (1 << i) != 0 && m.alcanza(c.ejes()[2]).is_none() {
+                fuera |= 1 << i;
+            }
+        }
+        fuera
+    }
+
+    /// Dice qué caras con trabajo pide dar vuelta la pieza en la máquina elegida (nada, si las
+    /// alcanza todas).
+    fn avisar_caras_sin_alcance(&mut self) {
+        let fuera = self.caras_sin_alcance();
+        if fuera == 0 {
+            return;
+        }
+        let mut t: TextoFijo<240> = TextoFijo::vacio();
+        let nombre = self.gestor.as_ref().map(|g| g.nombre_maquina).unwrap_or(TextoFijo::vacio());
+        let _ = write!(t, "OJO: la «{}» no alcanza sin dar vuelta la pieza", nombre.como_str());
+        let mut primera = true;
+        for (i, c) in cam_biblioteca::proceso::CARAS_MECANIZADO.iter().enumerate() {
+            if fuera & (1 << i) != 0 {
+                let _ = write!(t, "{} {}", if primera { ":" } else { "," }, c.nombre());
+                primera = false;
+            }
+        }
+        t.agregar(". Cada una es un setup aparte (se da vuelta la pieza).");
+        self.diseno.avisar_publico(t.como_str());
+    }
+
     /// Máquina → Fresadora / Router: crea el grupo de máquina (o le cambia el
     /// tipo), lo pone al día con el trabajo y muestra el gestor.
     pub fn elegir_maquina(&mut self, tipo: gestor::TipoMaquina) {
@@ -1950,8 +2067,10 @@ impl<'a> App<'a> {
                 nf += 1;
             }
         }
-        let setup = self.proceso.setup;
-        let g = self.gestor.get_or_insert_with(|| gestor::GrupoMaquina::nuevo(gestor::TipoMaquina::Fresadora, setup));
+        if self.gestor.is_none() {
+            self.gestor = Some(self.grupo_de_fabrica());
+        }
+        let Some(g) = self.gestor.as_mut() else { return };
         if let Err(e) = g.sincronizar(&fuentes[..nf], &biblioteca) {
             let mut t: TextoFijo<240> = TextoFijo::vacio();
             let _ = write!(t, "No entran todas las operaciones: {e}.");
@@ -3132,6 +3251,7 @@ impl<'a> App<'a> {
                 self.diseno.abrir_material();
             }
             id::MENU_LINEA => self.abrir_caja_linea(),
+            id::MENU_MAQUINA => self.abrir_caja_maquina(),
             id::TERMINAR_SKETCH => {
                 if self.diseno.en_sketch() {
                     self.diseno.terminar_sketch();
@@ -3196,9 +3316,9 @@ impl<'a> App<'a> {
             id::BORRAR if diseno => {
                 self.diseno.borrar_elegido();
             }
-            id::MAQUINA_FRESADORA | id::MAQUINA_ROUTER => {
-                let tipo = if accion == id::MAQUINA_ROUTER { gestor::TipoMaquina::Router } else { gestor::TipoMaquina::Fresadora };
-                self.elegir_maquina(tipo);
+            id::MAQUINA_1 | id::MAQUINA_2 | id::MAQUINA_3 | id::MAQUINA_4 => {
+                let n = [id::MAQUINA_1, id::MAQUINA_2, id::MAQUINA_3, id::MAQUINA_4].iter().position(|&x| x == accion).unwrap_or(0);
+                self.elegir_maquina_del_taller(n);
             }
             id::GESTOR_TRAYECTORIAS => {
                 self.fijar_modo(Modo::Diseno);
@@ -3398,6 +3518,23 @@ impl<'a> App<'a> {
             None => self.raton,
         };
         if self.contextual.llamar(p, pantalla, 1 << contextual::c::CINTA_LINEA, "Línea") == contextual::Llamado::NoEntra {
+            self.mensaje("Menú", "Las órdenes del menú no entran en la pantalla: agrandá la ventana.", true);
+        }
+    }
+
+    /// La caja del botón «Máquina» de la cinta, colgando debajo del botón: las máquinas del
+    /// taller, por su nombre.
+    fn abrir_caja_maquina(&mut self) {
+        let pantalla = Rect::new(0, 0, self.ancho, self.alto);
+        let p = match self.cinta.rect_comando(Comando::App(id::MENU_MAQUINA)) {
+            Some(r) => Point2D::new(r.x, r.bottom() as i32),
+            None => self.raton,
+        };
+        let mut cond = 1u128 << contextual::c::CINTA_MAQUINA;
+        for k in 1..self.maquinas.len().min(4) {
+            cond |= 1 << (contextual::c::HAY_MAQUINA_2 + k as u32 - 1);
+        }
+        if self.contextual.llamar(p, pantalla, cond, "Máquina") == contextual::Llamado::NoEntra {
             self.mensaje("Menú", "Las órdenes del menú no entran en la pantalla: agrandá la ventana.", true);
         }
     }

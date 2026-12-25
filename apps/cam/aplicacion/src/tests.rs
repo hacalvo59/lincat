@@ -3390,6 +3390,91 @@ fn el_relieve_limpia_hasta_las_esquinas_del_bloque() {
 }
 
 #[test]
+fn la_maquina_del_taller_se_elige_en_su_caja_y_dice_que_caras_alcanza() {
+    // Un trabajo en la cara de arriba y en el frente.
+    let mut a = app_trabajo(63, 41, 22);
+    assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
+    let r = rect_en_sketch(&mut a, 8, 8, 35, 33);
+    assert!(maquinar(&mut a, &[r], TipoExtrusion::Corte, 6));
+    assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Frente));
+    let e = circulo_en_sketch(&mut a, 50, 11, 5);
+    assert!(maquinar(&mut a, &[e], TipoExtrusion::Corte, 8));
+    tecla(&mut a, codigo::ESC);
+    let frente = 1u8 << cam_biblioteca::proceso::CARAS_MECANIZADO.iter().position(|&c| c == CaraMecanizado::Frente).unwrap();
+    // Las de fábrica: el botón «Máquina» abre su caja, debajo del botón, con la fresadora y el
+    // router; un clic en una crea el grupo de máquina con ella.
+    a.cinta.pestana = crate::cinta::PESTANA_MAQUINA;
+    a.dibujar(&Pantalla_::nueva().s(), 0);
+    let boton = a.cinta.rect_comando(Comando::App(id::MENU_MAQUINA)).expect("botón Máquina");
+    clic_en(&mut a, boton.centro());
+    assert!(a.contextual.esta_abierto(), "la caja de las máquinas");
+    assert!(a.contextual.tiene("Fresadora") && a.contextual.tiene("Router"));
+    assert!(!a.contextual.tiene("Máquina 3") && !a.contextual.tiene(""), "solo las del taller");
+    let f = a.contextual.centro_de("Fresadora").unwrap();
+    assert!(f.y > boton.bottom() as i32, "debajo del botón");
+    clic_en(&mut a, f);
+    assert!(!a.contextual.esta_abierto());
+    let g = a.gestor.as_ref().expect("el grupo de máquina");
+    assert_eq!((g.maquina, g.nombre_maquina.como_str()), (crate::gestor::TipoMaquina::Fresadora, "Fresadora"));
+    // La de tres ejes no alcanza el frente sin dar vuelta la pieza, y lo dice.
+    assert_eq!(a.caras_sin_alcance(), frente);
+    assert!(a.diseno.aviso().contains("«Fresadora» no alcanza") && a.diseno.aviso().contains(": Frente."), "{}", a.diseno.aviso());
+    // Un taller con un router con mechas horizontales (una mira al frente), uno de cinco ejes, un
+    // torno y una fresadora: los cuatro en la caja, por su nombre.
+    a.cargar_maquinas(Some(include_bytes!("../maquinas.conf.ejemplo")));
+    assert_eq!(a.maquinas.len(), 4, "{:?}", a.texto_modal());
+    clic_en(&mut a, boton.centro());
+    let nombres = ["Router con perforado", "Router de cinco ejes", "Torno", "Fresadora"];
+    for n in nombres {
+        assert!(a.contextual.tiene(n), "{n} en la caja");
+    }
+    // El router con perforado alcanza el frente con su mecha horizontal: sin aviso.
+    let p = a.contextual.centro_de("Router con perforado").unwrap();
+    a.diseno.avisar_publico("");
+    clic_en(&mut a, p);
+    let g = a.gestor.as_ref().unwrap();
+    assert_eq!((g.maquina, g.nombre_maquina.como_str()), (crate::gestor::TipoMaquina::Router, "Router con perforado"));
+    assert_eq!(a.caras_sin_alcance(), 0);
+    assert!(!a.diseno.aviso().contains("no alcanza"), "{}", a.diseno.aviso());
+    let ficha = a.ficha_maquina().unwrap();
+    assert_eq!(ficha.alcanza(CaraMecanizado::Frente.ejes()[2]), Some(cam_biblioteca::maquina::Alcance::Puesto(22)));
+    // El de cinco ejes inclina el cabezal hasta cualquier canto; la de abajo, nunca.
+    a.ejecutar(id::MAQUINA_2);
+    let cinco = a.ficha_maquina().unwrap();
+    for c in cam_biblioteca::proceso::CARAS_MECANIZADO {
+        let esperado = match c {
+            CaraMecanizado::Arriba => Some(cam_biblioteca::maquina::Alcance::Husillo),
+            CaraMecanizado::Abajo => None,
+            _ => Some(cam_biblioteca::maquina::Alcance::Cabezal),
+        };
+        assert_eq!(cinco.alcanza(c.ejes()[2]), esperado, "{c:?}");
+    }
+    // El torno todavía no: lo dice y el grupo sigue con la máquina de antes.
+    a.ejecutar(id::MAQUINA_3);
+    assert!(a.texto_modal().unwrap_or_default().contains("torno todavía no"), "{:?}", a.texto_modal());
+    a.modal = Modal::Ninguno;
+    assert_eq!(a.gestor.as_ref().unwrap().nombre_maquina.como_str(), "Router de cinco ejes");
+    // Un archivo con error: lo dice con su línea y quedan las de fábrica.
+    a.cargar_maquinas(Some(b"[Router]\nclase = cepilladora\n"));
+    assert!(a.texto_modal().unwrap_or_default().contains("línea 2"), "{:?}", a.texto_modal());
+    a.modal = Modal::Ninguno;
+    assert_eq!(a.maquinas.len(), 2);
+    // El trabajo guardado con una máquina que el taller ya no tiene: una de tres ejes de su clase.
+    assert_eq!(a.ficha_maquina().unwrap().nombre.como_str(), "Router de cinco ejes");
+    assert_eq!(a.caras_sin_alcance(), frente);
+    // Mecanizar sin elegir máquina: la primera del taller que trabaja por caras.
+    let mut b = app_trabajo(63, 41, 22);
+    assert!(b.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
+    let r = rect_en_sketch(&mut b, 8, 8, 35, 33);
+    assert!(maquinar(&mut b, &[r], TipoExtrusion::Corte, 6));
+    tecla(&mut b, codigo::ESC);
+    b.cargar_maquinas(Some(b"[Torno]\nclase = torno\n[Router grande]\nclase = router\n"));
+    b.ejecutar(id::MECANIZAR);
+    let g = b.gestor.as_ref().expect("el grupo de máquina");
+    assert_eq!((g.maquina, g.nombre_maquina.como_str()), (crate::gestor::TipoMaquina::Router, "Router grande"));
+}
+
+#[test]
 fn un_trabajo_en_dos_caras_recorre_cada_cara_sin_morder() {
     let mut a = app_trabajo(63, 41, 22);
     assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
@@ -4774,7 +4859,7 @@ fn el_panel_de_trayectorias_se_maneja_con_el_raton() {
     assert!(a.texto_modal().unwrap().contains("Máquina"));
     a.modal = Modal::Ninguno;
     // Máquina → Fresadora: grupo con las operaciones y el gestor a la vista.
-    a.ejecutar(id::MAQUINA_FRESADORA);
+    a.ejecutar(id::MAQUINA_1);
     assert_eq!(a.modal, Modal::Ninguno);
     assert_eq!(a.modo(), Modo::Diseno);
     let n = a.gestor.as_ref().unwrap().ops().len();
@@ -4832,7 +4917,7 @@ fn el_gestor_ve_los_cambios_del_trabajo_y_el_3d() {
     assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
     let rebaje = rect_en_sketch(&mut a, 25, 25, 75, 75);
     assert!(maquinar(&mut a, &[rebaje], TipoExtrusion::Corte, 6));
-    a.ejecutar(id::MAQUINA_FRESADORA);
+    a.ejecutar(id::MAQUINA_1);
     a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
     a.modal = Modal::Ninguno;
     assert_eq!(a.sucias()[0], false);
@@ -4864,7 +4949,7 @@ fn el_gestor_ve_los_cambios_del_trabajo_y_el_3d() {
     assert!(b.diseno.sketch_en_bloque(CaraMecanizado::Frente));
     let e = circulo_en_sketch(&mut b, 50, 11, 5);
     assert!(maquinar(&mut b, &[e], TipoExtrusion::Corte, 8));
-    b.ejecutar(id::MAQUINA_FRESADORA);
+    b.ejecutar(id::MAQUINA_1);
     let g = b.gestor.as_ref().unwrap();
     assert_eq!(g.ops().len(), 1, "la de arriba");
     b.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
@@ -4885,7 +4970,7 @@ fn propiedades_del_grupo_de_maquina() {
     assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
     let r = rect_en_sketch(&mut a, 20, 20, 60, 50);
     assert!(maquinar(&mut a, &[r], TipoExtrusion::Corte, 5));
-    a.ejecutar(id::MAQUINA_FRESADORA);
+    a.ejecutar(id::MAQUINA_1);
     a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
     a.modal = Modal::Ninguno;
     assert!(!a.sucias()[0]);
@@ -4935,7 +5020,7 @@ fn el_origen_de_trabajo_se_elige_y_va_al_programa() {
     assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
     let r = rect_en_sketch(&mut a, 20, 20, 60, 50);
     assert!(maquinar(&mut a, &[r], TipoExtrusion::Corte, 5));
-    a.ejecutar(id::MAQUINA_FRESADORA);
+    a.ejecutar(id::MAQUINA_1);
     a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
     a.modal = Modal::Ninguno;
     assert!(String::from_utf8_lossy(a.editor.texto()).contains("\nG21 G90 G17 G54\n"), "de fábrica, G54");
@@ -4990,7 +5075,7 @@ fn el_enlace_de_cada_operacion_llega_al_g_code() {
     assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
     let r = rect_en_sketch(&mut a, 20, 20, 60, 50);
     assert!(maquinar(&mut a, &[r], TipoExtrusion::Corte, 5));
-    a.ejecutar(id::MAQUINA_FRESADORA);
+    a.ejecutar(id::MAQUINA_1);
     a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
     a.modal = Modal::Ninguno;
     let g = String::from(core::str::from_utf8(a.editor.texto()).unwrap());
@@ -5023,7 +5108,7 @@ fn el_dialogo_de_operacion_se_abre_desde_el_arbol() {
     assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
     let r = rect_en_sketch(&mut a, 20, 20, 60, 50);
     assert!(maquinar(&mut a, &[r], TipoExtrusion::Corte, 5));
-    a.ejecutar(id::MAQUINA_FRESADORA);
+    a.ejecutar(id::MAQUINA_1);
     a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
     a.modal = Modal::Ninguno;
     a.fijar_modo(Modo::Diseno);
@@ -5088,7 +5173,7 @@ fn renombrar_un_grupo_de_trayectorias_en_el_arbol() {
     assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
     let r = rect_en_sketch(&mut a, 20, 20, 60, 50);
     assert!(maquinar(&mut a, &[r], TipoExtrusion::Corte, 5));
-    a.ejecutar(id::MAQUINA_FRESADORA);
+    a.ejecutar(id::MAQUINA_1);
     a.fijar_modo(Modo::Diseno);
     a.dibujar(&pant.s(), 0);
     let area = a.diseno.rect_cuerpo_panel();
@@ -5130,7 +5215,7 @@ fn renombrar_un_grupo_de_trayectorias_en_el_arbol() {
 fn perforados_con_ciclos_fijos_en_la_fresadora_y_expandidos_en_el_router() {
     use crate::trayectorias::AccionTray;
     use cam_biblioteca::proceso::{CicloPerforado, TipoOperacion};
-    for (maquina, fijos) in [(id::MAQUINA_FRESADORA, true), (id::MAQUINA_ROUTER, false)] {
+    for (maquina, fijos) in [(id::MAQUINA_1, true), (id::MAQUINA_2, false)] {
         let mut a = app_trabajo(120, 80, 18);
         assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
         let agujeros = agujeros_en_sketch(&mut a, &[(85, 20), (85, 60), (30, 40)], 50);
@@ -5194,7 +5279,7 @@ fn agujeros_elegidos_a_mano_y_de_otra_operacion() {
     assert!(maquinar(&mut a, &bajos, TipoExtrusion::Corte, 4));
     elegir_herramienta(&mut a, &bajos, "T4 Broca 5");
     tecla(&mut a, codigo::ENTER);
-    a.ejecutar(id::MAQUINA_ROUTER);
+    a.ejecutar(id::MAQUINA_2);
     let g = a.gestor.as_ref().unwrap();
     let perf: Vec<usize> = (0..g.ops().len()).filter(|&i| g.ops()[i].op.tipo == TipoOperacion::Perforado).collect();
     assert_eq!(perf.len(), 2, "un perforado por profundidad");
@@ -5249,7 +5334,7 @@ fn fresado_circular_con_agujeros_elegidos_a_mano() {
     let mut todos = agujeros_en_sketch(&mut a, &[(20, 20), (100, 20)], 100);
     todos.extend(agujeros_en_sketch(&mut a, &[(60, 20)], 160));
     assert!(maquinar(&mut a, &todos, TipoExtrusion::Corte, 4));
-    a.ejecutar(id::MAQUINA_ROUTER);
+    a.ejecutar(id::MAQUINA_2);
     let g = a.gestor.as_ref().unwrap();
     let i = (0..g.ops().len()).find(|&i| g.ops()[i].op.profundidad == cam_biblioteca::proceso::Profundidad::Fija(Q64::de_entero(4))).expect("la operación de los agujeros");
     {
@@ -5306,7 +5391,7 @@ fn contorno_con_pasadas_laterales_y_sobremetal() {
     assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
     let pieza = rect_en_sketch(&mut a, 10, 10, 110, 70);
     assert!(maquinar(&mut a, &[pieza], TipoExtrusion::Saliente, 18));
-    a.ejecutar(id::MAQUINA_ROUTER);
+    a.ejecutar(id::MAQUINA_2);
     let g = a.gestor.as_ref().unwrap();
     let i = g.ops().iter().position(|o| o.op.tipo == TipoOperacion::ContornoExterior).expect("contorno de la pieza");
     a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
@@ -5354,7 +5439,7 @@ fn contorno_con_entrada_y_salida() {
     assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
     let pieza = rect_en_sketch(&mut a, 10, 10, 110, 70);
     assert!(maquinar(&mut a, &[pieza], TipoExtrusion::Saliente, 18));
-    a.ejecutar(id::MAQUINA_ROUTER);
+    a.ejecutar(id::MAQUINA_2);
     let g = a.gestor.as_ref().unwrap();
     let i = g.ops().iter().position(|o| o.op.tipo == TipoOperacion::ContornoExterior).unwrap();
     let guia = Guia { largo_recta: Q64::de_entero(4), perpendicular: false, radio_arco: Q64::de_entero(4), barrido_arco: Q64::de_entero(90) };
@@ -5393,7 +5478,7 @@ fn compensacion_en_el_control_simulada_con_la_tabla_de_radios() {
     assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
     let pieza = rect_en_sketch(&mut a, 10, 10, 110, 70);
     assert!(maquinar(&mut a, &[pieza], TipoExtrusion::Saliente, 18));
-    a.ejecutar(id::MAQUINA_FRESADORA);
+    a.ejecutar(id::MAQUINA_1);
     let g = a.gestor.as_ref().unwrap();
     let i = g.ops().iter().position(|o| o.op.tipo == TipoOperacion::ContornoExterior).unwrap();
     let t = g.ops()[i].op.herramienta;
@@ -5445,7 +5530,7 @@ fn chaflan_2d_sobre_la_pieza() {
     assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
     let pieza = rect_en_sketch(&mut a, 10, 10, 110, 70);
     assert!(maquinar(&mut a, &[pieza], TipoExtrusion::Saliente, 18));
-    a.ejecutar(id::MAQUINA_ROUTER);
+    a.ejecutar(id::MAQUINA_2);
     let g = a.gestor.as_ref().unwrap();
     let i = g.ops().iter().position(|o| o.op.tipo == TipoOperacion::ContornoExterior).unwrap();
     // Primero el contorno pasante, después el chaflán con la V de 90° sobre la misma pieza.
@@ -5493,7 +5578,7 @@ fn cajera_con_helice_un_sentido_y_sobremetal() {
     assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
     let r = rect_en_sketch(&mut a, 20, 20, 80, 60);
     assert!(maquinar(&mut a, &[r], TipoExtrusion::Corte, 6));
-    a.ejecutar(id::MAQUINA_ROUTER);
+    a.ejecutar(id::MAQUINA_2);
     let g = a.gestor.as_ref().unwrap();
     let i = g.ops().iter().position(|o| o.op.tipo == TipoOperacion::Vaciado).expect("el rebaje es una cajera");
     a.gestor.as_mut().unwrap().op_mut(i).unwrap().op.cajera = cam_biblioteca::proceso::ParamCajera {
@@ -5538,7 +5623,7 @@ fn cajera_en_espiral_con_isla_verificada() {
     assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
     let isla = circulo_en_sketch(&mut a, 50, 35, 15);
     assert!(maquinar(&mut a, &[isla], TipoExtrusion::Saliente, 5));
-    a.ejecutar(id::MAQUINA_ROUTER);
+    a.ejecutar(id::MAQUINA_2);
     let g = a.gestor.as_ref().unwrap();
     let i = g.ops().iter().position(|o| o.op.tipo == TipoOperacion::Vaciado).expect("el relieve es una cajera");
     {
@@ -5578,7 +5663,7 @@ fn cajera_dinamica_con_isla_verificada() {
     assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
     let isla = circulo_en_sketch(&mut a, 50, 35, 15);
     assert!(maquinar(&mut a, &[isla], TipoExtrusion::Saliente, 5));
-    a.ejecutar(id::MAQUINA_ROUTER);
+    a.ejecutar(id::MAQUINA_2);
     let g = a.gestor.as_ref().unwrap();
     let i = g.ops().iter().position(|o| o.op.tipo == TipoOperacion::Vaciado).expect("el relieve es una cajera");
     {
@@ -5633,7 +5718,7 @@ fn planeado_de_la_cara_de_arriba() {
     a.ejecutar(id::PLANEADO);
     assert!(a.texto_modal().unwrap().contains("Máquina"));
     a.modal = Modal::Ninguno;
-    a.ejecutar(id::MAQUINA_ROUTER);
+    a.ejecutar(id::MAQUINA_2);
     a.ejecutar(id::PLANEADO);
     let g = a.gestor.as_ref().unwrap();
     assert_eq!(g.ops()[0].op.tipo, TipoOperacion::Planeado, "el planeado va primero");
@@ -5675,7 +5760,7 @@ fn planeado_con_sobreespesor() {
     assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
     let r = rect_en_sketch(&mut a, 30, 20, 90, 60);
     assert!(maquinar(&mut a, &[r], TipoExtrusion::Corte, 5));
-    a.ejecutar(id::MAQUINA_ROUTER);
+    a.ejecutar(id::MAQUINA_2);
     // El material sobra 1,5 mm arriba de la pieza: sin planeado, eso queda (se ve en azul) y
     // los rápidos al plano de avance (1 mm sobre la pieza) entran en él: choques de verdad.
     a.gestor.as_mut().unwrap().stock.sobreespesor = Q64::de_fraccion(3, 2);
@@ -5727,7 +5812,7 @@ fn remecanizado_limpia_los_rincones_en_la_pieza() {
     assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
     let r = rect_en_sketch(&mut a, 20, 20, 80, 60);
     assert!(maquinar(&mut a, &[r], TipoExtrusion::Corte, 4));
-    a.ejecutar(id::MAQUINA_ROUTER);
+    a.ejecutar(id::MAQUINA_2);
     let g = a.gestor.as_ref().unwrap();
     let i = g.ops().iter().position(|o| o.op.tipo == TipoOperacion::Vaciado).unwrap();
     // Con la fresa de 6 sola, el rincón queda (radio 3).
@@ -5785,7 +5870,7 @@ fn fresado_circular_helicoidal_y_rosca_en_un_agujero_del_trabajo() {
     // Un agujero Ø30 de 8 de hondo.
     let ag = circulo_en_sketch(&mut a, 60, 40, 15);
     assert!(maquinar(&mut a, &[ag], TipoExtrusion::Corte, 8));
-    a.ejecutar(id::MAQUINA_ROUTER);
+    a.ejecutar(id::MAQUINA_2);
     let i = 0;
     let previo = a.gestor.as_ref().unwrap().ops()[i].op.tipo;
     // Elegido a mano: fresado circular (por el diálogo).
@@ -6263,7 +6348,7 @@ fn la_vista_previa_muestra_el_recorrido_sin_ensuciar() {
     assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
     let r = rect_en_sketch(&mut a, 20, 20, 60, 50);
     assert!(maquinar(&mut a, &[r], TipoExtrusion::Corte, 5));
-    a.ejecutar(id::MAQUINA_FRESADORA);
+    a.ejecutar(id::MAQUINA_1);
     a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
     a.modal = Modal::Ninguno;
     let programa = a.editor.texto().to_vec();
@@ -6315,7 +6400,7 @@ fn la_vista_previa_de_agujeros_elegidos() {
     assert!(maquinar(&mut a, &hondos, TipoExtrusion::Corte, 12));
     elegir_herramienta(&mut a, &hondos, "T4 Broca 5");
     tecla(&mut a, codigo::ENTER);
-    a.ejecutar(id::MAQUINA_ROUTER);
+    a.ejecutar(id::MAQUINA_2);
     a.modal = Modal::Ninguno;
     a.fijar_modo(Modo::Diseno);
     {
@@ -6358,7 +6443,7 @@ fn el_texto_en_el_programa_va_antes_y_despues_de_la_operacion() {
     assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
     let r = rect_en_sketch(&mut a, 20, 20, 60, 50);
     assert!(maquinar(&mut a, &[r], TipoExtrusion::Corte, 5));
-    a.ejecutar(id::MAQUINA_FRESADORA);
+    a.ejecutar(id::MAQUINA_1);
     a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
     a.modal = Modal::Ninguno;
     assert!(!a.sucias()[0]);
@@ -6403,7 +6488,7 @@ fn el_punto_de_referencia_lleva_la_herramienta_antes_y_despues() {
     assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
     let r = rect_en_sketch(&mut a, 20, 20, 60, 50);
     assert!(maquinar(&mut a, &[r], TipoExtrusion::Corte, 5));
-    a.ejecutar(id::MAQUINA_FRESADORA);
+    a.ejecutar(id::MAQUINA_1);
     a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
     a.modal = Modal::Ninguno;
     let sin = String::from_utf8_lossy(a.editor.texto()).into_owned();
@@ -6447,7 +6532,7 @@ fn el_punto_de_referencia_sigue_al_cero_de_pieza() {
     assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
     let r = rect_en_sketch(&mut a, 20, 20, 60, 50);
     assert!(maquinar(&mut a, &[r], TipoExtrusion::Corte, 5));
-    a.ejecutar(id::MAQUINA_FRESADORA);
+    a.ejecutar(id::MAQUINA_1);
     a.gestor.as_mut().unwrap().op_mut(0).unwrap().op.referencia.entrada = Some(Punto2::new(Q64::CERO, Q64::CERO));
     a.gestor.as_mut().unwrap().stock.origen = cam_biblioteca::proceso::Origen::Centro;
     a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
@@ -7084,7 +7169,7 @@ fn manual_la_tapa_de_punta_a_punta() {
     assert!(maquinar(&mut a, &[pieza], TipoExtrusion::Saliente, 18), "{}", a.diseno.aviso());
     tecla(&mut a, codigo::ESC);
     // Máquina → Fresadora: una operación por maquinado.
-    a.ejecutar(id::MAQUINA_FRESADORA);
+    a.ejecutar(id::MAQUINA_1);
     let n = a.gestor.as_ref().unwrap().ops().len();
     let titulos: Vec<String> = (0..n).map(|i| a.gestor.as_ref().unwrap().titulo(i).como_str().to_string()).collect();
     eprintln!("operaciones: {titulos:#?}");

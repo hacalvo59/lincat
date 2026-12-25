@@ -34,10 +34,12 @@ pub struct Orden {
     pub icono: Ico,
     pub ver: &'static str,
     pub raya: bool,
+    /// El texto de la app que se muestra en vez de `texto`, si lo da ("" = el suyo).
+    pub texto_de: &'static str,
 }
 
 const fn o(texto: &'static str, funcion: &'static str, cmd: Comando, icono: Ico) -> Orden {
-    Orden { texto, funcion, cmd, icono, ver: "", raya: false }
+    Orden { texto, funcion, cmd, icono, ver: "", raya: false, texto_de: "" }
 }
 
 impl Orden {
@@ -47,6 +49,10 @@ impl Orden {
     }
     const fn ver(mut self, condicion: &'static str) -> Orden {
         self.ver = condicion;
+        self
+    }
+    const fn texto_de(mut self, texto_de_la_app: &'static str) -> Orden {
+        self.texto_de = texto_de_la_app;
         self
     }
 }
@@ -93,11 +99,15 @@ pub mod c {
     pub const UN_TEXTO: u32 = 37;
     /// La caja del botón «Línea» de la cinta (solo la abre ese botón).
     pub const CINTA_LINEA: u32 = 38;
+    /// La caja del botón «Máquina» de la cinta, y si el taller tiene una segunda, una tercera
+    /// y una cuarta máquina.
+    pub const CINTA_MAQUINA: u32 = 39;
+    pub const HAY_MAQUINA_2: u32 = 40;
 }
 
 /// Los nombres de las condiciones (bit n = la n).
-pub const CONDICIONES: [&str; 39] = [
-    "en_vista", "en_editor", "en_comando", "cara_con_bloque", "cara_de_sketch", "cara_del_bloque", "arista_con_bloque", "trabajo", "sel_3d", "cara_plana", "dos_cuerpos", "hay_arista", "pieza_3d", "hay_ocultos", "croquis", "con_bloque", "bloque_y_contorno", "sin_bloque_y_contorno", "cotas", "una_sola", "elementos", "rel_0", "rel_1", "rel_2", "rel_3", "rel_4", "rel_5", "rel_6", "rel_7", "rel_8", "rel_9", "fijar_varios", "esquinas", "contorno_con_bloque", "contorno_sin_bloque", "solo_entidades", "hay_figuras", "un_texto", "cinta_linea",
+pub const CONDICIONES: [&str; 43] = [
+    "en_vista", "en_editor", "en_comando", "cara_con_bloque", "cara_de_sketch", "cara_del_bloque", "arista_con_bloque", "trabajo", "sel_3d", "cara_plana", "dos_cuerpos", "hay_arista", "pieza_3d", "hay_ocultos", "croquis", "con_bloque", "bloque_y_contorno", "sin_bloque_y_contorno", "cotas", "una_sola", "elementos", "rel_0", "rel_1", "rel_2", "rel_3", "rel_4", "rel_5", "rel_6", "rel_7", "rel_8", "rel_9", "fijar_varios", "esquinas", "contorno_con_bloque", "contorno_sin_bloque", "solo_entidades", "hay_figuras", "un_texto", "cinta_linea", "cinta_maquina", "hay_maquina_2", "hay_maquina_3", "hay_maquina_4",
 ];
 
 use Comando::{App, Diseno as D};
@@ -124,6 +134,17 @@ const fn rel(texto: &'static str, funcion: &'static str, a: Accion, icono: Ico, 
 
 /// Los menús del CAM, en el orden de la tabla.
 pub const MENUS: &[Menu] = &[
+    Menu {
+        nombre: "Máquina",
+        si: "cinta_maquina",
+        ordenes: &[
+            // El texto es el nombre de la máquina en el taller (lo da el CAM).
+            o("Máquina 1", "maquina_1", App(id::MAQUINA_1), ic::MAQUINA).texto_de("maquina_1"),
+            o("Máquina 2", "maquina_2", App(id::MAQUINA_2), ic::MAQUINA).texto_de("maquina_2").ver("hay_maquina_2"),
+            o("Máquina 3", "maquina_3", App(id::MAQUINA_3), ic::MAQUINA).texto_de("maquina_3").ver("hay_maquina_3"),
+            o("Máquina 4", "maquina_4", App(id::MAQUINA_4), ic::MAQUINA).texto_de("maquina_4").ver("hay_maquina_4"),
+        ],
+    },
     Menu {
         nombre: "Línea",
         si: "cinta_linea",
@@ -338,8 +359,8 @@ const FUNCIONES: [&str; O] = {
 
 /// Donde se declaran: una pantalla cualquiera; al abrir, la de verdad.
 const PANTALLA: [Q64; 4] = [Q64(0), Q64(0), Q64(1280 << 64), Q64(800 << 64)];
-/// El texto de la app que es el título de los menús.
-const TEXTOS: [&str; 1] = ["elegido"];
+/// Los textos de la app: el título de los menús y los nombres de las máquinas del taller.
+const TEXTOS: [&str; 5] = ["elegido", "maquina_1", "maquina_2", "maquina_3", "maquina_4"];
 
 /// La tabla de los menús del CAM.
 pub static TABLA: Relaciones<N, O> = {
@@ -360,6 +381,9 @@ pub static TABLA: Relaciones<N, O> = {
             }
             if x.raya {
                 op = op.raya();
+            }
+            if !x.texto_de.is_empty() {
+                op = op.texto_de(x.texto_de);
             }
             declarar(r.opcion(op));
             k += 1;
@@ -385,6 +409,8 @@ pub struct MenuContextual {
     d: Director<'static, [TensorWidget; N], N, O>,
     condiciones: u128,
     titulo: TextoFijo<48>,
+    /// Los nombres de las máquinas del taller (los textos de la caja «Máquina»).
+    maquinas: [TextoFijo<48>; 4],
     pantalla: Rect,
 }
 
@@ -411,6 +437,11 @@ pub fn ordenes_con(condiciones: u128, mut f: impl FnMut(&Orden)) {
     }
 }
 
+/// Los textos de la app, en el orden de [`TEXTOS`]: el título y los nombres de las máquinas.
+fn textos_de<'a>(titulo: &'a TextoFijo<48>, maquinas: &'a [TextoFijo<48>; 4]) -> [&'a str; 5] {
+    [titulo.como_str(), maquinas[0].como_str(), maquinas[1].como_str(), maquinas[2].como_str(), maquinas[3].como_str()]
+}
+
 /// La orden `k` del menú `e`.
 fn orden(e: u8, k: usize) -> Option<&'static Orden> {
     MENUS.get(e as usize)?.ordenes.get(k)
@@ -429,7 +460,22 @@ impl MenuContextual {
                 panic!("el menú contextual del CAM no se pudo cargar: {t}")
             }
         };
-        Self { d, condiciones: 0, titulo: TextoFijo::vacio(), pantalla: Rect::new(0, 0, 1280, 800) }
+        let maquinas = [TextoFijo::de("Fresadora"), TextoFijo::de("Router"), TextoFijo::vacio(), TextoFijo::vacio()];
+        Self { d, condiciones: 0, titulo: TextoFijo::vacio(), maquinas, pantalla: Rect::new(0, 0, 1280, 800) }
+    }
+
+    /// Los textos de la app, en el orden de [`TEXTOS`].
+    fn textos(&self) -> [&str; 5] {
+        textos_de(&self.titulo, &self.maquinas)
+    }
+
+    /// Los nombres de las máquinas del taller, en su orden (las que pasen de cuatro no entran:
+    /// el taller no tiene más). Se miden al abrir la caja.
+    pub fn poner_maquinas<'n>(&mut self, nombres: impl Iterator<Item = &'n str>) {
+        self.maquinas = [TextoFijo::vacio(); 4];
+        for (m, n) in self.maquinas.iter_mut().zip(nombres) {
+            *m = TextoFijo::de(n);
+        }
     }
 
     /// ¿Está a la vista?
@@ -468,7 +514,7 @@ impl MenuContextual {
             self.pantalla = pantalla;
         }
         self.titulo = TextoFijo::de(titulo);
-        if self.d.poner_textos(&[self.titulo.como_str()]).is_err() {
+        if self.d.poner_textos(&textos_de(&self.titulo, &self.maquinas)).is_err() {
             return Llamado::NoEntra;
         }
         self.condiciones = condiciones;
@@ -505,7 +551,8 @@ impl MenuContextual {
     fn renglon_de(&self, texto: &str) -> Option<(u8, usize)> {
         let e = self.abierto()?;
         let n = self.d.tensor(e)?.entero(rustgraph_logica::tensor::c0::RENGLONES).max(0) as usize;
-        (0..n).find(|&k| self.d.opcion_de(e, k).and_then(|o| orden(e, o)).is_some_and(|x| x.texto == texto)).map(|k| (e, k))
+        let textos = self.textos();
+        (0..n).find(|&k| self.d.renglon(e, k, &textos).is_some_and(|r| r.texto == texto)).map(|k| (e, k))
     }
 
     /// ¿Tiene a la vista una orden con ese texto?
@@ -528,7 +575,7 @@ impl MenuContextual {
     /// Dibuja el que está a la vista, encima de lo demás.
     pub fn dibujar(&self, s: &Surface, p: &Paleta) {
         if let Some(e) = self.abierto() {
-            rustgraph_interfaz::capas::dibujar_contextual(s, p, &self.d, e, &[self.titulo.como_str()], &Dibujos);
+            rustgraph_interfaz::capas::dibujar_contextual(s, p, &self.d, e, &self.textos(), &Dibujos);
         }
     }
 

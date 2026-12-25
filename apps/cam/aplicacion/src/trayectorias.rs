@@ -448,7 +448,7 @@ impl<'a> PanelTrayectorias<'a> {
                 }
                 Fila::Propiedades => {
                     t.agregar("Propiedades - ");
-                    t.agregar(g.maquina.nombre());
+                    t.agregar(g.nombre_maquina.como_str());
                     p.texto
                 }
                 Fila::Seccion(sec) => {

@@ -666,7 +666,7 @@ fn main() {
     guardar("7b_cubo_arriba.png", &s);
     // 8. Propiedades del grupo de máquina, en la pestaña Stock.
     app.evento(&Evento::TeclaPresionada(1)); // Esc: cierra el cubo
-    app.ejecutar(id::MAQUINA_FRESADORA);
+    app.ejecutar(id::MAQUINA_1);
     app.abrir_propiedades_grupo(2);
     app.evento(&Evento::MouseMove(Point2D::new(700, 650)));
     app.dibujar(&s, 0);

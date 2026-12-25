@@ -160,6 +160,10 @@ pub const AVISOS_AL: usize = rustgraph_catalogo::aviso::N as usize - 2;
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Opcion {
     pub texto: &'static str,
+    /// O, en lugar del texto, un texto de la app que cambia (el nombre de una máquina del
+    /// taller): su nombre. `texto` queda como el que se ve si la app no dice nada. Desde la
+    /// versión 27.
+    pub texto_de: &'static str,
     /// El atajo, a la derecha y apagado ("" si no tiene).
     pub atajo: &'static str,
     /// O, en lugar del atajo, un texto de la app que cambia (el modelo elegido): su nombre.
@@ -196,7 +200,7 @@ impl EnLugar {
 impl Opcion {
     /// Una opción con su texto y adónde lleva; lo demás, nada.
     pub const fn nueva(texto: &'static str, destino: &'static str) -> Opcion {
-        Opcion { texto, atajo: "", atajo_de: "", si: "", destino, en_lugar: EnLugar::NINGUNA, raya: false, ver: "", valor_de: "" }
+        Opcion { texto, texto_de: "", atajo: "", atajo_de: "", si: "", destino, en_lugar: EnLugar::NINGUNA, raya: false, ver: "", valor_de: "" }
     }
 
     /// Una porción de la dona: su nombre y el número de la app que dice cuánto vale:
@@ -212,6 +216,13 @@ impl Opcion {
 
     pub const fn atajo_de(mut self, texto_de_la_app: &'static str) -> Opcion {
         self.atajo_de = texto_de_la_app;
+        self
+    }
+
+    /// El texto del renglón lo da la app: `Opcion::nueva("Máquina 1", "maquina_1").texto_de("maquina_1")`.
+    /// Desde la versión 27.
+    pub const fn texto_de(mut self, texto_de_la_app: &'static str) -> Opcion {
+        self.texto_de = texto_de_la_app;
         self
     }
 

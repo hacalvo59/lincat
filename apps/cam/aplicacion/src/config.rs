@@ -94,6 +94,9 @@ pub struct Config {
     /// Archivo de la biblioteca de herramientas (clave `herramientas`; si no
     /// está, `main` usa `herramientas.conf` junto a cam.conf).
     pub ruta_herramientas: TextoFijo<256>,
+    /// Archivo de las máquinas del taller (clave `maquinas`; si no está, `main` usa
+    /// `maquinas.conf` junto a cam.conf; sin archivo, las de fábrica).
+    pub ruta_maquinas: TextoFijo<256>,
     /// Dónde se guarda el lugar de los paneles. No se lee de cam.conf: `main`
     /// pone `paneles.conf` junto a él (vacío = no se guarda).
     pub ruta_paneles: TextoFijo<256>,
@@ -116,7 +119,7 @@ impl Config {
         if inicio.esta_vacio() {
             return;
         }
-        for t in [&mut self.carpeta, &mut self.usb, &mut self.ruta_herramientas] {
+        for t in [&mut self.carpeta, &mut self.usb, &mut self.ruta_herramientas, &mut self.ruta_maquinas] {
             let b = t.como_bytes();
             if b != b"~" && !b.starts_with(b"~/") {
                 continue;
@@ -152,6 +155,7 @@ impl Default for Config {
             usb: TextoFijo::de("/media"),
             inicio: TextoFijo::vacio(),
             ruta_herramientas: TextoFijo::vacio(),
+            ruta_maquinas: TextoFijo::vacio(),
             ruta_paneles: TextoFijo::vacio(),
             red_ip: None,
             red_puerto: 23,
@@ -221,6 +225,7 @@ fn aplicar(c: &mut Config, clave: &str, v: &str) -> bool {
         "carpeta" => c.carpeta = TextoFijo::de(v),
         "usb" => c.usb = TextoFijo::de(v),
         "herramientas" => c.ruta_herramientas = TextoFijo::de(v),
+        "maquinas" => c.ruta_maquinas = TextoFijo::de(v),
         "red.ip" => return kernel::leer_ipv4(v.as_bytes()).map(|ip| c.red_ip = Some(ip)).is_some(),
         "red.puerto" => return entero(v).filter(|p| (1..=65535).contains(p)).map(|p| c.red_puerto = p as u16).is_some(),
         "corte.diametro" => return q(&mut c.corte.diametro),

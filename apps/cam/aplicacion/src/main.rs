@@ -208,6 +208,13 @@ fn run() -> i32 {
             cfg.ruta_herramientas = config::TextoFijo::de(core::str::from_utf8(r.como_bytes()).unwrap_or(""));
         }
     }
+    // Las máquinas del taller: las de cam.conf o maquinas.conf junto a él.
+    if cfg.ruta_maquinas.esta_vacio() {
+        let mut r = carpeta_cfg.clone();
+        if r.unir(b"maquinas.conf").is_ok() {
+            cfg.ruta_maquinas = config::TextoFijo::de(core::str::from_utf8(r.como_bytes()).unwrap_or(""));
+        }
+    }
 
     // Lugar de los paneles: paneles.conf junto a cam.conf.
     {
@@ -285,12 +292,17 @@ fn run() -> i32 {
     };
 
     let ruta_herr = Ruta::de(cfg.ruta_herramientas.como_bytes()).unwrap_or(Ruta::vacia());
+    let ruta_maq = Ruta::de(cfg.ruta_maquinas.como_bytes()).unwrap_or(Ruta::vacia());
     let mut app = App::nueva(w, h, cfg, memoria, logo, k::monotonic_ns());
     {
         let mut buf = [0u8; 128 * 1024];
         match k::leer_archivo(ruta_herr.con_cero(), &mut buf) {
             Ok(n) => app.cargar_herramientas(Some(&buf[..n])),
             Err(_) => app.cargar_herramientas(None),
+        }
+        match k::leer_archivo(ruta_maq.con_cero(), &mut buf) {
+            Ok(n) => app.cargar_maquinas(Some(&buf[..n])),
+            Err(_) => app.cargar_maquinas(None),
         }
     }
     if let Ok(r) = Ruta::de(app.config.ruta_paneles.como_bytes()) {

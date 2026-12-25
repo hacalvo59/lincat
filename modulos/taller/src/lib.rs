@@ -3,9 +3,11 @@
 //!
 //! - `herramienta`: las herramientas de corte (registro fijo).
 //! - `biblioteca`: la biblioteca de herramientas del taller, con sus datos de corte.
-//! - `maquina`: la configuración de la máquina: ejes, cinemática, puestos de herramienta.
+//! - `maquina`: una máquina: clase, ejes y cinemática, puestos, grupos, zonas, qué caras alcanza.
+//! - `maquinas`: las máquinas del taller y su archivo (`maquinas.conf`).
 #![no_std]
 
 pub mod biblioteca;
 pub mod herramienta;
 pub mod maquina;
+pub mod maquinas;

@@ -194,8 +194,7 @@ const MAQUINA: &[Grupo] = &[
     Grupo {
         grande: true,
         botones: &[
-            b(c(id::MAQUINA_FRESADORA), "Fresadora", "Máquina: fresadora (crea el grupo de máquina)", ic::MAQUINA),
-            b(c(id::MAQUINA_ROUTER), "Router", "Máquina: router", ic::MAQUINA),
+            b(c(id::MENU_MAQUINA), "Máquina", "Elegir la máquina del taller (crea el grupo de máquina)", ic::MAQUINA),
         ],
     },
     Grupo {
