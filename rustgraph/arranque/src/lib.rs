@@ -123,7 +123,7 @@ pub fn arrancar_app<const R: usize, const O: usize>(
 ) -> i32 {
     match elegir_salida() {
         Salida::Wayland => en_ventana(relaciones, app),
-        Salida::X11 => match abrir_x11() {
+        Salida::X11 => match abrir_x11(se_acomoda(relaciones)) {
             Some(v) => en_x11(relaciones, app, v),
             // Sin X11 que sirva, la ventana de Wayland con el marco propio.
             None if hay_wayland() => en_ventana(relaciones, app),
@@ -173,10 +173,17 @@ fn hay_wayland() -> bool {
     rt::entorno(b"WAYLAND_DISPLAY").is_some_and(|n| !n.is_empty())
 }
 
-/// Abre la ventana en el X11 de `DISPLAY`, con la llave de `XAUTHORITY` (o `~/.Xauthority`).
-/// Si no se puede, lo dice.
+/// ¿La app se acomoda sola a cualquier tamaño? Sí, si su primer widget es un panel que reparte
+/// su espacio (`r.reparto`): entonces su ventana deja estirar, achicar y maximizar.
+pub fn se_acomoda<const R: usize, const O: usize>(relaciones: &Relaciones<R, O>) -> bool {
+    relaciones.fila(0).is_some_and(|f| f.reparto.is_some())
+}
+
+/// Abre la ventana en el X11 de `DISPLAY`, con la llave de `XAUTHORITY` (o `~/.Xauthority`):
+/// de tamaño libre si la app se acomoda sola (`libre`); si no, del tamaño de siempre. Si no se
+/// puede, lo dice.
 #[cfg(not(test))]
-fn abrir_x11() -> Option<x11::Ventana> {
+fn abrir_x11(libre: bool) -> Option<x11::Ventana> {
     use core::fmt::Write as _;
     let display = rt::entorno(b"DISPLAY").unwrap_or(b"");
     let mut ruta = [0u8; x11::MAX_RUTA];
@@ -187,7 +194,7 @@ fn abrir_x11() -> Option<x11::Ventana> {
     let llave = leer_llave_x11(numero);
     let mut titulo = [0u8; 64];
     let largo_titulo = titulo_del_programa(&mut titulo);
-    match x11::Ventana::abrir(&ruta[..largo], llave.as_ref(), x11::Clase::Principal { titulo: &titulo[..largo_titulo], fijo: true }, VENTANA.0, VENTANA.1) {
+    match x11::Ventana::abrir(&ruta[..largo], llave.as_ref(), x11::Clase::Principal { titulo: &titulo[..largo_titulo], fijo: !libre }, VENTANA.0, VENTANA.1) {
         Ok(v) => Some(v),
         Err(e) => {
             let _ = writeln!(kernel::Stderr, "rustgraph: no se pudo abrir la ventana: {e}");
@@ -216,10 +223,16 @@ fn en_x11<const R: usize, const O: usize>(relaciones: &'static Relaciones<R, O>,
     use core::fmt::Write as _;
     use kernel::Stderr;
 
-    let mut puerta = match preparar(relaciones, app, ventana.tamano()) {
+    let mut puerta = match preparar(relaciones, app, ventana.tamano(), ventana.capacidad()) {
         Ok(p) => p,
         Err(codigo) => return codigo,
     };
+    // Si la app se acomoda sola, la ventana no deja achicar más de lo que entra.
+    if let Some((w, h)) = puerta.minimo() {
+        if let Err(e) = ventana.poner_minimo(w, h) {
+            let _ = writeln!(Stderr, "rustgraph: no se pudo poner el tamaño mínimo: {e}");
+        }
+    }
     let inicio = kernel::monotonic_ns();
     let mut medidor = medidor_nuevo();
     // El escritorio puede pedir que se muestre de nuevo (se destapó): se dibuja aunque la app
@@ -237,6 +250,13 @@ fn en_x11<const R: usize, const O: usize>(relaciones: &'static Relaciones<R, O>,
         }
         if ventana.pidio_cerrar() {
             return salida::BIEN;
+        }
+        // El escritorio cambió el tamaño (solo con tamaño libre): se reparte de nuevo.
+        if let Some(tamano) = ventana.tomar_cambio() {
+            if let Err(e) = puerta.poner_tamano(tamano) {
+                decir_error_carga("lo de adentro no entra en la ventana", &e);
+            }
+            de_nuevo = true;
         }
         de_nuevo |= ventana.pide_dibujo();
         puerta.pasar(kernel::monotonic_ns() - inicio, app);
@@ -266,6 +286,18 @@ const VENTANA: (u32, u32) = (1280, 800);
 #[cfg(not(test))]
 const MAX_RUTA: usize = 107;
 
+/// Dice por la salida de errores un error de carga, con su explicación.
+#[cfg(not(test))]
+fn decir_error_carga(que: &str, e: &rustgraph_logica::ErrorCarga) {
+    use core::fmt::Write as _;
+    let mut buf = [0u8; rustgraph_logica::LARGO_MENSAJE];
+    let mensaje = match e.escribir(&mut buf) {
+        Ok(m) => m,
+        Err(cortado) => cortado,
+    };
+    let _ = writeln!(kernel::Stderr, "rustgraph: {que}: {mensaje}");
+}
+
 /// La app en toda la pantalla: la placa de video (DRM) y el ratón y el teclado (evdev).
 #[cfg(not(test))]
 fn en_pantalla<const R: usize, const O: usize>(relaciones: &'static Relaciones<R, O>, app: &mut impl App) -> i32 {
@@ -284,7 +316,7 @@ fn en_pantalla<const R: usize, const O: usize>(relaciones: &'static Relaciones<R
     let alto = pantalla.height();
 
     // 2 y 3. La memoria y los widgets.
-    let mut puerta = match preparar(relaciones, app, (ancho, alto)) {
+    let mut puerta = match preparar(relaciones, app, (ancho, alto), (ancho, alto)) {
         Ok(p) => p,
         Err(codigo) => return codigo,
     };
@@ -366,7 +398,7 @@ fn en_ventana<const R: usize, const O: usize>(relaciones: &'static Relaciones<R,
     let rect_app = Rect::new(m + c.x, m + c.y, c.w, c.h);
 
     // 2 y 3. La memoria y los widgets, del tamaño de lo de adentro del marco.
-    let mut puerta = match preparar(relaciones, app, VENTANA) {
+    let mut puerta = match preparar(relaciones, app, VENTANA, VENTANA) {
         Ok(p) => p,
         Err(codigo) => return codigo,
     };
@@ -444,6 +476,7 @@ fn preparar<const R: usize, const O: usize>(
     relaciones: &'static Relaciones<R, O>,
     app: &impl App,
     (ancho, alto): (u32, u32),
+    capacidad: (u32, u32),
 ) -> Result<Puerta<'static, R, O>, i32> {
     use core::fmt::Write as _;
     use kernel::Stderr;
@@ -473,10 +506,17 @@ fn preparar<const R: usize, const O: usize>(
             return Err(salida::NO_CARGO);
         }
     };
+    // La app que se acomoda sola se reparte en el tamaño de verdad (la tabla trae uno de
+    // ejemplo).
+    if let Err(e) = puerta.poner_tamano((ancho, alto)) {
+        decir_error_carga("lo de adentro no entra en la pantalla", &e);
+        return Err(salida::NO_CARGO);
+    }
 
     // El fondo con luz se pinta una sola vez en su propia memoria; después solo se copia.
     if app.luz().is_some() {
-        let pixeles = ancho as usize * alto as usize;
+        // Para lo más grande que pueda llegar a ser la ventana.
+        let pixeles = capacidad.0.max(ancho) as usize * capacidad.1.max(alto) as usize;
         let dado = match reservar::<u32>(pixeles) {
             Some(fondo) => puerta.dar_fondo(fondo),
             None => false,

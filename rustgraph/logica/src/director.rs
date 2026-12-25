@@ -716,6 +716,10 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         }
         t.poner_bits(c0::LOGICA, Clave::nueva(cat::LOGICA, nd.numero).bits() as u128);
         t.poner_bits(c0::ACOMODO, fila.acomodo.map_or(0, |a| a.bits()) | fila.reparto.map_or(0, |r| r.bits()));
+        if fila.widget == widget::PANEL && fila.variante == variante::VACIO {
+            // El panel vacío solo agrupa: queda su transformación (su lugar), sin nada que pintar.
+            t.poner_bits(c0::ACTIVAS, 1 << capa::TRANSFORMACION | if w.nace_vivo { VIVO } else { 0 });
+        }
         if w.valor != Valor::Sin {
             assert!(t.poner_rango(fila.min, fila.max, fila.valor), "Relaciones revisa el rango y el valor");
         }

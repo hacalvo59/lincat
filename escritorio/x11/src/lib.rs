@@ -282,6 +282,12 @@ impl Ventana {
     /// Le dice al escritorio lo más chica que puede quedar la ventana (de tamaño libre): el
     /// escritorio frena el borde ahí. Por ejemplo, lo que hace falta para que lo de adentro no
     /// se encime.
+    /// Lo más grande que puede llegar a ser la ventana (lo que entra en sus búferes): con tamaño
+    /// libre, la pantalla entera; con tamaño fijo, el suyo.
+    pub fn capacidad(&self) -> (u32, u32) {
+        self.capacidad
+    }
+
     pub fn poner_minimo(&mut self, ancho: u32, alto: u32) -> Result<(), Falla> {
         let (max_w, max_h) = self.capacidad;
         let (min_w, min_h) = (ancho.min(max_w), alto.min(max_h));

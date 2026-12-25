@@ -221,12 +221,14 @@ impl<'a, const R: usize, const O: usize> Puerta<'a, R, O> {
         })
     }
 
-    /// La memoria para el fondo iluminado: ancho × alto píxeles. Se pinta una sola vez, la
-    /// primera que se dibuja, y después solo se copia. Sin ella, el fondo con luz se pinta en
-    /// cada dibujo. Devuelve `false` (y no la usa) si no mide la pantalla.
+    /// La memoria para el fondo iluminado: al menos ancho × alto píxeles (con una ventana que
+    /// cambia de tamaño, lo más grande que pueda llegar a ser). Se pinta una sola vez, la
+    /// primera que se dibuja, y después solo se copia; si la ventana crece más allá de la
+    /// memoria, se pinta en cada dibujo. Devuelve `false` (y no la usa) si no alcanza para la
+    /// pantalla de ahora.
     pub fn dar_fondo(&mut self, memoria: &'a mut [u32]) -> bool {
         let (ancho, alto) = self.pantalla;
-        if memoria.len() != ancho as usize * alto as usize {
+        if memoria.len() < ancho as usize * alto as usize {
             return false;
         }
         self.fondo = Some(memoria);
@@ -279,6 +281,34 @@ impl<'a, const R: usize, const O: usize> Puerta<'a, R, O> {
     /// Los números de ahora.
     pub fn valores(&self) -> &Valores {
         &self.valores
+    }
+
+    /// La pantalla (o la ventana del escritorio) cambió de tamaño: si el primer widget es un
+    /// panel que reparte, se reparte de nuevo en el tamaño nuevo, y el fondo se vuelve a pintar.
+    /// Si lo de adentro no entra, lo dice y los widgets quedan donde estaban.
+    pub fn poner_tamano(&mut self, (ancho, alto): (u32, u32)) -> Result<(), ErrorCarga> {
+        self.pantalla = (ancho, alto);
+        self.fondo_listo = false;
+        self.redibujar = true;
+        self.director.poner_pantalla([q(ancho as i64), q(alto as i64)]);
+        if self.reparte() {
+            self.director.poner_lugar(0, [q(0), q(0), q(ancho as i64), q(alto as i64)])?;
+        }
+        Ok(())
+    }
+
+    /// ¿El primer widget es un panel que reparte su espacio? Entonces la app se acomoda sola a
+    /// cualquier tamaño de ventana.
+    pub fn reparte(&self) -> bool {
+        self.director.tensor(0).is_some_and(|t| rustgraph_logica::Reparto::de(t.bits(rustgraph_logica::tensor::c0::ACOMODO)).is_some())
+    }
+
+    /// Lo menos que puede medir la ventana para que entre todo, si la app se acomoda sola.
+    pub fn minimo(&self) -> Option<(u32, u32)> {
+        if !self.reparte() {
+            return None;
+        }
+        self.director.minimo(0).map(|(w, h)| (w.max(0) as u32, h.max(0) as u32))
     }
 
     /// El último texto que no entró en su caja, si hubo uno. Lo pregunta y lo olvida.
@@ -462,11 +492,11 @@ impl<'a, const R: usize, const O: usize> Puerta<'a, R, O> {
             return;
         };
         let (ancho, alto) = self.pantalla;
-        let Some(memoria) = self.fondo.as_deref_mut() else {
+        let Some(memoria) = self.fondo.as_deref_mut().filter(|m| m.len() >= ancho as usize * alto as usize) else {
             pintar_luz(lienzo, &luz, self.paleta.fondo, ancho, alto);
             return;
         };
-        // SAFETY: `memoria` mide ancho × alto (lo revisó `dar_fondo`) y vive tanto como la
+        // SAFETY: `memoria` mide al menos ancho × alto (se acaba de mirar) y vive tanto como la
         // puerta; la vista se usa solo acá.
         let fondo = unsafe { lienzo.mismo_formato(memoria.as_mut_ptr(), ancho, alto, ancho) };
         if !self.fondo_listo {

@@ -22,6 +22,10 @@
 
 use rustgraph_arranque::declarar;
 use rustgraph_arranque::q;
+use rustgraph_arranque::Acomodo;
+use rustgraph_arranque::Alinear;
+use rustgraph_arranque::Direccion;
+use rustgraph_arranque::Reparto;
 use rustgraph_arranque::variante;
 use rustgraph_arranque::widget;
 use rustgraph_arranque::App;
@@ -48,9 +52,22 @@ pub const SOMBRA_MAGENTA: Sombra = Sombra { color: 0xE0_40_FB, opacidad: 255, dx
 pub const LUZ: Luz = Luz { color: 0xFF_FF_FF, fuerza: 40, alcance: 1_500, desde: Esquina::ArribaIzquierda };
 pub const LUZ_PANEL: Luz = Luz { color: 0xFF_FF_FF, fuerza: 22, alcance: 420, desde: Esquina::AbajoDerecha };
 
-/// Un rectángulo en píxeles: x, y, ancho, alto.
-const fn en(x: i64, y: i64, ancho: i64, alto: i64) -> Lugar {
-    Lugar::En([q(x), q(y), q(ancho), q(alto)])
+/// Adentro del widget `de`, que reparte su espacio.
+const fn en(de: u8) -> Lugar {
+    Lugar::Dentro { de, ancho: Q64::CERO, alto: Q64::CERO }
+}
+
+/// Un panel que reparte en fila o en columna.
+const fn reparto(direccion: Direccion, separacion: u16, margen: u16) -> Reparto {
+    Reparto { direccion, pareja: false, separacion, margen }
+}
+
+/// Lo que se estira para los dos lados.
+const LLENA: Acomodo = Acomodo { estirar_ancho: true, estirar_alto: true, ..Acomodo::QUIETO };
+
+/// Quieto, con su mínimo.
+const fn quieto(ancho: u16, alto: u16) -> Acomodo {
+    Acomodo { minimo: (ancho, alto), ..Acomodo::QUIETO }
 }
 
 /// Cuántas articulaciones tiene el brazo.
@@ -65,64 +82,117 @@ pub const ARTICULACIONES: [(&str, &str, i64, i64); JUNTAS] = [
 ];
 
 /// Cuántos widgets tiene el robot.
-pub const WIDGETS: usize = 19;
+pub const WIDGETS: usize = 29;
 /// Cuántas opciones: las articulaciones del brazo.
 pub const OPCIONES: usize = JUNTAS;
 
-/// Los widgets del robot.
+/// Los widgets del robot. Todo va en filas y columnas que reparten su espacio: la ventana se
+/// puede estirar, achicar o maximizar, y en la pantalla entera llena la que haya.
+///
+/// ```text
+///  columna (todo)
+///  ├─ fila: título (se estira) · cartel del modo
+///  └─ fila (se estira)
+///     ├─ panel del brazo (se estira): el brazo
+///     └─ columna de 400 (se estira a lo alto)
+///        ├─ panel de las articulaciones (se estira): título, y una columna por cada una
+///        │  (nombre y jog), repartidas parejas a lo alto
+///        └─ panel del modo: título, y en fila el encendido y la columna de botones
+/// ```
 pub static ROBOT: Relaciones<WIDGETS, OPCIONES> = {
     let mut r = Relaciones::nueva();
 
+    // Todo: llena la ventana, sin dibujo propio (el fondo con luz es de la app).
+    let todo = declarar(r.agregar(widget::PANEL, "", Lugar::En([q(0), q(0), q(1280), q(800)]), ""));
+    declarar(r.variante(variante::VACIO));
+    declarar(r.reparto(reparto(Direccion::Columna, 16, 24)));
+
     // El título y el modo.
-    declarar(r.agregar(widget::ETIQUETA, "LINCAT · BRAZO ROBOT", en(40, 26, 500, 24), ""));
+    let cabecera = declarar(r.agregar(widget::PANEL, "", en(todo), ""));
+    declarar(r.variante(variante::VACIO));
+    declarar(r.reparto(reparto(Direccion::Fila, 16, 0)));
+    declarar(r.agregar(widget::ETIQUETA, "LINCAT · BRAZO ROBOT", en(cabecera), ""));
     declarar(r.variante(variante::NEGRITA));
-    declarar(r.agregar(widget::ETIQUETA, "", en(1060, 20, 180, 34), ""));
+    declarar(r.acomodo(Acomodo { estirar_ancho: true, alinear_alto: Alinear::Centro, ..Acomodo::QUIETO }));
+    declarar(r.agregar(widget::ETIQUETA, "", en(cabecera), ""));
     declarar(r.titulo_de("modo"));
     declarar(r.variante(variante::CARTEL));
+    declarar(r.acomodo(quieto(180, 34)));
+
+    let cuerpo = declarar(r.agregar(widget::PANEL, "", en(todo), ""));
+    declarar(r.variante(variante::VACIO));
+    declarar(r.reparto(reparto(Direccion::Fila, 30, 0)));
+    declarar(r.acomodo(LLENA));
 
     // ── El brazo ──
-    declarar(r.agregar(widget::PANEL, "", en(40, 76, 760, 700), ""));
+    let panel_brazo = declarar(r.agregar(widget::PANEL, "", en(cuerpo), ""));
     declarar(r.sombra(SOMBRA_MAGENTA));
     declarar(r.luz(LUZ_PANEL));
-    declarar(r.agregar(widget::BRAZO, "BRAZO", en(56, 92, 728, 668), ""));
+    declarar(r.reparto(reparto(Direccion::Columna, 0, 16)));
+    declarar(r.acomodo(LLENA));
+    declarar(r.agregar(widget::BRAZO, "BRAZO", en(panel_brazo), ""));
+    declarar(r.acomodo(LLENA));
     let mut k = 0;
     while k < JUNTAS {
         declarar(r.opcion(Opcion::parte(ARTICULACIONES[k].0, ARTICULACIONES[k].1)));
         k += 1;
     }
 
+    let derecha = declarar(r.agregar(widget::PANEL, "", en(cuerpo), ""));
+    declarar(r.variante(variante::VACIO));
+    declarar(r.reparto(reparto(Direccion::Columna, 24, 0)));
+    declarar(r.acomodo(Acomodo { estirar_alto: true, minimo: (400, 0), ..Acomodo::QUIETO }));
+
     // ── Las articulaciones: un jog por cada una ──
-    declarar(r.agregar(widget::PANEL, "", en(830, 76, 410, 440), ""));
+    let panel_juntas = declarar(r.agregar(widget::PANEL, "", en(derecha), ""));
     declarar(r.sombra(SOMBRA_MAGENTA));
     declarar(r.luz(LUZ_PANEL));
-    declarar(r.agregar(widget::ETIQUETA, "ARTICULACIONES", en(852, 94, 300, 20), ""));
+    declarar(r.reparto(reparto(Direccion::Columna, 6, 18)));
+    declarar(r.acomodo(LLENA));
+    declarar(r.agregar(widget::ETIQUETA, "ARTICULACIONES", en(panel_juntas), ""));
     declarar(r.variante(variante::TENUE));
     let mut k = 0;
     while k < JUNTAS {
         let (nombre, valor, min, max) = ARTICULACIONES[k];
-        let y = 130 + k as i64 * 94;
-        declarar(r.agregar(widget::ETIQUETA, nombre, en(852, y, 300, 20), ""));
-        declarar(r.agregar(widget::DESLIZADOR, "", en(852, y + 28, 368, 40), "jog"));
+        // Cada una en su columna, que se queda con su parte del alto y va al medio de ella.
+        let junta = declarar(r.agregar(widget::PANEL, "", en(panel_juntas), ""));
+        declarar(r.variante(variante::VACIO));
+        declarar(r.reparto(reparto(Direccion::Columna, 6, 0)));
+        declarar(r.acomodo(Acomodo { estirar_ancho: true, estirar_alto: true, alinear_alto: Alinear::Centro, ..Acomodo::QUIETO }));
+        declarar(r.agregar(widget::ETIQUETA, nombre, en(junta), ""));
+        declarar(r.agregar(widget::DESLIZADOR, "", en(junta), "jog"));
         declarar(r.variante(variante::JOG));
         declarar(r.rango(q(min), q(max)));
         declarar(r.valor(q(0)));
         declarar(r.valor_de(valor));
+        declarar(r.acomodo(Acomodo { estirar_ancho: true, minimo: (300, 40), ..Acomodo::QUIETO }));
         k += 1;
     }
 
     // ── El modo ──
-    declarar(r.agregar(widget::PANEL, "", en(830, 546, 410, 230), ""));
+    let panel_modo = declarar(r.agregar(widget::PANEL, "", en(derecha), ""));
     declarar(r.sombra(SOMBRA_MAGENTA));
     declarar(r.luz(LUZ_PANEL));
-    declarar(r.agregar(widget::ETIQUETA, "MODO", en(852, 564, 300, 20), ""));
+    declarar(r.reparto(reparto(Direccion::Columna, 6, 18)));
+    declarar(r.agregar(widget::ETIQUETA, "MODO", en(panel_modo), ""));
     declarar(r.variante(variante::TENUE));
-    declarar(r.agregar(widget::CASILLA, "Automático", en(860, 600, 120, 150), "auto"));
+    let mandos = declarar(r.agregar(widget::PANEL, "", en(panel_modo), ""));
+    declarar(r.variante(variante::VACIO));
+    declarar(r.reparto(reparto(Direccion::Fila, 24, 0)));
+    declarar(r.agregar(widget::CASILLA, "Automático", en(mandos), "auto"));
     declarar(r.variante(variante::ENCENDIDO));
     declarar(r.valor_de("auto"));
-    declarar(r.agregar(widget::BOTON, "A cero", en(1010, 618, 210, 44), "a_cero"));
+    declarar(r.acomodo(quieto(120, 150)));
+    let botones = declarar(r.agregar(widget::PANEL, "", en(mandos), ""));
+    declarar(r.variante(variante::VACIO));
+    declarar(r.reparto(Reparto { direccion: Direccion::Columna, pareja: false, separacion: 16, margen: 0 }));
+    declarar(r.acomodo(Acomodo { estirar_ancho: true, alinear_alto: Alinear::Centro, ..Acomodo::QUIETO }));
+    declarar(r.agregar(widget::BOTON, "A cero", en(botones), "a_cero"));
     declarar(r.pildora());
-    declarar(r.agregar(widget::BOTON, "Salir", en(1010, 682, 210, 44), "salir"));
+    declarar(r.acomodo(quieto(180, 44)));
+    declarar(r.agregar(widget::BOTON, "Salir", en(botones), "salir"));
     declarar(r.pildora());
+    declarar(r.acomodo(quieto(180, 44)));
 
     r
 };

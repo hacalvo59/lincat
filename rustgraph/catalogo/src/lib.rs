@@ -677,8 +677,11 @@ pub mod variante {
     /// número en una cajita a la izquierda y el mínimo y el máximo a los costados (desde la
     /// versión 25).
     pub const JOG: u8 = 16;
+    /// El panel sin dibujo: no pinta fondo, sombra ni borde; solo agrupa y reparte lo que lleva
+    /// adentro (el que llena la ventana y arma las filas y columnas; desde la versión 26).
+    pub const VACIO: u8 = 17;
     /// Cuántas hay.
-    pub const N: u8 = 17;
+    pub const N: u8 = 18;
 }
 
 /// Los nodos de lógica: qué funciones corren y en qué orden (en `rustgraph-logica`, `nodos`).
