@@ -26,6 +26,24 @@
 //! porta.diametro = 25      # opcional, el portaherramientas: los tres juntos
 //! porta.largo = 40
 //! porta.voladizo = 30      # lo que la herramienta sale del porta
+//! largo_total = 60         # opcional, el cuerpo: de la punta al final del vástago…
+//! vastago = 6              # …y el Ø del vástago (los dos juntos)
+//! helice = arriba 30       # opcional: arriba | abajo | compresion | recta, y su ángulo
+//! recubrimiento = tialn    # opcional: ninguno | tin | ticn | tialn | altin | dlc | diamante
+//! plaquitas = 4 redonda 45 # opcional: cuántas, redonda | cuadrada | triangular | rombica, ataque
+//! brida = 40               # opcional, la sierra: Ø de la brida que aprieta el disco
+//! ```
+//!
+//! Las herramientas especiales (moldureras, cola de milano, de perfil) llevan su perfil
+//! escrito, tramo por tramo desde la punta (ver [`crate::perfil`]); el diámetro y el largo de
+//! corte salen de él:
+//!
+//! ```text
+//! perfil.punta = 6,35                     # el radio en la punta
+//! tramo = rodamiento 5 6,35               # parte, largo en el eje, radio al final
+//! tramo = cuerpo 0 16                     # largo 0: un escalón
+//! tramo = filo 6 10 arco 6 concavo        # un arco: su radio, convexo | concavo
+//! tramo = vastago 32 4
 //! ```
 //!
 //! Con `vc` las rpm se calculan (rpm = vc · 1000 / (π · Ø)); con `fz`, el avance (avance =
@@ -36,11 +54,17 @@
 //! Registros fijos, Q64.64, sin alloc. Los decimales aceptan coma o punto.
 
 use crate::herramienta::{CorteLateral, Entrada, ErrorHerramienta, Herramienta, TipoHerramienta, TipoPunta};
+use crate::perfil::{
+    Cuerpo, ErrorPerfil, Forma, Helice, Perfil, Plaquitas, Recubrimiento, SentidoHelice, Tramo, FORMAS_PLAQUITA, PARTES, RECUBRIMIENTOS, SENTIDOS_HELICE,
+};
 use fijos::nombre::Nombre;
 use core::fmt;
 use motor::q64::Q64;
 
 pub const MAX_HERRAMIENTAS: usize = 64;
+/// Los perfiles escritos a mano (las herramientas especiales), como mucho. Viven en la
+/// biblioteca y cada ficha nombra el suyo por número: casi ninguna lo tiene.
+pub const MAX_PERFILES: usize = 16;
 
 /// Datos de corte recomendados para la herramienta.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,11 +152,37 @@ pub struct Ficha {
     pub comentario: Nombre,
     pub material: MaterialHerramienta,
     pub porta: Option<Porta>,
+    /// El largo total y el vástago (sin él, la herramienta es su filo nomás).
+    pub cuerpo: Option<Cuerpo>,
+    pub helice: Option<Helice>,
+    pub recubrimiento: Recubrimiento,
+    pub plaquitas: Option<Plaquitas>,
+    /// La sierra: el Ø de la brida que aprieta el disco (no puede bajar más que el disco menos
+    /// la brida).
+    pub brida: Option<Q64>,
+    /// El número de su perfil escrito en la biblioteca (las especiales, ver
+    /// [`Biblioteca::perfil_de`]). Sin él, el perfil sale de la ficha.
+    pub perfil_escrito: Option<u8>,
 }
 
 impl Ficha {
     pub fn nueva(numero_t: u32, herramienta: Herramienta) -> Self {
-        Self { numero_t, herramienta, corte: DatosCorte::default(), corrector_h: numero_t, corrector_d: numero_t, comentario: Nombre::nuevo(""), material: MaterialHerramienta::SinDato, porta: None }
+        Self {
+            numero_t,
+            herramienta,
+            corte: DatosCorte::default(),
+            corrector_h: numero_t,
+            corrector_d: numero_t,
+            comentario: Nombre::nuevo(""),
+            material: MaterialHerramienta::SinDato,
+            porta: None,
+            cuerpo: None,
+            helice: None,
+            recubrimiento: Recubrimiento::Ninguno,
+            plaquitas: None,
+            brida: None,
+            perfil_escrito: None,
+        }
     }
 
     /// La ficha con sus rpm y su avance puestos desde Vc y fz (si los tiene).
@@ -168,6 +218,31 @@ impl Ficha {
         if self.porta.is_some_and(|p| p.diametro <= Q64::CERO || p.largo <= Q64::CERO || p.voladizo <= Q64::CERO) {
             return Err(ErrorFicha::Porta);
         }
+        let h = &self.herramienta;
+        if self.cuerpo.is_some_and(|c| c.diametro_vastago <= Q64::CERO || c.largo_total <= h.longitud_corte) {
+            return Err(ErrorFicha::Cuerpo);
+        }
+        if self.helice.is_some_and(|x| x.angulo < Q64::CERO || x.angulo >= Q64::de_entero(90) || (x.sentido == SentidoHelice::Recta) != (x.angulo == Q64::CERO)) {
+            return Err(ErrorFicha::Helice);
+        }
+        if self.plaquitas.is_some_and(|x| x.cantidad == 0 || x.angulo_ataque <= Q64::CERO || x.angulo_ataque > Q64::de_entero(90)) {
+            return Err(ErrorFicha::Plaquitas);
+        }
+        if self.brida.is_some_and(|b| b <= Q64::CERO || b >= h.diametro) {
+            return Err(ErrorFicha::Brida);
+        }
+        Ok(())
+    }
+
+    /// ¿El perfil escrito `p` es el de esta herramienta (su diámetro y su largo de corte)?
+    pub fn validar_perfil(&self, p: &Perfil) -> Result<(), ErrorFicha> {
+        p.validar().map_err(ErrorFicha::Perfil)?;
+        let tol = Q64::de_fraccion(1, 1000);
+        let h = &self.herramienta;
+        let d = p.radio_mayor(crate::perfil::Parte::Filo).mul(Q64::de_entero(2));
+        if (d - h.diametro).abs() > tol || (p.largo_filo() - h.longitud_corte).abs() > tol {
+            return Err(ErrorFicha::PerfilDistinto);
+        }
         Ok(())
     }
 }
@@ -183,6 +258,13 @@ pub enum ErrorFicha {
     Vc,
     Fz,
     Porta,
+    Cuerpo,
+    Helice,
+    Plaquitas,
+    Brida,
+    Perfil(ErrorPerfil),
+    /// El diámetro o el largo de corte no son los del perfil escrito.
+    PerfilDistinto,
 }
 
 impl fmt::Display for ErrorFicha {
@@ -197,6 +279,12 @@ impl fmt::Display for ErrorFicha {
             ErrorFicha::Vc => write!(f, "la velocidad de corte debe ser mayor que cero"),
             ErrorFicha::Fz => write!(f, "el avance por filo debe ser mayor que cero"),
             ErrorFicha::Porta => write!(f, "el portaherramientas lleva diámetro, largo y voladizo, mayores que cero"),
+            ErrorFicha::Cuerpo => write!(f, "el cuerpo lleva el Ø del vástago y un largo total mayor que el largo de corte"),
+            ErrorFicha::Helice => write!(f, "la hélice va de 0 a menos de 90°, y solo la recta lleva 0°"),
+            ErrorFicha::Plaquitas => write!(f, "las plaquitas: al menos una, con un ángulo de ataque de más de 0 hasta 90°"),
+            ErrorFicha::Brida => write!(f, "la brida de la sierra es mayor que cero y menor que el disco"),
+            ErrorFicha::Perfil(e) => write!(f, "{e}"),
+            ErrorFicha::PerfilDistinto => write!(f, "el diámetro y el largo de corte tienen que ser los del perfil"),
         }
     }
 }
@@ -212,6 +300,10 @@ pub enum TipoErrorBiblioteca {
     FueraDeHerramienta,
     TRepetido(u32),
     Llena,
+    /// Más tramos de perfil de los que entran en una herramienta.
+    TramosDeMas,
+    /// Más perfiles escritos de los que entran en la biblioteca.
+    PerfilesLlenos,
     /// La herramienta quedó con datos inconsistentes.
     Ficha { t: u32, error: ErrorFicha },
 }
@@ -232,16 +324,20 @@ impl fmt::Display for ErrorBiblioteca {
             TipoErrorBiblioteca::FueraDeHerramienta => write!(f, "falta \"[T…]\" antes de los datos"),
             TipoErrorBiblioteca::TRepetido(t) => write!(f, "T{t} está repetida"),
             TipoErrorBiblioteca::Llena => write!(f, "más de {MAX_HERRAMIENTAS} herramientas"),
+            TipoErrorBiblioteca::PerfilesLlenos => write!(f, "la biblioteca admite hasta {MAX_PERFILES} perfiles escritos"),
+            TipoErrorBiblioteca::TramosDeMas => write!(f, "el perfil admite hasta {} tramos", crate::perfil::MAX_TRAMOS),
             TipoErrorBiblioteca::Ficha { t, error } => write!(f, "T{t}: {error}"),
         }
     }
 }
 
 /// Las herramientas del taller y cuál está montada.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Biblioteca {
     fichas: [Option<Ficha>; MAX_HERRAMIENTAS],
     n: usize,
+    /// Los perfiles escritos; cada ficha nombra el suyo por su lugar acá.
+    perfiles: [Option<Perfil>; MAX_PERFILES],
     /// Número T de la herramienta activa.
     pub activa: Option<u32>,
 }
@@ -258,7 +354,7 @@ fn q(v: i64) -> Q64 {
 
 impl Biblioteca {
     pub const fn vacia() -> Self {
-        Self { fichas: [None; MAX_HERRAMIENTAS], n: 0, activa: None }
+        Self { fichas: [None; MAX_HERRAMIENTAS], n: 0, perfiles: [None; MAX_PERFILES], activa: None }
     }
 
     /// Biblioteca inicial con herramientas típicas de router/fresadora.
@@ -332,6 +428,7 @@ impl Biblioteca {
     pub fn agregar(&mut self, f: Ficha) -> Result<(), TipoErrorBiblioteca> {
         let f = f.calculada();
         f.validar().map_err(|error| TipoErrorBiblioteca::Ficha { t: f.numero_t, error })?;
+        self.validar_su_perfil(&f)?;
         if self.buscar(f.numero_t).is_some() {
             return Err(TipoErrorBiblioteca::TRepetido(f.numero_t));
         }
@@ -348,6 +445,7 @@ impl Biblioteca {
     pub fn reemplazar(&mut self, t: u32, f: Ficha) -> Result<(), TipoErrorBiblioteca> {
         let f = f.calculada();
         f.validar().map_err(|error| TipoErrorBiblioteca::Ficha { t: f.numero_t, error })?;
+        self.validar_su_perfil(&f)?;
         if f.numero_t != t && self.buscar(f.numero_t).is_some() {
             return Err(TipoErrorBiblioteca::TRepetido(f.numero_t));
         }
@@ -362,13 +460,75 @@ impl Biblioteca {
 
     pub fn quitar(&mut self, t: u32) -> bool {
         let Some(i) = self.posicion(t) else { return false };
+        let perfil = self.en(i).and_then(|f| f.perfil_escrito);
         self.fichas.copy_within(i + 1..self.n, i);
         self.n -= 1;
         self.fichas[self.n] = None;
         if self.activa == Some(t) {
             self.activa = None;
         }
+        self.soltar_si_nadie(perfil);
         true
+    }
+
+    // ── Perfiles escritos ────────────────────────────────────────────
+
+    /// La media silueta de la herramienta de la ficha: la escrita, o la que sale de su punta,
+    /// su filo y su cuerpo.
+    pub fn perfil_de(&self, f: &Ficha) -> Perfil {
+        f.perfil_escrito
+            .and_then(|i| self.perfiles.get(i as usize).copied().flatten())
+            .unwrap_or_else(|| Perfil::de_herramienta(&f.herramienta, f.cuerpo))
+    }
+
+    /// Le escribe el perfil `p` a la herramienta `t`: su diámetro y su largo de corte pasan a
+    /// ser los del perfil. Si ya tenía uno, lo reemplaza; si no, toma un lugar libre.
+    pub fn poner_perfil(&mut self, t: u32, p: Perfil) -> Result<(), TipoErrorBiblioteca> {
+        let i = self.posicion(t).ok_or(TipoErrorBiblioteca::ValorInvalido)?;
+        let Some(mut f) = self.en(i).copied() else { return Err(TipoErrorBiblioteca::ValorInvalido) };
+        p.validar().map_err(|e| TipoErrorBiblioteca::Ficha { t, error: ErrorFicha::Perfil(e) })?;
+        f.herramienta.diametro = p.radio_mayor(crate::perfil::Parte::Filo).mul(Q64::de_entero(2));
+        f.herramienta.longitud_corte = p.largo_filo();
+        f.validar().map_err(|error| TipoErrorBiblioteca::Ficha { t, error })?;
+        // Su lugar, si no lo comparte con otra; si no, uno libre.
+        let propio = f.perfil_escrito.filter(|&k| self.iter().filter(|o| o.perfil_escrito == Some(k)).count() == 1);
+        let k = match propio {
+            Some(k) => k as usize,
+            None => self.perfiles.iter().position(|x| x.is_none()).ok_or(TipoErrorBiblioteca::PerfilesLlenos)?,
+        };
+        let antes = f.perfil_escrito;
+        self.perfiles[k] = Some(p);
+        f.perfil_escrito = Some(k as u8);
+        self.fichas[i] = Some(f.calculada());
+        if antes != Some(k as u8) {
+            self.soltar_si_nadie(antes);
+        }
+        Ok(())
+    }
+
+    /// Le saca el perfil escrito a la herramienta `t` (vuelve al que sale de su ficha).
+    pub fn quitar_perfil(&mut self, t: u32) {
+        let Some(i) = self.posicion(t) else { return };
+        let Some(mut f) = self.en(i).copied() else { return };
+        let antes = f.perfil_escrito.take();
+        self.fichas[i] = Some(f);
+        self.soltar_si_nadie(antes);
+    }
+
+    /// Libera el lugar del perfil `k` si ninguna ficha lo nombra.
+    fn soltar_si_nadie(&mut self, k: Option<u8>) {
+        if let Some(k) = k {
+            if !self.iter().any(|f| f.perfil_escrito == Some(k)) {
+                self.perfiles[k as usize] = None;
+            }
+        }
+    }
+
+    /// El perfil que nombra la ficha tiene que existir y ser el suyo.
+    fn validar_su_perfil(&self, f: &Ficha) -> Result<(), TipoErrorBiblioteca> {
+        let Some(k) = f.perfil_escrito else { return Ok(()) };
+        let p = self.perfiles.get(k as usize).copied().flatten().ok_or(TipoErrorBiblioteca::ValorInvalido)?;
+        f.validar_perfil(&p).map_err(|error| TipoErrorBiblioteca::Ficha { t: f.numero_t, error })
     }
 
     // ── Archivo ──────────────────────────────────────────────────────
@@ -377,11 +537,22 @@ impl Biblioteca {
     pub fn leer(texto: &[u8]) -> Result<Biblioteca, ErrorBiblioteca> {
         let mut b = Biblioteca::vacia();
         let texto = core::str::from_utf8(texto).map_err(|_| ErrorBiblioteca { linea: 1, tipo: TipoErrorBiblioteca::Sintaxis })?;
-        let mut actual: Option<(Ficha, u32)> = None; // (ficha en armado, línea del encabezado)
+        // La ficha en armado, la línea de su encabezado y su perfil escrito (si lo trae).
+        let mut actual: Option<(Ficha, u32, Option<Perfil>)> = None;
         let mut activa: Option<u32> = None;
-        let cerrar = |b: &mut Biblioteca, actual: &mut Option<(Ficha, u32)>| -> Result<(), ErrorBiblioteca> {
-            if let Some((f, linea)) = actual.take() {
+        let cerrar = |b: &mut Biblioteca, actual: &mut Option<(Ficha, u32, Option<Perfil>)>| -> Result<(), ErrorBiblioteca> {
+            if let Some((mut f, linea, perfil)) = actual.take() {
+                if let Some(p) = perfil {
+                    // Las medidas salen del perfil: primero se ponen, para que la ficha valga.
+                    f.herramienta.diametro = p.radio_mayor(crate::perfil::Parte::Filo).mul(Q64::de_entero(2));
+                    f.herramienta.longitud_corte = p.largo_filo();
+                    f.validar_perfil(&p).map_err(|error| ErrorBiblioteca { linea, tipo: TipoErrorBiblioteca::Ficha { t: f.numero_t, error } })?;
+                }
+                let t = f.numero_t;
                 b.agregar(f).map_err(|tipo| ErrorBiblioteca { linea, tipo })?;
+                if let Some(p) = perfil {
+                    b.poner_perfil(t, p).map_err(|tipo| ErrorBiblioteca { linea, tipo })?;
+                }
             }
             Ok(())
         };
@@ -396,7 +567,7 @@ impl Biblioteca {
                 cerrar(&mut b, &mut actual)?;
                 let t: u32 = t.trim().parse().map_err(|_| error(TipoErrorBiblioteca::ValorInvalido))?;
                 let base = Herramienta::nueva("", TipoHerramienta::Fresa, q(6), q(20), TipoPunta::Plana, CorteLateral::Si, Entrada::Directa);
-                actual = Some((Ficha::nueva(t, base), n));
+                actual = Some((Ficha::nueva(t, base), n, None));
                 continue;
             }
             let Some((clave, valor)) = linea.split_once('=') else { return Err(error(TipoErrorBiblioteca::Sintaxis)) };
@@ -405,8 +576,8 @@ impl Biblioteca {
                 activa = Some(valor.parse().map_err(|_| error(TipoErrorBiblioteca::ValorInvalido))?);
                 continue;
             }
-            let Some((f, _)) = actual.as_mut() else { return Err(error(TipoErrorBiblioteca::FueraDeHerramienta)) };
-            aplicar(f, clave, valor).map_err(error)?;
+            let Some((f, _, perfil)) = actual.as_mut() else { return Err(error(TipoErrorBiblioteca::FueraDeHerramienta)) };
+            aplicar(f, perfil, clave, valor).map_err(error)?;
         }
         cerrar(&mut b, &mut actual)?;
         b.activa = activa.filter(|t| b.buscar(*t).is_some());
@@ -509,6 +680,57 @@ impl Biblioteca {
                 l.par_q("porta.voladizo", p.voladizo);
                 emitir(&mut l);
             }
+            if let Some(c) = f.cuerpo {
+                l.par_q("largo_total", c.largo_total);
+                emitir(&mut l);
+                l.par_q("vastago", c.diametro_vastago);
+                emitir(&mut l);
+            }
+            if let Some(x) = f.helice {
+                l.push("helice = ");
+                l.push(SENTIDOS_HELICE.iter().find(|(s, _)| *s == x.sentido).map_or("recta", |(_, c)| c));
+                if x.sentido != SentidoHelice::Recta {
+                    l.push(" ");
+                    l.q(x.angulo);
+                }
+                emitir(&mut l);
+            }
+            if f.recubrimiento != Recubrimiento::Ninguno {
+                l.par("recubrimiento", f.recubrimiento.clave());
+                emitir(&mut l);
+            }
+            if let Some(x) = f.plaquitas {
+                l.push("plaquitas = ");
+                l.num(x.cantidad);
+                l.push(" ");
+                l.push(FORMAS_PLAQUITA.iter().find(|(s, _)| *s == x.forma).map_or("redonda", |(_, c)| c));
+                l.push(" ");
+                l.q(x.angulo_ataque);
+                emitir(&mut l);
+            }
+            if let Some(b) = f.brida {
+                l.par_q("brida", b);
+                emitir(&mut l);
+            }
+            if f.perfil_escrito.is_some() {
+                let p = self.perfil_de(f);
+                l.par_q("perfil.punta", p.radio_punta);
+                emitir(&mut l);
+                for t in p.tramos() {
+                    l.push("tramo = ");
+                    l.push(t.parte.clave());
+                    l.push(" ");
+                    l.q(t.largo);
+                    l.push(" ");
+                    l.q(t.radio);
+                    if let Forma::Arco { radio, convexo } = t.forma {
+                        l.push(" arco ");
+                        l.q(radio);
+                        l.push(if convexo { " convexo" } else { " concavo" });
+                    }
+                    emitir(&mut l);
+                }
+            }
         }
     }
 }
@@ -587,7 +809,7 @@ pub fn leer_decimal(v: &str) -> Option<Q64> {
     Q64::leer(&b[..v.len()])
 }
 
-fn aplicar(f: &mut Ficha, clave: &str, v: &str) -> Result<(), TipoErrorBiblioteca> {
+fn aplicar(f: &mut Ficha, perfil: &mut Option<Perfil>, clave: &str, v: &str) -> Result<(), TipoErrorBiblioteca> {
     let inval = TipoErrorBiblioteca::ValorInvalido;
     let dec = || leer_decimal(v).ok_or(inval);
     let entero = || v.parse::<u32>().map_err(|_| inval);
@@ -652,6 +874,63 @@ fn aplicar(f: &mut Ficha, clave: &str, v: &str) -> Result<(), TipoErrorBibliotec
                 "porta.largo" => p.largo = x,
                 _ => p.voladizo = x,
             }
+        }
+        "largo_total" | "vastago" => {
+            let x = dec()?;
+            let c = f.cuerpo.get_or_insert(Cuerpo { largo_total: Q64::CERO, diametro_vastago: Q64::CERO });
+            if clave == "largo_total" {
+                c.largo_total = x;
+            } else {
+                c.diametro_vastago = x;
+            }
+        }
+        "helice" => {
+            let mut p = v.split_whitespace();
+            let sentido = p.next().and_then(|s| SENTIDOS_HELICE.iter().find(|(_, c)| *c == s)).map(|(x, _)| *x).ok_or(inval)?;
+            let angulo = match p.next() {
+                Some(a) => leer_decimal(a).ok_or(inval)?,
+                None => Q64::CERO,
+            };
+            if p.next().is_some() {
+                return Err(inval);
+            }
+            f.helice = Some(Helice { sentido, angulo });
+        }
+        "recubrimiento" => f.recubrimiento = RECUBRIMIENTOS.iter().find(|(_, c)| *c == v).map(|(x, _)| *x).ok_or(inval)?,
+        "plaquitas" => {
+            let mut p = v.split_whitespace();
+            let cantidad = p.next().and_then(|x| x.parse::<u32>().ok()).ok_or(inval)?;
+            let forma = p.next().and_then(|s| FORMAS_PLAQUITA.iter().find(|(_, c)| *c == s)).map(|(x, _)| *x).ok_or(inval)?;
+            let angulo_ataque = p.next().and_then(leer_decimal).ok_or(inval)?;
+            if p.next().is_some() {
+                return Err(inval);
+            }
+            f.plaquitas = Some(Plaquitas { cantidad, forma, angulo_ataque });
+        }
+        "brida" => f.brida = Some(dec()?),
+        "perfil.punta" => perfil.get_or_insert(Perfil::vacio(Q64::CERO)).radio_punta = dec()?,
+        "tramo" => {
+            let mut p = v.split_whitespace();
+            let parte = p.next().and_then(|s| PARTES.iter().find(|(_, c)| *c == s)).map(|(x, _)| *x).ok_or(inval)?;
+            let largo = p.next().and_then(leer_decimal).ok_or(inval)?;
+            let radio = p.next().and_then(leer_decimal).ok_or(inval)?;
+            let forma = match p.next() {
+                None => Forma::Recta,
+                Some("arco") => {
+                    let r = p.next().and_then(leer_decimal).ok_or(inval)?;
+                    let convexo = match p.next() {
+                        Some("convexo") => true,
+                        Some("concavo" | "cóncavo") => false,
+                        _ => return Err(inval),
+                    };
+                    Forma::Arco { radio: r, convexo }
+                }
+                Some(_) => return Err(inval),
+            };
+            if p.next().is_some() {
+                return Err(inval);
+            }
+            perfil.get_or_insert(Perfil::vacio(Q64::CERO)).agregar(Tramo { parte, largo, radio, forma }).map_err(|_| TipoErrorBiblioteca::TramosDeMas)?;
         }
         _ => return Err(TipoErrorBiblioteca::ClaveDesconocida),
     }
@@ -809,6 +1088,97 @@ mod tests {
         assert_eq!(e.tipo, TipoErrorBiblioteca::Ficha { t: 1, error: ErrorFicha::Porta });
         let e = Biblioteca::leer(b"[T1]\nnombre = A\nmaterial = madera\n").unwrap_err();
         assert_eq!(e, ErrorBiblioteca { linea: 3, tipo: TipoErrorBiblioteca::ValorInvalido });
+    }
+
+    #[test]
+    fn el_cuerpo_la_helice_el_recubrimiento_y_las_plaquitas() {
+        let t = "[T1]\nnombre = Fresa 8\ndiametro = 8\nlargo_corte = 20\nlargo_total = 60\nvastago = 8\nhelice = compresion 30\nrecubrimiento = tialn\n\
+                 [T2]\nnombre = Planeadora 50\ndiametro = 50\nlargo_corte = 6\nplaquitas = 5 redonda 45\n\
+                 [T3]\nnombre = Sierra 200\ntipo = sierra\ndiametro = 200\nlargo_corte = 3,2\nfilos = 48\nbrida = 60\nhelice = recta\n";
+        let b = Biblioteca::leer(t.as_bytes()).unwrap();
+        let f = b.buscar(1).unwrap();
+        assert_eq!(f.cuerpo, Some(Cuerpo { largo_total: q(60), diametro_vastago: q(8) }));
+        assert_eq!(f.helice, Some(Helice { sentido: SentidoHelice::Compresion, angulo: q(30) }));
+        assert_eq!(f.recubrimiento, Recubrimiento::TiAlN);
+        assert_eq!(b.perfil_de(f).largo(), q(60), "el perfil sale de la ficha, con su cuerpo");
+        assert_eq!(b.buscar(2).unwrap().plaquitas, Some(Plaquitas { cantidad: 5, forma: crate::perfil::FormaPlaquita::Redonda, angulo_ataque: q(45) }));
+        let sierra = b.buscar(3).unwrap();
+        assert_eq!((sierra.brida, sierra.corte.filos, sierra.helice.unwrap().sentido), (Some(q(60)), 48, SentidoHelice::Recta));
+        let escrito = texto(&b);
+        assert!(escrito.contains("largo_total = 60\nvastago = 8\nhelice = compresion 30\nrecubrimiento = tialn\n"), "{escrito}");
+        assert_eq!(Biblioteca::leer(escrito.as_bytes()).unwrap(), b, "ida y vuelta");
+        let fabrica = texto(&Biblioteca::de_fabrica());
+        assert!(!fabrica.contains("helice") && !fabrica.contains("tramo"), "lo de antes no cambia: {fabrica}");
+        // Lo que no se puede, con su motivo.
+        for (malo, error) in [
+            ("largo_total = 10\nvastago = 6\n", ErrorFicha::Cuerpo),
+            ("largo_total = 60\n", ErrorFicha::Cuerpo),
+            ("helice = arriba 95\n", ErrorFicha::Helice),
+            ("helice = arriba\n", ErrorFicha::Helice),
+            ("plaquitas = 0 redonda 45\n", ErrorFicha::Plaquitas),
+            ("brida = 9\n", ErrorFicha::Brida),
+        ] {
+            let t = std::format!("[T1]\nnombre = A\ndiametro = 8\nlargo_corte = 20\n{malo}");
+            let e = Biblioteca::leer(t.as_bytes()).unwrap_err();
+            assert_eq!(e.tipo, TipoErrorBiblioteca::Ficha { t: 1, error }, "{malo}");
+        }
+        let e = Biblioteca::leer(b"[T1]\nnombre = A\nrecubrimiento = oro\n").unwrap_err();
+        assert_eq!(e, ErrorBiblioteca { linea: 3, tipo: TipoErrorBiblioteca::ValorInvalido });
+    }
+
+    #[test]
+    fn lo_que_ocupa() {
+        std::eprintln!("una ficha ocupa {} bytes; la biblioteca, {}", core::mem::size_of::<Ficha>(), core::mem::size_of::<Biblioteca>());
+    }
+
+    #[test]
+    fn la_moldurera_con_su_perfil_escrito() {
+        let t = "[T7]\nnombre = Media caña R6\ntipo = fresa\nperfil.punta = 6,35\n\
+                 tramo = rodamiento 5 6,35\ntramo = cuerpo 0 16\ntramo = filo 6 10 arco 6 concavo\ntramo = filo 2 10\n\
+                 tramo = cuerpo 0 4\ntramo = vastago 32 4\n";
+        let b = Biblioteca::leer(t.as_bytes()).unwrap();
+        let f = b.buscar(7).unwrap();
+        // El diámetro y el largo de corte salen del perfil.
+        assert_eq!((f.herramienta.diametro, f.herramienta.longitud_corte), (q(32), q(13)));
+        let p = b.perfil_de(f);
+        assert_eq!(p.tramos().len(), 6);
+        assert_eq!(p.largo(), q(45));
+        let escrito = texto(&b);
+        assert!(escrito.contains("perfil.punta = 6.35\ntramo = rodamiento 5 6.35\ntramo = cuerpo 0 16\ntramo = filo 6 10 arco 6 concavo\n"), "{escrito}");
+        assert_eq!(Biblioteca::leer(escrito.as_bytes()).unwrap(), b, "ida y vuelta");
+        // Editada a mano con otro diámetro: no es la del perfil, y no se acepta.
+        let mut otra = *f;
+        otra.herramienta.diametro = q(30);
+        let mut b2 = b.clone();
+        assert_eq!(b2.reemplazar(7, otra), Err(TipoErrorBiblioteca::Ficha { t: 7, error: ErrorFicha::PerfilDistinto }));
+        // Duplicada, las dos nombran el mismo perfil; borrar una no se lo saca a la otra.
+        let mut copia = *f;
+        copia.numero_t = 8;
+        b2.agregar(copia).unwrap();
+        assert!(b2.quitar(7));
+        assert_eq!(b2.perfil_de(b2.buscar(8).unwrap()).tramos().len(), 6, "sigue el de la otra");
+        // Sacarle el perfil: vuelve al que sale de la ficha, y el lugar queda libre.
+        b2.quitar_perfil(8);
+        assert_eq!(b2.perfil_de(b2.buscar(8).unwrap()).tramos().len(), 1, "una plana de su diámetro");
+        assert_eq!(b2.perfiles.iter().flatten().count(), 0);
+        // Los lugares se acaban.
+        let mut b3 = Biblioteca::vacia();
+        for t in 1..=MAX_PERFILES as u32 + 1 {
+            b3.agregar(Ficha::nueva(t, b.buscar(7).unwrap().herramienta)).unwrap();
+            let r = b3.poner_perfil(t, p);
+            assert_eq!(r.is_ok(), t as usize <= MAX_PERFILES, "T{t}");
+        }
+        // Un arco imposible, una parte que no existe, demasiados tramos.
+        let e = Biblioteca::leer(b"[T1]\nnombre = A\ntramo = filo 1 10 arco 2 convexo\n").unwrap_err();
+        assert_eq!(e.tipo, TipoErrorBiblioteca::Ficha { t: 1, error: ErrorFicha::Perfil(ErrorPerfil::ArcoImposible) });
+        let e = Biblioteca::leer(b"[T1]\nnombre = A\ntramo = mango 1 1\n").unwrap_err();
+        assert_eq!(e, ErrorBiblioteca { linea: 3, tipo: TipoErrorBiblioteca::ValorInvalido });
+        let mut t = std::string::String::from("[T1]\nnombre = A\n");
+        for _ in 0..13 {
+            t.push_str("tramo = filo 1 1\n");
+        }
+        let e = Biblioteca::leer(t.as_bytes()).unwrap_err();
+        assert_eq!(e, ErrorBiblioteca { linea: 15, tipo: TipoErrorBiblioteca::TramosDeMas });
     }
 
     #[test]

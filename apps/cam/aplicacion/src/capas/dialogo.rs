@@ -343,7 +343,7 @@ impl<'a> VentanaCapas<'a> {
     pub fn abrir(&mut self, lista: &ListaCapas, capas: &ListaFija<InfoCapa, MAX_CAPAS>, biblioteca: &Biblioteca, nombre_dibujo: &str) {
         self.lista = *lista;
         self.capas = *capas;
-        self.biblioteca = *biblioteca;
+        self.biblioteca.clone_from(biblioteca);
         self.titulo = TextoFijo::de("Capas del proceso · ");
         self.titulo.agregar(nombre_dibujo);
         self.elegida = 0;

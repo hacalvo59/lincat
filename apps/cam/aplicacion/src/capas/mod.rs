@@ -103,7 +103,7 @@ impl App<'_> {
         let capas = capas_del_dibujo(&self.dxf_elementos[..self.dxf_n_elementos], &self.dxf_puntos[..self.dxf_n_puntos]);
         self.capas_vigentes();
         let nombre: TextoFijo<80> = if self.dxf_ruta.como_bytes().is_empty() { TextoFijo::de("diseño sin guardar") } else { TextoFijo::de(nombre_de(self.dxf_ruta.como_bytes())) };
-        let (lista, biblioteca) = (self.lista_capas, self.biblioteca);
+        let (lista, biblioteca) = (self.lista_capas, &self.biblioteca);
         self.ventana_capas.abrir(&lista, &capas, &biblioteca, nombre.como_str());
         self.modal = Modal::Capas;
         self.sucio = true;
@@ -131,7 +131,7 @@ impl App<'_> {
         }
         // Las herramientas de las capas son las del setup del taller (la biblioteca de la app): el
         // CAM trabaja con la que se le asigna; el operador la deja o la cambia.
-        let biblioteca = self.biblioteca;
+        let biblioteca = &self.biblioteca;
         let (p, sin_ficha) = match self.lista_capas.a_proceso(&biblioteca) {
             Ok(x) => x,
             Err(e) => {
@@ -189,7 +189,7 @@ impl App<'_> {
     /// herramienta). Primero ensaya sin tocar el editor: si hay un error o no entra, avisa, deja el
     /// editor como estaba y devuelve `None`. Si sale, deja el programa a la vista para simular.
     pub(crate) fn volcar_g(&mut self, programa: &Programa) -> Option<Generado> {
-        let biblioteca = self.biblioteca;
+        let biblioteca = &self.biblioteca;
         let esp = self.cubos.as_mut()?;
         let mut cuenta = Contar(0);
         let r = match escribir_desde_croquis(esp, programa, &biblioteca, &mut cuenta) {

@@ -1944,7 +1944,7 @@ impl<'a> App<'a> {
             }
         };
         let radios = g.radios(&self.biblioteca, mascara).unwrap_or([Q64::CERO; cam_biblioteca::trayectoria::MAX_REGISTROS_D]);
-        let biblioteca = self.biblioteca;
+        let biblioteca = &self.biblioteca;
         let decimales = self.config.corte.decimales;
         let corrimiento = proceso.desplazamiento();
         // El relieve de la cara, si la operación es de relieve.
@@ -2026,7 +2026,7 @@ impl<'a> App<'a> {
     /// capa suelta (grabados, puntos) del proceso propuesto.
     fn sincronizar_gestor(&mut self) {
         let mut maq = [diseno::FuenteMaquinado { trama: None, hoja: 0, k: 0, capa: TextoFijo::vacio(), mecanizado: diseno::Mecanizado::Exterior, herr: 0, nombre: TextoFijo::vacio() }; diseno::MAX_FUENTES];
-        let biblioteca = self.biblioteca;
+        let biblioteca = &self.biblioteca;
         let n = match self.diseno.maquinados_2d(&mut maq) {
             Some(Ok(n)) => n,
             Some(Err(())) => return,
@@ -2096,7 +2096,7 @@ impl<'a> App<'a> {
         }
         self.proceso.material.espesor = plan.espesor;
         // El plan es todo fresado: la herramienta tiene que cortar de costado.
-        let biblioteca = self.biblioteca;
+        let biblioteca = &self.biblioteca;
         let fresa = |t: u32| biblioteca.buscar(t).is_some_and(|f| f.herramienta.corte_lateral == cam_biblioteca::herramienta::CorteLateral::Si);
         let herramienta = biblioteca.activa.filter(|&t| fresa(t)).or_else(|| biblioteca.iter().map(|f| f.numero_t).find(|&t| fresa(t))).unwrap_or(1);
         let broca = |t: u32| biblioteca.buscar(t).is_some_and(|f| f.herramienta.tipo == cam_biblioteca::herramienta::TipoHerramienta::Broca);
@@ -2550,7 +2550,7 @@ impl<'a> App<'a> {
         let capas = capas_del_dibujo(&self.dxf_elementos[..self.dxf_n_elementos], &self.dxf_puntos[..self.dxf_n_puntos]);
         let nombre: TextoFijo<80> = if self.dxf_ruta.como_bytes().is_empty() { TextoFijo::de("diseño sin guardar") } else { TextoFijo::de(nombre_de(self.dxf_ruta.como_bytes())) };
         let proceso = self.proceso;
-        let biblioteca = self.biblioteca;
+        let biblioteca = &self.biblioteca;
         self.ventana_proceso.abrir(&proceso, &capas, &biblioteca, nombre.como_str());
         self.modal = Modal::Proceso;
         self.sucio = true;
@@ -2586,7 +2586,7 @@ impl<'a> App<'a> {
             (Some(g), true) => core::array::from_fn(|i| g.ops().get(i).map_or(0, |o| self.geometria_de(o))),
             _ => [0; gestor::MAX_OPS],
         };
-        let biblioteca = self.biblioteca;
+        let biblioteca = &self.biblioteca;
         let decimales = self.config.corte.decimales;
         // El relieve de la cara (la tabla de alturas), si hay operaciones de relieve.
         let tallado::MemoriaRelieve { alturas, dist, trabajo, huella: huella_fresa, z, medio } = &mut self.relieve;
@@ -3332,7 +3332,7 @@ impl<'a> App<'a> {
             id::ALTERNAR_TRAYECTORIAS => self.accion_trayectorias(trayectorias::AccionTray::AlternarVisibles),
             id::POST => self.accion_trayectorias(trayectorias::AccionTray::Post),
             id::PLANEADO => {
-                let biblioteca = self.biblioteca;
+                let biblioteca = &self.biblioteca;
                 match self.gestor.as_mut() {
                     None => self.mensaje("Planeado", "Primero elegí la máquina: pestaña Máquina → Fresadora (o Router).", false),
                     Some(g) => match g.agregar_planeado(&biblioteca) {
@@ -3761,7 +3761,7 @@ impl<'a> App<'a> {
                 match r {
                     Some(RespuestaHerramientas::Guardar) => {
                         self.modal = Modal::Ninguno;
-                        self.biblioteca = self.ventana_herramientas.biblioteca;
+                        self.biblioteca.clone_from(&self.ventana_herramientas.biblioteca);
                         self.diseno.fijar_herramientas(&self.biblioteca);
                         self.sim.reiniciar();
                         self.guardar_herramientas();

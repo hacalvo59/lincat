@@ -447,7 +447,7 @@ impl<'a> VentanaHerramientas<'a> {
 
     /// Abre con una copia de `b`, elegida la herramienta activa (la lista con el foco).
     pub fn abrir(&mut self, b: &Biblioteca) {
-        self.biblioteca = *b;
+        self.biblioteca.clone_from(b);
         self.elegida = b.activa.and_then(|t| b.posicion(t)).unwrap_or(0);
         self.cargar_controles();
         self.enfocar(None);
@@ -620,6 +620,9 @@ impl<'a> VentanaHerramientas<'a> {
                 (None, None, None) => None,
                 (d, l, v) => Some(Porta { diametro: d.unwrap_or(Q64::CERO), largo: l.unwrap_or(Q64::CERO), voladizo: v.unwrap_or(Q64::CERO) }),
             },
+            // Lo que el formulario todavía no muestra (el cuerpo, la hélice, el recubrimiento,
+            // las plaquitas, la brida y el perfil escrito) sigue como estaba en la ficha.
+            ..self.biblioteca.en(self.elegida).copied().unwrap_or_else(|| Ficha::nueva(1, herramienta))
         })
     }
 
@@ -1029,6 +1032,20 @@ mod tests {
         v.procesar(&Evento::MouseMove(p), AREA);
         let a = v.procesar(&Evento::MouseClick(p), AREA).1;
         v.procesar(&Evento::MouseSuelto(p), AREA).1.or(a)
+    }
+
+    #[test]
+    fn editar_no_borra_lo_que_el_formulario_no_muestra() {
+        let texto = b"[T1]\nnombre = Fresa 8\ndiametro = 8\nlargo_corte = 20\nlargo_total = 60\nvastago = 6\nhelice = abajo 30\nrecubrimiento = tin\n";
+        let b = Biblioteca::leer(texto).unwrap();
+        let mut v = ventana();
+        v.abrir(&b);
+        escribir(&mut v, Control::Diametro, &[8]); // "7"
+        let f = v.ficha().unwrap();
+        assert_eq!(f.herramienta.diametro, Q64::de_entero(7), "{}", v.error());
+        assert_eq!(f.cuerpo, b.buscar(1).unwrap().cuerpo);
+        assert_eq!(f.helice, b.buscar(1).unwrap().helice);
+        assert_eq!(f.recubrimiento, cam_biblioteca::perfil::Recubrimiento::TiN);
     }
 
     #[test]

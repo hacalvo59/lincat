@@ -378,7 +378,7 @@ impl<'a> VentanaProceso<'a> {
     pub fn abrir(&mut self, proceso: &Proceso, capas: &ListaFija<InfoCapa, MAX_CAPAS>, biblioteca: &Biblioteca, nombre_dibujo: &str) {
         self.proceso = *proceso;
         self.capas = *capas;
-        self.biblioteca = *biblioteca;
+        self.biblioteca.clone_from(biblioteca);
         self.titulo = TextoFijo::de("Proceso de mecanizado · ");
         self.titulo.agregar(nombre_dibujo);
         self.elegida = 0;
