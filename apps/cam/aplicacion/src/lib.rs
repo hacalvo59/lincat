@@ -2696,14 +2696,15 @@ impl<'a> App<'a> {
         let mut titulo = if self.dxf_ruta.como_bytes().is_empty() { TextoFijo::de("diseño") } else { TextoFijo::de(nombre_de(self.dxf_ruta.como_bytes())) };
         titulo.agregar(" → G-code (sin guardar)");
         self.titulo_sin_archivo = titulo;
-        // El bloque de material en la vista (con el cero de pieza elegido).
-        let d = proceso.desplazamiento();
-        let m = proceso.material;
-        // La pieza llega a z = 0; el sobreespesor del stock queda arriba (lo saca el planeado).
-        self.vista.material = Some(motor::q64::Caja3::new(
-            P3::new(d.x, d.y, -m.espesor),
-            P3::new(d.x + m.largo, d.y + m.ancho, proceso.setup.sobreespesor.max(Q64::CERO)),
-        ));
+        // El bloque de material en la vista (con el cero de pieza elegido): la pieza llega a
+        // z = 0; el sobreespesor del stock queda arriba (lo saca el planeado). Y lo que lo agarra.
+        self.vista.material = Some(proceso.caja_bloque());
+        let piezas = proceso.piezas_sujecion();
+        let mut sujecion = [motor::q64::Caja3::VACIA; cam_biblioteca::sujecion::MAX_PIEZAS];
+        for (s, p) in sujecion.iter_mut().zip(piezas.iter()) {
+            *s = *p;
+        }
+        self.fijar_sujecion(&sujecion[..piezas.len()]);
         self.bloque_del_proceso = true;
         self.fijar_ejes_programa(proceso.ejes_de_vuelta());
         self.relieve_armado = fondo;
@@ -2772,6 +2773,14 @@ impl<'a> App<'a> {
                     let _ = write!(t, " no {} datos de corte para {}: {} con los de siempre (los de la madera).", plural(rs.n_sin_datos_material, "tiene", "tienen"), grupo.en_frase(), plural(rs.n_sin_datos_material, "va", "van"));
                 } else if grupo != cam_biblioteca::material::GrupoMaterial::Madera {
                     let _ = write!(t, " Con los datos de corte de cada herramienta para {}.", grupo.en_frase());
+                }
+                let sujecion = proceso.setup.sujecion.tipo;
+                if let Some(z) = rs.retiro_subido {
+                    let mut b = [0u8; 48];
+                    let _ = write!(t, " Los retiros suben a Z{} para pasar por arriba de {}.", z.escribir_corto(3, &mut b), sujecion.en_frase());
+                }
+                if sujecion != cam_biblioteca::sujecion::TipoSujecion::Ninguna {
+                    let _ = write!(t, " Verificar marca lo que toque {}.", sujecion.en_frase());
                 }
                 if self.dxf_ignoradas > 0 {
                     let _ = write!(t, " Se ignoraron {} entidades no soportadas del DXF.", self.dxf_ignoradas);
@@ -2870,7 +2879,14 @@ impl<'a> App<'a> {
     fn olvidar_bloque(&mut self) {
         self.bloque_del_proceso = false;
         self.vista.material = None;
+        self.fijar_sujecion(&[]);
         self.fijar_ejes_programa(None);
+    }
+
+    /// Lo que agarra el bloque (las mordazas o las bridas), para la vista y el simulador.
+    pub(crate) fn fijar_sujecion(&mut self, piezas: &[motor::q64::Caja3]) {
+        self.vista.sujecion = core::array::from_fn(|i| piezas.get(i).copied());
+        self.sim.fijar_sujecion(piezas);
     }
 
     /// La vuelta de ejes del programa, para la vista, el simulador y el informe.
@@ -2960,7 +2976,7 @@ impl<'a> App<'a> {
         self.sim.mostrar_sobrante(true);
         self.verificacion = self.sim.tiene_bloque().then(|| {
             let c = self.sim.choques();
-            informe::Verificacion { rapidos: c.rapidos, mordidas: c.mordidas, porta: c.porta, primera_linea: c.primera_linea, sobrante: self.sim.sobrante() }
+            informe::Verificacion { rapidos: c.rapidos, mordidas: c.mordidas, porta: c.porta, sujecion: c.sujecion, primera_linea: c.primera_linea, sobrante: self.sim.sobrante() }
         });
     }
 

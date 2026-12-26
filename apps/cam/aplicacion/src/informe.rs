@@ -100,6 +100,8 @@ pub struct Verificacion {
     pub rapidos: u32,
     pub mordidas: u32,
     pub porta: u32,
+    /// Movimientos que se meten en la sujeción (la morsa o las bridas).
+    pub sujecion: u32,
     pub primera_linea: Option<u32>,
     /// Lo que quedó sin cortar: `None` si no había pieza para comparar.
     pub sobrante: Option<Sobrante>,
@@ -581,13 +583,13 @@ pub fn escribir_hoja(hoja: &mut Hoja, programa: &str, texto: &[u8], config: Conf
     match verificacion {
         None => hoja.renglon("No se corrió (Simulación → Verificar)."),
         Some(v) => {
-            if v.rapidos + v.mordidas + v.porta == 0 {
+            if v.rapidos + v.mordidas + v.porta + v.sujecion == 0 {
                 hoja.renglon("Choques: ninguno.");
             } else {
                 r = TextoFijo::vacio();
                 r.agregar("Choques:");
                 let mut coma = "";
-                for (n, que) in [(v.rapidos, "en rápido por el material"), (v.mordidas, "cortando adentro de la pieza"), (v.porta, "del portaherramientas")] {
+                for (n, que) in [(v.rapidos, "en rápido por el material"), (v.mordidas, "cortando adentro de la pieza"), (v.porta, "del portaherramientas"), (v.sujecion, "contra la sujeción")] {
                     if n > 0 {
                         let _ = write!(r, "{coma} {n} {que}");
                         coma = ",";

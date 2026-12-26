@@ -4,8 +4,9 @@
 //! No le cree al generador: lee el G-code del editor, como lo leería la
 //! máquina. Es choque un rápido que toca material, si el programa salió del
 //! diseño un corte adentro de la pieza y, si la herramienta tiene portaherramientas en la
-//! biblioteca, el porta que toca material. Después de verificar, lo que quedó arriba de la
-//! pieza (sin cortar) se ve en azul.
+//! biblioteca, el porta que toca material. También la herramienta (o el porta) que se mete en
+//! la sujeción (las mordazas de la morsa o las bridas), que se dibuja encima del material.
+//! Después de verificar, lo que quedó arriba de la pieza (sin cortar) se ve en azul.
 //!
 //! El material es un objeto con capas (regla del objeto universal): la 0 es su
 //! transformación (la cámara), la 1 su contenido (el material que queda y las
@@ -57,6 +58,10 @@ const CHOQUE: Rgb = Rgb::new(235, 48, 48);
 const HERRAMIENTA: Rgb = Rgb::new(255, 160, 20);
 /// Lo que quedó sin cortar (arriba de la pieza), tras verificar.
 const SOBRA: Rgb = Rgb::new(70, 130, 220);
+/// La sujeción (acero).
+const SUJECION: Rgb = Rgb::new(150, 158, 170);
+/// Las piezas que puede tener la sujeción.
+const MAX_SUJECION: usize = cam_biblioteca::sujecion::MAX_PIEZAS;
 
 fn fr(n: i64, d: i64) -> Q64 {
     Q64::de_fraccion(n, d)
@@ -246,6 +251,8 @@ struct Avance {
     choca: bool,
     /// El porta del movimiento en curso ya tocó (se cuenta una vez por movimiento).
     choca_porta: bool,
+    /// El movimiento en curso ya se metió en la sujeción (ídem).
+    choca_sujecion: bool,
     util: Option<Util>,
     pedida: Option<u32>,
     tiempo_ms: u64,
@@ -263,13 +270,15 @@ pub struct Choques {
     pub mordidas: u32,
     /// Movimientos en que el portaherramientas toca material.
     pub porta: u32,
+    /// Movimientos en que la herramienta (o el porta) se mete en la sujeción.
+    pub sujecion: u32,
     /// Línea del programa del primero.
     pub primera_linea: Option<u32>,
 }
 
 impl Choques {
     pub fn total(&self) -> u32 {
-        self.rapidos + self.mordidas + self.porta
+        self.rapidos + self.mordidas + self.porta + self.sujecion
     }
 }
 
@@ -301,6 +310,8 @@ pub struct SimMaterial<'a> {
     /// La vuelta de ejes del programa: un canto escrito de costado se simula con la cara arriba
     /// (el material se mira desde arriba).
     ejes: Option<cam_biblioteca::gcode::Ejes>,
+    /// Las piezas de la sujeción (en las coordenadas del programa).
+    sujecion: [Option<Caja3>; MAX_SUJECION],
 }
 
 impl<'a> SimMaterial<'a> {
@@ -353,7 +364,22 @@ impl<'a> SimMaterial<'a> {
             grueso: false,
             radios: [CERO; cam_biblioteca::trayectoria::MAX_REGISTROS_D],
             ejes: None,
+            sujecion: [None; MAX_SUJECION],
         }
+    }
+
+    /// Las piezas de la sujeción (a lo sumo [`MAX_SUJECION`]); si cambian, la simulación vuelve
+    /// a empezar.
+    pub fn fijar_sujecion(&mut self, piezas: &[Caja3]) {
+        let nueva: [Option<Caja3>; MAX_SUJECION] = core::array::from_fn(|i| piezas.get(i).copied());
+        if nueva != self.sujecion {
+            self.sujecion = nueva;
+            self.reiniciar();
+        }
+    }
+
+    pub fn sujecion(&self) -> impl Iterator<Item = Caja3> + '_ {
+        self.sujecion.iter().flatten().copied()
     }
 
     pub fn choques(&self) -> Choques {
@@ -442,6 +468,7 @@ impl<'a> SimMaterial<'a> {
                     hecho: CERO,
                     choca: false,
                     choca_porta: false,
+                    choca_sujecion: false,
                     util: Util::de(biblioteca, None),
                     pedida: None,
                     tiempo_ms: 0,
@@ -518,6 +545,7 @@ impl<'a> SimMaterial<'a> {
                     av.hecho = CERO;
                     av.choca = false;
                     av.choca_porta = false;
+                    av.choca_sujecion = false;
                 }
                 None => {
                     av.terminado = true;
@@ -537,11 +565,14 @@ impl<'a> SimMaterial<'a> {
     fn cortar(&mut self, m: &MovimientoSimulado, t0: Q64, t1: Q64, av: &mut Avance) -> bool {
         let tramo = &m.movimiento.tramo;
         let caja = tramo.caja();
-        if caja.min.z >= self.caja[5] {
+        let arriba = caja.min.z >= self.caja[5];
+        // La sujeción puede estar arriba del bloque (las bridas): se mira aunque no corte.
+        let con_sujecion = self.sujecion().any(|c| caja.min.z < c.max.z);
+        if arriba && !con_sujecion {
             return false;
         }
         let Some(util) = av.util else {
-            self.sin_herramienta = true;
+            self.sin_herramienta |= !arriba;
             return false;
         };
         let rapido = m.movimiento.tipo == TipoMovimiento::Rapido;
@@ -555,14 +586,22 @@ impl<'a> SimMaterial<'a> {
         };
         let en = |t: Q64| punto(tramo.evaluar(t));
         let mut a = en(t0);
-        let (mut cambio, mut choca, mut porta) = (false, false, false);
+        let (mut cambio, mut choca, mut porta, mut sujecion) = (false, false, false, false);
         for k in 1..=n {
             let b = en(t0 + (t1 - t0).mul_div(Q64::de_entero(k as i64), Q64::de_entero(n as i64)));
-            let (c, x, pt) = self.recta(a, b, util, rapido);
-            cambio |= c;
-            choca |= x;
-            porta |= pt;
+            if !arriba {
+                let (c, x, pt) = self.recta(a, b, util, rapido);
+                cambio |= c;
+                choca |= x;
+                porta |= pt;
+            }
+            sujecion |= con_sujecion && !sujecion && self.toca_sujecion(a, b, util);
             a = b;
+        }
+        if sujecion && !av.choca_sujecion {
+            av.choca_sujecion = true;
+            self.choques.sujecion += 1;
+            self.choques.primera_linea.get_or_insert(m.linea());
         }
         if porta && !av.choca_porta {
             av.choca_porta = true;
@@ -578,7 +617,24 @@ impl<'a> SimMaterial<'a> {
             }
             self.choques.primera_linea.get_or_insert(m.linea());
         }
-        cambio || choca || porta
+        cambio || choca || porta || sujecion
+    }
+
+    /// ¿La herramienta de `a` a `b` se mete en la sujeción? La parte de radio entero arranca
+    /// donde termina la punta (una bola, una V); abajo, el eje solo. El porta, desde su voladizo.
+    fn toca_sujecion(&self, a: V3, b: V3, util: Util) -> bool {
+        use cam_biblioteca::sujecion::recorrido_toca;
+        let alto_punta = match util.forma {
+            Forma::Plana | Forma::Disco(_) => CERO,
+            Forma::Bola => util.radio,
+            Forma::Cono(k) => k * util.radio,
+        };
+        let subir = |p: V3, dz: Q64| [p[0], p[1], p[2] + dz];
+        self.sujecion().any(|c| {
+            recorrido_toca(&c, subir(a, alto_punta), subir(b, alto_punta), util.radio, TOL)
+                || (alto_punta > CERO && recorrido_toca(&c, a, b, TOL, TOL))
+                || util.porta.is_some_and(|(rp, voladizo, _)| recorrido_toca(&c, subir(a, voladizo), subir(b, voladizo), rp, TOL))
+        })
     }
 
     /// Barre la herramienta de `a` a `b`. Devuelve (cortó, chocó, tocó el porta).
@@ -759,10 +815,23 @@ impl<'a> SimMaterial<'a> {
             let y = Q64::de_entero(centro.y as i64) - (v[0] * u[0] + v[1] * u[1] + v[2] * u[2]) * escala;
             (x.clamp(-tope, tope).piso() as i32, y.clamp(-tope, tope).piso() as i32)
         };
+        // La sujeción: sus aristas, en rojo si algo se metió.
+        let color_sujecion = if self.choques.sujecion > 0 { CHOQUE } else { SUJECION };
+        for m in self.sujecion() {
+            let esquina = |i: u8| proyectar([if i & 1 == 0 { m.min.x } else { m.max.x }, if i & 2 == 0 { m.min.y } else { m.max.y }, if i & 4 == 0 { m.min.z } else { m.max.z }]);
+            for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] {
+                let (a, b) = (esquina(a), esquina(b));
+                sv.draw_line(a.0, a.1, b.0, b.1, color_sujecion);
+            }
+            // La cara de arriba, cruzada: se distingue de las aristas del bloque.
+            let (a, b, c, d) = (esquina(4), esquina(7), esquina(5), esquina(6));
+            sv.draw_line(a.0, a.1, b.0, b.1, color_sujecion);
+            sv.draw_line(c.0, c.1, d.0, d.1, color_sujecion);
+        }
         if let Some(pos) = herramienta {
             let q = punto(pos);
             let util = self.avance.and_then(|a| a.util).unwrap_or(Util { radio: UNO, forma: Forma::Plana, largo: Q64::de_entero(25), porta: None });
-            let choca = self.avance.is_some_and(|a| a.choca || a.choca_porta);
+            let choca = self.avance.is_some_and(|a| a.choca || a.choca_porta || a.choca_sujecion);
             let color = if choca { CHOQUE } else { HERRAMIENTA };
             let (dx, dy) = (r[0] * util.radio, r[1] * util.radio);
             let alto_punta = match util.forma {
@@ -804,6 +873,9 @@ impl<'a> SimMaterial<'a> {
                 let _ = write!(t, "CHOQUES: {} rápidos por el material, {} cortes en la pieza", c.rapidos, c.mordidas);
                 if c.porta > 0 {
                     let _ = write!(t, ", {} del porta", c.porta);
+                }
+                if c.sujecion > 0 {
+                    let _ = write!(t, ", {} en la sujeción", c.sujecion);
                 }
                 let _ = write!(t, ". El primero, línea {l}.");
             }

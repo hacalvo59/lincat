@@ -1,13 +1,14 @@
 //! Propiedades del grupo de máquina:
-//! tres pestañas, **Archivos | Herramientas | Stock**, con Aceptar y Cancelar.
+//! cuatro pestañas, **Archivos | Herramientas | Stock | Sujeción**, con Aceptar y Cancelar.
 //!
 //! Se edita una copia del grupo; Aceptar la devuelve solo si todo es válido
 //! (el error se ve en la ventana, nunca se acepta a medias).
 //!
-//! Es una tabla del catálogo: el fondo, el título (dice la máquina), las tres pestañas, los
-//! dieciséis controles (campos de una línea, casillas y listas desplegables, con su nombre al
-//! lado; cada uno se ve solo en su pestaña), la línea del material (en Stock), el error y los
-//! botones Cancelar y Aceptar. El foco pasa con Tab; Enter acepta y Esc cancela.
+//! Es una tabla del catálogo: el fondo, el título (dice la máquina), las cuatro pestañas, los
+//! veinticinco controles (campos de una línea, casillas y listas desplegables, con su nombre al
+//! lado; cada uno se ve solo en su pestaña, y en Sujeción solo los de la morsa o los de las
+//! bridas), la línea del material (en Stock), la de la sujeción, el error y los botones
+//! Cancelar y Aceptar. El foco pasa con Tab; Enter acepta y Esc cancela.
 
 use crate::config::TextoFijo;
 use crate::gestor::{CalculoAvance, GrupoMaquina};
@@ -15,6 +16,7 @@ use core::fmt::Write;
 use rustgraph_aspecto::Paleta;
 use bus::Evento;
 use cam_biblioteca::proceso::{Material, Origen, CARAS_MECANIZADO};
+use cam_biblioteca::sujecion::{Sujecion, TipoSujecion, MARGEN, TIPOS_SUJECION};
 use rustgraph_catalogo::{variante, widget};
 use rustgraph_entrada_texto::linea::CampoLinea;
 use rustgraph_logica::tensor::{c0, estado};
@@ -25,12 +27,18 @@ use motor::{Point2D, Rect};
 use rustgraph_render::Surface;
 use rustgraph_texto::{ancho_texto_con, Fuente};
 
-const PESTANAS: [&str; 3] = ["Archivos", "Herramientas", "Stock"];
+const PESTANAS: [&str; 4] = ["Archivos", "Herramientas", "Stock", "Sujeción"];
 const AVANCES: [CalculoAvance; 4] = [CalculoAvance::DeLaHerramienta, CalculoAvance::DelMaterial, CalculoAvance::PorDefecto, CalculoAvance::AMano];
 const AVANCE_UI: &[&str] = &["De la herramienta", "Del material", "Por defecto", "A mano"];
 const ORIGEN_UI: &[&str] = &["Esquina del material", "Centro del material"];
 const CARA_UI: &[&str] = &["Arriba", "Abajo", "Frente", "Atrás", "Izquierda", "Derecha"];
 const _: () = assert!(CARA_UI.len() == CARAS_MECANIZADO.len());
+const SUJECION_UI: &[&str] = &["Ninguna", "Morsa", "Bridas"];
+const _: () = assert!(SUJECION_UI.len() == TIPOS_SUJECION.len());
+const CANTIDAD_UI: &[&str] = &["2: a la izquierda y a la derecha", "4: también adelante y atrás"];
+/// Las condiciones de lo que se ve solo con la morsa o solo con las bridas.
+const VER_MORSA: u8 = 6;
+const VER_BRIDAS: u8 = 7;
 /// Los orígenes de trabajo del control (1 = G54 … 6 = G59).
 const ORIGEN_TRABAJO_UI: &[&str] = &cam_biblioteca::generador::ORIGENES;
 
@@ -53,6 +61,15 @@ enum Control {
     ZSeguro,
     Sobrepasada,
     Sobreespesor,
+    Sujecion,
+    MorsaAsoma,
+    MorsaLargo,
+    MorsaGrueso,
+    BridaAlto,
+    BridaLargo,
+    BridaAncho,
+    BridaEntra,
+    BridaCantidad,
 }
 
 impl Control {
@@ -61,6 +78,15 @@ impl Control {
             Control::NombreNc | Control::Extension | Control::Post | Control::CiclosFijos => 0,
             Control::Avance | Control::Secuencial | Control::Repetidas | Control::Programa | Control::SecuenciaInicio | Control::SecuenciaPaso => 1,
             Control::Origen | Control::Cara | Control::OrigenTrabajo | Control::ZSeguro | Control::Sobrepasada | Control::Sobreespesor => 2,
+            _ => 3,
+        }
+    }
+    /// La condición con que se ve: la de su pestaña, o la de la morsa o las bridas.
+    const fn vista(self) -> u8 {
+        match self {
+            Control::MorsaAsoma | Control::MorsaLargo | Control::MorsaGrueso => VER_MORSA,
+            Control::BridaAlto | Control::BridaLargo | Control::BridaAncho | Control::BridaEntra | Control::BridaCantidad => VER_BRIDAS,
+            _ => self.pestana(),
         }
     }
     /// Índice del campo de texto, si es uno.
@@ -75,6 +101,13 @@ impl Control {
             Control::ZSeguro => Some(6),
             Control::Sobrepasada => Some(7),
             Control::Sobreespesor => Some(8),
+            Control::MorsaAsoma => Some(9),
+            Control::MorsaLargo => Some(10),
+            Control::MorsaGrueso => Some(11),
+            Control::BridaAlto => Some(12),
+            Control::BridaLargo => Some(13),
+            Control::BridaAncho => Some(14),
+            Control::BridaEntra => Some(15),
             _ => None,
         }
     }
@@ -89,6 +122,8 @@ impl Control {
             Control::Origen => ORIGEN_UI,
             Control::Cara => CARA_UI,
             Control::OrigenTrabajo => ORIGEN_TRABAJO_UI,
+            Control::Sujecion => SUJECION_UI,
+            Control::BridaCantidad => CANTIDAD_UI,
             _ => &[],
         }
     }
@@ -110,6 +145,15 @@ impl Control {
             Control::ZSeguro => "Z seguro (mm)",
             Control::Sobrepasada => "Sobrepasada (mm)",
             Control::Sobreespesor => "Sobreespesor arriba (mm)",
+            Control::Sujecion => "Con qué se agarra el bloque",
+            Control::MorsaAsoma => "Asoma arriba de la morsa (mm)",
+            Control::MorsaLargo => "Largo de las mordazas (mm)",
+            Control::MorsaGrueso => "Grueso de cada mordaza (mm)",
+            Control::BridaAlto => "Alto sobre la cara (mm)",
+            Control::BridaLargo => "Largo de cada brida (mm)",
+            Control::BridaAncho => "Ancho de cada brida (mm)",
+            Control::BridaEntra => "Entra sobre el bloque (mm)",
+            Control::BridaCantidad => "Cuántas bridas",
         }
     }
     /// La fila del control en la tabla y la de su nombre.
@@ -121,7 +165,7 @@ impl Control {
     }
 }
 
-const CONTROLES: [Control; 16] = [
+const CONTROLES: [Control; 25] = [
     Control::NombreNc,
     Control::Extension,
     Control::Post,
@@ -138,6 +182,15 @@ const CONTROLES: [Control; 16] = [
     Control::ZSeguro,
     Control::Sobrepasada,
     Control::Sobreespesor,
+    Control::Sujecion,
+    Control::MorsaAsoma,
+    Control::MorsaLargo,
+    Control::MorsaGrueso,
+    Control::BridaAlto,
+    Control::BridaLargo,
+    Control::BridaAncho,
+    Control::BridaEntra,
+    Control::BridaCantidad,
 ];
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -150,16 +203,18 @@ pub enum RespuestaPropiedades {
 mod fila {
     pub const FONDO: u8 = 0;
     pub const TITULO: u8 = 1;
-    /// La franja de las pestañas y sus tres pestañas.
+    /// La franja de las pestañas y sus cuatro pestañas.
     pub const PESTANAS: u8 = 2;
     #[cfg(test)]
     pub const PESTANA: u8 = 3;
-    /// Los dieciséis controles, en el orden de `CONTROLES`.
-    pub const CONTROLES: u8 = 6;
+    /// Los controles, en el orden de `CONTROLES`.
+    pub const CONTROLES: u8 = PESTANAS + 1 + super::PESTANAS.len() as u8;
     /// Sus nombres, en el mismo orden.
     pub const NOMBRES: u8 = CONTROLES + super::CONTROLES.len() as u8;
     pub const MATERIAL: u8 = NOMBRES + super::CONTROLES.len() as u8;
-    pub const ERROR: u8 = MATERIAL + 1;
+    /// Lo que hace la sujeción elegida (en Sujeción).
+    pub const SUJECION: u8 = MATERIAL + 1;
+    pub const ERROR: u8 = SUJECION + 1;
     pub const CANCELAR: u8 = ERROR + 1;
     pub const ACEPTAR: u8 = CANCELAR + 1;
 }
@@ -167,12 +222,12 @@ mod fila {
 /// Cuántos tensores lleva (los da `main`).
 pub const CAMPOS: usize = fila::ACEPTAR as usize + 1;
 const N: usize = CAMPOS;
-/// Las opciones de las cuatro listas desplegables.
-const O: usize = AVANCE_UI.len() + ORIGEN_UI.len() + CARA_UI.len() + ORIGEN_TRABAJO_UI.len();
+/// Las opciones de las seis listas desplegables.
+const O: usize = AVANCE_UI.len() + ORIGEN_UI.len() + CARA_UI.len() + ORIGEN_TRABAJO_UI.len() + SUJECION_UI.len() + CANTIDAD_UI.len();
 
-const FUNCIONES: [&str; 6] = ["pestana_0", "pestana_1", "pestana_2", "cancelar", "aceptar", "cambio"];
-const CONDICIONES: [&str; 5] = ["pestana_0", "pestana_1", "pestana_2", "sin_error", "hay_error"];
-const TEXTOS: [&str; 3] = ["titulo", "material", "error"];
+const FUNCIONES: [&str; 7] = ["pestana_0", "pestana_1", "pestana_2", "pestana_3", "cancelar", "aceptar", "cambio"];
+const CONDICIONES: [&str; 8] = ["pestana_0", "pestana_1", "pestana_2", "pestana_3", "sin_error", "hay_error", "ver_morsa", "ver_bridas"];
+const TEXTOS: [&str; 4] = ["titulo", "material", "sujecion", "error"];
 
 const fn q(v: i64) -> Q64 {
     Q64((v as i128) << 64)
@@ -213,7 +268,7 @@ static TABLA: Relaciones<N, O> = {
                 k += 1;
             }
         }
-        declarar(r.ver(CONDICIONES[c.pestana() as usize]));
+        declarar(r.ver(CONDICIONES[c.vista() as usize]));
         i += 1;
     }
     i = 0;
@@ -221,13 +276,17 @@ static TABLA: Relaciones<N, O> = {
         let c = CONTROLES[i];
         declarar(r.agregar(widget::ETIQUETA, c.etiqueta(), CERO, ""));
         declarar(r.variante(variante::TENUE));
-        declarar(r.ver(CONDICIONES[c.pestana() as usize]));
+        declarar(r.ver(CONDICIONES[c.vista() as usize]));
         i += 1;
     }
     declarar(r.agregar(widget::ETIQUETA, "", CERO, ""));
     declarar(r.titulo_de("material"));
     declarar(r.variante(variante::TENUE));
     declarar(r.ver("pestana_2"));
+    declarar(r.agregar(widget::ETIQUETA, "", CERO, ""));
+    declarar(r.titulo_de("sujecion"));
+    declarar(r.variante(variante::TENUE));
+    declarar(r.ver("pestana_3"));
     declarar(r.agregar(widget::ETIQUETA, "", CERO, ""));
     declarar(r.titulo_de("error"));
     declarar(r.variante(variante::DESTRUCTIVO));
@@ -274,11 +333,12 @@ impl<'a> VentanaPropiedades<'a> {
         Self { grupo, material, pestana: 0, d, area: Rect::new(0, 0, 0, 0), puntero: Point2D::new(-1, -1), teclado, error: TextoFijo::vacio() }
     }
 
-    /// Abre con una copia del grupo, en la pestaña `pestana` (0 archivos, 1 herramientas, 2 stock).
+    /// Abre con una copia del grupo, en la pestaña `pestana` (0 archivos, 1 herramientas, 2 stock,
+    /// 3 sujeción).
     pub fn abrir(&mut self, grupo: &GrupoMaquina, material: Material, pestana: u8) {
         self.grupo = *grupo;
         self.material = material;
-        self.pestana = pestana.min(2);
+        self.pestana = pestana.min(3);
         self.error = TextoFijo::vacio();
         // El título cambia con la máquina: se vuelve a ubicar.
         let area = self.area;
@@ -304,6 +364,18 @@ impl<'a> VentanaPropiedades<'a> {
         self.poner_valor(Control::Origen, (g.stock.origen == Origen::Centro) as usize);
         self.poner_valor(Control::Cara, CARAS_MECANIZADO.iter().position(|c| *c == g.stock.cara).unwrap_or(0));
         self.poner_valor(Control::OrigenTrabajo, g.stock.origen_trabajo.clamp(1, 6) as usize - 1);
+        // La sujeción: la del grupo en los campos de su tipo y la de siempre en los del otro (así,
+        // al cambiar de tipo, los campos ya tienen algo).
+        let su = g.stock.sujecion;
+        let de = |t: TipoSujecion| if su.tipo == t { su } else { Sujecion::de_tipo(t) };
+        let (m, b) = (de(TipoSujecion::Morsa), de(TipoSujecion::Bridas));
+        for (c, v) in [(Control::MorsaAsoma, m.alto), (Control::MorsaLargo, m.largo), (Control::MorsaGrueso, m.ancho), (Control::BridaAlto, b.alto), (Control::BridaLargo, b.largo), (Control::BridaAncho, b.ancho), (Control::BridaEntra, b.entra)] {
+            if let Some(i) = c.campo() {
+                self.poner_texto(i as u8, texto_q(v).como_str());
+            }
+        }
+        self.poner_valor(Control::Sujecion, TIPOS_SUJECION.iter().position(|t| *t == su.tipo).unwrap_or(0));
+        self.poner_valor(Control::BridaCantidad, (b.cantidad == 4) as usize);
         self.d.sin_foco();
         self.refrescar();
     }
@@ -320,7 +392,9 @@ impl<'a> VentanaPropiedades<'a> {
 
     fn condiciones(&self) -> u128 {
         let sin_error = self.error.esta_vacio();
-        1 << self.pestana | (sin_error as u128) << 3 | (!sin_error as u128) << 4
+        let (en_sujecion, tipo) = (self.pestana == 3, self.grupo.stock.sujecion.tipo);
+        let ver = |t: TipoSujecion, bit: u8| ((en_sujecion && tipo == t) as u128) << bit;
+        1 << self.pestana | (sin_error as u128) << 4 | (!sin_error as u128) << 5 | ver(TipoSujecion::Morsa, VER_MORSA) | ver(TipoSujecion::Bridas, VER_BRIDAS)
     }
 
     // ── Lo que guardan los tensores ──────────────────────────────────
@@ -356,7 +430,12 @@ impl<'a> VentanaPropiedades<'a> {
         let origen = if self.valor(Control::Origen) == 1 { Origen::Centro } else { Origen::Esquina };
         let cara = CARAS_MECANIZADO[self.valor(Control::Cara).min(CARAS_MECANIZADO.len() - 1)];
         let origen_trabajo = self.valor(Control::OrigenTrabajo).min(5) as u8 + 1;
+        let sujecion = TIPOS_SUJECION[self.valor(Control::Sujecion).min(TIPOS_SUJECION.len() - 1)];
         let g = &mut self.grupo;
+        // Solo el tipo (para ver sus campos); las medidas pasan al aceptar.
+        if g.stock.sujecion.tipo != sujecion {
+            g.stock.sujecion = Sujecion { tipo: sujecion, ..g.stock.sujecion };
+        }
         g.archivos.ciclos_fijos = ciclos;
         g.herramientas.secuencial = secuencial;
         g.herramientas.avisar_repetidas = repetidas;
@@ -375,7 +454,7 @@ impl<'a> VentanaPropiedades<'a> {
     fn aplicar(&mut self) -> bool {
         self.leer_opciones();
         self.error = TextoFijo::vacio();
-        let campos: [CampoLinea; 9] = core::array::from_fn(|i| self.linea(i as u8));
+        let campos: [CampoLinea; 16] = core::array::from_fn(|i| self.linea(i as u8));
         let texto = |i: usize| campos[i].texto().trim();
         let entero = |i: usize, que: &str| -> Result<u32, TextoFijo<160>> {
             texto(i).parse::<u32>().map_err(|_| {
@@ -418,10 +497,11 @@ impl<'a> VentanaPropiedades<'a> {
             if espesor >= z {
                 return Err(TextoFijo::de("Sobreespesor arriba: tiene que quedar debajo del Z seguro."));
             }
-            Ok((programa, inicio, paso, z, sobre, espesor))
+            let sujecion = self.sujecion_escrita(espesor, &medida)?;
+            Ok((programa, inicio, paso, z, sobre, espesor, sujecion))
         })();
         match resultado {
-            Ok((programa, inicio, paso, z, sobre, espesor)) => {
+            Ok((programa, inicio, paso, z, sobre, espesor, sujecion)) => {
                 let g = &mut self.grupo;
                 g.archivos.nombre_nc = TextoFijo::de(texto(0));
                 g.archivos.extension = TextoFijo::de(texto(1));
@@ -432,6 +512,7 @@ impl<'a> VentanaPropiedades<'a> {
                 g.stock.z_seguro = z;
                 g.stock.sobrepasada = sobre;
                 g.stock.sobreespesor = espesor;
+                g.stock.sujecion = sujecion;
                 true
             }
             Err(e) => {
@@ -439,6 +520,53 @@ impl<'a> VentanaPropiedades<'a> {
                 false
             }
         }
+    }
+
+    /// La sujeción de los campos del tipo elegido, si agarra el bloque (con `espesor` de
+    /// sobreespesor arriba).
+    fn sujecion_escrita(&self, espesor: Q64, medida: &dyn Fn(usize, &str) -> Result<Q64, TextoFijo<160>>) -> Result<Sujecion, TextoFijo<160>> {
+        let tipo = self.grupo.stock.sujecion.tipo;
+        let campo = |c: Control| medida(c.campo().unwrap_or(0), c.etiqueta().split(" (").next().unwrap_or(""));
+        let s = match tipo {
+            TipoSujecion::Ninguna => Sujecion::NINGUNA,
+            TipoSujecion::Morsa => Sujecion { alto: campo(Control::MorsaAsoma)?, largo: campo(Control::MorsaLargo)?, ancho: campo(Control::MorsaGrueso)?, ..Sujecion::MORSA },
+            TipoSujecion::Bridas => Sujecion {
+                alto: campo(Control::BridaAlto)?,
+                largo: campo(Control::BridaLargo)?,
+                ancho: campo(Control::BridaAncho)?,
+                entra: campo(Control::BridaEntra)?,
+                cantidad: if self.valor(Control::BridaCantidad) == 1 { 4 } else { 2 },
+                ..Sujecion::BRIDAS
+            },
+        };
+        s.validar(self.caja_bloque(espesor)).map_err(|e| {
+            let mut t: TextoFijo<160> = TextoFijo::vacio();
+            let _ = write!(t, "Sujeción: {}.", e.mensaje());
+            t
+        })?;
+        Ok(s)
+    }
+
+    /// El bloque, con la esquina en el cero (la sujeción no depende de dónde está el cero).
+    fn caja_bloque(&self, sobreespesor: Q64) -> motor::q64::Caja3 {
+        let m = &self.material;
+        motor::q64::Caja3::new(motor::q64::Punto3::new(Q64::CERO, Q64::CERO, -m.espesor), motor::q64::Punto3::new(m.largo, m.ancho, sobreespesor))
+    }
+
+    /// Lo que hace la sujeción elegida.
+    fn texto_sujecion(&self) -> TextoFijo<160> {
+        let su = self.grupo.stock.sujecion;
+        let mut t: TextoFijo<160> = TextoFijo::vacio();
+        match su.tipo {
+            TipoSujecion::Ninguna => t.agregar("Sin nada que esquivar (pegado, al vacío o atornillado por abajo)."),
+            TipoSujecion::Morsa => t.agregar("Las mordazas aprietan adelante y atrás, centradas. Verificar marca lo que las toque."),
+            TipoSujecion::Bridas => {
+                // Lo escrito, si es una medida; si no, lo del grupo.
+                let alto = Q64::leer(sin_coma(self.linea(Control::BridaAlto.campo().unwrap_or(0) as u8).texto().trim()).como_bytes()).unwrap_or(su.alto);
+                let _ = write!(t, "Los retiros pasan a Z{} o más arriba (el alto + {}). Verificar marca lo que las toque.", texto_q(self.grupo.stock.sobreespesor.max(Q64::CERO) + alto + MARGEN).como_str(), texto_q(MARGEN).como_str());
+            }
+        }
+        t
     }
 
     // ── Disposición (la de siempre) ──────────────────────────────────
@@ -457,7 +585,9 @@ impl<'a> VentanaPropiedades<'a> {
     }
 
     fn rect_control(&self, c: Control) -> Rect {
-        let fila = CONTROLES.iter().filter(|o| o.pestana() == c.pestana()).position(|o| *o == c).unwrap_or(0) as i32;
+        // Los de la morsa y los de las bridas, debajo de la lista del tipo, en los mismos renglones.
+        let debajo = matches!(c.vista(), VER_MORSA | VER_BRIDAS) as i32;
+        let fila = debajo + CONTROLES.iter().filter(|o| o.vista() == c.vista()).position(|o| *o == c).unwrap_or(0) as i32;
         let x = self.area.x + 250;
         let w = (self.area.w as i32 - 270).clamp(80, 320) as u32;
         let y = self.area.y + 110 + fila * 40;
@@ -503,6 +633,7 @@ impl<'a> VentanaPropiedades<'a> {
         let b = self.rect_boton(true);
         let resto = [
             (fila::MATERIAL, Rect::new(area.x + 24, area.y + 110 + 6 * 40 + 8, area.w.saturating_sub(48), Fuente::PEQUENA.alto)),
+            (fila::SUJECION, Rect::new(area.x + 24, area.y + 110 + 6 * 40 + 8, area.w.saturating_sub(48), Fuente::PEQUENA.alto)),
             (fila::ERROR, Rect::new(area.x + 32, b.y - 37, area.w.saturating_sub(64), Fuente::NORMAL.alto)),
             (fila::CANCELAR, self.rect_boton(false)),
             (fila::ACEPTAR, b),
@@ -555,7 +686,7 @@ impl<'a> VentanaPropiedades<'a> {
         corrio[..n].copy_from_slice(&s.funciones()[..n]);
         for &f in &corrio[..n] {
             match f {
-                0..=2 => {
+                0..=3 => {
                     if f as u8 != self.pestana {
                         self.pestana = f as u8;
                         self.d.sin_foco();
@@ -585,8 +716,8 @@ impl<'a> VentanaPropiedades<'a> {
     pub fn dibujar(&mut self, s: &Surface, p: &Paleta, area: Rect) {
         self.ubicar(area);
         self.refrescar();
-        let (titulo, material) = (self.titulo(), self.texto_material());
-        let textos = [titulo.como_str(), material.como_str(), self.error.como_str()];
+        let (titulo, material, sujecion) = (self.titulo(), self.texto_material(), self.texto_sujecion());
+        let textos = [titulo.como_str(), material.como_str(), sujecion.como_str(), self.error.como_str()];
         rustgraph_interfaz::capas::dibujar_widgets_con(s, p, &self.d, &textos, &rustgraph_interfaz::capas::SinRenglones);
         // La raya bajo el título.
         s.fill_rect(Rect::new(area.x, area.y + 47, area.w, 1), p.borde());
@@ -743,6 +874,58 @@ mod tests {
     }
 
     #[test]
+    fn la_sujecion() {
+        let mut v = ventana();
+        let t = v.rect_fila(fila::PESTANA + 3).centro();
+        clic(&mut v, t);
+        assert_eq!(v.pestana, 3);
+        // Sin sujeción: solo la lista y lo que hace.
+        assert!(visible(&v, Control::Sujecion.fila()) && visible(&v, fila::SUJECION));
+        assert!(!visible(&v, Control::MorsaAsoma.fila()) && !visible(&v, Control::BridaAlto.fila()));
+        assert!(v.texto_sujecion().como_str().contains("Sin nada"));
+        // La morsa: sus tres campos, con lo de siempre.
+        assert!(v.d.enfocar(Control::Sujecion.fila()));
+        tecla(&mut v, codigo::ABAJO);
+        assert_eq!(v.grupo.stock.sujecion.tipo, TipoSujecion::Morsa);
+        assert!(visible(&v, Control::MorsaAsoma.fila()) && !visible(&v, Control::BridaAlto.fila()));
+        assert!(v.aplicar(), "{}", v.error());
+        assert_eq!(v.grupo.stock.sujecion, Sujecion::MORSA);
+        // Una morsa que no agarra (el bloque de 18 asoma 20): no se acepta.
+        escribir(&mut v, Control::MorsaAsoma, "20");
+        assert!(!v.aplicar() && v.error().contains("Sujeción") && v.error().contains("no agarra"), "{}", v.error());
+        // Las bridas, cuatro, de 12,5 de alto: los retiros a 14,5.
+        assert!(v.d.enfocar(Control::Sujecion.fila()));
+        tecla(&mut v, codigo::ABAJO);
+        assert!(!visible(&v, Control::MorsaAsoma.fila()) && visible(&v, Control::BridaAlto.fila()) && visible(&v, Control::BridaCantidad.fila()));
+        assert_eq!(v.rect_control(Control::BridaAlto).y, v.rect_control(Control::MorsaAsoma).y, "en el mismo renglón");
+        escribir(&mut v, Control::BridaAlto, "12,5");
+        assert!(v.d.enfocar(Control::BridaCantidad.fila()));
+        tecla(&mut v, codigo::ABAJO);
+        assert!(v.texto_sujecion().como_str().contains("Z14.5"), "{}", v.texto_sujecion().como_str());
+        let b = v.rect_boton(true).centro();
+        assert_eq!(clic(&mut v, b), Some(RespuestaPropiedades::Aceptar), "{}", v.error());
+        assert_eq!(v.grupo.stock.sujecion, Sujecion { alto: Q64::de_fraccion(25, 2), cantidad: 4, ..Sujecion::BRIDAS });
+        if let Ok(dir) = std::env::var("CAPTURAS") {
+            let (w, h) = (800u32, 600u32);
+            let mut px = std::vec![0u32; (w * h) as usize];
+            // SAFETY: el buffer mide w × h y vive mientras se usa la vista.
+            let s = unsafe { Surface::new(px.as_mut_ptr(), w, h, w, 16, 8, 0) };
+            v.dibujar(&s, &Paleta::oscura(), AREA);
+            rustgraph_png::guardar_surface_png(&std::format!("{dir}/propiedades_sujecion.png"), &s).ok();
+        }
+        // Bridas que entran más que su largo: el error lo dice.
+        escribir(&mut v, Control::BridaEntra, "70");
+        assert!(!v.aplicar() && v.error().contains("entran demasiado"), "{}", v.error());
+        escribir(&mut v, Control::BridaEntra, "x");
+        assert!(!v.aplicar() && v.error().contains("Entra sobre el bloque"), "{}", v.error());
+        // Al volver a abrir, cada tipo muestra lo suyo.
+        let g = { let mut g = v.grupo; g.stock.sujecion = Sujecion { alto: Q64::de_entero(3), ..Sujecion::MORSA }; g };
+        v.abrir(&g, Proceso::default().material, 3);
+        assert_eq!(v.linea(Control::MorsaAsoma.campo().unwrap() as u8).texto(), "3");
+        assert_eq!(v.linea(Control::BridaAlto.campo().unwrap() as u8).texto(), "15");
+    }
+
+    #[test]
     fn se_dibuja_y_pide_dibujar_lo_justo() {
         let mut v = ventana();
         let (w, h) = (800u32, 600u32);
@@ -750,7 +933,7 @@ mod tests {
         // SAFETY: el buffer mide w × h y vive mientras se usa la vista.
         let s = unsafe { Surface::new(px.as_mut_ptr(), w, h, w, 16, 8, 0) };
         for pa in [Paleta::oscura(), Paleta::clara()] {
-            for k in 0..3 {
+            for k in 0..4 {
                 v.pestana = k;
                 v.dibujar(&s, &pa, AREA);
             }

@@ -224,6 +224,7 @@ impl App<'_> {
         // El bloque, con el cero en la esquina de la cara (el origen de cada cara lo pone el operador).
         let l = programa.lados;
         self.vista.material = Some(Caja3::new(Punto3::new(Q64::CERO, Q64::CERO, -l[2]), Punto3::new(l[0], l[1], Q64::CERO)));
+        self.fijar_sujecion(&[]);
         self.bloque_del_proceso = true;
         self.sim.fijar_bloque(self.vista.material, false);
         self.programa_cambiado(true);

@@ -3402,6 +3402,59 @@ fn un_bloque_de_acero_va_con_los_datos_del_acero() {
 }
 
 #[test]
+fn las_bridas_se_esquivan_y_se_verifican() {
+    use cam_biblioteca::sujecion::Sujecion;
+    // Un rebaje de 3 en el medio de un bloque de 100 × 60, agarrado con dos bridas.
+    let programa = |sujecion: Sujecion| {
+        let mut a = app_trabajo(100, 60, 20);
+        assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
+        let rebaje = rect_en_sketch(&mut a, 20, 15, 80, 45);
+        assert!(maquinar(&mut a, &[rebaje], TipoExtrusion::Corte, 3));
+        a.ejecutar(id::MECANIZAR);
+        a.modal = Modal::Ninguno;
+        a.proceso.setup.sujecion = sujecion;
+        assert!(a.generar_programa(), "{:?}", a.texto_modal());
+        let mensaje = a.texto_modal().unwrap_or_default().to_string();
+        a.modal = Modal::Ninguno;
+        a.ejecutar(id::VERIFICAR);
+        a.modal = Modal::Ninguno;
+        (a, mensaje)
+    };
+    // Las bridas de siempre entran 15 (hasta x = 15): el rebaje arranca en 20, no las toca.
+    let (a, mensaje) = programa(Sujecion::BRIDAS);
+    let g = String::from_utf8(a.editor.texto().to_vec()).unwrap();
+    assert!(g.contains("G0 Z17") && !g.lines().any(|l| l == "G0 Z5"), "los retiros, arriba de las bridas:\n{g}");
+    assert!(mensaje.contains("Los retiros suben a Z17 para pasar por arriba de las bridas"), "{mensaje}");
+    assert_eq!(a.sim.choques(), crate::material::Choques::default());
+    assert_eq!(a.sim.sujecion().count(), 2, "el simulador tiene las dos bridas");
+    assert_eq!(a.vista.sujecion.iter().flatten().count(), 2, "y la vista también");
+    // Si entran 25, la fresa del rebaje (de 20 a 80) les pasa por debajo: choque.
+    let (a, _) = programa(Sujecion { entra: Q64::de_entero(25), ..Sujecion::BRIDAS });
+    let c = a.sim.choques();
+    assert!(c.sujecion > 0 && c.rapidos == 0 && c.mordidas == 0, "{c:?}");
+    // El primero es un movimiento abajo de las bridas, no un rápido al retiro.
+    let g = String::from_utf8(a.editor.texto().to_vec()).unwrap();
+    let primera = g.lines().nth(c.primera_linea.unwrap() as usize - 1).unwrap();
+    assert!(!primera.contains("Z17") && !primera.starts_with('('), "{primera}\n{g}");
+    assert_eq!(a.verificacion.unwrap().sujecion, c.sujecion, "la verificación lo guarda");
+    if let Ok(dir) = std::env::var("CAPTURAS") {
+        let mut a = a;
+        let mut pant = Pantalla_::nueva();
+        a.vista.camara.isometrica();
+        a.dibujar(&pant.s(), 0);
+        rustgraph_png::guardar_surface_png(&format!("{dir}/sujecion_bridas_choque.png"), &pant.s()).ok();
+    }
+    // La morsa de siempre (el bloque asoma 5) no la toca un rebaje de 3.
+    let (a, mensaje) = programa(Sujecion::MORSA);
+    assert_eq!(a.sim.choques(), crate::material::Choques::default());
+    assert!(!mensaje.contains("suben") && mensaje.contains("Verificar marca lo que toque la morsa"), "{mensaje}");
+    // Si asoma 2, el rebaje de 3 llega a las mordazas solo si pasa por arriba de ellas: no
+    // pasa (están afuera del bloque, adelante y atrás); el corte va adentro.
+    let (a, _) = programa(Sujecion { alto: Q64::de_entero(2), ..Sujecion::MORSA });
+    assert_eq!(a.sim.choques().sujecion, 0);
+}
+
+#[test]
 fn el_relieve_limpia_hasta_las_esquinas_del_bloque() {
     let mut a = app_trabajo(100, 70, 18);
     assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));

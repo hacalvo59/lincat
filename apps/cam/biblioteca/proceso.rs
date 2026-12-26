@@ -13,6 +13,12 @@
 //! setup.origen = esquina        # esquina | centro
 //! setup.z_seguro = 5
 //! setup.sobrepasada = 0.5       # cuánto pasa por debajo en los cortes pasantes
+//! setup.sujecion = bridas       # opcional: ninguna (si no está) | morsa | bridas
+//! setup.sujecion.alto = 15      # morsa: lo que asoma el bloque; bridas: su alto sobre la cara
+//! setup.sujecion.largo = 60     # morsa: largo de las mordazas; bridas: largo de cada una
+//! setup.sujecion.ancho = 20     # morsa: grueso de las mordazas; bridas: ancho de cada una
+//! setup.sujecion.entra = 15     # bridas: cuánto entran sobre el bloque
+//! setup.sujecion.cantidad = 2   # bridas: 2 o 4
 //!
 //! [operacion]
 //! nombre = Agujeros
@@ -32,8 +38,9 @@ use crate::generador::{cortar, escritor, validar, ErrorGenerar, Lado, Parametros
 use crate::herramienta::{CorteLateral, Herramienta, TipoHerramienta};
 use crate::lista::ListaFija;
 use crate::nombre::Nombre;
+use crate::sujecion::{ErrorSujecion, Sujecion, TipoSujecion};
 use core::fmt;
-use motor::q64::{Punto2, Q64};
+use motor::q64::{Caja3, Punto2, Punto3, Q64};
 
 pub const MAX_OPERACIONES: usize = 32;
 /// Agujeros que se ordenan juntos (de a tantos se perfora).
@@ -87,6 +94,9 @@ pub struct Setup {
     /// Cómo llega la máquina a la cara (lo pone [`Proceso::segun_maquina`] al generar, con la
     /// ficha de la máquina; no se guarda con el proceso).
     pub llegada: Llegada,
+    /// Con qué se agarra el bloque a la mesa (la morsa o las bridas): los retiros pasan por
+    /// arriba y la verificación marca la herramienta que la toca.
+    pub sujecion: Sujecion,
 }
 
 /// Cómo llega la máquina a la cara que se mecaniza ([`crate::maquina::Maquina::alcanza`]).
@@ -598,7 +608,7 @@ impl Default for Proceso {
     fn default() -> Self {
         Self {
             material: Material { nombre: Nombre::nuevo("MDF"), largo: Q64::de_entero(600), ancho: Q64::de_entero(400), espesor: Q64::de_entero(18), grupo: GrupoMaterial::Madera },
-            setup: Setup { origen: Origen::Esquina, cara: CaraMecanizado::Arriba, lateral: false, z_seguro: Q64::de_entero(5), sobrepasada: Q64::de_fraccion(1, 2), origen_trabajo: 1, sobreespesor: Q64::CERO, llegada: Llegada::DadaVuelta },
+            setup: Setup { origen: Origen::Esquina, cara: CaraMecanizado::Arriba, lateral: false, z_seguro: Q64::de_entero(5), sobrepasada: Q64::de_fraccion(1, 2), origen_trabajo: 1, sobreespesor: Q64::CERO, llegada: Llegada::DadaVuelta, sujecion: Sujecion::NINGUNA },
             operaciones: ListaFija::nueva(),
             ciclos_fijos: false,
         }
@@ -875,6 +885,18 @@ impl Proceso {
         }
     }
 
+    /// El bloque en las coordenadas del programa: la pieza llega a z = 0 y el sobreespesor
+    /// queda arriba (lo saca el planeado).
+    pub fn caja_bloque(&self) -> Caja3 {
+        let (d, m) = (self.desplazamiento(), &self.material);
+        Caja3::new(Punto3::new(d.x, d.y, -m.espesor), Punto3::new(d.x + m.largo, d.y + m.ancho, self.setup.sobreespesor.max(Q64::CERO)))
+    }
+
+    /// Las piezas de la sujeción (las mordazas o las bridas), en las coordenadas del programa.
+    pub fn piezas_sujecion(&self) -> ListaFija<Caja3, { crate::sujecion::MAX_PIEZAS }> {
+        self.setup.sujecion.piezas(self.caja_bloque())
+    }
+
     /// Mueve la operación `i` una posición arriba (−1) o abajo (+1).
     pub fn mover_operacion(&mut self, i: usize, d: isize) -> Option<usize> {
         let j = (i as isize + d).clamp(0, self.operaciones.len() as isize - 1) as usize;
@@ -922,6 +944,8 @@ pub enum ErrorProceso {
     /// Una broca (o lo que no corte de costado) en una operación que fresa.
     NoCortaDeCostado { operacion: usize, t: u32 },
     Operacion { operacion: usize, error: ErrorGenerar },
+    /// La sujeción no agarra el bloque (sus medidas no van).
+    Sujecion(ErrorSujecion),
 }
 
 impl fmt::Display for ErrorProceso {
@@ -932,6 +956,7 @@ impl fmt::Display for ErrorProceso {
             ErrorProceso::HerramientaInexistente { operacion, t } => write!(f, "operación {}: la herramienta T{t} no está en la biblioteca", operacion + 1),
             ErrorProceso::NoCortaDeCostado { operacion, t } => write!(f, "operación {}: la T{t} no corta de costado (elegí una fresa)", operacion + 1),
             ErrorProceso::Operacion { operacion, error } => write!(f, "operación {}: {error}", operacion + 1),
+            ErrorProceso::Sujecion(e) => write!(f, "sujeción: {}", e.mensaje()),
         }
     }
 }
@@ -955,6 +980,21 @@ pub struct ResumenProceso {
     /// siempre) y cuántas son.
     pub sin_datos_material: Option<u32>,
     pub n_sin_datos_material: u32,
+    /// La altura a la que se subieron los retiros (o el Z seguro, o el despeje) que estaban
+    /// abajo de la sujeción.
+    pub retiro_subido: Option<Q64>,
+}
+
+/// La altura `z` de un retiro, o la que pasa por arriba de la sujeción (`libre`) si es más;
+/// anota en `subido` si la subió.
+fn esquivar(z: Q64, libre: Option<Q64>, subido: &mut Option<Q64>) -> Q64 {
+    match libre {
+        Some(l) if z < l => {
+            *subido = Some(l);
+            l
+        }
+        _ => z,
+    }
 }
 
 fn trasladar(elementos: &mut [Elemento], puntos: &mut [PuntoCapa], d: Punto2) {
@@ -1038,6 +1078,7 @@ pub fn generar_proceso_con(
             return Err(ErrorProceso::NoCortaDeCostado { operacion: i, t: op.herramienta });
         }
     }
+    proceso.setup.sujecion.validar(proceso.caja_bloque()).map_err(ErrorProceso::Sujecion)?;
     let d = proceso.desplazamiento();
     trasladar(elementos, puntos, d);
     let r = generar_trasladado(elementos, contornos, puntos, proceso, biblioteca, decimales, relieve.as_deref_mut(), en_v.as_deref_mut(), salida);
@@ -1063,7 +1104,10 @@ fn generar_trasladado(
         w.con_trama(proceso.setup.cara.trama_desde_arriba(proceso.setup.cara.medidas_mundo([m.largo, m.ancho, m.espesor])));
     }
     let mut r = ResumenProceso::default();
-    w.encabezado(proceso.setup.z_seguro, proceso.setup.origen_trabajo);
+    // Lo que pasa por arriba de la sujeción: ningún retiro queda abajo.
+    let libre = proceso.setup.sujecion.altura_libre(proceso.caja_bloque());
+    let z_seguro = esquivar(proceso.setup.z_seguro, libre, &mut r.retiro_subido);
+    w.encabezado(z_seguro, proceso.setup.origen_trabajo);
     {
         // "(MATERIAL MDF 600 x 400 x 18)"
         let m = &proceso.material;
@@ -1226,6 +1270,8 @@ fn generar_trasladado(
         if op.enlace.despeje.is_some_and(|d| d < p.z_seguro) {
             return Err(ErrorProceso::Operacion { operacion: i, error: crate::generador::ErrorGenerar::Parametro("el despeje debe estar a la altura del retiro o más arriba") });
         }
+        p.z_seguro = esquivar(p.z_seguro, libre, &mut r.retiro_subido);
+        let despeje = op.enlace.despeje.map(|d| esquivar(d, libre, &mut r.retiro_subido));
         w.comentario(op.nombre.como_str());
         for t in [&op.texto_antes, &op.texto_despues] {
             validar_texto_programa(t.como_str()).map_err(|m| ErrorProceso::Operacion { operacion: i, error: ErrorGenerar::Parametro(if m == "una sola línea" { "el texto en el programa tiene que ser una sola línea" } else { "el texto en el programa no es una línea de G-code válida" }) })?;
@@ -1252,7 +1298,7 @@ fn generar_trasladado(
             }
             refrigerante = pedido;
         }
-        if let Some(d) = op.enlace.despeje {
+        if let Some(d) = despeje {
             w.texto("G0").palabra('Z', d).fin();
         }
         // Un maquinado en una pared: arriba en Z segura, y desde ahí en la trama de la pared.
@@ -1261,7 +1307,7 @@ fn generar_trasladado(
             if proceso.setup.lateral && proceso.setup.cara.es_canto() {
                 return Err(ErrorProceso::Operacion { operacion: i, error: ErrorGenerar::Parametro("un maquinado en una pared no va con la pieza de costado: mecanizá esa cara dando vuelta la pieza") });
             }
-            w.texto("G0").palabra('Z', proceso.setup.z_seguro).fin();
+            w.texto("G0").palabra('Z', z_seguro).fin();
             w.con_trama(t);
             w.texto(t.plano()).fin();
         }
@@ -1430,9 +1476,9 @@ fn generar_trasladado(
             // De vuelta a la trama de la cara: el plano y arriba.
             w.sin_trama();
             w.texto("G17").fin();
-            w.texto("G0").palabra('Z', proceso.setup.z_seguro).fin();
+            w.texto("G0").palabra('Z', z_seguro).fin();
         }
-        if let Some(d) = op.enlace.despeje {
+        if let Some(d) = despeje {
             w.texto("G0").palabra('Z', d).fin();
         }
         w.linea_del_usuario(op.texto_despues.como_str());
@@ -1540,6 +1586,12 @@ impl Proceso {
                 "setup.sobrepasada" => p.setup.sobrepasada = dec()?,
                 "setup.origen_trabajo" => p.setup.origen_trabajo = origen_de(v).ok_or(inval)?,
                 "setup.sobreespesor" => p.setup.sobreespesor = dec()?,
+                "setup.sujecion" => p.setup.sujecion = Sujecion::de_tipo(TipoSujecion::de_clave(v).ok_or(inval)?),
+                "setup.sujecion.alto" => p.setup.sujecion.alto = dec()?,
+                "setup.sujecion.largo" => p.setup.sujecion.largo = dec()?,
+                "setup.sujecion.ancho" => p.setup.sujecion.ancho = dec()?,
+                "setup.sujecion.entra" => p.setup.sujecion.entra = dec()?,
+                "setup.sujecion.cantidad" => p.setup.sujecion.cantidad = v.parse().map_err(|_| inval)?,
                 "ciclos_fijos" => {
                     p.ciclos_fijos = match v {
                         "si" | "sí" => true,
@@ -1780,6 +1832,20 @@ impl Proceso {
         if self.setup.sobreespesor != Q64::CERO {
             let n = q(self.setup.sobreespesor, &mut t);
             linea(&["setup.sobreespesor = ", core::str::from_utf8(&t[..n]).unwrap_or("0")]);
+        }
+        let s = self.setup.sujecion;
+        if s.tipo != TipoSujecion::Ninguna {
+            linea(&["setup.sujecion = ", s.tipo.clave()]);
+            let bridas = s.tipo == TipoSujecion::Bridas;
+            for (clave, v, va) in [("setup.sujecion.alto = ", s.alto, true), ("setup.sujecion.largo = ", s.largo, true), ("setup.sujecion.ancho = ", s.ancho, true), ("setup.sujecion.entra = ", s.entra, bridas)] {
+                if va {
+                    let n = q(v, &mut t);
+                    linea(&[clave, core::str::from_utf8(&t[..n]).unwrap_or("0")]);
+                }
+            }
+            if bridas {
+                linea(&["setup.sujecion.cantidad = ", if s.cantidad == 4 { "4" } else { "2" }]);
+            }
         }
         if self.ciclos_fijos {
             linea(&["ciclos_fijos = si"]);
@@ -2727,6 +2793,53 @@ mod tests {
         madera.escribir(|l| v.extend_from_slice(l));
         assert!(!String::from_utf8(v).unwrap().contains("grupo"));
         assert!(Proceso::leer(b"material.grupo = vidrio\n").is_err());
+    }
+
+    #[test]
+    fn los_retiros_pasan_por_arriba_de_las_bridas() {
+        let (e, p) = dibujo();
+        let b = Biblioteca::de_fabrica();
+        let sin = Proceso::proponer(&e, &p, &b);
+        let (g_sin, r) = generar(&sin, &b).unwrap();
+        assert_eq!(r.retiro_subido, None);
+        assert!(!g_sin.contains("Z17"), "{g_sin}");
+        // Con bridas de 15 de alto: nada de retiro abajo de 17 (15 + el margen de 2).
+        let mut con = sin;
+        con.setup.sujecion = Sujecion::BRIDAS;
+        let (g, r) = generar(&con, &b).unwrap();
+        assert_eq!(r.retiro_subido, Some(Q64::de_entero(17)), "{g}");
+        assert!(g.contains("G0 Z17"), "{g}");
+        assert!(!g.lines().any(|l| l.starts_with("G0 Z5")), "ningún retiro al Z seguro de 5:\n{g}");
+        // La morsa queda abajo de la cara: el Z seguro de siempre ya pasa, y el programa es el mismo.
+        con.setup.sujecion = Sujecion::MORSA;
+        let (g, r) = generar(&con, &b).unwrap();
+        assert_eq!((r.retiro_subido, g == g_sin), (None, true));
+        // Una sujeción que no agarra no genera.
+        con.setup.sujecion = Sujecion { cantidad: 3, ..Sujecion::BRIDAS };
+        assert!(matches!(generar(&con, &b), Err(ErrorProceso::Sujecion(crate::sujecion::ErrorSujecion::Cantidad))));
+        // El archivo: la sujeción con sus medidas, y sin ella no se escribe nada.
+        con.setup.sujecion = Sujecion { cantidad: 4, alto: Q64::de_fraccion(25, 2), ..Sujecion::BRIDAS };
+        let mut s = Vec::new();
+        con.escribir(|l| s.extend_from_slice(l));
+        let texto = String::from_utf8(s.clone()).unwrap();
+        assert!(texto.contains("setup.sujecion = bridas\nsetup.sujecion.alto = 12.5\nsetup.sujecion.largo = 60\nsetup.sujecion.ancho = 20\nsetup.sujecion.entra = 15\nsetup.sujecion.cantidad = 4\n"), "{texto}");
+        assert_eq!(Proceso::leer(&s).unwrap(), con);
+        con.setup.sujecion = Sujecion::MORSA;
+        let mut s = Vec::new();
+        con.escribir(|l| s.extend_from_slice(l));
+        let texto = String::from_utf8(s.clone()).unwrap();
+        assert!(texto.contains("setup.sujecion = morsa\n") && !texto.contains("entra") && !texto.contains("cantidad"), "{texto}");
+        assert_eq!(Proceso::leer(&s).unwrap(), con);
+        let mut v = Vec::new();
+        sin.escribir(|l| v.extend_from_slice(l));
+        assert!(!String::from_utf8(v).unwrap().contains("sujecion"));
+        assert!(Proceso::leer(b"setup.sujecion = clavos\n").is_err());
+        // Las piezas siguen al cero de pieza: con el origen en el centro, la brida izquierda
+        // arranca 45 afuera del borde (−ancho/2 − 45).
+        con.setup.sujecion = Sujecion::BRIDAS;
+        con.setup.origen = Origen::Centro;
+        let izq = *con.piezas_sujecion().iter().next().unwrap();
+        assert_eq!(izq.min.x, -con.material.largo * Q64::MEDIO - Q64::de_entero(45));
     }
 
     #[test]

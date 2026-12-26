@@ -23,6 +23,7 @@ use cam_biblioteca::generador::Sentido;
 use cam_biblioteca::herramienta::{CorteLateral, TipoHerramienta};
 use cam_biblioteca::lista::ListaFija;
 use cam_biblioteca::nombre::Nombre;
+use cam_biblioteca::sujecion::{Sujecion, TipoSujecion};
 use cam_biblioteca::proceso::{
     nombre_tipo, puentes_de, CaraMecanizado, EnlaceOp, Material, Operacion, Origen, ParamContorno, Perforado, Proceso, Profundidad, PuntoCapa, Refrigerante, Setup, TipoOperacion, CARAS_MECANIZADO, CICLOS, MAX_OPERACIONES, ORDENES, TIPOS_OPERACION,
 };
@@ -729,6 +730,14 @@ impl GrupoMaquina {
             h.u64(0x736f_6272_65);
             h.q64(self.stock.sobreespesor);
         }
+        // La sujeción, solo si la hay (ídem): sube los retiros.
+        let su = self.stock.sujecion;
+        if su.tipo != TipoSujecion::Ninguna {
+            h.u64(0x7375_6a65 | (su.tipo as u64) << 40 | (su.cantidad as u64) << 48);
+            for v in [su.alto, su.largo, su.ancho, su.entra] {
+                h.q64(v);
+            }
+        }
         // Lo del contorno solo si no es lo de fábrica (las demás conservan su huella).
         if o.op.contorno != ParamContorno::DE_FABRICA {
             let c = &o.op.contorno;
@@ -1088,6 +1097,17 @@ impl GrupoMaquina {
         if self.stock.sobreespesor != Q64::CERO {
             linea(format_args!("stock.sobreespesor = {}", q(self.stock.sobreespesor).como_str()));
         }
+        let su = self.stock.sujecion;
+        if su.tipo != TipoSujecion::Ninguna {
+            linea(format_args!("stock.sujecion = {}", su.tipo.clave()));
+            linea(format_args!("stock.sujecion.alto = {}", q(su.alto).como_str()));
+            linea(format_args!("stock.sujecion.largo = {}", q(su.largo).como_str()));
+            linea(format_args!("stock.sujecion.ancho = {}", q(su.ancho).como_str()));
+            if su.tipo == TipoSujecion::Bridas {
+                linea(format_args!("stock.sujecion.entra = {}", q(su.entra).como_str()));
+                linea(format_args!("stock.sujecion.cantidad = {}", su.cantidad));
+            }
+        }
         for g in self.grupos() {
             linea(format_args!("grupo = {}", g.como_str()));
         }
@@ -1297,6 +1317,12 @@ impl GrupoMaquina {
                     "stock.z_seguro" => g.stock.z_seguro = medida(valor)?,
                     "stock.sobrepasada" => g.stock.sobrepasada = medida(valor)?,
                     "stock.sobreespesor" => g.stock.sobreespesor = medida(valor)?,
+                    "stock.sujecion" => g.stock.sujecion = Sujecion::de_tipo(TipoSujecion::de_clave(valor).ok_or(error("sujeción: ninguna, morsa o bridas"))?),
+                    "stock.sujecion.alto" => g.stock.sujecion.alto = medida(valor)?,
+                    "stock.sujecion.largo" => g.stock.sujecion.largo = medida(valor)?,
+                    "stock.sujecion.ancho" => g.stock.sujecion.ancho = medida(valor)?,
+                    "stock.sujecion.entra" => g.stock.sujecion.entra = medida(valor)?,
+                    "stock.sujecion.cantidad" => g.stock.sujecion.cantidad = valor.parse().map_err(|_| error("sujeción: 2 o 4 bridas"))?,
                     "stock.origen_trabajo" => g.stock.origen_trabajo = cam_biblioteca::proceso::origen_de(valor).ok_or(error("origen de trabajo: de G54 a G59"))?,
                     "grupo" => {
                         if g.n_grupos == MAX_GRUPOS {
@@ -1806,6 +1832,7 @@ mod tests {
         g.herramientas.programa = 4321;
         g.stock.origen = Origen::Centro;
         g.stock.sobrepasada = Q64::de_fraccion(3, 4);
+        g.stock.sujecion = cam_biblioteca::sujecion::Sujecion { cantidad: 4, alto: Q64::de_fraccion(25, 2), ..cam_biblioteca::sujecion::Sujecion::BRIDAS };
         g.insercion = 1;
         g.grupo_nuevo_al_final().unwrap();
         g.borrar(0);
@@ -1818,6 +1845,7 @@ mod tests {
         let texto = std::string::String::from_utf8(t).unwrap();
         let leido = GrupoMaquina::leer(&texto).unwrap_or_else(|e| panic!("{e:?}\n{texto}"));
         assert_eq!(leido, g, "{texto}");
+        assert!(texto.contains("stock.sujecion = bridas\nstock.sujecion.alto = 12.5\n") && texto.contains("stock.sujecion.cantidad = 4\n"), "{texto}");
         // Un error dice la línea.
         let malo = texto.replace("tipo = vaciado", "tipo = taladrar");
         let e = GrupoMaquina::leer(&malo).unwrap_err();

@@ -122,6 +122,7 @@ impl App<'_> {
         self.tiene_archivo = false;
         self.titulo_sin_archivo = TextoFijo::de("torno → G-code (sin guardar)");
         self.vista.material = None;
+        self.fijar_sujecion(&[]);
         self.bloque_del_proceso = false;
         self.fijar_ejes_programa(None);
         self.relieve_armado = None;

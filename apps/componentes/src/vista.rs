@@ -397,6 +397,9 @@ pub struct VistaTrayectoria<'a> {
     pub camara: Camara,
     /// Bloque de material (se dibuja y entra en el encuadre). Cambiarlo pide `invalidar`.
     pub material: Option<Caja3>,
+    /// Las piezas que agarran el bloque (las mordazas o las bridas): se dibujan con sus
+    /// aristas y entran en el encuadre. Cambiarlas pide `invalidar`.
+    pub sujecion: [Option<Caja3>; 4],
     pub config: ConfiguracionSimulacion,
     capa: &'a mut [u32],
     capa_area: Rect,
@@ -461,6 +464,7 @@ impl<'a> VistaTrayectoria<'a> {
         Self {
             camara: Camara::default(),
             material: None,
+            sujecion: [None; 4],
             config: ConfiguracionSimulacion::default(),
             capa,
             capa_area: Rect::new(0, 0, 0, 0),
@@ -576,7 +580,7 @@ impl<'a> VistaTrayectoria<'a> {
                 self.resumen = Some(r);
                 self.error = None;
                 if encuadrar {
-                    let caja = self.material.map_or(r.caja, |m| r.caja.unir(m)).unir(self.caja_anillos());
+                    let caja = self.material.map_or(r.caja, |m| r.caja.unir(m)).unir(self.caja_anillos()).unir(self.caja_sujecion());
                     self.camara.encuadrar(caja, area);
                 }
             }
@@ -588,12 +592,17 @@ impl<'a> VistaTrayectoria<'a> {
         self.capa_valida = false;
     }
 
+    /// Lo que ocupa la sujeción (vacía si no hay).
+    fn caja_sujecion(&self) -> Caja3 {
+        self.sujecion.iter().flatten().fold(Caja3::VACIA, |c, s| c.unir(*s))
+    }
+
     pub fn encuadrar(&mut self, area: Rect) {
         let mut caja = self.resumen.map_or(Caja3::VACIA, |r| r.caja);
         if let Some(m) = self.material {
             caja = caja.unir(m);
         }
-        self.camara.encuadrar(caja.unir(self.caja_anillos()), area);
+        self.camara.encuadrar(caja.unir(self.caja_anillos()).unir(self.caja_sujecion()), area);
         self.capa_valida = false;
     }
 
@@ -780,6 +789,14 @@ impl<'a> VistaTrayectoria<'a> {
             let color = mezclar(c.corte, c.fondo, 120);
             for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] {
                 linea(s, proy(esquina(a)), proy(esquina(b)), Some(LineStyle::Dashed { dash: 8, gap: 5 }), color);
+            }
+        }
+        // La sujeción: sus aristas enteras (no a trazos) y la cara de arriba cruzada.
+        for m in self.sujecion.iter().flatten() {
+            let esquina = |i: u8| Punto3::new(if i & 1 == 0 { m.min.x } else { m.max.x }, if i & 2 == 0 { m.min.y } else { m.max.y }, if i & 4 == 0 { m.min.z } else { m.max.z });
+            let color = mezclar(c.corte, c.fondo, 170);
+            for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7), (4, 7), (5, 6)] {
+                linea(s, proy(esquina(a)), proy(esquina(b)), None, color);
             }
         }
         // Ejes del origen de pieza (40 px).

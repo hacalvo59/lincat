@@ -9,6 +9,7 @@
 //! - `contorno`: figuras 2D, encadenado, orientación, anidamiento y offset.
 //! - `generador`: contornos → G-code (compensación, pasadas, agujeros).
 //! - `numeros`: conversiones y raíz del mecanizado, sin libm.
+//! - `sujecion`: la morsa o las bridas que agarran el bloque (lo que se esquiva y se verifica).
 //! - `torno`: el trabajo de torno (el medio perfil del croquis, el programa y su verificación).
 //!
 //! Filosofía RustGraph: `no_std`, sin alloc, registros de tamaño fijo y punto
@@ -33,6 +34,7 @@ use trayectorias::perforado;
 
 pub mod capas;
 pub mod proceso;
+pub mod sujecion;
 pub mod torno;
 #[cfg(test)]
 mod prueba_material;
