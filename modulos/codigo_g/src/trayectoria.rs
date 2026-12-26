@@ -387,6 +387,8 @@ pub struct Interprete {
     /// (G95) y las vueltas del plato: velocidad de corte constante (G96, m/min) con su tope
     /// (G50), o fijas (G97).
     torno: bool,
+    /// En el torno, G32 (rosca): una recta con el avance por vuelta siempre (F es el paso).
+    roscando: bool,
     por_vuelta: bool,
     vc: Option<Q64>,
     rpm: Option<Q64>,
@@ -427,6 +429,7 @@ impl Interprete {
             herr: Punto3::ORIGEN,
             ejes: None,
             torno: false,
+            roscando: false,
             por_vuelta: false,
             vc: None,
             rpm: None,
@@ -446,7 +449,7 @@ impl Interprete {
     /// El avance de un movimiento que arranca a `radio` del eje (mm/min).
     fn avance_en(&self, radio: Q64) -> Option<Q64> {
         let f = self.avance?;
-        if !(self.torno && self.por_vuelta) {
+        if !(self.torno && (self.por_vuelta || self.roscando)) {
             return Some(f);
         }
         let rpm = match self.vc {
@@ -573,7 +576,14 @@ impl Interprete {
                 continue;
             }
             match decimas {
-                0 | 10 | 20 | 30 => self.ciclo = None,
+                0 | 10 | 20 | 30 => {
+                    self.ciclo = None;
+                    self.roscando = false;
+                }
+                320 if self.torno => {
+                    self.ciclo = None;
+                    self.roscando = true;
+                }
                 800 => self.ciclo = None,
                 400 => {
                     if self.comp.is_some() {
@@ -608,6 +618,8 @@ impl Interprete {
                 10 => self.movimiento = Some(TipoMovimiento::Lineal),
                 20 => self.movimiento = Some(TipoMovimiento::ArcoHorario),
                 30 => self.movimiento = Some(TipoMovimiento::ArcoAntihorario),
+                // La rosca del torno: una recta sincronizada con el plato.
+                320 if self.torno => self.movimiento = Some(TipoMovimiento::Lineal),
                 170 => self.plano = Plano::XY,
                 180 => self.plano = Plano::ZX,
                 190 => self.plano = Plano::YZ,
@@ -1282,6 +1294,26 @@ mod tests {
         }
         assert!(it.fin().is_ok());
         assert!(cerca_p(fin, 15, 0, 0), "{fin:?}");
+        // G32, la rosca: una recta con F por vuelta aunque esté en G94 (F es el paso); G1 la
+        // termina.
+        let mut it = Interprete::nuevo(Punto3::ORIGEN, Q64::CERO).con_torno(true);
+        let mut v = Vec::new();
+        for l in crate::gcode::Lineas::nuevo(b"G18 G94
+G97 S800
+G0 X19 Z3
+G32 Z-25 F1.5
+G0 X22
+G1 Z3 F100
+") {
+            if let Some(m) = it.procesar(&l.unwrap()).unwrap() {
+                v.push(m);
+            }
+        }
+        let fin = v[1].tramo.fin();
+        assert!(fin.z == n(-25) && (fin.x - Q64::de_fraccion(19, 2)).abs() < Q64::de_fraccion(1, 1000), "en el radio: {fin:?}");
+        assert_eq!(v[1].avance, Some(Q64::de_fraccion(3, 2).mul(n(800))), "1,5 por vuelta a 800");
+        assert_eq!(v[3].avance, Some(n(100)), "G1 en G94: por minuto");
+        assert!(movimientos("G32 Z-10 F1\n").is_err(), "sin el modo torno, G32 no se conoce");
     }
 
     #[test]

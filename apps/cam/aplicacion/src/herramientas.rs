@@ -1392,32 +1392,32 @@ mod tests {
     #[test]
     fn el_filtro_achica_la_lista() {
         let mut v = ventana();
-        assert_eq!(en_lista(&v), [1, 2, 3, 4, 5, 31, 32]);
+        assert_eq!(en_lista(&v), [1, 2, 3, 4, 5, 31, 32, 33, 34, 35]);
         // Brocas: la elegida (T1, fresa) no cumple: se elige la broca.
         elegir_opcion(&mut v, Control::FTipo, 2);
         assert_eq!(v.indice(Control::FTipo), 2);
-        assert_eq!(en_lista(&v), [4]);
+        assert_eq!(en_lista(&v), [4, 35], "la broca de 5 y la mecha de torno");
         assert_eq!(v.ficha().unwrap().numero_t, 4, "salta a la primera que cumple");
         assert_eq!(v.linea(1).texto(), "Broca 5", "y la muestra");
-        assert!(v.ayuda().como_str().starts_with("Filtro: 1 de 7."), "{}", v.ayuda().como_str());
+        assert!(v.ayuda().como_str().starts_with("Filtro: 2 de 10."), "{}", v.ayuda().como_str());
         // Todos los tipos (con la flecha pasa por «Fresa»: la broca no cumple y se elige la T1),
-        // y Ø de 5 a 6.
+        // y Ø de 5 a 6 (también la de roscar, de 6).
         elegir_opcion(&mut v, Control::FTipo, 0);
         assert_eq!(v.ficha().unwrap().numero_t, 1);
         escribir(&mut v, Control::FDesde, &[6]);
         escribir(&mut v, Control::FHasta, &[7]);
-        assert_eq!(en_lista(&v), [1, 3, 4, 5]);
+        assert_eq!(en_lista(&v), [1, 3, 4, 5, 34]);
         assert_eq!(v.error(), "", "el filtro no es un error de la ficha");
         // La elegida no desaparece mientras se le cambia el diámetro.
         escribir(&mut v, Control::Diametro, &[9]); // 8
         assert_eq!(v.ficha().unwrap().herramienta.diametro, Q64::de_entero(8));
-        assert_eq!(en_lista(&v), [1, 3, 4, 5], "la fresa de 8 sigue: es la que se edita");
+        assert_eq!(en_lista(&v), [1, 3, 4, 5, 34], "la fresa de 8 sigue: es la que se edita");
         // Elegida otra (la fila 2 es la T4), la de 8 ya no cumple y se va.
         let l = v.rect_lista();
         let alto = rustgraph_logica::lista::ALTO_FILA as i32;
         clic(&mut v, Point2D::new(l.x + 40, l.y + 2 * alto + 10));
         assert_eq!(v.ficha().unwrap().numero_t, 4);
-        assert_eq!(en_lista(&v), [3, 4, 5]);
+        assert_eq!(en_lista(&v), [3, 4, 5, 34]);
         // Con la flecha, la siguiente de la lista filtrada es la T5.
         tecla(&mut v, codigo::ABAJO);
         assert_eq!(v.ficha().unwrap().numero_t, 5);
@@ -1433,9 +1433,9 @@ mod tests {
         escribir(&mut v, Control::FDesde, &[codigo::RETROCESO]);
         escribir(&mut v, Control::FHasta, &[codigo::RETROCESO]);
         assert!(v.filtro().vacio());
-        assert_eq!(en_lista(&v), [1, 2, 3, 4, 5, 6, 31, 32]);
+        assert_eq!(en_lista(&v), [1, 2, 3, 4, 5, 6, 31, 32, 33, 34, 35]);
         elegir_opcion(&mut v, Control::FPunta, 2);
-        assert_eq!(en_lista(&v), [3, 31], "esférica (la bola y la plaquita con su radio): salta a la T3");
+        assert_eq!(en_lista(&v), [3, 31, 33], "esférica (la bola y las plaquitas con su radio): salta a la T3");
         elegir_opcion(&mut v, Control::FPunta, 0);
         elegir_opcion(&mut v, Control::FMaterial, 1);
         assert!(v.ayuda().como_str().contains("Ninguna"), "ninguna dice su material");

@@ -3,14 +3,18 @@
 //! de todo), con el frente a la derecha. Se arma el trabajo de siempre (`cam_biblioteca::torno`), se escribe el programa
 //! en el editor y se verifica con la simulación del torno: lo dice en el mensaje.
 
-use crate::{App, Modo, TextoFijo};
+use crate::{App, Modal, Modo, TextoFijo};
 use cam_biblioteca::contorno::Figura;
-use cam_biblioteca::torno::{generar, muestras, perfil_de_figuras, verificar, ProcesoTorno, DESVIO_ADMITIDO, MAX_FIGURAS};
+use cam_biblioteca::torno::{generar, muestras, perfil_de_figuras, verificar, PerfilTorno, ProcesoTorno, DESVIO_ADMITIDO, MAX_FIGURAS};
 use core::fmt::Write;
 use motor::q64::{Punto2, Q64};
 
-/// Las muestras de la barra al verificar (una cada 0,05 mm: hasta 2 m de pieza).
-pub const MUESTRAS: usize = 40_000;
+/// Las muestras de la barra al verificar: una cada 0,05 mm, con el radio de afuera y el del
+/// agujero, más la forma de la herramienta puesta (hasta 2 m de pieza: 2 × 40 220 + 4 806).
+pub const MUESTRAS: usize = 90_000;
+/// Los anillos de la pieza para verla girada (cada uno, un tramo donde los radios van en recta:
+/// sobran para cualquier pieza dibujada).
+pub const ANILLOS: usize = 4096;
 
 impl App<'_> {
     /// Arma, escribe y verifica el trabajo de torno del croquis activo en la máquina
@@ -67,6 +71,12 @@ impl App<'_> {
                 return false;
             }
         };
+        self.programa_de_torno(proceso, perfil)
+    }
+
+    /// Escribe el programa del trabajo `proceso` para la pieza `perfil` en el editor y lo
+    /// verifica. Devuelve si quedó bien.
+    pub(crate) fn programa_de_torno(&mut self, proceso: ProcesoTorno, perfil: PerfilTorno) -> bool {
         let decimales = self.config.corte.decimales;
         let biblioteca = &self.biblioteca;
         let mut resumen = None;
@@ -97,8 +107,10 @@ impl App<'_> {
             (Ok(()), Some(rs), _) => rs,
             (_, _, Some(e)) => {
                 let mut t: TextoFijo<240> = TextoFijo::vacio();
-                let _ = write!(t, "{e}.");
+                let _ = write!(t, "{e}. Se cambia en Proceso (el trabajo de torno).");
                 self.mensaje("No se pudo generar el programa de torno", t.como_str(), true);
+                // El trabajo queda (para corregirlo en Proceso), aunque no haya programa.
+                self.torno_trabajo = Some((proceso, perfil));
                 return false;
             }
             _ => {
@@ -133,10 +145,25 @@ impl App<'_> {
             rs.lineas
         );
         let (bien, v) = self.verificar_torno();
+        // Encuadrada con la pieza girada entera (los dos lados del eje), no solo el recorrido.
+        let (_, area_vista) = self.areas();
+        self.vista.encuadrar(area_vista);
         t.agregar(" ");
         t.agregar(v.como_str());
         self.mensaje(if bien { "Programa de torno" } else { "Programa de torno, con avisos" }, t.como_str(), !bien);
         bien
+    }
+}
+
+impl App<'_> {
+    /// El trabajo de torno a la vista, para cambiar sus operaciones (Proceso).
+    pub(crate) fn abrir_trabajo_torno(&mut self) {
+        let Some((proceso, perfil)) = self.torno_trabajo else {
+            self.mensaje("Trabajo de torno", "No hay un trabajo de torno armado: elegí el torno en Máquina.", false);
+            return;
+        };
+        self.ventana_torno.abrir(&proceso, &perfil);
+        self.modal = Modal::Torno;
     }
 }
 
@@ -150,8 +177,8 @@ const TITULO: &[u8] = b"(generado por RustGraph CAM - TORNO)";
 impl App<'_> {
     /// Verifica el programa del editor con el último trabajo de torno: la barra simulada.
     /// Devuelve si está bien y lo que dice.
-    pub(crate) fn verificar_torno(&mut self) -> (bool, TextoFijo<240>) {
-        let mut t: TextoFijo<240> = TextoFijo::vacio();
+    pub(crate) fn verificar_torno(&mut self) -> (bool, TextoFijo<320>) {
+        let mut t: TextoFijo<320> = TextoFijo::vacio();
         let Some((proceso, perfil)) = self.torno_trabajo else {
             t.agregar("No hay un trabajo de torno armado: elegí el torno en Máquina.");
             return (false, t);
@@ -162,18 +189,34 @@ impl App<'_> {
             return (false, t);
         }
         let buf = &mut self.torno_muestras[..pedidas];
-        match verificar(self.editor.texto(), &proceso, &perfil, &self.biblioteca, buf) {
+        let esquinas = |t: &mut TextoFijo<320>, v: &cam_biblioteca::torno::VerificacionTorno| {
+            if v.en_esquinas > DESVIO_ADMITIDO {
+                let _ = write!(t, " Las esquinas de adentro quedan con el radio de la punta (hasta {} mm).", Mm(v.en_esquinas));
+            }
+        };
+        let resultado = verificar(self.editor.texto(), &proceso, &perfil, &self.biblioteca, buf, self.vista.anillos_mut());
+        // La pieza que salió, girada en la vista (con este programa).
+        let n = resultado.as_ref().map_or(0, |v| v.anillos);
+        self.vista.fijar_anillos(n, self.editor.version());
+        match resultado {
             Ok(v) if v.bien() => {
-                let _ = write!(t, "Verificado: sin choques y la pieza es el perfil (a menos de {} mm).", Mm(DESVIO_ADMITIDO));
+                let _ = write!(t, "Verificado con la forma de cada herramienta: sin choques y la pieza es el perfil{} (a menos de {} mm).", if perfil.agujero.is_some() { ", afuera y adentro" } else { "" }, Mm(DESVIO_ADMITIDO));
+                esquinas(&mut t, &v);
                 (true, t)
             }
             Ok(v) => {
                 if v.choques > 0 {
-                    let _ = write!(t, "OJO: {} rápidos tocan material (el primero en la línea {}). ", v.choques, v.primer_choque.unwrap_or(0));
+                    let linea = v.primer_choque.unwrap_or(0);
+                    let _ = if v.choques == 1 {
+                        write!(t, "OJO: un movimiento toca material sin cortar (en la línea {linea}). ")
+                    } else {
+                        write!(t, "OJO: {} movimientos tocan material sin cortar (el primero en la línea {linea}). ", v.choques)
+                    };
                 }
                 if v.desvio > DESVIO_ADMITIDO {
-                    let _ = write!(t, "OJO: la pieza se aparta {} mm del perfil en Z{}.", Mm(v.desvio), Mm(v.donde));
+                    let _ = write!(t, "OJO: {} se aparta {} mm del perfil en Z{}.", if v.en_el_agujero { "el agujero" } else { "la pieza" }, Mm(v.desvio), Mm(v.donde));
                 }
+                esquinas(&mut t, &v);
                 (false, t)
             }
             Err(e) => {

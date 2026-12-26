@@ -32,6 +32,7 @@
 //! recubrimiento = tialn    # opcional: ninguno | tin | ticn | tialn | altin | dlc | diamante
 //! plaquitas = 4 redonda 45 # opcional: cuántas, redonda | cuadrada | triangular | rombica, ataque
 //! brida = 40               # opcional, la sierra: Ø de la brida que aprieta el disco
+//! plaquita_torno = 55 93   # opcional, las de torno: ángulo de la plaquita y de posición
 //! ```
 //!
 //! Las herramientas especiales (moldureras, cola de milano, de perfil) llevan su perfil
@@ -53,7 +54,7 @@
 //!
 //! Registros fijos, Q64.64, sin alloc. Los decimales aceptan coma o punto.
 
-use crate::herramienta::{CorteLateral, Entrada, ErrorHerramienta, Herramienta, TipoHerramienta, TipoPunta};
+use crate::herramienta::{CorteLateral, Entrada, ErrorHerramienta, Herramienta, PlaquitaTorno, TipoHerramienta, TipoPunta};
 use crate::perfil::{
     Cuerpo, ErrorPerfil, Forma, Helice, Perfil, Plaquitas, Recubrimiento, SentidoHelice, Tramo, FORMAS_PLAQUITA, PARTES, RECUBRIMIENTOS, SENTIDOS_HELICE,
 };
@@ -160,6 +161,8 @@ pub struct Ficha {
     /// La sierra: el Ø de la brida que aprieta el disco (no puede bajar más que el disco menos
     /// la brida).
     pub brida: Option<Q64>,
+    /// La plaquita de las de torno y de la barra de interiores: sus dos ángulos.
+    pub plaquita_torno: Option<PlaquitaTorno>,
     /// El número de su perfil escrito en la biblioteca (las especiales, ver
     /// [`Biblioteca::perfil_de`]). Sin él, el perfil sale de la ficha.
     pub perfil_escrito: Option<u8>,
@@ -181,6 +184,7 @@ impl Ficha {
             recubrimiento: Recubrimiento::Ninguno,
             plaquitas: None,
             brida: None,
+            plaquita_torno: None,
             perfil_escrito: None,
         }
     }
@@ -234,6 +238,9 @@ impl Ficha {
         if self.brida.is_some_and(|b| b <= Q64::CERO || b >= h.diametro) {
             return Err(ErrorFicha::Brida);
         }
+        if self.plaquita_torno.is_some_and(|p| !p.valida()) {
+            return Err(ErrorFicha::PlaquitaTorno);
+        }
         Ok(())
     }
 
@@ -265,6 +272,7 @@ pub enum ErrorFicha {
     Helice,
     Plaquitas,
     Brida,
+    PlaquitaTorno,
     Perfil(ErrorPerfil),
     /// El diámetro o el largo de corte no son los del perfil escrito.
     PerfilDistinto,
@@ -286,6 +294,7 @@ impl fmt::Display for ErrorFicha {
             ErrorFicha::Helice => write!(f, "la hélice va de 0 a menos de 90°, y solo la recta lleva 0°"),
             ErrorFicha::Plaquitas => write!(f, "las plaquitas: al menos una, con un ángulo de ataque de más de 0 hasta 90°"),
             ErrorFicha::Brida => write!(f, "la brida de la sierra es mayor que cero y menor que el disco"),
+            ErrorFicha::PlaquitaTorno => write!(f, "la plaquita de torno: sus dos ángulos mayores que cero y que sumen menos de 180°"),
             ErrorFicha::Perfil(e) => write!(f, "{e}"),
             ErrorFicha::PerfilDistinto => write!(f, "el diámetro y el largo de corte tienen que ser los del perfil"),
         }
@@ -370,6 +379,10 @@ impl Biblioteca {
         let v = Herramienta::nueva("Grabador V 90°", TipoHerramienta::Grabador, q(6), q(6), TipoPunta::Pasante { angulo: q(90), longitud: q(3) }, CorteLateral::Si, Entrada::Directa);
         let plaquita = Herramienta::nueva("Torno cilindrar R0,4", TipoHerramienta::Torno, Q64::de_fraccion(127, 10), q(12), TipoPunta::Esferica { radio: Q64::de_fraccion(4, 10) }, CorteLateral::Si, Entrada::Directa);
         let cuchilla = Herramienta::nueva("Cuchilla tronzar 3", TipoHerramienta::Cuchilla, q(3), q(20), TipoPunta::Plana, CorteLateral::No, Entrada::Directa);
+        let interior = Herramienta::nueva("Interior R0,4 barra 8", TipoHerramienta::Interior, q(8), q(40), TipoPunta::Esferica { radio: Q64::de_fraccion(4, 10) }, CorteLateral::Si, Entrada::Directa);
+        // La mecha del torno: abre el agujero para la barra de interiores (la de 8 entra en Ø12).
+        let mecha = Herramienta::nueva("Mecha 12 torno", TipoHerramienta::Broca, q(12), q(60), TipoPunta::Pasante { angulo: q(118), longitud: Q64::de_fraccion(36, 10) }, CorteLateral::No, Entrada::Directa);
+        let roscar = Herramienta::nueva("Roscar 60° afuera", TipoHerramienta::Roscar, q(6), q(5), TipoPunta::Pasante { angulo: q(60), longitud: q(2) }, CorteLateral::No, Entrada::Directa);
         for (t, h, corte) in [
             (1, fresa, DatosCorte::default()),
             (2, fresa3, DatosCorte { avance: q(600), avance_z: q(150), rpm: 18_000, paso_z: Q64::de_fraccion(1, 2), ..DatosCorte::default() }),
@@ -380,8 +393,14 @@ impl Biblioteca {
             // paso, la profundidad de cada pasada.
             (31, plaquita, DatosCorte { rpm: 3_000, paso_z: Q64::de_fraccion(3, 2), filos: 1, vc: Some(q(180)), fz: Some(Q64::de_fraccion(2, 10)), ..DatosCorte::default() }),
             (32, cuchilla, DatosCorte { rpm: 1_500, paso_z: q(2), filos: 1, vc: Some(q(90)), fz: Some(Q64::de_fraccion(5, 100)), ..DatosCorte::default() }),
+            (33, interior, DatosCorte { rpm: 2_500, paso_z: q(1), filos: 1, vc: Some(q(150)), fz: Some(Q64::de_fraccion(1, 10)), ..DatosCorte::default() }),
+            // La de roscar gira a vueltas fijas (el avance es el paso de la rosca).
+            (34, roscar, DatosCorte { rpm: 800, paso_z: Q64::de_fraccion(3, 10), filos: 1, ..DatosCorte::default() }),
+            // La mecha, a vueltas fijas: fz por vuelta y el paso es el picoteo.
+            (35, mecha, DatosCorte { rpm: 800, paso_z: q(15), filos: 2, fz: Some(Q64::de_fraccion(15, 100)), ..DatosCorte::default() }),
         ] {
-            let _ = b.agregar(Ficha { corte, ..Ficha::nueva(t, h) });
+            let plaquita_torno = matches!(h.tipo, TipoHerramienta::Torno | TipoHerramienta::Interior).then_some(PlaquitaTorno::DE_FABRICA);
+            let _ = b.agregar(Ficha { corte, plaquita_torno, ..Ficha::nueva(t, h) });
         }
         b.activa = Some(1);
         b
@@ -721,6 +740,13 @@ impl Biblioteca {
                 l.par_q("brida", b);
                 emitir(&mut l);
             }
+            if let Some(x) = f.plaquita_torno {
+                l.push("plaquita_torno = ");
+                l.q(x.angulo);
+                l.push(" ");
+                l.q(x.posicion);
+                emitir(&mut l);
+            }
             if f.perfil_escrito.is_some() {
                 let p = self.perfil_de(f);
                 l.par_q("perfil.punta", p.radio_punta);
@@ -791,7 +817,7 @@ impl Filtro {
 }
 
 /// Nombres de los tipos, en el orden del enum (para selectores en la UI).
-pub const TIPOS: [(TipoHerramienta, &str); 10] = [
+pub const TIPOS: [(TipoHerramienta, &str); 12] = [
     (TipoHerramienta::Fresa, "fresa"),
     (TipoHerramienta::Broca, "broca"),
     (TipoHerramienta::Sierra, "sierra"),
@@ -802,6 +828,8 @@ pub const TIPOS: [(TipoHerramienta, &str); 10] = [
     (TipoHerramienta::Grabador, "grabador"),
     (TipoHerramienta::Torno, "torno"),
     (TipoHerramienta::Cuchilla, "cuchilla"),
+    (TipoHerramienta::Interior, "interior"),
+    (TipoHerramienta::Roscar, "roscar"),
 ];
 
 fn texto_tipo(t: TipoHerramienta) -> &'static str {
@@ -919,6 +947,15 @@ fn aplicar(f: &mut Ficha, perfil: &mut Option<Perfil>, clave: &str, v: &str) -> 
             f.plaquitas = Some(Plaquitas { cantidad, forma, angulo_ataque });
         }
         "brida" => f.brida = Some(dec()?),
+        "plaquita_torno" => {
+            let mut p = v.split_whitespace();
+            let angulo = p.next().and_then(leer_decimal).ok_or(inval)?;
+            let posicion = p.next().and_then(leer_decimal).ok_or(inval)?;
+            if p.next().is_some() {
+                return Err(inval);
+            }
+            f.plaquita_torno = Some(PlaquitaTorno { angulo, posicion });
+        }
         "perfil.punta" => perfil.get_or_insert(Perfil::vacio(Q64::CERO)).radio_punta = dec()?,
         "tramo" => {
             let mut p = v.split_whitespace();
@@ -1015,7 +1052,9 @@ mod tests {
     #[test]
     fn de_fabrica_ida_y_vuelta() {
         let b = Biblioteca::de_fabrica();
-        assert_eq!(b.len(), 7, "cinco de fresar y dos de torno");
+        assert_eq!(b.len(), 10, "cinco de fresar y cinco de torno");
+        assert!(texto(&b).contains("[T31]\nnombre = Torno cilindrar R0,4\ntipo = torno\n"));
+        assert!(texto(&b).contains("plaquita_torno = 55 93\n"), "{}", texto(&b));
         assert_eq!(b.ficha_activa().unwrap().herramienta.nombre.como_str(), "Fresa plana 6");
         let t = texto(&b);
         assert!(t.contains("[T4]\nnombre = Broca 5\ntipo = broca\ndiametro = 5\n"), "{t}");
@@ -1128,6 +1167,7 @@ mod tests {
             ("helice = arriba\n", ErrorFicha::Helice),
             ("plaquitas = 0 redonda 45\n", ErrorFicha::Plaquitas),
             ("brida = 9\n", ErrorFicha::Brida),
+            ("plaquita_torno = 100 90\n", ErrorFicha::PlaquitaTorno),
         ] {
             let t = std::format!("[T1]\nnombre = A\ndiametro = 8\nlargo_corte = 20\n{malo}");
             let e = Biblioteca::leer(t.as_bytes()).unwrap_err();
@@ -1200,17 +1240,17 @@ mod tests {
         b.reemplazar(2, f).unwrap();
         let pasan = |filtro: Filtro| b.iter().filter(|f| filtro.deja(f)).map(|f| f.numero_t).collect::<std::vec::Vec<_>>();
         assert!(Filtro::default().vacio());
-        assert_eq!(pasan(Filtro::default()), [1, 2, 3, 4, 5, 31, 32], "sin nada puesto, todas");
+        assert_eq!(pasan(Filtro::default()), [1, 2, 3, 4, 5, 31, 32, 33, 34, 35], "sin nada puesto, todas");
         assert_eq!(pasan(Filtro { tipo: Some(TipoHerramienta::Fresa), ..Filtro::default() }), [1, 2, 3]);
-        assert_eq!(pasan(Filtro { punta: Some(ClasePunta::Esferica), ..Filtro::default() }), [3, 31], "la bola y la plaquita con su radio de punta");
-        assert_eq!(pasan(Filtro { punta: Some(ClasePunta::Conica), ..Filtro::default() }), [4, 5]);
+        assert_eq!(pasan(Filtro { punta: Some(ClasePunta::Esferica), ..Filtro::default() }), [3, 31, 33], "la bola y las plaquitas con su radio de punta");
+        assert_eq!(pasan(Filtro { punta: Some(ClasePunta::Conica), ..Filtro::default() }), [4, 5, 34, 35], "las brocas, el grabador y la de roscar");
         assert_eq!(pasan(Filtro { material: Some(MaterialHerramienta::MetalDuro), ..Filtro::default() }), [2]);
         // El diámetro, con los bordes incluidos: de 5 a 6 entran la broca de 5 y las de 6.
-        assert_eq!(pasan(Filtro { desde: Some(q(5)), hasta: Some(q(6)), ..Filtro::default() }), [1, 3, 4, 5]);
+        assert_eq!(pasan(Filtro { desde: Some(q(5)), hasta: Some(q(6)), ..Filtro::default() }), [1, 3, 4, 5, 34]);
         assert_eq!(pasan(Filtro { hasta: Some(q(3)), ..Filtro::default() }), [2, 32], "la fresa de 3 y la cuchilla de 3");
         // Juntos: fresas de 6 o más.
         assert_eq!(pasan(Filtro { tipo: Some(TipoHerramienta::Fresa), desde: Some(q(6)), ..Filtro::default() }), [1, 3]);
-        assert_eq!(pasan(Filtro { desde: Some(q(7)), ..Filtro::default() }), [31], "la plaquita (su círculo de 12,7)");
+        assert_eq!(pasan(Filtro { desde: Some(q(7)), ..Filtro::default() }), [31, 33, 35], "la plaquita (su círculo de 12,7), la barra de 8 y la mecha de 12");
         assert_eq!(pasan(Filtro { desde: Some(q(13)), ..Filtro::default() }), [] as [u32; 0]);
     }
 

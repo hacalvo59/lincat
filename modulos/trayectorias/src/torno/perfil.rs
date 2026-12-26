@@ -65,8 +65,91 @@ pub struct PerfilPieza {
 impl PerfilPieza {
     /// Un perfil que arranca en la cara del frente (z = 0) a `radio`.
     pub const fn nuevo(radio: Q64) -> Self {
-        let p = Punto2 { x: Q64::CERO, y: radio };
+        Self::desde(Punto2 { x: Q64::CERO, y: radio })
+    }
+
+    /// Un perfil que arranca en `p` (z, r).
+    pub const fn desde(p: Punto2) -> Self {
         Self { tramos: [Figura::Linea { a: p, b: p }; MAX_TRAMOS], puntas: [p; MAX_TRAMOS + 1], n: 0 }
+    }
+
+    /// Sigue con el tramo `f` (uno de otro perfil: su recta o su arco) hasta `hasta`. Sirve
+    /// para copiar un tramo entero o un pedazo de él.
+    pub fn seguir(&mut self, f: &Figura, hasta: Punto2) -> Result<(), ErrorPerfil> {
+        if (hasta - self.fin()).longitud() <= TOL {
+            return Ok(());
+        }
+        match *f {
+            Figura::Linea { .. } => self.recta(hasta.x, hasta.y),
+            Figura::Arco { r, barrido, .. } => self.arco(hasta.x, hasta.y, r, barrido > Q64::CERO),
+        }
+    }
+
+    /// El mismo perfil recorrido al revés y dado vuelta por el eje: arranca donde terminaba y
+    /// ocupa las mismas z (la z queda `inicio + fin − z`). Lo que subía yendo al plato, baja.
+    pub fn invertido(&self) -> Result<PerfilPieza, ErrorPerfil> {
+        let s = self.inicio().x + self.fin().x;
+        let m = |q: Punto2| Punto2::new(s - q.x, q.y);
+        let mut p = PerfilPieza::desde(m(self.fin()));
+        for i in (0..self.n as usize).rev() {
+            // Al revés y dado vuelta, un arco sigue abombado para el mismo lado.
+            p.seguir(&self.tramos[i], m(self.puntas[i]))?;
+        }
+        Ok(p)
+    }
+
+    /// El perfil dado vuelta en el radio: `techo − r` (el de un agujero, visto como uno de
+    /// afuera). Lo abombado hacia afuera queda hundido.
+    pub fn dado_vuelta(&self, techo: Q64) -> Result<PerfilPieza, ErrorPerfil> {
+        let m = |q: Punto2| Punto2::new(q.x, techo - q.y);
+        let mut p = PerfilPieza::desde(m(self.inicio()));
+        for (_, b, f) in self.con_puntas() {
+            match *f {
+                Figura::Linea { .. } => p.recta(b.x, techo - b.y)?,
+                Figura::Arco { r, barrido, .. } => p.arco(b.x, techo - b.y, r, barrido < Q64::CERO)?,
+            }
+        }
+        Ok(p)
+    }
+
+    /// El perfil con su último tramo seguido `extra` hacia el plato, si es un cilindro: lo que
+    /// se trabaja pasa la cara donde se tronza, y el radio de la punta no deja su redondeo en
+    /// el borde de la pieza (queda en lo que se lleva la cuchilla). Si el último tramo no es un
+    /// cilindro, el perfil queda igual.
+    pub fn prolongado(&self, extra: Q64) -> Result<PerfilPieza, ErrorPerfil> {
+        let mut p = *self;
+        let b = self.fin();
+        if let Some((a, _, Figura::Linea { .. })) = self.con_puntas().last() {
+            if a.y == b.y && extra > Q64::CERO {
+                p.recta(b.x - extra, b.y)?;
+            }
+        }
+        Ok(p)
+    }
+
+    /// Lo más alto del perfil entre `z_alto` y `z_bajo` (`None` si no hay perfil ahí).
+    pub fn maximo(&self, z_alto: Q64, z_bajo: Q64) -> Option<Q64> {
+        let mut m: Option<Q64> = None;
+        let mut ver = |r: Option<Q64>| {
+            if let Some(r) = r {
+                m = Some(m.map_or(r, |x| x.max(r)));
+            }
+        };
+        ver(self.radio_en(z_alto));
+        ver(self.radio_en(z_bajo));
+        for (a, b, f) in self.con_puntas() {
+            for q in [a, b] {
+                if q.x <= z_alto + TOL && q.x >= z_bajo - TOL {
+                    ver(Some(q.y));
+                }
+            }
+            if let Figura::Arco { c, r, ang, barrido } = *f {
+                if pasa_por(ang, barrido, Q64::PI_2) && c.x <= z_alto + TOL && c.x >= z_bajo - TOL {
+                    ver(Some(c.y + r));
+                }
+            }
+        }
+        m
     }
 
     pub fn tramos(&self) -> &[Figura] {

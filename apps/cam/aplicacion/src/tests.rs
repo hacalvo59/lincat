@@ -82,6 +82,7 @@ fn memoria() -> Memoria<'static> {
         imagen_marcas: reserva(vec![0u8; crate::imagen_relieve::MARCAS]),
         imagen_vuelta: reserva(vec![motor::q64::Punto2::ORIGEN; crate::imagen_relieve::VUELTA]),
         torno: q64_en_cero(crate::torno::MUESTRAS),
+        anillos: reserva(vec![cam_biblioteca::torno::Anillo::default(); crate::torno::ANILLOS]),
     }
 }
 
@@ -491,7 +492,7 @@ fn importar_dxf_usa_la_herramienta_activa() {
     // Archivo de herramientas roto: aviso y la de fábrica.
     a.cargar_herramientas(Some(b"[T1]\nnombre = A\nraro = 1\n"));
     assert!(a.texto_modal().unwrap().contains("línea 3"));
-    assert_eq!(a.biblioteca.len(), 7, "las cinco de fresar y las dos de torno");
+    assert_eq!(a.biblioteca.len(), 10, "las cinco de fresar y las cinco de torno");
 }
 
 #[test]
@@ -5965,16 +5966,34 @@ fn el_torno_hace_la_pieza_del_perfil() {
     a.cargar_maquinas(Some(b"[Torno]\nclase = torno\n[Router]\nclase = router\n"));
     a.elegir_maquina_del_taller(0);
     let modal = a.texto_modal().unwrap_or_default();
-    assert!(modal.contains("Verificado: sin choques") && modal.contains("Barra de Ø32"), "{modal}");
+    assert!(modal.contains("sin choques y la pieza es el perfil") && modal.contains("Barra de Ø32"), "{modal}");
     let g = String::from_utf8(a.editor.texto().to_vec()).unwrap();
     assert!(g.contains("G21 G18 G90 G40 G95 G54") && g.contains("T3131") && g.contains("T3232") && g.contains("(TRONZADO)"), "{g}");
     // El chaflán y el escalón, en diámetro.
     assert!(g.contains("G1 X16 Z0\nG1 X20 Z-2\nG1 X20 Z-20\nG1 X30 Z-20\nG1 X30 Z-50"), "{g}");
     assert_eq!(a.modo, Modo::Programa);
+    // La vista recibe la pieza simulada en anillos (la barra, el escalón, el Ø20 y el chaflán).
+    let anillos = a.vista.anillos();
+    assert!(anillos.len() >= 4, "{}", anillos.len());
+    let cerca = |v: Q64, mm: i64| (v - Q64::de_entero(mm)).abs() < Q64::de_fraccion(1, 100);
+    assert!(anillos.iter().any(|r| cerca(r.afuera[0], 15) && cerca(r.afuera[1], 15) && r.z0 - r.z1 > Q64::de_entero(25)), "{anillos:?}");
+    assert!(anillos.iter().any(|r| cerca(r.afuera[0], 8) && cerca(r.afuera[1], 10)), "{anillos:?}");
+    // Proceso, con el programa de torno a la vista: el trabajo de torno. Enter lo acepta y el
+    // programa se vuelve a escribir y verificar.
+    a.modal = Modal::Ninguno;
+    a.ejecutar(id::PROCESO);
+    assert_eq!(a.modal, Modal::Torno);
+    tecla(&mut a, codigo::ENTER);
+    assert!(a.texto_modal().unwrap_or_default().contains("sin choques y la pieza es el perfil"), "{:?}", a.texto_modal());
+    // Con una rosca M20 × 1,5 pedida en el Ø20 (después del chaflán), el programa la trae.
+    let (mut p, perfil) = a.torno_trabajo.unwrap();
+    p.rosca = Some(cam_biblioteca::torno::RoscaPedida { z_frente: Q64::de_entero(-2), z_fondo: Q64::de_entero(-15), paso: Q64::de_fraccion(3, 2) });
+    assert!(a.programa_de_torno(p, perfil), "{:?}", a.texto_modal());
+    assert!(String::from_utf8(a.editor.texto().to_vec()).unwrap().contains("G32 Z-15 F1.5"));
     // Verificar (la simulación de la fresadora) con el programa de torno a la vista.
     a.modal = Modal::Ninguno;
     a.ejecutar(id::VERIFICAR);
-    assert!(a.texto_modal().unwrap_or_default().contains("Verificado: sin choques"), "{:?}", a.texto_modal());
+    assert!(a.texto_modal().unwrap_or_default().contains("sin choques y la pieza es el perfil"), "{:?}", a.texto_modal());
     // Un rápido metido en la barra a mano: Verificar lo encuentra.
     a.modal = Modal::Ninguno;
     let malo = g.replacen("(TRONZADO)", "G0 X10 Z-20\n(TRONZADO)", 1);
@@ -5983,7 +6002,7 @@ fn el_torno_hace_la_pieza_del_perfil() {
         Ok(malo.len())
     });
     a.ejecutar(id::VERIFICAR);
-    assert!(a.texto_modal().unwrap_or_default().contains("rápidos tocan material"), "{:?}", a.texto_modal());
+    assert!(a.texto_modal().unwrap_or_default().contains("toca material sin cortar (en la línea 71)"), "{:?}", a.texto_modal());
     // Sin herramientas de torno en la biblioteca, lo dice.
     a.modal = Modal::Ninguno;
     let _ = a.biblioteca.quitar(31);

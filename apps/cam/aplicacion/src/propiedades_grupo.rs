@@ -596,7 +596,7 @@ impl<'a> VentanaPropiedades<'a> {
 }
 
 /// «12,5» → «12.5», sin alloc.
-fn sin_coma(t: &str) -> TextoFijo<32> {
+pub(crate) fn sin_coma(t: &str) -> TextoFijo<32> {
     let mut r: TextoFijo<32> = TextoFijo::vacio();
     for ch in t.chars() {
         let mut b = [0u8; 4];

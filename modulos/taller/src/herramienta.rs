@@ -20,13 +20,43 @@ pub enum TipoHerramienta {
     /// De torno, para ranurar y tronzar: el diámetro es el ancho de la cuchilla y el largo de
     /// corte, lo más hondo que entra.
     Cuchilla,
+    /// De torno, la barra de interiores: el diámetro es el de la barra y el largo de corte, lo
+    /// que entra en el agujero; la plaquita, como la de afuera (radio de punta y sus ángulos).
+    Interior,
+    /// De torno, la plaquita de roscar: la punta cónica es el ángulo del filete (60 la métrica).
+    Roscar,
 }
 
 impl TipoHerramienta {
     /// ¿Es de torno? En las de torno la velocidad de corte la mantiene el control (G96) y las
     /// rpm son el tope; el avance (fz) es por vuelta.
     pub const fn es_de_torno(self) -> bool {
-        matches!(self, TipoHerramienta::Torno | TipoHerramienta::Cuchilla)
+        matches!(self, TipoHerramienta::Torno | TipoHerramienta::Cuchilla | TipoHerramienta::Interior | TipoHerramienta::Roscar)
+    }
+}
+
+/// La plaquita de torno (de afuera o de la barra de interiores): el ángulo entre sus dos filos
+/// (80 la «C», 55 la «D», 35 la «V») y el de posición (entre el filo de adelante y el avance
+/// hacia el plato: con 93 o 95 llega a una cara a escuadra). El filo de atrás queda a
+/// 180 − posición − ángulo del avance: lo más que la plaquita puede bajar yendo hacia el plato.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaquitaTorno {
+    pub angulo: Q64,
+    pub posicion: Q64,
+}
+
+impl PlaquitaTorno {
+    /// La «D» de 55° a 93°: copia perfiles y llega a las caras.
+    pub const DE_FABRICA: PlaquitaTorno = PlaquitaTorno { angulo: Q64::de_entero(55), posicion: Q64::de_entero(93) };
+
+    /// ¿Los dos ángulos tienen sentido (el filo de atrás sube hacia el frente)?
+    pub fn valida(&self) -> bool {
+        self.angulo > Q64::CERO && self.posicion > Q64::CERO && self.angulo + self.posicion < Q64::de_entero(180)
+    }
+
+    /// Lo más que baja yendo hacia el plato sin que el filo de atrás toque (grados).
+    pub fn bajada(&self) -> Q64 {
+        Q64::de_entero(180) - self.posicion - self.angulo
     }
 }
 

@@ -17,6 +17,7 @@ pub use rustgraph_interfaz::archivos as dialogo;
 pub use rustgraph_interfaz::campo;
 pub use rustgraph_editor as editor;
 pub use rustgraph_interfaz::menu;
+pub mod pieza_girada;
 pub mod reproduccion;
 pub use rustgraph_teclado as teclado;
 pub mod vista;

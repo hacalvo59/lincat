@@ -78,6 +78,7 @@ fn main() {
         imagen_marcas: Vec::leak(vec![0u8; cam::imagen_relieve::MARCAS]),
         imagen_vuelta: Vec::leak(vec![motor::q64::Punto2::ORIGEN; cam::imagen_relieve::VUELTA]),
         torno: Vec::leak(vec![motor::q64::Q64::CERO; cam::torno::MUESTRAS]),
+        anillos: Vec::leak(vec![cam_biblioteca::torno::Anillo::default(); cam::torno::ANILLOS]),
     };
     let mut app = App::nueva(w, h, cfg, m, logo, 0);
     let mut px = vec![0u32; (w * h) as usize];

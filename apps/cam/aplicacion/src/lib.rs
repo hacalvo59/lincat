@@ -41,6 +41,7 @@ pub mod informe;
 pub mod previa;
 pub mod ventana_informe;
 pub mod propiedades_grupo;
+pub mod ventana_torno;
 pub mod torno;
 
 use barras::{BarraChica, BarraEnsamble, BarraRapida};
@@ -370,13 +371,15 @@ pub struct Memoria<'a> {
     /// vuelta ([`imagen_relieve::VUELTA`]).
     pub imagen_marcas: &'a mut [u8],
     pub imagen_vuelta: &'a mut [motor::q64::Punto2],
-    /// La barra del torno al verificar: un radio por muestra ([`torno::MUESTRAS`]).
+    /// La barra del torno al verificar: dos radios por muestra y la herramienta ([`torno::MUESTRAS`]).
     pub torno: &'a mut [Q64],
+    /// La pieza del torno que salió de la verificación, para verla girada ([`torno::ANILLOS`]).
+    pub anillos: &'a mut [cam_biblioteca::torno::Anillo],
 }
 
 /// Cuántos tensores del catálogo (unos 4 KB cada uno) llevan la cinta, las barras chicas, la
 /// reproducción y los campos de texto de los diálogos.
-pub const CAMPOS: usize = cinta::TENSORES + barras::TENSORES + reproduccion::TENSORES + propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS + dialogo_operacion::CAMPOS + paneles::TENSORES + trayectorias::TENSORES + abajo::TENSORES + inicio::TENSORES + divisor::TENSORES + carteles::TENSORES + 2 * diseno::TENSORES_PANEL + ventana_informe::CAMPOS;
+pub const CAMPOS: usize = cinta::TENSORES + barras::TENSORES + reproduccion::TENSORES + propiedades_grupo::CAMPOS + herramientas::CAMPOS + proceso_ui::CAMPOS + capas::dialogo::CAMPOS + ensamble::CAMPOS + dialogo_operacion::CAMPOS + paneles::TENSORES + trayectorias::TENSORES + abajo::TENSORES + inicio::TENSORES + divisor::TENSORES + carteles::TENSORES + 2 * diseno::TENSORES_PANEL + ventana_informe::CAMPOS + ventana_torno::CAMPOS;
 
 /// Corta los primeros `n` tensores de `resto` (lo que queda sigue en `resto`).
 fn tomar<'a>(resto: &mut &'a mut [rustgraph_logica::TensorWidget], n: usize) -> &'a mut [rustgraph_logica::TensorWidget] {
@@ -454,6 +457,8 @@ enum Modal {
     Proceso,
     /// Propiedades del grupo de máquina.
     PropiedadesGrupo,
+    /// El trabajo de torno (sus operaciones y herramientas).
+    Torno,
     /// Diálogo de una operación del gestor.
     Operacion,
     /// Las capas del proceso (generar desde los cubos).
@@ -521,6 +526,8 @@ pub struct App<'a> {
     ventana_herramientas: VentanaHerramientas<'a>,
     /// Propiedades del grupo de máquina (Archivos, Herramientas, Stock).
     ventana_propiedades: propiedades_grupo::VentanaPropiedades<'a>,
+    /// El trabajo de torno (Proceso, con un programa de torno a la vista).
+    ventana_torno: ventana_torno::VentanaTorno<'a>,
     ventana_operacion: dialogo_operacion::VentanaOperacion<'a>,
     /// El recorrido de la operación del diálogo, con lo que se está editando.
     previa: previa::Previa<'a>,
@@ -544,7 +551,7 @@ pub struct App<'a> {
     /// La barra del torno al verificar (un radio por muestra).
     torno_muestras: &'a mut [Q64],
     /// El último trabajo de torno armado (para verificar su programa).
-    torno_trabajo: Option<(cam_biblioteca::torno::ProcesoTorno, cam_biblioteca::torno::PerfilPieza)>,
+    torno_trabajo: Option<(cam_biblioteca::torno::ProcesoTorno, cam_biblioteca::torno::PerfilTorno)>,
     /// El espacio del proceso por capas (generar desde los cubos).
     cubos: Option<cam_biblioteca::capas::Espacio<'a>>,
     /// La lista de capas del proceso; `lista_editada`: se editó en su ventana o se leyó de
@@ -680,6 +687,7 @@ impl<'a> App<'a> {
         let mut editor = Editor::nuevo(m.editor).unwrap_or_else(|e| panic!("{}", e.mensaje()));
         editor.teclado = Teclado::nuevo(config.teclado);
         let mut vista = VistaTrayectoria::nueva(m.capa);
+        vista.con_anillos(m.anillos);
         vista.config = config.simulacion;
         vista.teclado = Teclado::nuevo(config.teclado);
         let mut dialogo = DialogoArchivo::nuevo(ModoDialogo::Abrir, "Abrir", m.archivos_nombres, m.archivos_entradas);
@@ -738,6 +746,7 @@ impl<'a> App<'a> {
             ventana_informe: ventana_informe::VentanaInforme::nueva(Teclado::nuevo(config.teclado), tomar(&mut campos, ventana_informe::CAMPOS)),
             verificacion: None,
             ventana_propiedades: propiedades_grupo::VentanaPropiedades::nueva(Teclado::nuevo(config.teclado), gestor::GrupoMaquina::nuevo(gestor::TipoMaquina::Fresadora, Proceso::default().setup), Proceso::default().material, tomar(&mut campos, propiedades_grupo::CAMPOS)),
+            ventana_torno: ventana_torno::VentanaTorno::nueva(Teclado::nuevo(config.teclado), tomar(&mut campos, ventana_torno::CAMPOS)),
             dxf_texto: m.dxf_texto,
             dxf_elementos: m.dxf_elementos,
             dxf_contornos: m.dxf_contornos,
@@ -3500,6 +3509,8 @@ impl<'a> App<'a> {
             id::ACERCA => self.pantalla = Pantalla::Inicio { hasta_ns: 0 },
             // Con un trabajo y su gestor, el proceso son las propiedades del grupo
             // (la ventana Proceso queda para un DXF importado).
+            // Con un programa de torno a la vista, el proceso es el trabajo de torno.
+            id::PROCESO if self.torno_trabajo.is_some() && (torno::es_de_torno(self.editor.texto()) || self.editor.texto().is_empty()) => self.abrir_trabajo_torno(),
             id::PROCESO if self.gestor.is_some() && (self.dxf_del_diseno || !self.dxf_cargado) => self.abrir_propiedades_grupo(2),
             id::PROCESO => self.abrir_proceso(),
             id::GENERAR => self.con_cambios(Pendiente::Generar),
@@ -3780,6 +3791,22 @@ impl<'a> App<'a> {
                     None => {}
                 }
                 self.sucio |= self.armar_previa();
+                self.editor_modificadores(ev);
+                return;
+            }
+            Modal::Torno => {
+                let (c, r) = self.ventana_torno.procesar(ev, self.area_herramientas_ventana());
+                self.sucio |= c;
+                match r {
+                    Some(ventana_torno::RespuestaTorno::Aceptar) => {
+                        self.modal = Modal::Ninguno;
+                        if let (Some(p), Some((_, perfil))) = (self.ventana_torno.proceso, self.torno_trabajo) {
+                            self.programa_de_torno(p, perfil);
+                        }
+                    }
+                    Some(ventana_torno::RespuestaTorno::Cancelar) => self.modal = Modal::Ninguno,
+                    None => {}
+                }
                 self.editor_modificadores(ev);
                 return;
             }
@@ -4159,6 +4186,10 @@ impl<'a> App<'a> {
             Modal::PropiedadesGrupo => {
                 let a = self.area_herramientas_ventana();
                 self.ventana_propiedades.dibujar(s, &p, a);
+            }
+            Modal::Torno => {
+                let a = self.area_herramientas_ventana();
+                self.ventana_torno.dibujar(s, &p, a);
             }
             Modal::Operacion => {
                 let a = self.area_herramientas_ventana();

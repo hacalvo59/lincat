@@ -16,6 +16,7 @@ use bus::Evento;
 use codigo_g::gcode::{Ejes, Lineas};
 use codigo_g::simulacion::{resumir_con, ConfiguracionSimulacion, EstadoSimulacion, ErrorSimulacion, MovimientoSimulado, Resumen, Simulador};
 use codigo_g::trayectoria::{ErrorTrayectoria, Interprete, TipoMovimiento, Tramo, MAX_REGISTROS_D};
+use codigo_g::torno::Anillo;
 use motor::q64::{Caja3, Cuaternion, Punto3, Vector3, Q64};
 use motor::{Point2D, Rect};
 use rustgraph_render::{LineStyle, Rgb, Surface};
@@ -367,6 +368,8 @@ pub struct ColoresVista {
     pub herramienta: Rgb,
     pub texto: Rgb,
     pub error: Rgb,
+    /// La pieza del torno (gris, sin luz).
+    pub pieza: Rgb,
 }
 
 impl ColoresVista {
@@ -381,6 +384,7 @@ impl ColoresVista {
             herramienta: Rgb::new(255, 160, 20),
             texto: p.texto_tenue,
             error: p.destructivo,
+            pieza: mezclar(Rgb::new(196, 200, 206), p.vista, 210),
         }
     }
 }
@@ -417,6 +421,11 @@ pub struct VistaTrayectoria<'a> {
     ejes: Option<Ejes>,
     /// Un programa de torno (X en diámetro, avance por vuelta).
     torno: bool,
+    /// La pieza del torno que salió de la simulación (sus anillos; los da quien llama), cuántos
+    /// hay y de qué versión del programa son: se ve girada solo con ese programa.
+    anillos: &'a mut [Anillo],
+    n_anillos: usize,
+    version_anillos: u64,
     /// F1: la ventana de zoom en curso.
     ventana: ZoomVentana,
 }
@@ -470,8 +479,51 @@ impl<'a> VistaTrayectoria<'a> {
             radios: [Q64::CERO; MAX_REGISTROS_D],
             ejes: None,
             torno: false,
+            anillos: &mut [],
+            n_anillos: 0,
+            version_anillos: u64::MAX,
             ventana: ZoomVentana::default(),
         }
+    }
+
+    /// Dónde va la pieza del torno para verla girada (de [`fijar_anillos`](Self::fijar_anillos)).
+    pub fn con_anillos(&mut self, anillos: &'a mut [Anillo]) {
+        self.anillos = anillos;
+        self.n_anillos = 0;
+    }
+
+    /// Lo que llena quien simula el torno (después, [`fijar_anillos`](Self::fijar_anillos)).
+    pub fn anillos_mut(&mut self) -> &mut [Anillo] {
+        self.anillos
+    }
+
+    /// La pieza del torno: los primeros `n` anillos, del programa de la versión `version` (con
+    /// otro programa no se ve).
+    pub fn fijar_anillos(&mut self, n: usize, version: u64) {
+        self.n_anillos = n.min(self.anillos.len());
+        self.version_anillos = version;
+        self.capa_valida = false;
+    }
+
+    /// Los anillos que se ven (ninguno si no es el programa que se simuló).
+    pub fn anillos(&self) -> &[Anillo] {
+        if self.torno && self.version_anillos == self.version { &self.anillos[..self.n_anillos] } else { &[] }
+    }
+
+    /// Lo que ocupa la pieza girada: su radio más grande a cada lado del eje, de punta a punta.
+    fn caja_anillos(&self) -> Caja3 {
+        let anillos = self.anillos();
+        if anillos.is_empty() {
+            return Caja3::VACIA;
+        }
+        let mut r = Q64::CERO;
+        let (mut z0, mut z1) = (Q64::MAX, Q64::MIN);
+        for a in anillos {
+            r = r.max(a.afuera[0]).max(a.afuera[1]);
+            z0 = z0.min(a.z0).min(a.z1);
+            z1 = z1.max(a.z0).max(a.z1);
+        }
+        Caja3::new(Punto3::new(-r, -r, z0), Punto3::new(r, r, z1))
     }
 
     /// F1: la próxima ventana que se marque llena la vista.
@@ -524,7 +576,7 @@ impl<'a> VistaTrayectoria<'a> {
                 self.resumen = Some(r);
                 self.error = None;
                 if encuadrar {
-                    let caja = self.material.map_or(r.caja, |m| r.caja.unir(m));
+                    let caja = self.material.map_or(r.caja, |m| r.caja.unir(m)).unir(self.caja_anillos());
                     self.camara.encuadrar(caja, area);
                 }
             }
@@ -541,7 +593,7 @@ impl<'a> VistaTrayectoria<'a> {
         if let Some(m) = self.material {
             caja = caja.unir(m);
         }
-        self.camara.encuadrar(caja, area);
+        self.camara.encuadrar(caja.unir(self.caja_anillos()), area);
         self.capa_valida = false;
     }
 
@@ -649,6 +701,8 @@ impl<'a> VistaTrayectoria<'a> {
         let s = unsafe { pantalla.mismo_formato(self.capa.as_mut_ptr(), area.w, area.h, area.w) };
         s.clear(c.fondo);
         self.dibujar_grilla(&s, capa_area, c);
+        // La pieza del torno girada, debajo del recorrido.
+        crate::pieza_girada::dibujar(&s, capa_area, &self.camara, self.anillos(), c.pieza);
         // Programa completo, sin ejecutar.
         let mut interprete = Interprete::nuevo(Punto3::ORIGEN, Q64::CERO).con_radios(&self.radios).con_ejes(self.ejes).con_torno(self.torno);
         for l in Lineas::nuevo(texto) {

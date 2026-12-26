@@ -108,19 +108,65 @@ pub fn herramienta<F: FnMut(&[u8])>(w: &mut Escritor<F>, c: &CorteTorno) {
 
 /// El final: lejos de la pieza, el plato parado y el fin del programa.
 pub fn pie<F: FnMut(&[u8])>(w: &mut Escritor<F>, retiro: Punto2) {
-    rapido(w, retiro);
+    rapido(w, Marco::AFUERA, retiro);
     w.texto("M5").fin();
     w.texto("M30").fin();
     w.texto("%").fin();
 }
 
+/// De qué lado del material se trabaja. Afuera, el radio es el radio. Adentro (un agujero),
+/// las operaciones ven el agujero **dado vuelta**: el radio `r` de ellas es `techo − r` en la
+/// pieza. Así lo de afuera y lo de adentro se calculan igual; al escribir se vuelve a dar
+/// vuelta (y los arcos y la compensación cambian de mano).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Marco {
+    techo: Option<Q64>,
+}
+
+impl Marco {
+    pub const AFUERA: Marco = Marco { techo: None };
+
+    /// Adentro, visto dado vuelta desde `techo`.
+    pub const fn adentro(techo: Q64) -> Marco {
+        Marco { techo: Some(techo) }
+    }
+
+    pub const fn es_adentro(&self) -> bool {
+        self.techo.is_some()
+    }
+
+    /// El radio en la pieza.
+    pub fn r(&self, r: Q64) -> Q64 {
+        match self.techo {
+            Some(t) => t - r,
+            None => r,
+        }
+    }
+
+    /// El punto en la pieza.
+    pub fn p(&self, p: Punto2) -> Punto2 {
+        Punto2::new(p.x, self.r(p.y))
+    }
+
+    /// La compensación con la punta del lado de afuera del material yendo hacia el plato.
+    pub const fn compensacion(&self) -> &'static str {
+        if self.es_adentro() {
+            "G41"
+        } else {
+            "G42"
+        }
+    }
+}
+
 /// En rápido hasta `p` (x = z, y = radio).
-pub fn rapido<F: FnMut(&[u8])>(w: &mut Escritor<F>, p: Punto2) {
+pub fn rapido<F: FnMut(&[u8])>(w: &mut Escritor<F>, m: Marco, p: Punto2) {
+    let p = m.p(p);
     w.texto("G0").palabra('X', p.y + p.y).palabra('Z', p.x).fin();
 }
 
 /// En rápido solo en el diámetro, o solo por el eje.
-pub fn rapido_x<F: FnMut(&[u8])>(w: &mut Escritor<F>, r: Q64) {
+pub fn rapido_x<F: FnMut(&[u8])>(w: &mut Escritor<F>, m: Marco, r: Q64) {
+    let r = m.r(r);
     w.texto("G0").palabra('X', r + r).fin();
 }
 pub fn rapido_z<F: FnMut(&[u8])>(w: &mut Escritor<F>, z: Q64) {
@@ -140,24 +186,32 @@ pub fn lectura(desde: Punto2, hasta: Punto2) -> Result<Punto2, ErrorGenerar> {
 }
 
 /// Corta en recto de `desde` a `hasta`.
-pub fn corte<F: FnMut(&[u8])>(w: &mut Escritor<F>, desde: Punto2, hasta: Punto2, avance: Q64) -> Result<(), ErrorGenerar> {
-    let q = lectura(desde, hasta)?;
+pub fn corte<F: FnMut(&[u8])>(w: &mut Escritor<F>, m: Marco, desde: Punto2, hasta: Punto2, avance: Q64) -> Result<(), ErrorGenerar> {
+    let q = lectura(m.p(desde), m.p(hasta))?;
     w.texto("G1").palabra('X', q.y + q.y).palabra('Z', q.x).avance(avance).fin();
     Ok(())
 }
 
 /// Corta un tramo del perfil (recta o arco) de `desde` a `hasta`.
-pub fn tramo<F: FnMut(&[u8])>(w: &mut Escritor<F>, desde: Punto2, hasta: Punto2, f: &Figura, avance: Q64) -> Result<Punto2, ErrorGenerar> {
+pub fn tramo<F: FnMut(&[u8])>(w: &mut Escritor<F>, m: Marco, desde: Punto2, hasta: Punto2, f: &Figura, avance: Q64) -> Result<Punto2, ErrorGenerar> {
     match *f {
-        Figura::Linea { .. } => corte(w, desde, hasta, avance)?,
+        Figura::Linea { .. } => corte(w, m, desde, hasta, avance)?,
         Figura::Arco { c, barrido, .. } => {
-            let q = lectura(desde, hasta)?;
-            // Visto con el eje acostado y el radio para arriba: antihorario es G3.
-            w.texto(if barrido < Q64::CERO { "G2" } else { "G3" }).palabra('X', q.y + q.y).palabra('Z', q.x);
-            w.palabra('I', c.y - desde.y).palabra('K', c.x - desde.x).avance(avance).fin();
+            let (d, c) = (m.p(desde), m.p(c));
+            let q = lectura(d, m.p(hasta))?;
+            // Visto con el eje acostado y el radio para arriba: antihorario es G3 (dado vuelta
+            // en el radio, cambia de mano).
+            let antihorario = (barrido > Q64::CERO) != m.es_adentro();
+            w.texto(if antihorario { "G3" } else { "G2" }).palabra('X', q.y + q.y).palabra('Z', q.x);
+            w.palabra('I', c.y - d.y).palabra('K', c.x - d.x).avance(avance).fin();
         }
     }
     Ok(hasta)
+}
+
+/// Una pasada de rosca (G32) hasta `z`, con el paso de la rosca como avance por vuelta.
+pub fn rosca<F: FnMut(&[u8])>(w: &mut Escritor<F>, z: Q64, paso: Q64) {
+    w.texto("G32").palabra('Z', z).avance(paso).fin();
 }
 
 #[cfg(test)]
@@ -180,9 +234,11 @@ mod tests {
             herramienta(&mut w, &c);
             c.velocidad = Velocidad::Fija(0);
             assert!(c.validar().is_err());
-            rapido(&mut w, Punto2::new(Q64::de_entero(2), Q64::de_entero(21)));
+            rapido(&mut w, Marco::AFUERA, Punto2::new(Q64::de_entero(2), Q64::de_entero(21)));
+            // Adentro, dado vuelta desde 30: el radio 21 es el 9 de la pieza.
+            rapido(&mut w, Marco::adentro(Q64::de_entero(30)), Punto2::new(Q64::de_entero(2), Q64::de_entero(21)));
         }
         let g = String::from_utf8(g).unwrap();
-        assert_eq!(g, "T0313\nG50 S2500\nG96 S180 M3\nT0313\nG97 S800 M3\nG0 X42 Z2\n");
+        assert_eq!(g, "T0313\nG50 S2500\nG96 S180 M3\nT0313\nG97 S800 M3\nG0 X42 Z2\nG0 X18 Z2\n");
     }
 }
