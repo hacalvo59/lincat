@@ -41,6 +41,7 @@ pub mod informe;
 pub mod previa;
 pub mod ventana_informe;
 pub mod propiedades_grupo;
+pub mod torno;
 
 use barras::{BarraChica, BarraEnsamble, BarraRapida};
 use cinta::{Cinta, Comando, ALTO_BOTONES, ALTO_CINTA};
@@ -369,6 +370,8 @@ pub struct Memoria<'a> {
     /// vuelta ([`imagen_relieve::VUELTA`]).
     pub imagen_marcas: &'a mut [u8],
     pub imagen_vuelta: &'a mut [motor::q64::Punto2],
+    /// La barra del torno al verificar: un radio por muestra ([`torno::MUESTRAS`]).
+    pub torno: &'a mut [Q64],
 }
 
 /// Cuántos tensores del catálogo (unos 4 KB cada uno) llevan la cinta, las barras chicas, la
@@ -538,6 +541,10 @@ pub struct App<'a> {
     dxf_elementos: &'a mut [Elemento],
     dxf_contornos: &'a mut [Contorno],
     dxf_puntos: &'a mut [PuntoCapa],
+    /// La barra del torno al verificar (un radio por muestra).
+    torno_muestras: &'a mut [Q64],
+    /// El último trabajo de torno armado (para verificar su programa).
+    torno_trabajo: Option<(cam_biblioteca::torno::ProcesoTorno, cam_biblioteca::torno::PerfilPieza)>,
     /// El espacio del proceso por capas (generar desde los cubos).
     cubos: Option<cam_biblioteca::capas::Espacio<'a>>,
     /// La lista de capas del proceso; `lista_editada`: se editó en su ventana o se leyó de
@@ -735,6 +742,8 @@ impl<'a> App<'a> {
             dxf_elementos: m.dxf_elementos,
             dxf_contornos: m.dxf_contornos,
             dxf_puntos: m.dxf_puntos,
+            torno_muestras: m.torno,
+            torno_trabajo: None,
             cubos: cam_biblioteca::capas::Espacio::en(m.cubos),
             lista_capas: cam_biblioteca::capas::ListaCapas::nueva([Q64::de_entero(600), Q64::de_entero(400), Q64::de_entero(18)]),
             lista_editada: false,
@@ -1479,15 +1488,16 @@ impl<'a> App<'a> {
     }
 
     /// Máquina → la máquina `n` del taller: crea el grupo de máquina con ella (o se la cambia) y
-    /// avisa el trabajo en caras que no alcanza sin dar vuelta la pieza. El torno todavía no:
-    /// el CAM trabaja piezas por caras.
+    /// avisa el trabajo en caras que no alcanza sin dar vuelta la pieza. Un torno arma el
+    /// trabajo de torno con el croquis (ver [`torno`]).
     pub fn elegir_maquina_del_taller(&mut self, n: usize) {
         let Some(m) = self.maquinas.get(n) else { return };
         let tipo = match m.clase {
             Clase::Fresadora => gestor::TipoMaquina::Fresadora,
             Clase::Router => gestor::TipoMaquina::Router,
             Clase::Torno => {
-                self.mensaje("Torno", "El torno todavía no: el CAM trabaja piezas por caras (fresadora y router).", false);
+                let nombre = m.nombre;
+                self.trabajo_de_torno(nombre.como_str());
                 return;
             }
         };
@@ -2913,6 +2923,12 @@ impl<'a> App<'a> {
     /// Corre el programa entero sobre el material, desde el bloque entero (así no queda nada de
     /// una herramienta o un porta de antes), y deja a la vista lo que quedó sin cortar.
     fn verificar(&mut self) {
+        // Un programa de torno se verifica con la barra simulada.
+        if self.torno_trabajo.is_some() && torno::es_de_torno(self.editor.texto()) {
+            let (bien, t) = self.verificar_torno();
+            self.mensaje(if bien { "Verificar el torno" } else { "Verificar el torno, con avisos" }, t.como_str(), !bien);
+            return;
+        }
         self.ver_material = true;
         self.reproduccion.pausar();
         let total = self.vista.duracion_ms();
@@ -2954,10 +2970,15 @@ impl<'a> App<'a> {
 
     fn programa_cambiado(&mut self, encuadrar: bool) {
         let (_, area_vista) = self.areas();
+        // Un programa de torno se lee con la X en diámetro; la barra no es un bloque.
+        let es_torno = torno::es_de_torno(self.editor.texto());
+        self.vista.fijar_torno(es_torno);
         self.vista.cargar(self.editor.texto(), self.editor.version(), area_vista, encuadrar);
         self.version_cargada = self.editor.version();
         // El material: el del proceso o, si no hay, el que se supone del recorrido.
-        if self.bloque_del_proceso {
+        if es_torno {
+            self.sim.fijar_bloque(None, true);
+        } else if self.bloque_del_proceso {
             self.sim.reiniciar();
         } else {
             let supuesto = self.vista.resumen().map(|r| r.caja_corte).filter(|c| !c.es_vacia() && c.min.z < Q64::CERO).map(|c| {

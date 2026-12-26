@@ -77,6 +77,7 @@ fn main() {
         imagen_px: Vec::leak(vec![0u32; cam::imagen_relieve::PIXELES]),
         imagen_marcas: Vec::leak(vec![0u8; cam::imagen_relieve::MARCAS]),
         imagen_vuelta: Vec::leak(vec![motor::q64::Punto2::ORIGEN; cam::imagen_relieve::VUELTA]),
+        torno: Vec::leak(vec![motor::q64::Q64::CERO; cam::torno::MUESTRAS]),
     };
     let mut app = App::nueva(w, h, cfg, m, logo, 0);
     let mut px = vec![0u32; (w * h) as usize];
@@ -671,6 +672,30 @@ fn main() {
     app.evento(&Evento::MouseMove(Point2D::new(700, 650)));
     app.dibujar(&s, 0);
     guardar("8_propiedades.png", &s);
+    // 9. El torno: un medio perfil con su eje (chaflán, escalón, canto redondeado y garganta), la
+    // máquina torno del taller y su programa.
+    app.evento(&Evento::TeclaPresionada(1)); // Esc: cierra las propiedades
+    let ruta_torno = std::env::temp_dir().join("cam-captura-eje.dxf");
+    {
+        let linea = |a: (i32, i32), b: (i32, i32)| format!("  0\nLINE\n  8\nTORNO\n 10\n{}\n 20\n{}\n 11\n{}\n 21\n{}\n", a.0, a.1, b.0, b.1);
+        let arco = |c: (i32, i32), r: i32, a0: i32, a1: i32| format!("  0\nARC\n  8\nTORNO\n 10\n{}\n 20\n{}\n 40\n{}\n 50\n{}\n 51\n{}\n", c.0, c.1, r, a0, a1);
+        let mut d = String::from("  0\nSECTION\n  2\nENTITIES\n");
+        for (a, b) in [((0, 0), (120, 0)), ((120, 0), (120, 10)), ((120, 10), (118, 12)), ((118, 12), (90, 12)), ((90, 12), (90, 20)), ((90, 20), (70, 20)), ((60, 20), (30, 20)), ((30, 20), (30, 25)), ((30, 25), (10, 25)), ((10, 25), (10, 0))] {
+            d += &linea(a, b);
+        }
+        d += &arco((65, 20), 5, 180, 360);
+        let _ = std::fs::write(&ruta_torno, d + "  0\nENDSEC\n  0\nEOF\n");
+    }
+    app.importar_dxf(ruta_torno.to_str().unwrap().as_bytes());
+    app.evento(&Evento::TeclaPresionada(1));
+    app.cargar_maquinas(Some(b"[Torno]\nclase = torno\n[Router]\nclase = router\n"));
+    app.elegir_maquina_del_taller(0);
+    app.dibujar(&s, 0);
+    guardar("9_torno.png", &s);
+    app.evento(&Evento::TeclaPresionada(1)); // Esc: cierra el mensaje
+    app.dibujar(&s, 0);
+    guardar("9b_torno_programa.png", &s);
+    let _ = std::fs::remove_file(&ruta_torno);
     let _ = std::fs::remove_file(&ruta_dxf);
     let _ = std::fs::remove_file(std::env::temp_dir().join("cam-captura-pieza.proceso"));
     let _ = std::fs::remove_file(std::env::temp_dir().join("cam-captura-pieza.capas"));

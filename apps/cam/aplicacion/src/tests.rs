@@ -81,6 +81,7 @@ fn memoria() -> Memoria<'static> {
         imagen_px: reserva(vec![0u32; crate::imagen_relieve::PIXELES]),
         imagen_marcas: reserva(vec![0u8; crate::imagen_relieve::MARCAS]),
         imagen_vuelta: reserva(vec![motor::q64::Punto2::ORIGEN; crate::imagen_relieve::VUELTA]),
+        torno: q64_en_cero(crate::torno::MUESTRAS),
     }
 }
 
@@ -490,7 +491,7 @@ fn importar_dxf_usa_la_herramienta_activa() {
     // Archivo de herramientas roto: aviso y la de fábrica.
     a.cargar_herramientas(Some(b"[T1]\nnombre = A\nraro = 1\n"));
     assert!(a.texto_modal().unwrap().contains("línea 3"));
-    assert_eq!(a.biblioteca.len(), 5);
+    assert_eq!(a.biblioteca.len(), 7, "las cinco de fresar y las dos de torno");
 }
 
 #[test]
@@ -3449,9 +3450,10 @@ fn la_maquina_del_taller_se_elige_en_su_caja_y_dice_que_caras_alcanza() {
         };
         assert_eq!(cinco.alcanza(c.ejes()[2]), esperado, "{c:?}");
     }
-    // El torno todavía no: lo dice y el grupo sigue con la máquina de antes.
+    // El torno: el croquis (un rectángulo) es el medio perfil de un cilindro (su recta de abajo
+    // es el eje): arma el programa de torno y el grupo sigue con la máquina de antes.
     a.ejecutar(id::MAQUINA_3);
-    assert!(a.texto_modal().unwrap_or_default().contains("torno todavía no"), "{:?}", a.texto_modal());
+    assert!(a.texto_modal().unwrap_or_default().contains("Barra de Ø52"), "{:?}", a.texto_modal());
     a.modal = Modal::Ninguno;
     assert_eq!(a.gestor.as_ref().unwrap().nombre_maquina.como_str(), "Router de cinco ejes");
     // Un archivo con error: lo dice con su línea y quedan las de fábrica.
@@ -5941,6 +5943,54 @@ const DXF_MARCO_AGUJERO: &str = "  0\nSECTION\n  2\nENTITIES\n  0\nLINE\n  8\nMA
 /// La sierra: un disco de 200 con brida de 60 y 4 de espesor. El corte pasante de borde a
 /// borde atraviesa toda la recta; la ranura de 10 no se pasa de su línea en la superficie (el
 /// fondo queda en arco) y tiene el ancho del disco. Un arco en la capa no se puede.
+/// El torno: el medio perfil de un DXF (con su eje), la máquina torno del taller y el programa
+/// de torno en el editor, verificado con la barra simulada.
+#[test]
+fn el_torno_hace_la_pieza_del_perfil() {
+    let dxf_texto = {
+        let linea = |a: (i32, i32), b: (i32, i32)| std::format!("  0\nLINE\n  8\nTORNO\n 10\n{}\n 20\n{}\n 11\n{}\n 21\n{}\n", a.0, a.1, b.0, b.1);
+        let mut d = String::from("  0\nSECTION\n  2\nENTITIES\n");
+        // El eje, la cara del frente, un chaflán, el Ø20, el escalón, el Ø30 y la cara del fondo.
+        for (a, b) in [((0, 0), (60, 0)), ((60, 0), (60, 8)), ((60, 8), (58, 10)), ((58, 10), (40, 10)), ((40, 10), (40, 15)), ((40, 15), (10, 15)), ((10, 15), (10, 0))] {
+            d += &linea(a, b);
+        }
+        d + "  0\nENDSEC\n  0\nEOF\n"
+    };
+    let t = Tmp::nueva("torno");
+    let dxf = t.ruta("eje.dxf");
+    std::fs::write(&dxf, dxf_texto).unwrap();
+    let mut a = app(Config::default());
+    assert!(a.importar_dxf(dxf.as_bytes()));
+    tecla(&mut a, codigo::ESC);
+    a.cargar_maquinas(Some(b"[Torno]\nclase = torno\n[Router]\nclase = router\n"));
+    a.elegir_maquina_del_taller(0);
+    let modal = a.texto_modal().unwrap_or_default();
+    assert!(modal.contains("Verificado: sin choques") && modal.contains("Barra de Ø32"), "{modal}");
+    let g = String::from_utf8(a.editor.texto().to_vec()).unwrap();
+    assert!(g.contains("G21 G18 G90 G40 G95 G54") && g.contains("T3131") && g.contains("T3232") && g.contains("(TRONZADO)"), "{g}");
+    // El chaflán y el escalón, en diámetro.
+    assert!(g.contains("G1 X16 Z0\nG1 X20 Z-2\nG1 X20 Z-20\nG1 X30 Z-20\nG1 X30 Z-50"), "{g}");
+    assert_eq!(a.modo, Modo::Programa);
+    // Verificar (la simulación de la fresadora) con el programa de torno a la vista.
+    a.modal = Modal::Ninguno;
+    a.ejecutar(id::VERIFICAR);
+    assert!(a.texto_modal().unwrap_or_default().contains("Verificado: sin choques"), "{:?}", a.texto_modal());
+    // Un rápido metido en la barra a mano: Verificar lo encuentra.
+    a.modal = Modal::Ninguno;
+    let malo = g.replacen("(TRONZADO)", "G0 X10 Z-20\n(TRONZADO)", 1);
+    let _ = a.editor.cargar_desde(|buf: &mut [u8]| -> Result<usize, ()> {
+        buf[..malo.len()].copy_from_slice(malo.as_bytes());
+        Ok(malo.len())
+    });
+    a.ejecutar(id::VERIFICAR);
+    assert!(a.texto_modal().unwrap_or_default().contains("rápidos tocan material"), "{:?}", a.texto_modal());
+    // Sin herramientas de torno en la biblioteca, lo dice.
+    a.modal = Modal::Ninguno;
+    let _ = a.biblioteca.quitar(31);
+    a.elegir_maquina_del_taller(0);
+    assert!(a.texto_modal().unwrap_or_default().contains("herramienta de torno"), "{:?}", a.texto_modal());
+}
+
 #[test]
 fn la_sierra_corta_rectas_con_su_disco() {
     use cam_biblioteca::proceso::{Operacion, Profundidad, TipoOperacion};

@@ -14,6 +14,20 @@ pub enum TipoHerramienta {
     Mandrinador,
     Avellanador,
     Grabador,
+    /// De torno, para cilindrar, refrentar y perfilar: una plaquita. El diámetro es el de su
+    /// círculo inscripto; el radio de la punta va como punta esférica.
+    Torno,
+    /// De torno, para ranurar y tronzar: el diámetro es el ancho de la cuchilla y el largo de
+    /// corte, lo más hondo que entra.
+    Cuchilla,
+}
+
+impl TipoHerramienta {
+    /// ¿Es de torno? En las de torno la velocidad de corte la mantiene el control (G96) y las
+    /// rpm son el tope; el avance (fz) es por vuelta.
+    pub const fn es_de_torno(self) -> bool {
+        matches!(self, TipoHerramienta::Torno | TipoHerramienta::Cuchilla)
+    }
 }
 
 /// Forma de la punta. Ángulos en grados, longitudes en mm.

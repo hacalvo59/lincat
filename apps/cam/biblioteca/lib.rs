@@ -9,6 +9,7 @@
 //! - `contorno`: figuras 2D, encadenado, orientación, anidamiento y offset.
 //! - `generador`: contornos → G-code (compensación, pasadas, agujeros).
 //! - `numeros`: conversiones y raíz del mecanizado, sin libm.
+//! - `torno`: el trabajo de torno (el medio perfil del croquis, el programa y su verificación).
 //!
 //! Filosofía RustGraph: `no_std`, sin alloc, registros de tamaño fijo y punto
 //! fijo Q64.64 (`motor::q64`): determinista y sin límite práctico de
@@ -32,5 +33,6 @@ use trayectorias::perforado;
 
 pub mod capas;
 pub mod proceso;
+pub mod torno;
 #[cfg(test)]
 mod prueba_material;

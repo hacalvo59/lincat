@@ -383,6 +383,14 @@ pub struct Interprete {
     cola: [Movimiento; MAX_COLA],
     /// La vuelta de ejes con que se lee el programa (ver [`Interprete::con_ejes`]).
     ejes: Option<Ejes>,
+    /// Programa de torno (ver [`Interprete::con_torno`]): X en diámetro, avance por vuelta
+    /// (G95) y las vueltas del plato: velocidad de corte constante (G96, m/min) con su tope
+    /// (G50), o fijas (G97).
+    torno: bool,
+    por_vuelta: bool,
+    vc: Option<Q64>,
+    rpm: Option<Q64>,
+    tope: Option<Q64>,
     n_cola: usize,
     /// Dónde está de verdad el centro de la herramienta (con la compensación, no es la cota programada).
     herr: Punto3,
@@ -418,7 +426,42 @@ impl Interprete {
             n_cola: 0,
             herr: Punto3::ORIGEN,
             ejes: None,
+            torno: false,
+            por_vuelta: false,
+            vc: None,
+            rpm: None,
+            tope: None,
         }
+    }
+
+    /// Lee un programa de torno: la X es el diámetro (la trayectoria sale en el radio, en el
+    /// plano ZX), el avance puede ser por vuelta (G95) y las vueltas del plato salen de G96 (la
+    /// velocidad de corte, con el tope de G50) o de G97. El avance por vuelta se pasa a mm/min
+    /// con las vueltas al empezar cada movimiento.
+    pub fn con_torno(mut self, torno: bool) -> Self {
+        self.torno = torno;
+        self
+    }
+
+    /// El avance de un movimiento que arranca a `radio` del eje (mm/min).
+    fn avance_en(&self, radio: Q64) -> Option<Q64> {
+        let f = self.avance?;
+        if !(self.torno && self.por_vuelta) {
+            return Some(f);
+        }
+        let rpm = match self.vc {
+            Some(vc) => {
+                let vuelta = Q64::TAU.mul(radio.abs());
+                let rpm = vc.mul(Q64::de_entero(1000)).dividir(vuelta);
+                match (rpm, self.tope) {
+                    (Some(r), Some(t)) => Some(r.min(t)),
+                    (Some(r), None) => Some(r),
+                    (None, t) => t,
+                }
+            }
+            None => self.rpm,
+        };
+        Some(rpm.map_or(f, |r| f.mul(r)))
     }
 
     /// Lee el programa en otros ejes: uno escrito de costado (un canto con cabezal o con una
@@ -482,6 +525,32 @@ impl Interprete {
         let mut arranca = false;
         // G53: este bloque va en coordenadas de máquina (sin el origen de la pieza).
         let mut maquina = false;
+        // 0. Torno: las vueltas del plato (G50 tope, G96 velocidad de corte, G97 vueltas fijas)
+        // y el avance por vuelta (G95) o por minuto (G94).
+        if self.torno {
+            let g = |v: i64| linea.codigos(b'G').any(|c| c == Q64::de_entero(v));
+            let s = linea.valor(b'S');
+            if g(50) {
+                self.tope = s.or(self.tope);
+            } else if g(96) {
+                self.vc = s.or(self.vc);
+            } else if g(97) {
+                self.vc = None;
+                self.rpm = s.or(self.rpm);
+            } else if let Some(s) = s {
+                if self.vc.is_some() {
+                    self.vc = Some(s);
+                } else {
+                    self.rpm = Some(s);
+                }
+            }
+            if g(95) {
+                self.por_vuelta = true;
+            }
+            if g(94) {
+                self.por_vuelta = false;
+            }
+        }
         // 1. Códigos G modales (pueden venir varios en un bloque).
         for g in linea.codigos(b'G') {
             let decimas = (g * Q64::de_entero(10)).redondear();
@@ -511,6 +580,9 @@ impl Interprete {
                         self.anular = true;
                     }
                 }
+                // En el torno, G41/G42 es el radio de la punta: lo corre el control y el
+                // programa lleva el perfil (se lee tal cual).
+                410 | 420 if self.torno => {}
                 410 | 420 => {
                     if self.plano != Plano::XY {
                         return Err(error(E::CompensacionFueraDeXY));
@@ -549,6 +621,8 @@ impl Interprete {
                 // largo de herramienta, decalajes, cancelar ciclo, modos de avance/trayecto.
                 530 => maquina = true,
                 40 | 400 | 410 | 420 | 430 | 490 | 540 | 550 | 560 | 570 | 580 | 590 | 610 | 640 | 800 | 940 | 980 | 990 => {}
+                // Del torno (ya leídos arriba).
+                500 | 950 | 960 | 970 if self.torno => {}
                 870..=890 => return Err(error(E::CicloFijo(g))),
                 930 => return Err(error(E::TiempoInverso)),
                 _ => return Err(error(E::CodigoG(g))),
@@ -582,7 +656,8 @@ impl Interprete {
         let mut fin = self.pos;
         for (i, letra) in [b'X', b'Y', b'Z'].into_iter().enumerate() {
             if let Some(v) = linea.valor(letra) {
-                let v = self.a_mm(v);
+                // En el torno la X es el diámetro.
+                let v = if self.torno && letra == b'X' { self.a_mm(v).mul(Q64::MEDIO) } else { self.a_mm(v) };
                 let nuevo = if maquina { v } else if self.absoluto { v + self.origen.comp(i) } else { fin.comp(i) + v };
                 fin = fin.con(i, nuevo);
             }
@@ -601,7 +676,7 @@ impl Interprete {
             }
         };
         self.pos = fin;
-        let mov = Movimiento { linea: n, tipo, tramo, longitud: tramo.longitud(), avance: if tipo == TipoMovimiento::Rapido { None } else { self.avance }, ejes_aux: self.aux };
+        let mov = Movimiento { linea: n, tipo, tramo, longitud: tramo.longitud(), avance: if tipo == TipoMovimiento::Rapido { None } else { self.avance_en(inicio.x) }, ejes_aux: self.aux };
         if self.comp.is_none() && self.pendiente.is_none() {
             self.herr = fin;
             return Ok(Some(mov));
@@ -1171,6 +1246,42 @@ mod tests {
         // G80 cancela: «X1» solo ya no perfora (vuelve el G0 de antes).
         let t = movimientos("G0 Z10\nG81 X0 Y0 Z-1 R1\nG80\nX1\n").unwrap();
         assert_eq!(t.last().unwrap().tramo.fin().z, n(10));
+    }
+
+    /// El programa de torno: X en diámetro, el arco en ZX con I en el radio y el avance por
+    /// vuelta pasado a mm/min con las vueltas del plato.
+    #[test]
+    fn un_programa_de_torno() {
+        let texto = "G21 G18 G90 G40 G95 G54\nG50 S3000\nG96 S180 M3\nG0 X40 Z2\nG1 Z-20 F0.2\nG2 X40 Z-30 I0 K-5\nG1 X2\nG97 S1000\nG1 Z-35\n";
+        let mut it = Interprete::nuevo(Punto3::ORIGEN, Q64::CERO).con_torno(true);
+        let mut v = Vec::new();
+        for l in crate::gcode::Lineas::nuevo(texto.as_bytes()) {
+            if let Some(m) = it.procesar(&l.unwrap()).unwrap() {
+                v.push(m);
+            }
+        }
+        assert!(cerca_p(v[0].tramo.fin(), 20, 0, 2), "{:?}", v[0].tramo.fin());
+        // 0,2 por vuelta a 180 m/min en Ø40: 180000 / (π·40) = 1432,39 vueltas.
+        let f = v[1].avance.unwrap();
+        assert!((f - Q64::de_fraccion(28648, 100)).abs() < Q64::de_fraccion(1, 100), "{f:?}");
+        // El arco: de (20, -20) a (20, -30) con centro en (20, -25), horario en ZX.
+        assert!(cerca_p(v[2].tramo.fin(), 20, 0, -30));
+        assert!(cerca(mitad(&v[2]).x, n(15)) || cerca(mitad(&v[2]).x, n(25)), "{:?}", mitad(&v[2]));
+        // A Ø2 la velocidad constante pide 28648 vueltas: el tope de G50 deja 3000.
+        assert_eq!(v[4].avance, Some(Q64::de_fraccion(2, 10).mul(n(1000))), "G97: vueltas fijas");
+        assert!(v[3].avance.unwrap() <= Q64::de_fraccion(2, 10).mul(n(3000)) + Q64::de_fraccion(1, 100));
+        // Sin el modo torno, G95 no se conoce.
+        assert!(movimientos(texto).is_err());
+        // G42 en el torno: el perfil tal cual (el radio de la punta lo corre el control).
+        let mut it = Interprete::nuevo(Punto3::ORIGEN, Q64::CERO).con_torno(true);
+        let mut fin = Punto3::ORIGEN;
+        for l in crate::gcode::Lineas::nuevo(b"G18 G95\nG0 X0 Z1\nG42 G1 Z0 F0.2\nG1 X20\nG40\nG0 X30\n") {
+            if let Some(m) = it.procesar(&l.unwrap()).unwrap() {
+                fin = m.tramo.fin();
+            }
+        }
+        assert!(it.fin().is_ok());
+        assert!(cerca_p(fin, 15, 0, 0), "{fin:?}");
     }
 
     #[test]

@@ -74,6 +74,13 @@ impl Camara {
     pub fn lateral(&mut self) {
         self.desde(Q64::CERO, Q64::CERO);
     }
+    /// El torno, como en el plano: el eje de la pieza (Z) acostado hacia la derecha y el radio
+    /// (X) hacia arriba, mirando desde +Y. Es el giro de −120° sobre (1, 1, 1), que lleva la X
+    /// de la cámara a la Z del mundo y su Y a la X.
+    pub fn torno(&mut self) {
+        let u = Q64::UNO / Q64::de_entero(3).raiz();
+        self.orientacion = giro(u, u, u, -(Q64::TAU / Q64::de_entero(3))).normalizado();
+    }
     /// Lateral izquierda (mirando hacia +X): Y a la izquierda, Z hacia arriba.
     pub fn izquierda(&mut self) {
         self.desde(Q64::PI, Q64::CERO);
@@ -408,6 +415,8 @@ pub struct VistaTrayectoria<'a> {
     /// La vuelta de ejes con que se lee el programa (un canto escrito de costado se ve con la
     /// cara arriba, sobre su bloque).
     ejes: Option<Ejes>,
+    /// Un programa de torno (X en diámetro, avance por vuelta).
+    torno: bool,
     /// F1: la ventana de zoom en curso.
     ventana: ZoomVentana,
 }
@@ -460,6 +469,7 @@ impl<'a> VistaTrayectoria<'a> {
             area: Rect::new(0, 0, 0, 0),
             radios: [Q64::CERO; MAX_REGISTROS_D],
             ejes: None,
+            torno: false,
             ventana: ZoomVentana::default(),
         }
     }
@@ -492,6 +502,16 @@ impl<'a> VistaTrayectoria<'a> {
         self.capa_valida = false;
     }
 
+    /// ¿Es un programa de torno? Si cambia, se recalcula todo.
+    pub fn fijar_torno(&mut self, torno: bool) {
+        if torno != self.torno {
+            self.torno = torno;
+            self.version = u64::MAX;
+            self.capa_valida = false;
+            self.progreso = None;
+        }
+    }
+
     /// Carga (o recarga) el programa. `version` identifica el texto (p. ej.
     /// `Editor::version()`): si no cambió, no hace nada.
     pub fn cargar(&mut self, texto: &[u8], version: u64, area: Rect, encuadrar: bool) {
@@ -499,7 +519,7 @@ impl<'a> VistaTrayectoria<'a> {
             return;
         }
         self.version = version;
-        match resumir_con(texto, self.config, Punto3::ORIGEN, Q64::CERO, &self.radios, self.ejes) {
+        match resumir_con(texto, self.config, Punto3::ORIGEN, Q64::CERO, &self.radios, self.ejes, self.torno) {
             Ok(r) => {
                 self.resumen = Some(r);
                 self.error = None;
@@ -630,7 +650,7 @@ impl<'a> VistaTrayectoria<'a> {
         s.clear(c.fondo);
         self.dibujar_grilla(&s, capa_area, c);
         // Programa completo, sin ejecutar.
-        let mut interprete = Interprete::nuevo(Punto3::ORIGEN, Q64::CERO).con_radios(&self.radios).con_ejes(self.ejes);
+        let mut interprete = Interprete::nuevo(Punto3::ORIGEN, Q64::CERO).con_radios(&self.radios).con_ejes(self.ejes).con_torno(self.torno);
         for l in Lineas::nuevo(texto) {
             let Ok(l) = l else { break };
             match interprete.procesar(&l) {
@@ -660,7 +680,7 @@ impl<'a> VistaTrayectoria<'a> {
         self.progreso = Simulador::nuevo(self.config).ok().map(|simulador| Progreso {
             pos: 0,
             numero: 0,
-            interprete: Interprete::nuevo(Punto3::ORIGEN, Q64::CERO).con_radios(&self.radios).con_ejes(self.ejes),
+            interprete: Interprete::nuevo(Punto3::ORIGEN, Q64::CERO).con_radios(&self.radios).con_ejes(self.ejes).con_torno(self.torno),
             simulador,
             actual: None,
             terminado: false,

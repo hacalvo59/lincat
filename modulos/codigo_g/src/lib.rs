@@ -8,10 +8,12 @@
 //! - `simulacion`: los tiempos, el resumen del programa y la reproducción en el tiempo.
 //! - `comparar`: simular un programa y medir lo más lejos que queda de una referencia (lo que
 //!   leen los cubos): para verificar lo que se exporta y lo que se importa.
+//! - `torno`: la simulación del torno (la barra como un radio por muestra a lo largo del eje).
 #![no_std]
 
 pub mod comparar;
 pub mod compensacion;
 pub mod gcode;
 pub mod simulacion;
+pub mod torno;
 pub mod trayectoria;

@@ -186,8 +186,11 @@ impl Ficha {
     }
 
     /// La ficha con sus rpm y su avance puestos desde Vc y fz (si los tiene).
+    /// En las de torno no: la velocidad de corte la mantiene el control.
     pub fn calculada(mut self) -> Self {
-        self.corte.calcular(self.herramienta.diametro);
+        if !self.herramienta.tipo.es_de_torno() {
+            self.corte.calcular(self.herramienta.diametro);
+        }
         self
     }
 
@@ -365,12 +368,18 @@ impl Biblioteca {
         let bola = Herramienta::nueva("Fresa esférica 6", TipoHerramienta::Fresa, q(6), q(20), TipoPunta::Esferica { radio: q(3) }, CorteLateral::Si, Entrada::Rampa);
         let broca = Herramienta::nueva("Broca 5", TipoHerramienta::Broca, q(5), q(40), TipoPunta::Pasante { angulo: q(118), longitud: Q64::de_fraccion(3, 2) }, CorteLateral::No, Entrada::Directa);
         let v = Herramienta::nueva("Grabador V 90°", TipoHerramienta::Grabador, q(6), q(6), TipoPunta::Pasante { angulo: q(90), longitud: q(3) }, CorteLateral::Si, Entrada::Directa);
+        let plaquita = Herramienta::nueva("Torno cilindrar R0,4", TipoHerramienta::Torno, Q64::de_fraccion(127, 10), q(12), TipoPunta::Esferica { radio: Q64::de_fraccion(4, 10) }, CorteLateral::Si, Entrada::Directa);
+        let cuchilla = Herramienta::nueva("Cuchilla tronzar 3", TipoHerramienta::Cuchilla, q(3), q(20), TipoPunta::Plana, CorteLateral::No, Entrada::Directa);
         for (t, h, corte) in [
             (1, fresa, DatosCorte::default()),
             (2, fresa3, DatosCorte { avance: q(600), avance_z: q(150), rpm: 18_000, paso_z: Q64::de_fraccion(1, 2), ..DatosCorte::default() }),
             (3, bola, DatosCorte { avance: q(700), avance_z: q(150), rpm: 15_000, paso_z: Q64::de_fraccion(1, 2), ..DatosCorte::default() }),
             (4, broca, DatosCorte { avance: q(300), avance_z: q(120), rpm: 3_000, paso_z: q(2), ..DatosCorte::default() }),
             (5, v, DatosCorte { avance: q(500), avance_z: q(100), rpm: 18_000, paso_z: Q64::de_fraccion(1, 2), ..DatosCorte::default() }),
+            // Las de torno: Vc la mantiene el control, las rpm son el tope, fz es por vuelta y el
+            // paso, la profundidad de cada pasada.
+            (31, plaquita, DatosCorte { rpm: 3_000, paso_z: Q64::de_fraccion(3, 2), filos: 1, vc: Some(q(180)), fz: Some(Q64::de_fraccion(2, 10)), ..DatosCorte::default() }),
+            (32, cuchilla, DatosCorte { rpm: 1_500, paso_z: q(2), filos: 1, vc: Some(q(90)), fz: Some(Q64::de_fraccion(5, 100)), ..DatosCorte::default() }),
         ] {
             let _ = b.agregar(Ficha { corte, ..Ficha::nueva(t, h) });
         }
@@ -782,7 +791,7 @@ impl Filtro {
 }
 
 /// Nombres de los tipos, en el orden del enum (para selectores en la UI).
-pub const TIPOS: [(TipoHerramienta, &str); 8] = [
+pub const TIPOS: [(TipoHerramienta, &str); 10] = [
     (TipoHerramienta::Fresa, "fresa"),
     (TipoHerramienta::Broca, "broca"),
     (TipoHerramienta::Sierra, "sierra"),
@@ -791,6 +800,8 @@ pub const TIPOS: [(TipoHerramienta, &str); 8] = [
     (TipoHerramienta::Mandrinador, "mandrinador"),
     (TipoHerramienta::Avellanador, "avellanador"),
     (TipoHerramienta::Grabador, "grabador"),
+    (TipoHerramienta::Torno, "torno"),
+    (TipoHerramienta::Cuchilla, "cuchilla"),
 ];
 
 fn texto_tipo(t: TipoHerramienta) -> &'static str {
@@ -1004,7 +1015,7 @@ mod tests {
     #[test]
     fn de_fabrica_ida_y_vuelta() {
         let b = Biblioteca::de_fabrica();
-        assert_eq!(b.len(), 5);
+        assert_eq!(b.len(), 7, "cinco de fresar y dos de torno");
         assert_eq!(b.ficha_activa().unwrap().herramienta.nombre.como_str(), "Fresa plana 6");
         let t = texto(&b);
         assert!(t.contains("[T4]\nnombre = Broca 5\ntipo = broca\ndiametro = 5\n"), "{t}");
@@ -1189,17 +1200,18 @@ mod tests {
         b.reemplazar(2, f).unwrap();
         let pasan = |filtro: Filtro| b.iter().filter(|f| filtro.deja(f)).map(|f| f.numero_t).collect::<std::vec::Vec<_>>();
         assert!(Filtro::default().vacio());
-        assert_eq!(pasan(Filtro::default()), [1, 2, 3, 4, 5], "sin nada puesto, todas");
+        assert_eq!(pasan(Filtro::default()), [1, 2, 3, 4, 5, 31, 32], "sin nada puesto, todas");
         assert_eq!(pasan(Filtro { tipo: Some(TipoHerramienta::Fresa), ..Filtro::default() }), [1, 2, 3]);
-        assert_eq!(pasan(Filtro { punta: Some(ClasePunta::Esferica), ..Filtro::default() }), [3]);
+        assert_eq!(pasan(Filtro { punta: Some(ClasePunta::Esferica), ..Filtro::default() }), [3, 31], "la bola y la plaquita con su radio de punta");
         assert_eq!(pasan(Filtro { punta: Some(ClasePunta::Conica), ..Filtro::default() }), [4, 5]);
         assert_eq!(pasan(Filtro { material: Some(MaterialHerramienta::MetalDuro), ..Filtro::default() }), [2]);
         // El diámetro, con los bordes incluidos: de 5 a 6 entran la broca de 5 y las de 6.
         assert_eq!(pasan(Filtro { desde: Some(q(5)), hasta: Some(q(6)), ..Filtro::default() }), [1, 3, 4, 5]);
-        assert_eq!(pasan(Filtro { hasta: Some(q(3)), ..Filtro::default() }), [2]);
+        assert_eq!(pasan(Filtro { hasta: Some(q(3)), ..Filtro::default() }), [2, 32], "la fresa de 3 y la cuchilla de 3");
         // Juntos: fresas de 6 o más.
         assert_eq!(pasan(Filtro { tipo: Some(TipoHerramienta::Fresa), desde: Some(q(6)), ..Filtro::default() }), [1, 3]);
-        assert_eq!(pasan(Filtro { desde: Some(q(7)), ..Filtro::default() }), [] as [u32; 0]);
+        assert_eq!(pasan(Filtro { desde: Some(q(7)), ..Filtro::default() }), [31], "la plaquita (su círculo de 12,7)");
+        assert_eq!(pasan(Filtro { desde: Some(q(13)), ..Filtro::default() }), [] as [u32; 0]);
     }
 
     #[test]
@@ -1210,7 +1222,7 @@ mod tests {
         f.numero_t = 10;
         b.reemplazar(1, f).unwrap();
         assert_eq!(b.activa, Some(10), "la activa sigue a su herramienta");
-        assert_eq!(b.en(b.len() - 1).unwrap().numero_t, 10);
+        assert_eq!(b.en(4).unwrap().numero_t, 10, "en su lugar por número, antes de las de torno");
         assert_eq!(b.reemplazar(10, Ficha { numero_t: 2, ..f }), Err(TipoErrorBiblioteca::TRepetido(2)));
         assert!(b.quitar(10));
         assert_eq!(b.activa, None);

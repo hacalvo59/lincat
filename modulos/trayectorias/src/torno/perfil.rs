@@ -36,13 +36,19 @@ pub enum ErrorPerfil {
 
 impl core::fmt::Display for ErrorPerfil {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self {
+        f.write_str(self.mensaje())
+    }
+}
+
+impl ErrorPerfil {
+    pub const fn mensaje(self) -> &'static str {
+        match self {
             ErrorPerfil::Lleno => "el perfil de la pieza admite hasta 32 tramos",
             ErrorPerfil::Negativo => "el perfil de la pieza no puede pasar del eje",
             ErrorPerfil::Vuelve => "un tramo del perfil vuelve hacia el frente: el torno no llega por afuera",
             ErrorPerfil::ArcoImposible => "un arco del perfil necesita largo y un radio que alcance a unir sus puntas",
             ErrorPerfil::Vacio => "el perfil de la pieza no tiene tramos",
-        })
+        }
     }
 }
 

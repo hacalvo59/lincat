@@ -324,7 +324,7 @@ pub fn totales(texto: &[u8], config: ConfiguracionSimulacion, radios: &[Q64], ej
     });
     agujeros(texto, |_| t.agujeros += 1);
     let mut sim = Simulador::nuevo(config).map_err(|_| TextoFijo::de("la configuración de la simulación no sirve"))?;
-    let mut interprete = Interprete::nuevo(Punto3::ORIGEN, Q64::CERO).con_radios(radios).con_ejes(ejes);
+    let mut interprete = Interprete::nuevo(Punto3::ORIGEN, Q64::CERO).con_radios(radios).con_ejes(ejes).con_torno(crate::torno::es_de_torno(texto));
     let (mut pedida, mut herramienta): (Option<u32>, Option<u32>) = (None, None);
     // La operación en curso: su lugar en `empiezan`.
     let mut actual: Option<usize> = None;

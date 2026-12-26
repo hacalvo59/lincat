@@ -70,16 +70,19 @@ pub fn refrentar<F: FnMut(&[u8])>(b: &Bruto, c: &CorteTorno, w: &mut Escritor<F>
     Ok(n as u32)
 }
 
-/// Los tramos de z (de mayor a menor) donde `p` queda por debajo del radio `r`.
-fn debajo(p: &PerfilPieza, r: Q64, mut f: impl FnMut(Q64, Q64)) {
-    let mut zs = [Q64::CERO; 4 * MAX_TRAMOS + 2];
+/// Los tramos de z (de mayor a menor) donde lo más alto de los perfiles `ps` queda por debajo
+/// del radio `r`.
+fn debajo(ps: &[PerfilPieza; 2], r: Q64, mut f: impl FnMut(Q64, Q64)) {
+    let mut zs = [Q64::CERO; 2 * (4 * MAX_TRAMOS + 2)];
     let mut n = 0;
-    p.cortes(r, |z| {
-        if n < zs.len() {
-            zs[n] = z;
-            n += 1;
-        }
-    });
+    for p in ps {
+        p.cortes(r, |z| {
+            if n < zs.len() {
+                zs[n] = z;
+                n += 1;
+            }
+        });
+    }
     // De mayor a menor (por inserción: son pocas), sin repetidas.
     for i in 1..n {
         let mut j = i;
@@ -95,7 +98,8 @@ fn debajo(p: &PerfilPieza, r: Q64, mut f: impl FnMut(Q64, Q64)) {
             continue;
         }
         let medio = z1 + (z0 - z1).mul(Q64::MEDIO);
-        let adentro = p.radio_en(medio).is_some_and(|rm| rm < r + TOL);
+        let alto = ps.iter().filter_map(|p| p.radio_en(medio)).max();
+        let adentro = alto.is_some_and(|rm| rm < r + TOL);
         match (adentro, abierto) {
             (true, Some((a, _))) => abierto = Some((a, z1)),
             (true, None) => abierto = Some((z0, z1)),
@@ -112,9 +116,12 @@ fn debajo(p: &PerfilPieza, r: Q64, mut f: impl FnMut(Q64, Q64)) {
 }
 
 /// Desbasta por fuera, longitudinal: el radio baja de a no más de `paso` desde el del bruto
-/// hasta el perfil corrido por el sobremetal (`sobre_x` en el radio, `sobre_z` por el eje).
-/// Cada pasada corta donde el perfil corrido queda más abajo, y entre tramos sale afuera del
-/// bruto. Al final sigue el perfil corrido. Devuelve las pasadas.
+/// hasta el sobremetal (`sobre_x` en el radio, `sobre_z` por el eje). Cada pasada corta donde
+/// la pieza, corrida `sobre_x` hacia afuera y `sobre_z` hacia los dos lados del eje, queda más
+/// abajo (lo más alto de las dos corridas: corrida hacia un solo lado, la pared de una garganta
+/// que mira al plato se metería en la pieza), y entre tramos sale afuera del bruto. Al final
+/// sigue la pieza corrida solo hacia afuera (nunca se mete en ella; en las caras el sobremetal
+/// de Z lo dejaron las pasadas). Devuelve las pasadas.
 pub fn desbastar<F: FnMut(&[u8])>(b: &Bruto, perfil: &PerfilPieza, sobre_x: Q64, sobre_z: Q64, c: &CorteTorno, w: &mut Escritor<F>) -> Result<u32, ErrorGenerar> {
     c.validar()?;
     perfil.validar().map_err(|_| ErrorGenerar::Parametro("el perfil de la pieza no tiene tramos"))?;
@@ -125,10 +132,13 @@ pub fn desbastar<F: FnMut(&[u8])>(b: &Bruto, perfil: &PerfilPieza, sobre_x: Q64,
     if perfil.radios().1 > r_bruto + TOL {
         return Err(ErrorGenerar::Parametro("la pieza no entra en el bruto"));
     }
-    let corrido = perfil.corrido(sobre_z, sobre_x);
-    let piso = corrido.radios().0;
+    let corridos = [perfil.corrido(sobre_z, sobre_x), perfil.corrido(-sobre_z, sobre_x)];
+    // Lo más alto de las dos nunca baja de lo más bajo de cada una.
+    let piso = corridos[0].radios().0.max(corridos[1].radios().0);
     let afuera = r_bruto + c.despeje;
-    let frente = corrido.inicio().x;
+    let frente = corridos[0].inicio().x;
+    // Detrás del final de la pieza la barra no se toca (ahí se tronza).
+    let fin = perfil.fin().x;
     w.comentario("DESBASTE LONGITUDINAL");
     rapido_x(w, afuera);
     let mut pasadas = 0u32;
@@ -139,8 +149,9 @@ pub fn desbastar<F: FnMut(&[u8])>(b: &Bruto, perfil: &PerfilPieza, sobre_x: Q64,
         for k in 1..=n {
             let r = r_bruto - parte(total, k, n);
             let anterior = r_bruto - parte(total, k - 1, n);
-            debajo(&corrido, r, |z0, z1| {
-                if error.is_some() {
+            debajo(&corridos, r, |z0, z1| {
+                let z1 = z1.max(fin);
+                if error.is_some() || z0 - z1 <= TOL {
                     return;
                 }
                 // Del frente, entra desde el aire; si no, baja en el lugar (ya cortado arriba).
@@ -162,8 +173,8 @@ pub fn desbastar<F: FnMut(&[u8])>(b: &Bruto, perfil: &PerfilPieza, sobre_x: Q64,
             }
         }
     }
-    // La pasada que sigue el perfil corrido.
-    seguir(&corrido, r_bruto, c, w)?;
+    // La pasada que sigue la pieza corrida hacia afuera.
+    seguir(&perfil.corrido(Q64::CERO, sobre_x), r_bruto, c, w)?;
     Ok(pasadas + 1)
 }
 
@@ -264,8 +275,10 @@ pub fn ranurar<F: FnMut(&[u8])>(z: Q64, ancho: Q64, r_superficie: Q64, r_fondo: 
 }
 
 /// Tronza en `z` (el filo de la cuchilla del lado del frente: la pieza queda de `z` para
-/// adelante), desde `r_superficie` hasta pasar el eje por el radio de la punta.
-pub fn tronzar<F: FnMut(&[u8])>(z: Q64, r_superficie: Q64, picoteo: Option<Q64>, c: &CorteTorno, w: &mut Escritor<F>) -> Result<(), ErrorGenerar> {
+/// adelante) hasta pasar el eje por el radio de la punta. Entra desde afuera del bruto: detrás
+/// de la pieza la barra está entera, y la cuchilla ocupa de `z` a `z − ancho`.
+pub fn tronzar<F: FnMut(&[u8])>(z: Q64, b: &Bruto, picoteo: Option<Q64>, c: &CorteTorno, w: &mut Escritor<F>) -> Result<(), ErrorGenerar> {
+    let r_superficie = b.radio();
     c.validar()?;
     if c.herramienta.ancho <= Q64::CERO {
         return Err(ErrorGenerar::Parametro("para tronzar hace falta el ancho de la cuchilla"));
@@ -396,13 +409,76 @@ mod tests {
         assert!(g.contains("(RANURADO)\nG0 X32\nG0 Z-10\nG1 X24 Z-10 F0.2\nG0 X32\n"), "{g}");
         assert!(g.contains("G0 Z-12\n") && g.contains("G0 X32\nG0 Z-14\nG1 X24 Z-14"), "{g}");
         // Con picoteo de 1: entra, alivia medio, vuelve.
-        let g = texto(|w| tronzar(q(-40), q(3), Some(q(1)), &c, w).unwrap());
+        let barra = Bruto { diametro: q(6), sobre_frente: Q64::CERO };
+        let g = texto(|w| tronzar(q(-40), &barra, Some(q(1)), &c, w).unwrap());
         assert!(g.contains("(TRONZADO)\nG0 X8\nG0 Z-40\nG1 X6 Z-40 F0.2\nG0 X7\nG1 X6 Z-40\nG1 X4 Z-40\n"), "{g}");
         assert!(g.ends_with("G1 X0 Z-40\nG0 X8\n"), "{g}");
         let g = texto(|w| {
             assert!(ranurar(q(-10), q(2), q(15), q(12), None, &c, w).is_err());
-            assert!(tronzar(q(-40), q(3), None, &corte_de(q(1), Q64::CERO), w).is_err());
+            assert!(tronzar(q(-40), &barra, None, &corte_de(q(1), Q64::CERO), w).is_err());
         });
         assert!(g.is_empty());
+    }
+
+    /// De punta a punta: refrentar, desbastar, acabar y tronzar un eje con canto redondeado,
+    /// escalón y garganta. La barra simulada queda como el perfil en cada muestra, sin que
+    /// ningún rápido toque material.
+    #[test]
+    fn la_pieza_simulada_es_el_perfil() {
+        use super::super::escritura::{encabezado, herramienta, pie};
+        use codigo_g::torno::PiezaTorno;
+        let mut p = PerfilPieza::nuevo(q(0));
+        p.recta(q(0), q(8)).unwrap();
+        p.arco(q(-2), q(10), q(2), true).unwrap();
+        p.recta(q(-20), q(10)).unwrap();
+        p.recta(q(-20), q(15)).unwrap();
+        p.recta(q(-30), q(15)).unwrap();
+        p.arco(q(-36), q(15), q(5), false).unwrap();
+        p.recta(q(-50), q(15)).unwrap();
+        let b = Bruto { diametro: q(40), sobre_frente: q(2) };
+        let cilindrar = corte_de(Q64::de_fraccion(3, 2), Q64::CERO);
+        let mut tronzar_con = corte_de(q(1), q(3));
+        tronzar_con.herramienta.numero = 2;
+        let g = texto(|w| {
+            encabezado(w, 1);
+            herramienta(w, &cilindrar);
+            refrentar(&b, &cilindrar, w).unwrap();
+            desbastar(&b, &p, Q64::de_fraccion(3, 10), Q64::de_fraccion(1, 10), &cilindrar, w).unwrap();
+            acabar(&b, &p, &cilindrar, w).unwrap();
+            herramienta(w, &tronzar_con);
+            tronzar(q(-50), &b, Some(q(2)), &tronzar_con, w).unwrap();
+            pie(w, Punto2::new(q(50), q(50)));
+        });
+        let paso = Q64::de_fraccion(1, 20);
+        let mut buf = std::vec![Q64::CERO; PiezaTorno::muestras(q(2), q(-60), paso)];
+        let mut pieza = PiezaTorno::nueva(&mut buf, q(20), q(2), paso);
+        // Hasta antes de tronzar: la pieza en la barra.
+        let antes = &g[..g.find("T0201").unwrap()];
+        let res = pieza.simular(antes.as_bytes(), &[(2, q(3))]).unwrap();
+        assert_eq!(res.choques, 0, "línea {:?}\n{g}", res.primer_choque);
+        let mut peor = Q64::CERO;
+        for (z, r) in pieza.radios() {
+            if z > Q64::CERO {
+                assert_eq!(r, Q64::CERO, "adelante de la cara, nada (z {z:?})");
+            } else if z >= q(-50) - Q64::de_fraccion(1, 1000) {
+                // En una cara vertical el perfil tiene dos radios: vale el de cualquier lado.
+                let casi = Q64::de_fraccion(1, 1000);
+                let d = [z + casi, z.max(q(-50)), z - casi]
+                    .iter()
+                    .map(|zz| (r - p.radio_en(*zz).unwrap_or(Q64::CERO)).abs())
+                    .min()
+                    .unwrap();
+                peor = peor.max(d);
+            } else {
+                assert_eq!(r, q(20), "la barra entera detrás de la pieza (z {z:?})");
+            }
+        }
+        assert!(peor < Q64::de_fraccion(1, 100), "lo más lejos del perfil: {peor:?}");
+        // Tronzar: la pieza se cae y queda la barra, con la cara del corte en -53.
+        let res = pieza.simular(g[antes.len()..].as_bytes(), &[(2, q(3))]).unwrap();
+        assert_eq!(res.choques, 0, "{g}");
+        for (z, r) in pieza.radios() {
+            assert_eq!(r, if z >= q(-53) - Q64::de_fraccion(1, 1000) { Q64::CERO } else { q(20) }, "z {z:?}");
+        }
     }
 }
