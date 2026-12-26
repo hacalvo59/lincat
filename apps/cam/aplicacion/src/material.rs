@@ -88,6 +88,9 @@ enum Forma {
     Bola,
     /// Cuánto sube por milímetro de radio (cota de la punta cónica).
     Cono(Q64),
+    /// Un disco de sierra parado sobre el recorrido: `radio` es el del disco y esto, la mitad de
+    /// su espesor (el ancho del corte). En la punta de una recta deja el arco del disco.
+    Disco(Q64),
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -103,6 +106,12 @@ impl Util {
     fn de(biblioteca: &Biblioteca, t: Option<u32>) -> Option<Util> {
         let f = biblioteca.buscar(t.or(biblioteca.activa)?)?;
         let h = &f.herramienta;
+        let porta = f.porta.map(|p| (p.diametro * MEDIO, p.voladizo, p.largo));
+        if h.tipo == cam_biblioteca::herramienta::TipoHerramienta::Sierra {
+            // El disco: lo que se ve arriba del borde es su radio (y el agregado, si lo hay).
+            let largo = f.porta.map_or(h.diametro * MEDIO, |p| p.voladizo);
+            return Some(Util { radio: h.diametro * MEDIO, forma: Forma::Disco(h.longitud_corte * MEDIO), largo, porta });
+        }
         let forma = match h.tipo_punta {
             TipoPunta::Plana => Forma::Plana,
             TipoPunta::Esferica { .. } => Forma::Bola,
@@ -113,7 +122,6 @@ impl Util {
                 if s > CERO { Forma::Cono(c / s) } else { Forma::Plana }
             }
         };
-        let porta = f.porta.map(|p| (p.diametro * MEDIO, p.voladizo, p.largo));
         // Con porta, lo que se ve de la herramienta es su voladizo.
         let largo = f.porta.map_or(Q64::de_entero(25), |p| p.voladizo);
         Some(Util { radio: h.diametro * MEDIO, forma, largo, porta })
@@ -122,7 +130,7 @@ impl Util {
     /// Cuánto sube la herramienta a distancia `d` del eje (d² = `d2`).
     fn sube(&self, d2: Q64) -> Q64 {
         match self.forma {
-            Forma::Plana => CERO,
+            Forma::Plana | Forma::Disco(_) => CERO,
             Forma::Bola => self.radio - (self.radio * self.radio - d2).raiz(),
             Forma::Cono(k) => k * d2.raiz(),
         }
@@ -179,6 +187,24 @@ impl Pasada {
         if h2 < CERO {
             return None;
         }
+        // El disco: una franja del ancho del corte a lo largo de la recta; más allá de sus
+        // puntas, el arco del disco (el borde sube como un círculo de su radio). Quieto (bajando
+        // o subiendo), su huella es la del espesor: lo que corta al bajar lo recorre la recta.
+        if let Forma::Disco(medio) = self.util.forma {
+            if perp2 > medio * medio {
+                return None;
+            }
+            if self.largo <= E9 {
+                return (s * s + perp2 <= medio * medio).then_some(self.za);
+            }
+            let x = s.clamp(CERO, self.largo);
+            let fuera = s - x;
+            let d2 = fuera * fuera;
+            if d2 >= radio * radio {
+                return None;
+            }
+            return Some(self.za + self.pendiente * x + radio - (radio * radio - d2).raiz());
+        }
         // Fresa plana y pasada horizontal (lo común): la altura es la de la pasada; solo hay
         // que saber si la celda queda dentro, y eso se compara al cuadrado, sin raíz.
         if matches!(self.util.forma, Forma::Plana) && self.pendiente == CERO {
@@ -195,7 +221,7 @@ impl Pasada {
         let p = self.pendiente;
         // Donde la derivada se anula, si cae adentro.
         let critico = match self.util.forma {
-            Forma::Plana => None,
+            Forma::Plana | Forma::Disco(_) => None,
             Forma::Bola => Some(s - p * (self.util.radio * self.util.radio - perp2).raiz() / self.fijo),
             Forma::Cono(k) if p.abs() < k => Some(s - p * (perp2 * self.fijo).raiz()),
             Forma::Cono(_) => None,
@@ -741,7 +767,7 @@ impl<'a> SimMaterial<'a> {
             let (dx, dy) = (r[0] * util.radio, r[1] * util.radio);
             let alto_punta = match util.forma {
                 Forma::Plana => CERO,
-                Forma::Bola => util.radio,
+                Forma::Bola | Forma::Disco(_) => util.radio,
                 Forma::Cono(k) => k * util.radio,
             };
             let (z0, z1) = (q[2] + alto_punta, q[2] + alto_punta + util.largo);

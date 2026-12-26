@@ -210,6 +210,10 @@ pub enum TipoOperacion {
     /// (letras, filetes) y baja según su ancho; la profundidad es el tope (más ancho, fondo
     /// plano).
     TalladoV,
+    /// Sierra: el disco corta cada recta de la capa en una pasada. Pasante corta de borde a
+    /// borde (entra y sale por afuera); con profundidad, ranura sin pasarse de la línea (ver
+    /// `trayectorias::sierra`). Solo rectas.
+    Sierra,
 }
 
 /// Cómo se talla el relieve (el paso lateral y el sobremetal son los de la operación).
@@ -525,12 +529,13 @@ pub const fn nombre_tipo(t: TipoOperacion) -> &'static str {
         TipoOperacion::Ranura => "Ranura",
         TipoOperacion::Relieve => "Relieve",
         TipoOperacion::TalladoV => "Tallado en V",
+        TipoOperacion::Sierra => "Sierra",
     }
 }
 
 /// Los tipos. El orden es el de la huella de las operaciones del gestor: lo nuevo
 /// va al final para que las huellas de siempre no cambien.
-pub const TIPOS_OPERACION: [TipoOperacion; 12] = [
+pub const TIPOS_OPERACION: [TipoOperacion; 13] = [
     TipoOperacion::Perforado,
     TipoOperacion::Grabado,
     TipoOperacion::Vaciado,
@@ -543,6 +548,7 @@ pub const TIPOS_OPERACION: [TipoOperacion; 12] = [
     TipoOperacion::Ranura,
     TipoOperacion::Relieve,
     TipoOperacion::TalladoV,
+    TipoOperacion::Sierra,
 ];
 
 /// El lugar de un tipo en el orden recomendado de las operaciones: el de [`TIPOS_OPERACION`],
@@ -709,6 +715,8 @@ impl Proceso {
             let solo_agujeros = c.figuras == c.circulos && c.figuras + c.puntos > 0;
             if contiene_palabra(&c.nombre, &["AGUJ", "PERF", "TALAD", "DRILL", "HOLE"]) || solo_agujeros {
                 TipoOperacion::Perforado
+            } else if contiene_palabra(&c.nombre, &["SIERRA", "SAW", "DISCO"]) {
+                TipoOperacion::Sierra
             } else if contiene_palabra(&c.nombre, &["TALLA", "EN V", "EN_V", "VCARV", "V-CARV", "V CARV"]) {
                 TipoOperacion::TalladoV
             } else if contiene_palabra(&c.nombre, &["GRAB", "ENGRAV", "TEXT", "MARC"]) {
@@ -746,6 +754,7 @@ impl Proceso {
                 TipoOperacion::Perforado => de_tipo(TipoHerramienta::Broca).unwrap_or(activa),
                 TipoOperacion::Grabado => de_tipo(TipoHerramienta::Grabador).unwrap_or(activa),
                 TipoOperacion::TalladoV => en_v.or(de_tipo(TipoHerramienta::Grabador)).unwrap_or(activa),
+                TipoOperacion::Sierra => de_tipo(TipoHerramienta::Sierra).unwrap_or(activa),
                 _ => activa,
             };
             let mut op = Operacion::nueva(tipo, c.nombre, herramienta);
@@ -1096,7 +1105,8 @@ fn generar_trasladado(
                 | TipoOperacion::FresadoRosca
                 | TipoOperacion::Ranura
                 | TipoOperacion::Relieve
-                | TipoOperacion::TalladoV => Lado::Centro,
+                | TipoOperacion::TalladoV
+                | TipoOperacion::Sierra => Lado::Centro,
                 TipoOperacion::Vaciado => Lado::Interior,
             },
             sentido: op.sentido,
@@ -1257,6 +1267,18 @@ fn generar_trasladado(
                 hechos += 1;
             }
             r.agujeros += hechos;
+        } else if op.tipo == TipoOperacion::Sierra {
+            // Cada recta de la capa, un corte del disco; un arco no se puede.
+            if elementos[..k].iter().any(|e| !matches!(e.figura, Figura::Linea { .. })) {
+                return Err(err(ErrorGenerar::Parametro("la sierra corta solo rectas: la capa tiene arcos o círculos")));
+            }
+            let pasante = op.profundidad == Profundidad::Pasante;
+            for e in &elementos[..k] {
+                if let Figura::Linea { a, b } = e.figura {
+                    crate::sierra::cortar_recta(a, b, f.brida, pasante, &p, &mut w).map_err(err)?;
+                    r.contornos += 1;
+                }
+            }
         } else if op.tipo == TipoOperacion::Ranura {
             // Cada contorno cerrado de la capa tiene que ser un óvalo.
             let nc = crate::contorno::encadenar(&mut elementos[..k], contornos, crate::contorno::TOLERANCIA_UNION);
@@ -1433,6 +1455,7 @@ fn texto_tipo(t: TipoOperacion) -> &'static str {
         TipoOperacion::Ranura => "ranura",
         TipoOperacion::Relieve => "relieve",
         TipoOperacion::TalladoV => "en_v",
+        TipoOperacion::Sierra => "sierra",
     }
 }
 

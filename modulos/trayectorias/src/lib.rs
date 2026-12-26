@@ -20,3 +20,4 @@ pub mod pedido;
 pub mod perforado;
 pub mod recorte;
 pub mod relieve;
+pub mod sierra;

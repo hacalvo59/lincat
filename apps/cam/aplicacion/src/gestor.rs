@@ -1039,6 +1039,7 @@ const fn texto_tipo(t: TipoOperacion) -> &'static str {
         TipoOperacion::Ranura => "ranura",
         TipoOperacion::Relieve => "relieve",
         TipoOperacion::TalladoV => "en_v",
+        TipoOperacion::Sierra => "sierra",
     }
 }
 

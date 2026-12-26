@@ -375,7 +375,7 @@ const fn nombre_guia(campo: usize) -> &'static str {
 
 /// Los tipos que se pueden elegir en la página Tipo (los que trabajan sobre la
 /// geometría de la capa; no el 3D ni el planeado).
-const TIPOS_ELEGIBLES: [TipoOperacion; 10] = [
+const TIPOS_ELEGIBLES: [TipoOperacion; 11] = [
     TipoOperacion::Perforado,
     TipoOperacion::FresadoCircular,
     TipoOperacion::MandrinadoHelicoidal,
@@ -386,6 +386,7 @@ const TIPOS_ELEGIBLES: [TipoOperacion; 10] = [
     TipoOperacion::Ranura,
     TipoOperacion::ContornoInterior,
     TipoOperacion::ContornoExterior,
+    TipoOperacion::Sierra,
 ];
 
 /// (renglón, columna) de los campos 29..=37 de la cajera en Parámetros de corte.
@@ -698,6 +699,8 @@ impl<'a> VentanaOperacion<'a> {
                 TipoOperacion::Grabado => &[1, 47],
                 TipoOperacion::Relieve => &[2, 3],
                 TipoOperacion::TalladoV => &[2],
+                // La sierra no tiene nada propio: la profundidad y el disco ya tienen su página.
+                TipoOperacion::Sierra => &[],
             },
             Pagina::Enlace => &[4, 5, 6, 7, 8],
             Pagina::EntradaSalida => &[20, 21, 22, 23, 24, 25, 26],
@@ -1156,7 +1159,7 @@ impl<'a> VentanaOperacion<'a> {
             Pagina::Enlace => Id::Enlace,
             Pagina::Corte => match self.op().op.tipo {
                 TipoOperacion::Perforado => Id::Perforado,
-                TipoOperacion::ContornoExterior | TipoOperacion::ContornoInterior | TipoOperacion::Grabado => Id::Contorno,
+                TipoOperacion::ContornoExterior | TipoOperacion::ContornoInterior | TipoOperacion::Grabado | TipoOperacion::Sierra => Id::Contorno,
                 TipoOperacion::Vaciado => Id::Cajera,
                 TipoOperacion::Planeado => Id::Planeado,
                 TipoOperacion::Relieve | TipoOperacion::TalladoV => Id::Relieve,

@@ -5938,6 +5938,60 @@ fn fresado_circular_helicoidal_y_rosca_en_un_agujero_del_trabajo() {
 /// Un marco con un agujero, en dos capas.
 const DXF_MARCO_AGUJERO: &str = "  0\nSECTION\n  2\nENTITIES\n  0\nLINE\n  8\nMARCO\n 10\n0\n 20\n0\n 11\n100\n 21\n0\n  0\nLINE\n  8\nMARCO\n 10\n100\n 20\n0\n 11\n100\n 21\n60\n  0\nLINE\n  8\nMARCO\n 10\n100\n 20\n60\n 11\n0\n 21\n60\n  0\nLINE\n  8\nMARCO\n 10\n0\n 20\n60\n 11\n0\n 21\n0\n  0\nPOINT\n  8\nAGUJEROS\n 10\n50\n 20\n30\n  0\nENDSEC\n  0\nEOF\n";
 
+/// La sierra: un disco de 200 con brida de 60 y 4 de espesor. El corte pasante de borde a
+/// borde atraviesa toda la recta; la ranura de 10 no se pasa de su línea en la superficie (el
+/// fondo queda en arco) y tiene el ancho del disco. Un arco en la capa no se puede.
+#[test]
+fn la_sierra_corta_rectas_con_su_disco() {
+    use cam_biblioteca::proceso::{Operacion, Profundidad, TipoOperacion};
+    let dxf_texto = {
+        let linea = |capa: &str, a: (i32, i32), b: (i32, i32)| std::format!("  0\nLINE\n  8\n{capa}\n 10\n{}\n 20\n{}\n 11\n{}\n 21\n{}\n", a.0, a.1, b.0, b.1);
+        let mut d = String::from("  0\nSECTION\n  2\nENTITIES\n");
+        for (a, b) in [((0, 0), (300, 0)), ((300, 0), (300, 200)), ((300, 200), (0, 200)), ((0, 200), (0, 0))] {
+            d += &linea("MARCO", a, b);
+        }
+        d += &linea("CORTE", (0, 150), (300, 150));
+        d += &linea("RANURA", (50, 60), (250, 60));
+        d += "  0\nCIRCLE\n  8\nARCO\n 10\n150\n 20\n100\n 40\n10\n";
+        d + "  0\nENDSEC\n  0\nEOF\n"
+    };
+    let t = Tmp::nueva("sierra");
+    let dxf = t.ruta("tabla.dxf");
+    std::fs::write(&dxf, dxf_texto).unwrap();
+    let mut a = app(Config::default());
+    let sierra = cam_biblioteca::biblioteca::Biblioteca::leer(b"[T9]\nnombre = Sierra 200\ntipo = sierra\ndiametro = 200\nlargo_corte = 4\nfilos = 48\nbrida = 60\n").unwrap();
+    a.biblioteca.agregar(*sierra.buscar(9).unwrap()).unwrap();
+    assert!(a.importar_dxf(dxf.as_bytes()));
+    tecla(&mut a, codigo::ESC);
+    a.proceso.operaciones = cam_biblioteca::lista::ListaFija::nueva();
+    let mut ranura = Operacion::nueva(TipoOperacion::Sierra, Nombre::nuevo("RANURA"), 9);
+    ranura.profundidad = Profundidad::Fija(Q64::de_entero(10));
+    a.proceso.operaciones.agregar(ranura).unwrap();
+    a.proceso.operaciones.agregar(Operacion::nueva(TipoOperacion::Sierra, Nombre::nuevo("CORTE"), 9)).unwrap();
+    assert!(a.generar_programa(), "{:?}", a.texto_modal());
+    let g = String::from_utf8(a.editor.texto().to_vec()).unwrap();
+    assert!(g.contains("T9 M6") && g.matches("(SIERRA A 0 GRADOS)").count() == 2, "{g}");
+    a.ejecutar(id::VERIFICAR);
+    assert_eq!(a.sim.choques(), crate::material::Choques::default());
+    let d = a.proceso.desplazamiento();
+    let (dx, dy) = (cam_biblioteca::numeros::num(d.x), cam_biblioteca::numeros::num(d.y));
+    let z = |x: f64, y: f64| a.sim.altura(x + dx, y + dy).unwrap();
+    // La ranura: 10 en el medio; en la superficie llega a su punta y no se pasa.
+    assert!((z(150.0, 60.0) + 10.0).abs() < 0.3, "el fondo: {}", z(150.0, 60.0));
+    assert!(z(52.0, 60.0) < -0.3 && z(52.0, 60.0) > -2.0, "el arco del disco cerca de la punta: {}", z(52.0, 60.0));
+    assert!(z(46.0, 60.0).abs() < 0.01, "antes de la línea, intacto: {}", z(46.0, 60.0));
+    assert!(z(150.0, 64.0).abs() < 0.01, "el ancho es el del disco: {}", z(150.0, 64.0));
+    // El corte pasante: atraviesa en toda la recta, de punta a punta.
+    for x in [2.0, 150.0, 298.0] {
+        assert!(z(x, 150.0) <= -18.0, "pasante en {x}: {}", z(x, 150.0));
+    }
+    // Un arco no se puede: lo dice.
+    a.proceso.operaciones.agregar(Operacion::nueva(TipoOperacion::Sierra, Nombre::nuevo("ARCO"), 9)).unwrap();
+    a.modal = Modal::Ninguno;
+    assert!(!a.generar_programa());
+    assert!(a.texto_modal().unwrap_or_default().contains("solo rectas"), "{:?}", a.texto_modal());
+}
+
 #[test]
 fn generar_desde_los_cubos_por_capas() {
     use cam_biblioteca::proceso::{Operacion, Profundidad, TipoOperacion};
