@@ -99,8 +99,8 @@ impl Control {
         match self {
             Control::Refrentar => "Refrentar la cara del frente",
             Control::Desbastar => "Desbastar afuera",
-            Control::Acabar => "Acabar afuera (y la cuchilla donde la plaquita no llega)",
-            Control::Agujero => "El agujero (la mecha y la barra de interiores)",
+            Control::Acabar => "Acabar afuera (y el de tronzar donde el de cilindrar no llega)",
+            Control::Agujero => "El agujero (la mecha y el buril interior)",
             Control::Tronzar => "Tronzar al final",
             Control::Origen => "Origen de trabajo",
             Control::Diametro => "Diámetro del bruto (mm)",
@@ -108,12 +108,12 @@ impl Control {
             Control::SobreX => "Sobremetal en el radio (mm)",
             Control::SobreZ => "Sobremetal por el eje (mm)",
             Control::Despeje => "Despeje de los rápidos (mm)",
-            Control::Picoteo => "Picoteo de la cuchilla (mm; vacío: de una)",
-            Control::TCilindrar => "T de la plaquita de cilindrar",
-            Control::TCuchilla => "T de la cuchilla (vacío: ninguna)",
+            Control::Picoteo => "Picoteo del buril de tronzar (mm; vacío: de una)",
+            Control::TCilindrar => "T del buril de cilindrar",
+            Control::TCuchilla => "T del buril de tronzar (vacío: ninguno)",
             Control::TMecha => "T de la mecha (vacío: ninguna)",
-            Control::TInterior => "T de la barra de interiores (vacío: ninguna)",
-            Control::TRoscar => "T de la de roscar (vacío: ninguna)",
+            Control::TInterior => "T del buril interior (vacío: ninguno)",
+            Control::TRoscar => "T del buril de roscar (vacío: ninguno)",
             Control::Rosca => "Rosca métrica de afuera",
             Control::RoscaDesde => "Z donde empieza (0 = el frente)",
             Control::RoscaHasta => "Z donde termina (hacia el plato, negativa)",
@@ -434,7 +434,7 @@ impl<'a> VentanaTorno<'a> {
                 Some(_) => return Err(falla(Control::Picoteo, "no puede ser negativo.")),
                 None => None,
             };
-            p.cilindrar = numero_t(Control::TCilindrar)?.ok_or_else(|| falla(Control::TCilindrar, "hace falta la plaquita (afuera se trabaja siempre)."))?;
+            p.cilindrar = numero_t(Control::TCilindrar)?.ok_or_else(|| falla(Control::TCilindrar, "hace falta el buril de cilindrar (afuera se trabaja siempre)."))?;
             p.cuchilla = numero_t(Control::TCuchilla)?;
             p.mecha = numero_t(Control::TMecha)?;
             p.interior = numero_t(Control::TInterior)?;
@@ -460,10 +460,10 @@ impl<'a> VentanaTorno<'a> {
                 None
             };
             if p.tronzar && p.cuchilla.is_none() {
-                return Err(TextoFijo::de("Para tronzar hace falta la T de la cuchilla."));
+                return Err(TextoFijo::de("Para tronzar hace falta la T del buril de tronzar."));
             }
             if p.rosca.is_some() && p.roscar.is_none() {
-                return Err(TextoFijo::de("Para la rosca hace falta la T de la de roscar."));
+                return Err(TextoFijo::de("Para la rosca hace falta la T del buril de roscar."));
             }
             Ok(p)
         })();
@@ -684,7 +684,7 @@ mod tests {
             (Control::Diametro, "0", "mayor que cero"),
             (Control::Diametro, "x", "medida"),
             (Control::SobreX, "-1", "negativo"),
-            (Control::TCilindrar, "", "plaquita"),
+            (Control::TCilindrar, "", "buril de cilindrar"),
             (Control::TCilindrar, "100", "de 1 a 99"),
             (Control::Picoteo, "-2", "negativo"),
         ] {
@@ -694,7 +694,7 @@ mod tests {
         }
         // Tronzar sin cuchilla, no.
         escribir(&mut v, Control::TCuchilla, "");
-        assert!(!v.aplicar() && v.error().contains("cuchilla"), "{}", v.error());
+        assert!(!v.aplicar() && v.error().contains("buril de tronzar"), "{}", v.error());
         // Con error, Aceptar no cierra y el error se ve.
         let b = v.rect_boton(true).centro();
         assert_eq!(clic(&mut v, b), None);

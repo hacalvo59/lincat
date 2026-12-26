@@ -335,7 +335,7 @@ pub const OP_VACIA: OperacionCam = OperacionCam {
         sobremetal: Q64::CERO,
         puentes: 0,
         enlace: EnlaceOp::DEL_SETUP,
-        refrigerante: Refrigerante::Ninguno,
+        refrigerante: Refrigerante::DelMaterial,
         perforado: Perforado::DE_FABRICA,
         contorno: ParamContorno::DE_FABRICA,
         cajera: cam_biblioteca::proceso::ParamCajera::DE_FABRICA,
@@ -1128,7 +1128,8 @@ impl GrupoMaquina {
                 linea(format_args!("relieve.direccion = {}", if o.op.relieve.en_y { "y" } else { "x" }));
             }
             match o.op.refrigerante {
-                Refrigerante::Ninguno => {}
+                Refrigerante::DelMaterial => {}
+                Refrigerante::Ninguno => linea(format_args!("refrigerante = ninguno")),
                 Refrigerante::Inundacion => linea(format_args!("refrigerante = inundacion")),
                 Refrigerante::Niebla => linea(format_args!("refrigerante = niebla")),
             }
@@ -1364,6 +1365,7 @@ impl GrupoMaquina {
                 }
                 "refrigerante" => {
                     o.op.refrigerante = match valor {
+                        "material" => Refrigerante::DelMaterial,
                         "inundacion" => Refrigerante::Inundacion,
                         "niebla" => Refrigerante::Niebla,
                         "ninguno" => Refrigerante::Ninguno,

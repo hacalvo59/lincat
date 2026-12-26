@@ -8,6 +8,8 @@
 //! material.largo = 600          # X
 //! material.ancho = 400          # Y
 //! material.espesor = 18         # Z
+//! material.grupo = acero        # opcional: madera (si no está) | plastico | aluminio | cobre
+//!                               #   | fundicion | acero | inoxidable — manda en los datos de corte
 //! setup.origen = esquina        # esquina | centro
 //! setup.z_seguro = 5
 //! setup.sobrepasada = 0.5       # cuánto pasa por debajo en los cortes pasantes
@@ -24,6 +26,7 @@
 //! ```
 
 use crate::biblioteca::{leer_decimal, Biblioteca};
+use crate::material::{Enfriado, GrupoMaterial};
 use crate::contorno::{Contorno, Elemento, Figura};
 use crate::generador::{cortar, escritor, validar, ErrorGenerar, Lado, ParametrosCorte, Sentido};
 use crate::herramienta::{CorteLateral, Herramienta, TipoHerramienta};
@@ -50,6 +53,9 @@ pub struct Material {
     pub largo: Q64,
     pub ancho: Q64,
     pub espesor: Q64,
+    /// El grupo: cada herramienta toma sus datos de corte para él y el refrigerante sale de
+    /// él (si la operación no dice otro).
+    pub grupo: GrupoMaterial,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -232,11 +238,27 @@ impl RelieveOp {
 /// Refrigerante de una operación.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Refrigerante {
+    /// El que pide el material de la pieza (ver [`GrupoMaterial::enfriado`]): la madera, seco.
+    DelMaterial,
     Ninguno,
     /// M8.
     Inundacion,
     /// M7.
     Niebla,
+}
+
+impl Refrigerante {
+    /// El que va de verdad con el material `g`.
+    pub fn para(self, g: GrupoMaterial) -> Refrigerante {
+        match self {
+            Refrigerante::DelMaterial => match g.enfriado() {
+                Enfriado::Seco => Refrigerante::Ninguno,
+                Enfriado::Niebla => Refrigerante::Niebla,
+                Enfriado::Inundacion => Refrigerante::Inundacion,
+            },
+            r => r,
+        }
+    }
 }
 
 /// Alturas de enlace de una operación, absolutas (mm, Z del cero de pieza).
@@ -487,7 +509,7 @@ impl Operacion {
             sobremetal: Q64::de_fraccion(3, 10),
             puentes: puentes_de(tipo),
             enlace: EnlaceOp::DEL_SETUP,
-            refrigerante: Refrigerante::Ninguno,
+            refrigerante: Refrigerante::DelMaterial,
             perforado: Perforado::DE_FABRICA,
             contorno: ParamContorno::DE_FABRICA,
             cajera: ParamCajera::DE_FABRICA,
@@ -575,7 +597,7 @@ pub struct Proceso {
 impl Default for Proceso {
     fn default() -> Self {
         Self {
-            material: Material { nombre: Nombre::nuevo("MDF"), largo: Q64::de_entero(600), ancho: Q64::de_entero(400), espesor: Q64::de_entero(18) },
+            material: Material { nombre: Nombre::nuevo("MDF"), largo: Q64::de_entero(600), ancho: Q64::de_entero(400), espesor: Q64::de_entero(18), grupo: GrupoMaterial::Madera },
             setup: Setup { origen: Origen::Esquina, cara: CaraMecanizado::Arriba, lateral: false, z_seguro: Q64::de_entero(5), sobrepasada: Q64::de_fraccion(1, 2), origen_trabajo: 1, sobreespesor: Q64::CERO, llegada: Llegada::DadaVuelta },
             operaciones: ListaFija::nueva(),
             ciclos_fijos: false,
@@ -929,6 +951,10 @@ pub struct ResumenProceso {
     pub lineas: u32,
     /// Contornos donde la entrada o la salida chocaban con la pieza: van sin ellas.
     pub sin_entrada: u32,
+    /// La primera herramienta que no tiene datos para el material de la pieza (va con los de
+    /// siempre) y cuántas son.
+    pub sin_datos_material: Option<u32>,
+    pub n_sin_datos_material: u32,
 }
 
 fn trasladar(elementos: &mut [Elemento], puntos: &mut [PuntoCapa], d: Punto2) {
@@ -1088,7 +1114,15 @@ fn generar_trasladado(
         if !op.activa {
             continue;
         }
-        let Some(f) = biblioteca.buscar(op.herramienta) else { continue };
+        // La ficha con los datos de corte del material de la pieza (si los tiene).
+        let grupo = proceso.material.grupo;
+        let Some(f) = biblioteca.buscar_para(op.herramienta, grupo) else { continue };
+        let f = &f;
+        let primera_vez = !proceso.operaciones.iter().take(i).any(|o| o.activa && o.herramienta == op.herramienta);
+        if !biblioteca.tiene_datos_para(f.numero_t, grupo) && primera_vez {
+            r.sin_datos_material.get_or_insert(f.numero_t);
+            r.n_sin_datos_material += 1;
+        }
         // Sin capa = todas las del dibujo; las que empiezan con «#» las arma la app (los
         // agujeros elegidos de cada operación) y solo las toma la suya.
         let capa_ok = |c: &Nombre| if op.capa.esta_en_blanco() { !c.como_str().starts_with('#') } else { misma_capa(c, &op.capa) };
@@ -1209,13 +1243,14 @@ fn generar_trasladado(
             t_actual = Some(f.numero_t);
             r.cambios_herramienta += 1;
         }
-        if op.refrigerante != refrigerante {
-            match op.refrigerante {
-                Refrigerante::Ninguno => w.texto("M9").fin(),
+        let pedido = op.refrigerante.para(grupo);
+        if pedido != refrigerante {
+            match pedido {
+                Refrigerante::Ninguno | Refrigerante::DelMaterial => w.texto("M9").fin(),
                 Refrigerante::Inundacion => w.texto("M8").fin(),
                 Refrigerante::Niebla => w.texto("M7").fin(),
             }
-            refrigerante = op.refrigerante;
+            refrigerante = pedido;
         }
         if let Some(d) = op.enlace.despeje {
             w.texto("G0").palabra('Z', d).fin();
@@ -1491,6 +1526,7 @@ impl Proceso {
                 "material.largo" => p.material.largo = dec()?,
                 "material.ancho" => p.material.ancho = dec()?,
                 "material.espesor" => p.material.espesor = dec()?,
+                "material.grupo" => p.material.grupo = GrupoMaterial::de_clave(v).ok_or(inval)?,
                 "setup.origen" => {
                     p.setup.origen = match v {
                         "esquina" => Origen::Esquina,
@@ -1673,6 +1709,7 @@ impl Proceso {
                         }
                         "refrigerante" => {
                             o.refrigerante = match v {
+                                "material" => Refrigerante::DelMaterial,
                                 "no" | "ninguno" => Refrigerante::Ninguno,
                                 "inundacion" => Refrigerante::Inundacion,
                                 "niebla" => Refrigerante::Niebla,
@@ -1722,6 +1759,9 @@ impl Proceso {
         for (clave, v) in [("material.largo = ", self.material.largo), ("material.ancho = ", self.material.ancho), ("material.espesor = ", self.material.espesor)] {
             let n = q(v, &mut t);
             linea(&[clave, core::str::from_utf8(&t[..n]).unwrap_or("0")]);
+        }
+        if self.material.grupo != GrupoMaterial::Madera {
+            linea(&["material.grupo = ", self.material.grupo.clave()]);
         }
         linea(&["setup.origen = ", if self.setup.origen == Origen::Centro { "centro" } else { "esquina" }]);
         if self.setup.cara != CaraMecanizado::Arriba {
@@ -1786,7 +1826,8 @@ impl Proceso {
                 }
             }
             match o.refrigerante {
-                Refrigerante::Ninguno => {}
+                Refrigerante::DelMaterial => {}
+                Refrigerante::Ninguno => linea(&["refrigerante = ninguno"]),
                 Refrigerante::Inundacion => linea(&["refrigerante = inundacion"]),
                 Refrigerante::Niebla => linea(&["refrigerante = niebla"]),
             }
@@ -2640,6 +2681,52 @@ mod tests {
         base.escribir(|l| v.extend_from_slice(l));
         let viejo = String::from_utf8(v).unwrap();
         assert!(!viejo.contains("retiro") && !viejo.contains("refrigerante"), "{viejo}");
+    }
+
+    #[test]
+    fn el_material_manda_en_el_corte_y_el_refrigerante() {
+        let (e, p) = dibujo();
+        let b = Biblioteca::de_fabrica();
+        let madera = Proceso::proponer(&e, &p, &b);
+        let (g_madera, r) = generar(&madera, &b).unwrap();
+        // La madera: los datos de siempre y seco (sin M7 ni M8), y nada que avisar.
+        assert!(g_madera.contains("S12000") && !g_madera.contains("M8") && !g_madera.contains("M7"), "{g_madera}");
+        assert_eq!((r.sin_datos_material, r.n_sin_datos_material), (None, 0));
+        // El acero: la fresa de 6 a 5305 rpm, con inundación.
+        let mut acero = madera;
+        acero.material.grupo = GrupoMaterial::Acero;
+        let (g, r) = generar(&acero, &b).unwrap();
+        let desde = g.find("T1 M6").unwrap();
+        assert!(g[desde..].contains("M3 S5305") && g[desde..].contains("M8\n"), "{}", &g[desde..]);
+        assert!(!g.contains("S12000"), "{g}");
+        assert_eq!(r.sin_datos_material, None, "las de fábrica de este dibujo tienen datos de acero");
+        // El aluminio: niebla.
+        acero.material.grupo = GrupoMaterial::Aluminio;
+        assert!(generar(&acero, &b).unwrap().0.contains("M7\n"));
+        // Una operación que pide su refrigerante a mano gana sobre el del material.
+        acero.material.grupo = GrupoMaterial::Acero;
+        let ultima = acero.operaciones.len() - 1;
+        acero.operacion_mut(ultima).unwrap().refrigerante = Refrigerante::Ninguno;
+        let (g, _) = generar(&acero, &b).unwrap();
+        assert!(!g[g.find("T1 M6").unwrap()..].contains("M8"), "{g}");
+        // Sin datos de acero en la herramienta: va con los de siempre y lo dice.
+        let mut sin = b.clone();
+        for t in 1..=5 {
+            sin.quitar_corte(t, GrupoMaterial::Acero);
+        }
+        let (g, r) = generar(&acero, &sin).unwrap();
+        assert!(g.contains("S12000"), "{g}");
+        assert!(r.sin_datos_material.is_some() && r.n_sin_datos_material >= 1, "{r:?}");
+        // El archivo guarda el grupo (y la madera no escribe nada nuevo) y el «ninguno» a mano.
+        let mut s = Vec::new();
+        acero.escribir(|l| s.extend_from_slice(l));
+        let texto = String::from_utf8(s.clone()).unwrap();
+        assert!(texto.contains("material.grupo = acero\n") && texto.contains("refrigerante = ninguno\n"), "{texto}");
+        assert_eq!(Proceso::leer(&s).unwrap(), acero);
+        let mut v = Vec::new();
+        madera.escribir(|l| v.extend_from_slice(l));
+        assert!(!String::from_utf8(v).unwrap().contains("grupo"));
+        assert!(Proceso::leer(b"material.grupo = vidrio\n").is_err());
     }
 
     #[test]

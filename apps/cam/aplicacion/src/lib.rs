@@ -1443,6 +1443,7 @@ impl<'a> App<'a> {
         }
         if let Some(b) = self.diseno.bloque() {
             self.proceso.material.nombre = cam_biblioteca::nombre::Nombre::nuevo(b.material());
+            self.proceso.material.grupo = b.grupo();
         }
         // Pieza extruida: el espesor y la profundidad de cada corte salen del diseño.
         if let Some(plan) = plan {
@@ -1642,6 +1643,7 @@ impl<'a> App<'a> {
         if let Some(b) = self.diseno.bloque() {
             m.nombre = cam_biblioteca::nombre::Nombre::nuevo(b.material());
             (m.largo, m.ancho, m.espesor) = (b.largo, b.ancho, b.espesor);
+            m.grupo = b.grupo();
         }
         m
     }
@@ -2760,13 +2762,24 @@ impl<'a> App<'a> {
                 if rs.diametro_distinto > 0 {
                     let _ = write!(t, " OJO: {} {} no {} del diámetro de la broca: el agujero sale del tamaño de la broca.", rs.diametro_distinto, plural(rs.diametro_distinto, "círculo", "círculos"), plural(rs.diametro_distinto, "es", "son"));
                 }
+                let grupo = proceso.material.grupo;
+                if let Some(tn) = rs.sin_datos_material {
+                    let otras = rs.n_sin_datos_material - 1;
+                    let _ = write!(t, " OJO: la T{tn}");
+                    if otras > 0 {
+                        let _ = write!(t, " y {} {} más", otras, plural(otras, "herramienta", "herramientas"));
+                    }
+                    let _ = write!(t, " no {} datos de corte para {}: {} con los de siempre (los de la madera).", plural(rs.n_sin_datos_material, "tiene", "tienen"), grupo.en_frase(), plural(rs.n_sin_datos_material, "va", "van"));
+                } else if grupo != cam_biblioteca::material::GrupoMaterial::Madera {
+                    let _ = write!(t, " Con los datos de corte de cada herramienta para {}.", grupo.en_frase());
+                }
                 if self.dxf_ignoradas > 0 {
                     let _ = write!(t, " Se ignoraron {} entidades no soportadas del DXF.", self.dxf_ignoradas);
                 }
                 if guardado.is_err() {
                     t.agregar(" (No se pudo guardar el .proceso junto al dibujo.)");
                 }
-                let avisos = rs.sin_puentes + rs.sin_alcanzar + rs.diametro_distinto + rs.sin_entrada > 0;
+                let avisos = rs.sin_puentes + rs.sin_alcanzar + rs.diametro_distinto + rs.sin_entrada + rs.n_sin_datos_material > 0;
                 self.mensaje(if avisos { "G-code generado, con avisos" } else { "G-code generado" }, t.como_str(), avisos);
                 true
             }

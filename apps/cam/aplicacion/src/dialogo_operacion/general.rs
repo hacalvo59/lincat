@@ -59,7 +59,7 @@ const FUNCIONES: [&str; 7] = ["tipo", "filtro", "elegir_herramienta", "refrigera
 const CONDICIONES: [&str; 11] = ["tipo", "tipo_elegible", "tipo_fijo", "tipo_manual", "herramienta", "sin_herramientas", "refrigerante", "geometria", "agujeros_propios", "texto", "referencia"];
 const TEXTOS: [&str; 3] = ["tipo", "origen", "estado"];
 
-const REFRIGERANTES: [(Refrigerante, &str); 3] = [(Refrigerante::Ninguno, "Sin refrigerante"), (Refrigerante::Inundacion, "Inundación (M8)"), (Refrigerante::Niebla, "Niebla (M7)")];
+const REFRIGERANTES: [(Refrigerante, &str); 4] = [(Refrigerante::DelMaterial, "Según el material"), (Refrigerante::Ninguno, "Sin refrigerante"), (Refrigerante::Inundacion, "Inundación (M8)"), (Refrigerante::Niebla, "Niebla (M7)")];
 
 static TABLA: Relaciones<N, 0> = {
     let mut r = Relaciones::nueva();

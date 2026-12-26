@@ -33,7 +33,13 @@
 //! plaquitas = 4 redonda 45 # opcional: cuántas, redonda | cuadrada | triangular | rombica, ataque
 //! brida = 40               # opcional, la sierra: Ø de la brida que aprieta el disco
 //! plaquita_torno = 55 93   # opcional, las de torno: ángulo de la plaquita y de posición
+//! corte.acero = 100 0,025 1,5   # opcional, por material: vc, fz y paso (- = el de siempre)
 //! ```
+//!
+//! Los datos de siempre (avance, rpm, paso, vc, fz) son los de la madera. Para los otros
+//! materiales de la pieza ([`crate::material::GrupoMaterial`]) cada herramienta puede llevar
+//! una línea `corte.<grupo>` con su vc, su fz y su paso; viven en la tabla de cortes de la
+//! biblioteca ([`CorteMaterial`]) y [`Biblioteca::buscar_para`] da la ficha con ellos.
 //!
 //! Las herramientas especiales (moldureras, cola de milano, de perfil) llevan su perfil
 //! escrito, tramo por tramo desde la punta (ver [`crate::perfil`]); el diámetro y el largo de
@@ -54,6 +60,7 @@
 //!
 //! Registros fijos, Q64.64, sin alloc. Los decimales aceptan coma o punto.
 
+use crate::material::{GrupoMaterial, GRUPOS};
 use crate::herramienta::{CorteLateral, Entrada, ErrorHerramienta, Herramienta, PlaquitaTorno, TipoHerramienta, TipoPunta};
 use crate::perfil::{
     Cuerpo, ErrorPerfil, Forma, Helice, Perfil, Plaquitas, Recubrimiento, SentidoHelice, Tramo, FORMAS_PLAQUITA, PARTES, RECUBRIMIENTOS, SENTIDOS_HELICE,
@@ -66,6 +73,53 @@ pub const MAX_HERRAMIENTAS: usize = 64;
 /// Los perfiles escritos a mano (las herramientas especiales), como mucho. Viven en la
 /// biblioteca y cada ficha nombra el suyo por número: casi ninguna lo tiene.
 pub const MAX_PERFILES: usize = 16;
+/// Los datos de corte por material (una herramienta en un grupo), como mucho: alcanza para
+/// todas las de fábrica en todos los metales y sobra.
+pub const MAX_CORTES: usize = 192;
+
+/// Los datos de corte de una herramienta para un material que no es la madera. Lo que no está
+/// queda como en su ficha.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CorteMaterial {
+    pub t: u32,
+    pub grupo: GrupoMaterial,
+    /// Velocidad de corte (m/min).
+    pub vc: Option<Q64>,
+    /// Avance por filo (mm).
+    pub fz: Option<Q64>,
+    /// Profundidad por pasada (mm).
+    pub paso_z: Option<Q64>,
+}
+
+impl CorteMaterial {
+    pub fn nuevo(t: u32, grupo: GrupoMaterial, vc: Option<Q64>, fz: Option<Q64>, paso_z: Option<Q64>) -> CorteMaterial {
+        CorteMaterial { t, grupo, vc, fz, paso_z }
+    }
+
+    /// La ficha con estos datos: las rpm salen de vc, el avance de fz y la bajada guarda su
+    /// proporción con el avance (si la bajada era un cuarto del avance, sigue siéndolo).
+    pub fn aplicada(&self, mut f: Ficha) -> Ficha {
+        let (avance, bajada) = (f.corte.avance, f.corte.avance_z);
+        if self.vc.is_some() {
+            f.corte.vc = self.vc;
+        }
+        if self.fz.is_some() {
+            f.corte.fz = self.fz;
+        }
+        if let Some(p) = self.paso_z {
+            f.corte.paso_z = p;
+        }
+        let mut f = f.calculada();
+        if f.corte.avance != avance && avance > Q64::CERO {
+            if let Some(z) = bajada.mul(f.corte.avance).dividir(avance) {
+                if z > Q64::CERO {
+                    f.corte.avance_z = z;
+                }
+            }
+        }
+        f
+    }
+}
 
 /// Datos de corte recomendados para la herramienta.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -316,6 +370,8 @@ pub enum TipoErrorBiblioteca {
     TramosDeMas,
     /// Más perfiles escritos de los que entran en la biblioteca.
     PerfilesLlenos,
+    /// Más datos de corte por material de los que entran en la biblioteca.
+    CortesLlenos,
     /// La herramienta quedó con datos inconsistentes.
     Ficha { t: u32, error: ErrorFicha },
 }
@@ -337,6 +393,7 @@ impl fmt::Display for ErrorBiblioteca {
             TipoErrorBiblioteca::TRepetido(t) => write!(f, "T{t} está repetida"),
             TipoErrorBiblioteca::Llena => write!(f, "más de {MAX_HERRAMIENTAS} herramientas"),
             TipoErrorBiblioteca::PerfilesLlenos => write!(f, "la biblioteca admite hasta {MAX_PERFILES} perfiles escritos"),
+            TipoErrorBiblioteca::CortesLlenos => write!(f, "la biblioteca admite hasta {MAX_CORTES} datos de corte por material"),
             TipoErrorBiblioteca::TramosDeMas => write!(f, "el perfil admite hasta {} tramos", crate::perfil::MAX_TRAMOS),
             TipoErrorBiblioteca::Ficha { t, error } => write!(f, "T{t}: {error}"),
         }
@@ -350,6 +407,8 @@ pub struct Biblioteca {
     n: usize,
     /// Los perfiles escritos; cada ficha nombra el suyo por su lugar acá.
     perfiles: [Option<Perfil>; MAX_PERFILES],
+    /// Los datos de corte por material (los que no son la madera).
+    cortes: [Option<CorteMaterial>; MAX_CORTES],
     /// Número T de la herramienta activa.
     pub activa: Option<u32>,
 }
@@ -366,7 +425,7 @@ fn q(v: i64) -> Q64 {
 
 impl Biblioteca {
     pub const fn vacia() -> Self {
-        Self { fichas: [None; MAX_HERRAMIENTAS], n: 0, perfiles: [None; MAX_PERFILES], activa: None }
+        Self { fichas: [None; MAX_HERRAMIENTAS], n: 0, perfiles: [None; MAX_PERFILES], cortes: [None; MAX_CORTES], activa: None }
     }
 
     /// Biblioteca inicial con herramientas típicas de router/fresadora.
@@ -377,12 +436,12 @@ impl Biblioteca {
         let bola = Herramienta::nueva("Fresa esférica 6", TipoHerramienta::Fresa, q(6), q(20), TipoPunta::Esferica { radio: q(3) }, CorteLateral::Si, Entrada::Rampa);
         let broca = Herramienta::nueva("Broca 5", TipoHerramienta::Broca, q(5), q(40), TipoPunta::Pasante { angulo: q(118), longitud: Q64::de_fraccion(3, 2) }, CorteLateral::No, Entrada::Directa);
         let v = Herramienta::nueva("Grabador V 90°", TipoHerramienta::Grabador, q(6), q(6), TipoPunta::Pasante { angulo: q(90), longitud: q(3) }, CorteLateral::Si, Entrada::Directa);
-        let plaquita = Herramienta::nueva("Torno cilindrar R0,4", TipoHerramienta::Torno, Q64::de_fraccion(127, 10), q(12), TipoPunta::Esferica { radio: Q64::de_fraccion(4, 10) }, CorteLateral::Si, Entrada::Directa);
-        let cuchilla = Herramienta::nueva("Cuchilla tronzar 3", TipoHerramienta::Cuchilla, q(3), q(20), TipoPunta::Plana, CorteLateral::No, Entrada::Directa);
-        let interior = Herramienta::nueva("Interior R0,4 barra 8", TipoHerramienta::Interior, q(8), q(40), TipoPunta::Esferica { radio: Q64::de_fraccion(4, 10) }, CorteLateral::Si, Entrada::Directa);
+        let plaquita = Herramienta::nueva("Buril de cilindrar R0,4", TipoHerramienta::Torno, Q64::de_fraccion(127, 10), q(12), TipoPunta::Esferica { radio: Q64::de_fraccion(4, 10) }, CorteLateral::Si, Entrada::Directa);
+        let cuchilla = Herramienta::nueva("Buril de tronzar 3", TipoHerramienta::Cuchilla, q(3), q(20), TipoPunta::Plana, CorteLateral::No, Entrada::Directa);
+        let interior = Herramienta::nueva("Buril interior R0,4 barra 8", TipoHerramienta::Interior, q(8), q(40), TipoPunta::Esferica { radio: Q64::de_fraccion(4, 10) }, CorteLateral::Si, Entrada::Directa);
         // La mecha del torno: abre el agujero para la barra de interiores (la de 8 entra en Ø12).
         let mecha = Herramienta::nueva("Mecha 12 torno", TipoHerramienta::Broca, q(12), q(60), TipoPunta::Pasante { angulo: q(118), longitud: Q64::de_fraccion(36, 10) }, CorteLateral::No, Entrada::Directa);
-        let roscar = Herramienta::nueva("Roscar 60° afuera", TipoHerramienta::Roscar, q(6), q(5), TipoPunta::Pasante { angulo: q(60), longitud: q(2) }, CorteLateral::No, Entrada::Directa);
+        let roscar = Herramienta::nueva("Buril de roscar 60°", TipoHerramienta::Roscar, q(6), q(5), TipoPunta::Pasante { angulo: q(60), longitud: q(2) }, CorteLateral::No, Entrada::Directa);
         for (t, h, corte) in [
             (1, fresa, DatosCorte::default()),
             (2, fresa3, DatosCorte { avance: q(600), avance_z: q(150), rpm: 18_000, paso_z: Q64::de_fraccion(1, 2), ..DatosCorte::default() }),
@@ -401,6 +460,48 @@ impl Biblioteca {
         ] {
             let plaquita_torno = matches!(h.tipo, TipoHerramienta::Torno | TipoHerramienta::Interior).then_some(PlaquitaTorno::DE_FABRICA);
             let _ = b.agregar(Ficha { corte, plaquita_torno, ..Ficha::nueva(t, h) });
+        }
+        // Los datos para los otros materiales (los de siempre son los de la madera): vc (m/min),
+        // fz (mm por filo) y paso (mm), los de catálogo de metal duro para las fresas y de HSS
+        // para la broca. Las rpm se quedan debajo de 24 000.
+        let d = |a: i64, b: i64| Q64::de_fraccion(a, b);
+        use GrupoMaterial::{Acero, Aluminio, Cobre, Fundicion, Inoxidable, Plastico};
+        let tabla: [(u32, GrupoMaterial, i64, Q64, Q64); 30] = [
+            (1, Plastico, 250, d(8, 100), q(3)),
+            (1, Aluminio, 300, d(4, 100), q(3)),
+            (1, Cobre, 200, d(3, 100), q(2)),
+            (1, Fundicion, 120, d(3, 100), d(3, 2)),
+            (1, Acero, 100, d(25, 1000), d(3, 2)),
+            (1, Inoxidable, 60, d(2, 100), q(1)),
+            (2, Plastico, 180, d(4, 100), d(3, 2)),
+            (2, Aluminio, 200, d(2, 100), d(3, 2)),
+            (2, Cobre, 150, d(15, 1000), q(1)),
+            (2, Fundicion, 100, d(15, 1000), d(3, 4)),
+            (2, Acero, 80, d(12, 1000), d(3, 4)),
+            (2, Inoxidable, 50, d(1, 100), d(1, 2)),
+            (3, Plastico, 250, d(6, 100), q(1)),
+            (3, Aluminio, 300, d(4, 100), q(1)),
+            (3, Cobre, 200, d(3, 100), d(3, 4)),
+            (3, Fundicion, 120, d(25, 1000), d(1, 2)),
+            (3, Acero, 100, d(2, 100), d(1, 2)),
+            (3, Inoxidable, 60, d(15, 1000), d(3, 10)),
+            // La broca: fz por filo (dos filos) y el paso es el picoteo.
+            (4, Plastico, 40, d(5, 100), q(10)),
+            (4, Aluminio, 60, d(6, 100), q(10)),
+            (4, Cobre, 40, d(5, 100), q(8)),
+            (4, Fundicion, 30, d(5, 100), q(8)),
+            (4, Acero, 25, d(4, 100), q(5)),
+            (4, Inoxidable, 12, d(3, 100), q(3)),
+            // La V de grabar: pasadas finas.
+            (5, Plastico, 200, d(3, 100), d(1, 2)),
+            (5, Aluminio, 150, d(2, 100), d(3, 10)),
+            (5, Cobre, 120, d(15, 1000), d(2, 10)),
+            (5, Fundicion, 80, d(15, 1000), d(2, 10)),
+            (5, Acero, 60, d(1, 100), d(1, 10)),
+            (5, Inoxidable, 40, d(8, 1000), d(1, 10)),
+        ];
+        for (t, g, vc, fz, paso) in tabla {
+            let _ = b.poner_corte(CorteMaterial::nuevo(t, g, Some(q(vc)), Some(fz), Some(paso)));
         }
         b.activa = Some(1);
         b
@@ -482,6 +583,12 @@ impl Biblioteca {
         if self.activa == Some(t) {
             self.activa = Some(f.numero_t);
         }
+        // Sus datos por material siguen con ella si cambió de número.
+        for c in self.cortes.iter_mut().flatten() {
+            if c.t == t {
+                c.t = f.numero_t;
+            }
+        }
         self.ordenar();
         Ok(())
     }
@@ -496,7 +603,74 @@ impl Biblioteca {
             self.activa = None;
         }
         self.soltar_si_nadie(perfil);
+        for c in self.cortes.iter_mut() {
+            if c.is_some_and(|c| c.t == t) {
+                *c = None;
+            }
+        }
         true
+    }
+
+    // ── Datos de corte por material ──────────────────────────────────
+
+    /// Los datos de la herramienta `t` para el grupo `g` (la madera no tiene: son los de su
+    /// ficha).
+    pub fn corte_de(&self, t: u32, g: GrupoMaterial) -> Option<&CorteMaterial> {
+        self.cortes.iter().flatten().find(|c| c.t == t && c.grupo == g)
+    }
+
+    /// Los datos por material de la herramienta `t`, en el orden de los grupos.
+    pub fn cortes_de(&self, t: u32) -> impl Iterator<Item = &CorteMaterial> + '_ {
+        GRUPOS.iter().filter_map(move |(g, _, _)| self.corte_de(t, *g))
+    }
+
+    /// ¿Tiene la herramienta `t` sus datos para el grupo `g`? La madera siempre.
+    pub fn tiene_datos_para(&self, t: u32, g: GrupoMaterial) -> bool {
+        g == GrupoMaterial::Madera || self.corte_de(t, g).is_some()
+    }
+
+    /// Pone (o cambia) los datos de una herramienta para un material. La herramienta tiene que
+    /// estar, el grupo no puede ser la madera (sus datos son los de la ficha) y la ficha con
+    /// ellos tiene que valer. Sin ningún dato, los quita.
+    pub fn poner_corte(&mut self, c: CorteMaterial) -> Result<(), TipoErrorBiblioteca> {
+        let f = *self.buscar(c.t).ok_or(TipoErrorBiblioteca::ValorInvalido)?;
+        if c.grupo == GrupoMaterial::Madera {
+            return Err(TipoErrorBiblioteca::ValorInvalido);
+        }
+        if c.vc.is_none() && c.fz.is_none() && c.paso_z.is_none() {
+            self.quitar_corte(c.t, c.grupo);
+            return Ok(());
+        }
+        let positivo = |v: Option<Q64>| v.is_none_or(|v| v > Q64::CERO);
+        if !positivo(c.vc) || !positivo(c.fz) || !positivo(c.paso_z) {
+            return Err(TipoErrorBiblioteca::ValorInvalido);
+        }
+        c.aplicada(f).validar().map_err(|error| TipoErrorBiblioteca::Ficha { t: c.t, error })?;
+        let lugar = self.cortes.iter().position(|x| x.is_some_and(|x| x.t == c.t && x.grupo == c.grupo));
+        let k = match lugar {
+            Some(k) => k,
+            None => self.cortes.iter().position(|x| x.is_none()).ok_or(TipoErrorBiblioteca::CortesLlenos)?,
+        };
+        self.cortes[k] = Some(c);
+        Ok(())
+    }
+
+    pub fn quitar_corte(&mut self, t: u32, g: GrupoMaterial) {
+        for c in self.cortes.iter_mut() {
+            if c.is_some_and(|c| c.t == t && c.grupo == g) {
+                *c = None;
+            }
+        }
+    }
+
+    /// La ficha de la herramienta `t` para cortar el grupo `g`: con sus datos de ese material
+    /// si los tiene; si no, la de siempre.
+    pub fn buscar_para(&self, t: u32, g: GrupoMaterial) -> Option<Ficha> {
+        let f = *self.buscar(t)?;
+        Some(match self.corte_de(t, g) {
+            Some(c) => c.aplicada(f),
+            None => f,
+        })
     }
 
     // ── Perfiles escritos ────────────────────────────────────────────
@@ -565,10 +739,12 @@ impl Biblioteca {
     pub fn leer(texto: &[u8]) -> Result<Biblioteca, ErrorBiblioteca> {
         let mut b = Biblioteca::vacia();
         let texto = core::str::from_utf8(texto).map_err(|_| ErrorBiblioteca { linea: 1, tipo: TipoErrorBiblioteca::Sintaxis })?;
-        // La ficha en armado, la línea de su encabezado y su perfil escrito (si lo trae).
+        // La ficha en armado, la línea de su encabezado, su perfil escrito (si lo trae) y sus
+        // datos por material (con la línea de cada uno).
         let mut actual: Option<(Ficha, u32, Option<Perfil>)> = None;
+        let mut cortes: [Option<(CorteMaterial, u32)>; GRUPOS.len()] = [None; GRUPOS.len()];
         let mut activa: Option<u32> = None;
-        let cerrar = |b: &mut Biblioteca, actual: &mut Option<(Ficha, u32, Option<Perfil>)>| -> Result<(), ErrorBiblioteca> {
+        let cerrar = |b: &mut Biblioteca, actual: &mut Option<(Ficha, u32, Option<Perfil>)>, cortes: &mut [Option<(CorteMaterial, u32)>; GRUPOS.len()]| -> Result<(), ErrorBiblioteca> {
             if let Some((mut f, linea, perfil)) = actual.take() {
                 if let Some(p) = perfil {
                     // Las medidas salen del perfil: primero se ponen, para que la ficha valga.
@@ -581,6 +757,9 @@ impl Biblioteca {
                 if let Some(p) = perfil {
                     b.poner_perfil(t, p).map_err(|tipo| ErrorBiblioteca { linea, tipo })?;
                 }
+                for (c, linea) in cortes.iter_mut().filter_map(|c| c.take()) {
+                    b.poner_corte(CorteMaterial { t, ..c }).map_err(|tipo| ErrorBiblioteca { linea, tipo })?;
+                }
             }
             Ok(())
         };
@@ -592,7 +771,7 @@ impl Biblioteca {
                 continue;
             }
             if let Some(t) = linea.strip_prefix("[T").and_then(|r| r.strip_suffix(']')) {
-                cerrar(&mut b, &mut actual)?;
+                cerrar(&mut b, &mut actual, &mut cortes)?;
                 let t: u32 = t.trim().parse().map_err(|_| error(TipoErrorBiblioteca::ValorInvalido))?;
                 let base = Herramienta::nueva("", TipoHerramienta::Fresa, q(6), q(20), TipoPunta::Plana, CorteLateral::Si, Entrada::Directa);
                 actual = Some((Ficha::nueva(t, base), n, None));
@@ -605,9 +784,14 @@ impl Biblioteca {
                 continue;
             }
             let Some((f, _, perfil)) = actual.as_mut() else { return Err(error(TipoErrorBiblioteca::FueraDeHerramienta)) };
+            if let Some(g) = clave.strip_prefix("corte.") {
+                let c = leer_corte(g, valor).map_err(error)?;
+                cortes[c.grupo.indice()] = Some((c, n));
+                continue;
+            }
             aplicar(f, perfil, clave, valor).map_err(error)?;
         }
-        cerrar(&mut b, &mut actual)?;
+        cerrar(&mut b, &mut actual, &mut cortes)?;
         b.activa = activa.filter(|t| b.buscar(*t).is_some());
         Ok(b)
     }
@@ -747,6 +931,19 @@ impl Biblioteca {
                 l.q(x.posicion);
                 emitir(&mut l);
             }
+            for c in self.cortes_de(f.numero_t) {
+                l.push("corte.");
+                l.push(c.grupo.clave());
+                l.push(" =");
+                for v in [c.vc, c.fz, c.paso_z] {
+                    l.push(" ");
+                    match v {
+                        Some(v) => l.q(v),
+                        None => l.push("-"),
+                    }
+                }
+                emitir(&mut l);
+            }
             if f.perfil_escrito.is_some() {
                 let p = self.perfil_de(f);
                 l.par_q("perfil.punta", p.radio_punta);
@@ -846,6 +1043,25 @@ pub fn leer_decimal(v: &str) -> Option<Q64> {
         b[i] = if c == b',' { b'.' } else { c };
     }
     Q64::leer(&b[..v.len()])
+}
+
+/// `corte.<grupo> = vc fz paso` (cada uno un número o `-`). El número T lo pone quien lee.
+fn leer_corte(grupo: &str, v: &str) -> Result<CorteMaterial, TipoErrorBiblioteca> {
+    let inval = TipoErrorBiblioteca::ValorInvalido;
+    let g = GrupoMaterial::de_clave(grupo).filter(|g| *g != GrupoMaterial::Madera).ok_or(TipoErrorBiblioteca::ClaveDesconocida)?;
+    let mut p = v.split_whitespace();
+    let mut uno = || -> Result<Option<Q64>, TipoErrorBiblioteca> {
+        match p.next() {
+            Some("-") => Ok(None),
+            Some(x) => leer_decimal(x).map(Some).ok_or(inval),
+            None => Err(inval),
+        }
+    };
+    let (vc, fz, paso_z) = (uno()?, uno()?, uno()?);
+    if p.next().is_some() {
+        return Err(inval);
+    }
+    Ok(CorteMaterial::nuevo(0, g, vc, fz, paso_z))
 }
 
 fn aplicar(f: &mut Ficha, perfil: &mut Option<Perfil>, clave: &str, v: &str) -> Result<(), TipoErrorBiblioteca> {
@@ -1053,7 +1269,7 @@ mod tests {
     fn de_fabrica_ida_y_vuelta() {
         let b = Biblioteca::de_fabrica();
         assert_eq!(b.len(), 10, "cinco de fresar y cinco de torno");
-        assert!(texto(&b).contains("[T31]\nnombre = Torno cilindrar R0,4\ntipo = torno\n"));
+        assert!(texto(&b).contains("[T31]\nnombre = Buril de cilindrar R0,4\ntipo = torno\n"));
         assert!(texto(&b).contains("plaquita_torno = 55 93\n"), "{}", texto(&b));
         assert_eq!(b.ficha_activa().unwrap().herramienta.nombre.como_str(), "Fresa plana 6");
         let t = texto(&b);
@@ -1061,6 +1277,62 @@ mod tests {
         assert!(t.contains("punta = conica\npunta_angulo = 118\npunta_largo = 1.5\n"), "{t}");
         let leida = Biblioteca::leer(t.as_bytes()).unwrap();
         assert_eq!(leida, b, "escribir y leer da lo mismo");
+    }
+
+    #[test]
+    fn los_datos_por_material() {
+        let mut b = Biblioteca::de_fabrica();
+        // La madera: la ficha de siempre (12 000 rpm, 800 de avance).
+        let madera = b.buscar_para(1, GrupoMaterial::Madera).unwrap();
+        assert_eq!((madera.corte.rpm, madera.corte.avance), (12_000, Q64::de_entero(800)));
+        assert!(b.tiene_datos_para(1, GrupoMaterial::Madera) && b.tiene_datos_para(1, GrupoMaterial::Acero));
+        // El acero: vc 100 en Ø6 = 5305 rpm; fz 0,025 × 2 filos = 265,25 de avance; paso 1,5; la
+        // bajada sigue siendo un cuarto del avance.
+        let acero = b.buscar_para(1, GrupoMaterial::Acero).unwrap();
+        assert_eq!(acero.corte.rpm, 5305);
+        let avance = Q64::de_fraccion(25, 1000).mul(q(2)).mul(q(5305));
+        assert_eq!(acero.corte.avance, avance);
+        assert!((avance - Q64::de_fraccion(26525, 100)).abs() < Q64::de_fraccion(1, 1_000_000));
+        assert_eq!(acero.corte.paso_z, Q64::de_fraccion(3, 2));
+        assert_eq!(acero.corte.avance_z, q(200).mul(avance).dividir(q(800)).unwrap());
+        // El aluminio va mucho más rápido.
+        assert!(b.buscar_para(1, GrupoMaterial::Aluminio).unwrap().corte.rpm > 15_000);
+        // La de roscar del torno no tiene datos de metal: va la de siempre.
+        assert!(!b.tiene_datos_para(34, GrupoMaterial::Acero));
+        assert_eq!(b.buscar_para(34, GrupoMaterial::Acero), b.buscar(34).copied());
+        // Las rpm de fábrica no pasan de 24 000.
+        for f in b.iter() {
+            for (g, _, _) in GRUPOS {
+                assert!(b.buscar_para(f.numero_t, g).unwrap().corte.rpm <= 24_000, "T{} {}", f.numero_t, g.clave());
+            }
+        }
+        // Al archivo y de vuelta.
+        let t = texto(&b);
+        assert!(t.contains("corte.acero = 100 0.025 1.5
+"), "{t}");
+        assert_eq!(Biblioteca::leer(t.as_bytes()).unwrap(), b);
+        // Con «-»: solo el paso, el resto como en la ficha.
+        let l = Biblioteca::leer(b"[T1]\nnombre = F\ncorte.aluminio = - - 2,5\n").unwrap();
+        let c = l.corte_de(1, GrupoMaterial::Aluminio).unwrap();
+        assert_eq!((c.vc, c.fz, c.paso_z), (None, None, Some(Q64::de_fraccion(5, 2))));
+        assert_eq!(l.buscar_para(1, GrupoMaterial::Aluminio).unwrap().corte.avance, l.buscar(1).unwrap().corte.avance);
+        // Errores: la madera no va (es la ficha), un grupo que no existe, valores de menos o de más.
+        let e = |t: &[u8]| Biblioteca::leer(t).unwrap_err().tipo;
+        assert_eq!(e(b"[T1]\nnombre = F\ncorte.madera = 1 1 1\n"), TipoErrorBiblioteca::ClaveDesconocida);
+        assert_eq!(e(b"[T1]\nnombre = F\ncorte.vidrio = 1 1 1\n"), TipoErrorBiblioteca::ClaveDesconocida);
+        assert_eq!(e(b"[T1]\nnombre = F\ncorte.acero = 1 1\n"), TipoErrorBiblioteca::ValorInvalido);
+        assert_eq!(e(b"[T1]\nnombre = F\ncorte.acero = 1 1 1 1\n"), TipoErrorBiblioteca::ValorInvalido);
+        assert_eq!(e(b"[T1]\nnombre = F\ncorte.acero = 0 1 1\n"), TipoErrorBiblioteca::ValorInvalido);
+        // Siguen a la herramienta si cambia de número; se van con ella.
+        let f = Ficha { numero_t: 9, ..*b.buscar(1).unwrap() };
+        b.reemplazar(1, f).unwrap();
+        assert!(b.corte_de(9, GrupoMaterial::Acero).is_some() && b.corte_de(1, GrupoMaterial::Acero).is_none());
+        assert!(b.quitar(9));
+        assert_eq!(b.cortes_de(9).count(), 0);
+        // Sin ningún dato, se quita; de una que no está, error.
+        b.poner_corte(CorteMaterial::nuevo(2, GrupoMaterial::Acero, None, None, None)).unwrap();
+        assert!(b.corte_de(2, GrupoMaterial::Acero).is_none());
+        assert_eq!(b.poner_corte(CorteMaterial::nuevo(77, GrupoMaterial::Acero, Some(q(1)), None, None)), Err(TipoErrorBiblioteca::ValorInvalido));
     }
 
     #[test]

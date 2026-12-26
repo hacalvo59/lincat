@@ -279,10 +279,10 @@ pub fn ranurar<F: FnMut(&[u8])>(z: Q64, ancho: Q64, r_superficie: Q64, r_fondo: 
     c.validar()?;
     let cuchilla = c.herramienta.ancho;
     if cuchilla <= Q64::CERO {
-        return Err(ErrorGenerar::Parametro("para ranurar hace falta el ancho de la cuchilla"));
+        return Err(ErrorGenerar::Parametro("para ranurar hace falta el ancho del buril de tronzar"));
     }
     if ancho + TOL < cuchilla {
-        return Err(ErrorGenerar::Parametro("la ranura es más angosta que la cuchilla"));
+        return Err(ErrorGenerar::Parametro("la ranura es más angosta que el buril de tronzar"));
     }
     if r_fondo < Q64::CERO || r_fondo >= r_superficie {
         return Err(ErrorGenerar::Parametro("el fondo de la ranura tiene que quedar entre el eje y la superficie"));
@@ -344,7 +344,7 @@ pub fn cuchilla_en_zonas<F: FnMut(&[u8])>(pieza: &PerfilPieza, hecho: &PerfilPie
     c.validar()?;
     let ancho = c.herramienta.ancho;
     if ancho <= Q64::CERO {
-        return Err(ErrorGenerar::Parametro("para lo que la plaquita no alcanza hace falta una cuchilla con su ancho"));
+        return Err(ErrorGenerar::Parametro("para lo que el buril de cilindrar no alcanza hace falta un buril de tronzar con su ancho"));
     }
     if zonas.is_empty() {
         return Ok(0);

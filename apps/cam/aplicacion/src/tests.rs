@@ -3374,6 +3374,34 @@ fn el_trabajo_se_mecaniza_y_verifica() {
 }
 
 #[test]
+fn un_bloque_de_acero_va_con_los_datos_del_acero() {
+    // El mismo rebaje en MDF y en acero: el acero va más lento, con inundación, y el mensaje
+    // lo dice.
+    let programa = |tipo: u8| {
+        let mut a = app_trabajo(100, 60, 20);
+        a.diseno.nuevo_trabajo(Bloque { tipo, largo: Q64::de_entero(100), ancho: Q64::de_entero(60), espesor: Q64::de_entero(20) });
+        assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
+        let rebaje = rect_en_sketch(&mut a, 20, 15, 80, 45);
+        assert!(maquinar(&mut a, &[rebaje], TipoExtrusion::Corte, 3));
+        a.ejecutar(id::MECANIZAR);
+        a.modal = Modal::Ninguno;
+        assert!(a.generar_programa(), "{:?}", a.texto_modal());
+        (a.proceso.material.grupo, String::from_utf8(a.editor.texto().to_vec()).unwrap(), a.texto_modal().unwrap_or_default().to_string())
+    };
+    let (grupo, mdf, _) = programa(0);
+    assert_eq!(grupo, cam_biblioteca::material::GrupoMaterial::Madera);
+    assert!(!mdf.contains("M8") && !mdf.contains("M7"), "{mdf}");
+    let acero = crate::diseno::MATERIALES.iter().position(|&m| m == "Acero").unwrap() as u8;
+    let (grupo, g, mensaje) = programa(acero);
+    assert_eq!(grupo, cam_biblioteca::material::GrupoMaterial::Acero);
+    assert!(g.contains("M8\n"), "{g}");
+    assert!(mensaje.contains("datos de corte de cada herramienta para el acero"), "{mensaje}");
+    // Las vueltas no son las de la madera.
+    let rpm = |t: &str| t.lines().filter_map(|l| l.split_whitespace().find_map(|p| p.strip_prefix('S'))).filter_map(|v| v.parse::<u32>().ok()).max().unwrap();
+    assert!(rpm(&g) < rpm(&mdf), "acero {} y MDF {}", rpm(&g), rpm(&mdf));
+}
+
+#[test]
 fn el_relieve_limpia_hasta_las_esquinas_del_bloque() {
     let mut a = app_trabajo(100, 70, 18);
     assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
@@ -5162,7 +5190,7 @@ fn el_dialogo_de_operacion_se_abre_desde_el_arbol() {
     a.gestor.as_mut().unwrap().op_mut(0).unwrap().bloqueada = true;
     a.accion_trayectorias(AccionTray::Editar(0, Pagina::Corte));
     assert!(a.texto_modal().unwrap().contains("bloqueada"));
-    assert_eq!(a.gestor.as_ref().unwrap().ops()[0].op.refrigerante, Refrigerante::Ninguno);
+    assert_eq!(a.gestor.as_ref().unwrap().ops()[0].op.refrigerante, Refrigerante::DelMaterial, "el de siempre: según el material");
     let _ = PanelTrayectorias::centro_boton(area, 0);
 }
 

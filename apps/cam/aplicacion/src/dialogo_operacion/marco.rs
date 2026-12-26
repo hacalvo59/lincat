@@ -150,6 +150,7 @@ pub(super) fn textos(v: &VentanaOperacion, bib: &Biblioteca) -> [TextoFijo<160>;
     let g = c.rfind('(').map_or(c, |k| &c[k..]);
     t[10] = TextoFijo::de(g.trim_matches(|ch| ch == '(' || ch == ')'));
     t[11] = TextoFijo::de(match o.op.refrigerante {
+        Refrigerante::DelMaterial => "del material",
         Refrigerante::Ninguno => "no",
         Refrigerante::Inundacion => "M8",
         Refrigerante::Niebla => "M7",

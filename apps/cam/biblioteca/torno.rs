@@ -456,7 +456,7 @@ pub fn generar(p: &ProcesoTorno, perfil: &PerfilTorno, biblioteca: &Biblioteca, 
         None => None,
     };
     if p.tronzar && cuchilla.is_none() {
-        return Err(ErrorGenerar::Parametro("para tronzar hace falta una cuchilla (tipo cuchilla) en la biblioteca"));
+        return Err(ErrorGenerar::Parametro("para tronzar hace falta un buril de tronzar (tipo cuchilla) en la biblioteca"));
     }
     let afuera_pieza = &perfil.afuera;
     let z_fin = afuera_pieza.fin().x;
@@ -471,7 +471,7 @@ pub fn generar(p: &ProcesoTorno, perfil: &PerfilTorno, biblioteca: &Biblioteca, 
     let trabajo = afuera_pieza.prolongado(prolongar).map_err(error_perfil)?;
     let alc = alcance(&trabajo, plaquita.bajada() - HOLGURA, plaquita.posicion - HOLGURA).map_err(error_alcance)?;
     if !alc.zonas().is_empty() && cuchilla.is_none() && (p.desbastar || p.acabar) {
-        return Err(ErrorGenerar::Parametro("la plaquita no alcanza todo el perfil y no hay una cuchilla (tipo cuchilla) para lo que queda"));
+        return Err(ErrorGenerar::Parametro("el buril de cilindrar no alcanza todo el perfil y no hay un buril de tronzar (tipo cuchilla) para lo que queda"));
     }
     // El agujero: la mecha y, donde es más grande que ella, la barra.
     let mut del_agujero = None;
@@ -500,17 +500,17 @@ pub fn generar(p: &ProcesoTorno, perfil: &PerfilTorno, biblioteca: &Biblioteca, 
         let barra = match para_la_barra(&a.perfil, r_mecha)? {
             None => None,
             Some(bp) => {
-                let t = p.interior.ok_or(ErrorGenerar::Parametro("el agujero es más grande que la mecha: hace falta una barra de interiores (tipo interior)"))?;
+                let t = p.interior.ok_or(ErrorGenerar::Parametro("el agujero es más grande que la mecha: hace falta un buril interior (tipo interior)"))?;
                 let fi = ficha(t)?;
                 let ci = corte_de(fi, p.despeje)?;
                 // La barra, con la plaquita que sobresale un octavo, tiene que entrar en lo que
                 // dejó la mecha con su despeje.
                 let ocupa = fi.herramienta.diametro + fi.herramienta.diametro.mul(Q64::de_fraccion(1, 8));
                 if ocupa + p.despeje >= r_mecha + r_mecha {
-                    return Err(ErrorGenerar::Parametro("la barra de interiores no entra en el agujero de la mecha"));
+                    return Err(ErrorGenerar::Parametro("el buril interior no entra en el agujero de la mecha"));
                 }
                 if Q64::CERO - bp.fin().x > fi.herramienta.longitud_corte {
-                    return Err(ErrorGenerar::Parametro("el agujero es más hondo que lo que entra la barra de interiores"));
+                    return Err(ErrorGenerar::Parametro("el agujero es más hondo que lo que entra el buril interior"));
                 }
                 let techo = p.bruto.radio();
                 let hasta_el_fin = a.ciego.is_none() && (bp.fin().x - z_fin).abs() <= JUNTO;
@@ -519,7 +519,7 @@ pub fn generar(p: &ProcesoTorno, perfil: &PerfilTorno, biblioteca: &Biblioteca, 
                 let pi = fi.plaquita_torno.unwrap_or(PlaquitaTorno::DE_FABRICA);
                 let ai = alcance(&virtual_, pi.bajada() - HOLGURA, pi.posicion - HOLGURA).map_err(error_alcance)?;
                 if !ai.zonas().is_empty() {
-                    return Err(ErrorGenerar::Parametro("adentro hay partes que la barra de interiores no alcanza (las gargantas de adentro todavía no)"));
+                    return Err(ErrorGenerar::Parametro("adentro hay partes que el buril interior no alcanza (las gargantas de adentro todavía no)"));
                 }
                 Some((fi, ci, ai.perfil, techo, techo - r_mecha))
             }
@@ -529,7 +529,7 @@ pub fn generar(p: &ProcesoTorno, perfil: &PerfilTorno, biblioteca: &Biblioteca, 
     // La rosca: de afuera, sobre un cilindro del perfil.
     let mut de_la_rosca = None;
     if let Some(rp) = p.rosca {
-        let t = p.roscar.ok_or(ErrorGenerar::Parametro("para la rosca hace falta una plaquita de roscar (tipo roscar)"))?;
+        let t = p.roscar.ok_or(ErrorGenerar::Parametro("para la rosca hace falta un buril de roscar (tipo roscar)"))?;
         let fr = ficha(t)?;
         let mut cr = corte_de(fr, p.despeje).or_else(|_| {
             // La de roscar no necesita avance: el avance es el paso de la rosca.
@@ -867,8 +867,8 @@ mod tests {
         let res = generar(&proceso, &perfil, &b, 3, |l| g.extend_from_slice(l)).unwrap();
         let texto = String::from_utf8(g).unwrap();
         assert_eq!((res.operaciones, res.cambios_herramienta), (4, 2), "{texto}");
-        assert!(texto.contains("(T31 Torno cilindrar R0,4)\nT3131\nG50 S3000\nG96 S180 M3\n"), "{texto}");
-        assert!(texto.contains("(T32 Cuchilla tronzar 3)\nT3232\nG50 S1500\nG96 S90 M3\n"), "{texto}");
+        assert!(texto.contains("(T31 Buril de cilindrar R0,4)\nT3131\nG50 S3000\nG96 S180 M3\n"), "{texto}");
+        assert!(texto.contains("(T32 Buril de tronzar 3)\nT3232\nG50 S1500\nG96 S90 M3\n"), "{texto}");
         assert!(texto.contains("G42 G1"), "el acabado con la compensación del radio: {texto}");
         let mut buf = std::vec![Q64::CERO; muestras(&proceso, &perfil)];
         let v = verificar(texto.as_bytes(), &proceso, &perfil, &b, &mut buf, &mut []).unwrap();
@@ -939,7 +939,7 @@ mod tests {
         let proceso = ProcesoTorno::para(&perfil, &b).unwrap();
         assert_eq!((proceso.mecha, proceso.interior, proceso.agujero), (Some(35), Some(33), true));
         let texto = programa(&proceso, &perfil, &b);
-        for parte in ["(TALADRADO)", "(T33 Interior R0,4 barra 8)", "(DESBASTE INTERIOR)", "G41 G1"] {
+        for parte in ["(TALADRADO)", "(T33 Buril interior R0,4 barra 8)", "(DESBASTE INTERIOR)", "G41 G1"] {
             assert!(texto.contains(parte), "{parte}\n{texto}");
         }
         let mut buf = std::vec![Q64::CERO; muestras(&proceso, &perfil)];

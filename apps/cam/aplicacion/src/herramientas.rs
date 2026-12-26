@@ -14,6 +14,11 @@
 //! (`herramienta_dibujo`). El foco pasa con Tab (salta lo que no se ve); Enter en un campo pasa
 //! al siguiente. Enfocar un control de otra pestaña la pone a la vista.
 //!
+//! La pestaña Materiales lleva los datos de corte de la herramienta para cada material de la
+//! pieza que no es la madera (los de la pestaña Corte son los de la madera): se elige el
+//! material y se escriben su Vc, su fz y su paso. Vacíos, ese material va con los de siempre.
+//! El renglón de abajo dice las rpm y el avance que salen.
+//!
 //! La pestaña Forma lleva lo que dibuja el perfil: el largo total y el vástago (los dos o
 //! ninguno), la hélice, el recubrimiento, las plaquitas y la brida de la sierra. El perfil
 //! escrito de las especiales se escribe en `herramientas.conf`, no acá.
@@ -32,7 +37,8 @@ use crate::config::TextoFijo;
 use core::fmt::Write;
 use rustgraph_aspecto::Paleta;
 use bus::Evento;
-use cam_biblioteca::biblioteca::{leer_decimal, Biblioteca, ClasePunta, DatosCorte, Ficha, Filtro, MaterialHerramienta, Porta, MATERIALES, TIPOS};
+use cam_biblioteca::biblioteca::{leer_decimal, Biblioteca, ClasePunta, CorteMaterial, DatosCorte, Ficha, Filtro, MaterialHerramienta, Porta, MATERIALES, TIPOS};
+use cam_biblioteca::material::{GrupoMaterial, GRUPOS};
 use cam_biblioteca::herramienta::{CorteLateral, Entrada, Herramienta, TipoHerramienta, TipoPunta};
 use cam_biblioteca::nombre::Nombre;
 use cam_biblioteca::perfil::{Cuerpo, Helice, Plaquitas, Recubrimiento, SentidoHelice, FORMAS_PLAQUITA, RECUBRIMIENTOS, SENTIDOS_HELICE};
@@ -63,6 +69,14 @@ const HELICE_UI: &[&str] = &["Sin decir", "Hacia arriba", "Hacia abajo", "Compre
 const RECUBRIMIENTO_UI: &[&str] = &["Ninguno", "TiN", "TiCN", "TiAlN", "AlTiN", "DLC", "Diamante"];
 /// La forma de las plaquitas, en el orden de `FORMAS_PLAQUITA`.
 const PLAQUITA_UI: &[&str] = &["Redonda", "Cuadrada", "Triangular", "Rómbica"];
+/// Los materiales de la pieza con datos propios: los de `GRUPOS` sin la madera, en su orden.
+const GRUPO_UI: &[&str] = &["Plástico", "Aluminio", "Cobre, bronce y latón", "Fundición", "Acero", "Acero inoxidable"];
+const _: () = assert!(GRUPO_UI.len() == GRUPOS.len() - 1);
+
+/// El grupo de la opción `k` de la lista de materiales.
+fn grupo_de(k: usize) -> GrupoMaterial {
+    GrupoMaterial::de_indice(k + 1).unwrap_or(GrupoMaterial::Plastico)
+}
 
 /// Las pestañas del formulario: cada control vive en una (los del filtro, en ninguna).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -71,10 +85,11 @@ enum Pestana {
     Forma,
     Corte,
     Porta,
+    Materiales,
 }
 
 impl Pestana {
-    const TODAS: [Pestana; 4] = [Pestana::Herramienta, Pestana::Forma, Pestana::Corte, Pestana::Porta];
+    const TODAS: [Pestana; 5] = [Pestana::Herramienta, Pestana::Forma, Pestana::Corte, Pestana::Porta, Pestana::Materiales];
 
     const fn titulo(self) -> &'static str {
         match self {
@@ -82,6 +97,7 @@ impl Pestana {
             Pestana::Forma => "Forma",
             Pestana::Corte => "Corte",
             Pestana::Porta => "Porta",
+            Pestana::Materiales => "Materiales",
         }
     }
 
@@ -92,6 +108,7 @@ impl Pestana {
             Pestana::Forma => "a_forma",
             Pestana::Corte => "a_corte",
             Pestana::Porta => "a_porta",
+            Pestana::Materiales => "a_materiales",
         }
     }
 
@@ -102,6 +119,7 @@ impl Pestana {
             Pestana::Forma => "pest_forma",
             Pestana::Corte => "pest_corte",
             Pestana::Porta => "pest_porta",
+            Pestana::Materiales => "pest_materiales",
         }
     }
 
@@ -151,6 +169,11 @@ enum Control {
     PortaDiametro,
     PortaLargo,
     Voladizo,
+    // Materiales.
+    MGrupo,
+    MVc,
+    MFz,
+    MPaso,
     // El filtro de la lista.
     FTipo,
     FPunta,
@@ -159,7 +182,7 @@ enum Control {
     FHasta,
 }
 
-const CONTROLES: [Control; 39] = [
+const CONTROLES: [Control; 43] = [
     Control::Numero,
     Control::Nombre,
     Control::Tipo,
@@ -194,6 +217,10 @@ const CONTROLES: [Control; 39] = [
     Control::PortaDiametro,
     Control::PortaLargo,
     Control::Voladizo,
+    Control::MGrupo,
+    Control::MVc,
+    Control::MFz,
+    Control::MPaso,
     Control::FTipo,
     Control::FPunta,
     Control::FMaterial,
@@ -238,6 +265,10 @@ impl Control {
             Control::PlaqForma => "Forma de plaquita",
             Control::PlaqAtaque => "Ángulo de ataque (°)",
             Control::Brida => "Ø de la brida (mm)",
+            Control::MGrupo => "Material de la pieza",
+            Control::MVc => "Vc (m/min)",
+            Control::MFz => "fz (mm/filo)",
+            Control::MPaso => "Paso Z (mm)",
             Control::FTipo => "Filtrar por tipo",
             Control::FPunta => "Filtrar por punta",
             Control::FMaterial => "Filtrar por material",
@@ -282,6 +313,9 @@ impl Control {
             Control::PlaqCantidad => 25,
             Control::PlaqAtaque => 26,
             Control::Brida => 27,
+            Control::MVc => 28,
+            Control::MFz => 29,
+            Control::MPaso => 30,
             _ => return None,
         })
     }
@@ -297,6 +331,7 @@ impl Control {
             Control::Helice => HELICE_UI,
             Control::Recubrimiento => RECUBRIMIENTO_UI,
             Control::PlaqForma => PLAQUITA_UI,
+            Control::MGrupo => GRUPO_UI,
             Control::FTipo => F_TIPO_UI,
             Control::FPunta => F_PUNTA_UI,
             Control::FMaterial => F_MATERIAL_UI,
@@ -312,6 +347,7 @@ impl Control {
             LargoTotal | Vastago | Helice | HeliceAngulo | Recubrimiento | PlaqCantidad | PlaqForma | PlaqAtaque | Brida => Some(Pestana::Forma),
             Lateral | Entrada | Avance | AvanceZ | Rpm | PasoZ | Vc | Fz | CorrectorH | CorrectorD => Some(Pestana::Corte),
             PortaDiametro | PortaLargo | Voladizo => Some(Pestana::Porta),
+            MGrupo | MVc | MFz | MPaso => Some(Pestana::Materiales),
             FTipo | FPunta | FMaterial | FDesde | FHasta => None,
         }
     }
@@ -320,10 +356,10 @@ impl Control {
     const fn renglon(self) -> i32 {
         use Control::*;
         match self {
-            Numero | LargoTotal | Lateral | PortaDiametro => 0,
-            Nombre | Vastago | Entrada | PortaLargo => 1,
-            Tipo | Helice | Avance | Voladizo => 2,
-            Diametro | HeliceAngulo | AvanceZ => 3,
+            Numero | LargoTotal | Lateral | PortaDiametro | MGrupo => 0,
+            Nombre | Vastago | Entrada | PortaLargo | MVc => 1,
+            Tipo | Helice | Avance | Voladizo | MFz => 2,
+            Diametro | HeliceAngulo | AvanceZ | MPaso => 3,
             Largo | Recubrimiento | Rpm => 4,
             Filos | PlaqCantidad | PasoZ => 5,
             Material | PlaqForma | Vc => 6,
@@ -438,11 +474,11 @@ const O: usize = {
     n
 };
 
-const FUNCIONES: [&str; 14] = ["cancelar", "guardar", "nueva", "duplicar", "borrar", "usar", "elegir", "cambio", "siguiente", "filtrar", "a_herramienta", "a_forma", "a_corte", "a_porta"];
+const FUNCIONES: [&str; 15] = ["cancelar", "guardar", "nueva", "duplicar", "borrar", "usar", "elegir", "cambio", "siguiente", "filtrar", "a_herramienta", "a_forma", "a_corte", "a_porta", "a_materiales"];
 /// «nunca» no se cumple nunca: esconde los nombres de las listas del filtro. «ver_radio» y
 /// «ver_conica»: la pestaña Herramienta a la vista con esa punta. Las `pest_…`, en el orden de
 /// `Pestana::TODAS` (sus bits van desde el 6).
-const CONDICIONES: [&str; 10] = ["sin_error", "hay", "ver_radio", "ver_conica", "hay_error", "nunca", "pest_herramienta", "pest_forma", "pest_corte", "pest_porta"];
+const CONDICIONES: [&str; 11] = ["sin_error", "hay", "ver_radio", "ver_conica", "hay_error", "nunca", "pest_herramienta", "pest_forma", "pest_corte", "pest_porta", "pest_materiales"];
 const TEXTOS: [&str; 2] = ["ayuda", "error"];
 
 const fn q(v: i64) -> Q64 {
@@ -533,6 +569,8 @@ pub struct VentanaHerramientas<'a> {
     filtro_aplicado: Filtro,
     /// La pestaña a la vista.
     pestana: Pestana,
+    /// El material elegido en la pestaña Materiales (opción de [`GRUPO_UI`]).
+    grupo: usize,
     d: Director<'static, &'a mut [TensorWidget], N, O>,
     error: TextoFijo<200>,
     pub teclado: Teclado,
@@ -600,7 +638,7 @@ impl<'a> VentanaHerramientas<'a> {
                 panic!("la ventana de herramientas no se pudo cargar: {t}")
             }
         };
-        Self { biblioteca: Biblioteca::vacia(), elegida: 0, vista: [0; cam_biblioteca::biblioteca::MAX_HERRAMIENTAS], n_vista: 0, filtro_aplicado: Filtro { tipo: None, punta: None, material: None, desde: None, hasta: None }, pestana: Pestana::Herramienta, d, error: TextoFijo::vacio(), teclado, area: Rect::new(0, 0, 0, 0), puntero: Point2D::new(-1, -1) }
+        Self { biblioteca: Biblioteca::vacia(), elegida: 0, vista: [0; cam_biblioteca::biblioteca::MAX_HERRAMIENTAS], n_vista: 0, filtro_aplicado: Filtro { tipo: None, punta: None, material: None, desde: None, hasta: None }, pestana: Pestana::Herramienta, grupo: 4, d, error: TextoFijo::vacio(), teclado, area: Rect::new(0, 0, 0, 0), puntero: Point2D::new(-1, -1) }
     }
 
     /// Abre con una copia de `b`, elegida la herramienta activa (la lista con el foco).
@@ -756,6 +794,35 @@ impl<'a> VentanaHerramientas<'a> {
             Entrada::Rampa => 1,
             Entrada::Helicoidal => 2,
         });
+        self.cargar_material();
+    }
+
+    /// Los campos de la pestaña Materiales ← los datos de la elegida para el material elegido.
+    fn cargar_material(&mut self) {
+        self.poner_indice(Control::MGrupo, self.grupo);
+        let c = self.ficha().and_then(|f| self.biblioteca.corte_de(f.numero_t, grupo_de(self.grupo)).copied());
+        let texto = |v: Option<Q64>| v.map_or(TextoFijo::vacio(), texto_q);
+        let (vc, fz, paso) = c.map_or((TextoFijo::vacio(), TextoFijo::vacio(), TextoFijo::vacio()), |c| (texto(c.vc), texto(c.fz), texto(c.paso_z)));
+        self.poner_en(Control::MVc, vc.como_str());
+        self.poner_en(Control::MFz, fz.como_str());
+        self.poner_en(Control::MPaso, paso.como_str());
+    }
+
+    /// Los datos del material elegido ← sus campos (vacíos: los de siempre).
+    fn leer_material(&self, t: u32) -> Result<CorteMaterial, TextoFijo<200>> {
+        let opcional = |c: Control| {
+            let l = self.texto_de(c);
+            let x = l.texto().trim();
+            if x.is_empty() {
+                return Ok(None);
+            }
+            leer_decimal(x).map(Some).ok_or_else(|| {
+                let mut m = TextoFijo::vacio();
+                let _ = write!(m, "\"{}\" no es un número válido.", c.etiqueta());
+                m
+            })
+        };
+        Ok(CorteMaterial::nuevo(t, grupo_de(self.grupo), opcional(Control::MVc)?, opcional(Control::MFz)?, opcional(Control::MPaso)?))
     }
 
     /// Ficha ← controles. Error con el nombre del campo si algo no se entiende.
@@ -842,11 +909,32 @@ impl<'a> VentanaHerramientas<'a> {
     /// Aplica el formulario a la ficha elegida (si es válido).
     fn aplicar(&mut self) {
         let Some(actual) = self.ficha() else { return };
+        // Otro material elegido: se muestran sus datos (no se cambia nada).
+        let k = self.indice(Control::MGrupo).min(GRUPO_UI.len() - 1);
+        if k != self.grupo {
+            self.grupo = k;
+            self.cargar_material();
+            return;
+        }
         match self.leer_controles() {
             Ok(f) => match self.biblioteca.reemplazar(actual.numero_t, f) {
                 Ok(()) => {
                     self.error = TextoFijo::vacio();
                     self.elegida = self.biblioteca.posicion(f.numero_t).unwrap_or(0);
+                    let r = self.leer_material(f.numero_t).and_then(|c| {
+                        self.biblioteca.poner_corte(c).map_err(|e| {
+                            let mut t: TextoFijo<200> = TextoFijo::vacio();
+                            let _ = write!(t, "{}", cam_biblioteca::biblioteca::ErrorBiblioteca { linea: 0, tipo: e });
+                            let s = t.como_str();
+                            let mut m: TextoFijo<200> = TextoFijo::de(grupo_de(self.grupo).nombre());
+                            m.agregar(": ");
+                            m.agregar(s.split_once(": ").map_or(s, |(_, r)| r));
+                            m
+                        })
+                    });
+                    if let Err(m) = r {
+                        self.error = m;
+                    }
                     // Lo que sale de Vc y fz se ve en su campo.
                     if let Some(g) = self.ficha() {
                         if g.corte.vc.is_some() {
@@ -926,6 +1014,21 @@ impl<'a> VentanaHerramientas<'a> {
     /// Lo que dice el renglón de abajo sin error.
     fn ayuda(&self) -> TextoFijo<120> {
         let mut t: TextoFijo<120> = TextoFijo::vacio();
+        if self.pestana == Pestana::Materiales {
+            let g = grupo_de(self.grupo);
+            if let Some(f) = self.ficha() {
+                match self.biblioteca.corte_de(f.numero_t, g) {
+                    Some(c) => {
+                        let h = c.aplicada(f);
+                        let _ = write!(t, "En {}: {} rpm y {} mm/min de avance (la madera, en la pestaña Corte).", g.en_frase(), h.corte.rpm, texto_q(h.corte.avance).como_str());
+                    }
+                    None => {
+                        let _ = write!(t, "Sin datos para {}: va con los de siempre (los de la madera).", g.en_frase());
+                    }
+                }
+                return t;
+            }
+        }
         let filtro = self.filtro();
         if !filtro.vacio() {
             let pasan = self.biblioteca.iter().filter(|f| filtro.deja(f)).count();
@@ -1257,6 +1360,52 @@ mod tests {
         v.procesar(&Evento::MouseMove(p), AREA);
         let a = v.procesar(&Evento::MouseClick(p), AREA).1;
         v.procesar(&Evento::MouseSuelto(p), AREA).1.or(a)
+    }
+
+    #[test]
+    fn los_datos_por_material() {
+        use cam_biblioteca::material::GrupoMaterial::{Acero, Aluminio};
+        let mut v = ventana();
+        // La pestaña se toca y queda a la vista, con el acero elegido y los datos de fábrica.
+        let p = v.rect_pestana(Pestana::Materiales).centro();
+        clic(&mut v, p);
+        assert_eq!(v.pestana, Pestana::Materiales);
+        assert!(v.visible(Control::MVc) && !v.visible(Control::Avance));
+        assert_eq!(v.texto_de(Control::MVc).texto(), "100");
+        assert!(v.ayuda().como_str().starts_with("En el acero: 5305 rpm"), "{}", v.ayuda().como_str());
+        if let Ok(dir) = std::env::var("CAPTURAS") {
+            let (w, h) = (1100u32, 700u32);
+            let mut px = std::vec![0u32; (w * h) as usize];
+            // SAFETY: el buffer mide w × h y vive mientras se usa la vista.
+            let s = unsafe { Surface::new(px.as_mut_ptr(), w, h, w, 16, 8, 0) };
+            v.dibujar(&s, &Paleta::oscura(), AREA);
+            rustgraph_png::guardar_surface_png(&std::format!("{dir}/ventana_herramientas_materiales.png"), &s).ok();
+        }
+        // Vc 80 en el acero: cambia en la biblioteca y en el renglón de abajo.
+        escribir(&mut v, Control::MVc, &[9, 11]); // "80"
+        assert_eq!(v.biblioteca.corte_de(1, Acero).unwrap().vc, Some(Q64::de_entero(80)), "{}", v.error());
+        assert!(v.ayuda().como_str().starts_with("En el acero: 4244 rpm"), "{}", v.ayuda().como_str());
+        // Los datos de la pestaña Corte (los de la madera) no cambiaron.
+        assert_eq!(v.ficha().unwrap().corte.rpm, 12_000);
+        // El aluminio: se ven los suyos.
+        v.poner_indice(Control::MGrupo, 1);
+        v.aplicar();
+        assert_eq!(v.texto_de(Control::MVc).texto(), "300");
+        // Un cero no vale: lo dice con el material.
+        escribir(&mut v, Control::MVc, &[11]); // "0"
+        assert!(v.error().starts_with("Aluminio: "), "{}", v.error());
+        // Los tres vacíos: el aluminio va con los de siempre.
+        for c in [Control::MVc, Control::MFz, Control::MPaso] {
+            v.poner_en(c, "");
+        }
+        v.aplicar();
+        assert!(v.error().is_empty(), "{}", v.error());
+        assert!(v.biblioteca.corte_de(1, Aluminio).is_none());
+        assert!(v.ayuda().como_str().starts_with("Sin datos para el aluminio"), "{}", v.ayuda().como_str());
+        // Otra herramienta: sus datos del aluminio.
+        v.elegida = v.biblioteca.posicion(2).unwrap();
+        v.cargar_controles();
+        assert_eq!(v.texto_de(Control::MVc).texto(), "200");
     }
 
     #[test]

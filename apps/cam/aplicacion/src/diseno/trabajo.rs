@@ -9,6 +9,7 @@
 //! - Nada se pierde callado: un maquinado sin contorno o un sketch sin cara
 //!   dejan la pieza marcada (`masa::Tope`).
 
+use cam_biblioteca::material::GrupoMaterial;
 use super::*;
 use cam_biblioteca::proceso::CaraMecanizado;
 
@@ -18,8 +19,15 @@ pub(super) const HOJA_BLOQUE: usize = 255;
 pub(super) const PRIMER_SKETCH: usize = 3;
 const _: () = assert!(MAX_HOJAS < HOJA_BLOQUE);
 
-/// Materiales que se ofrecen.
-pub const MATERIALES: [&str; 8] = ["MDF", "Contrachapado", "Madera blanda", "Madera dura", "Acrílico", "PVC", "Aluminio", "Latón"];
+/// Materiales que se ofrecen (los nuevos van al final: el archivo los nombra, pero el orden
+/// de la lista no cambia).
+pub const MATERIALES: [&str; 11] =
+    ["MDF", "Contrachapado", "Madera blanda", "Madera dura", "Acrílico", "PVC", "Aluminio", "Latón", "Fundición", "Acero", "Acero inoxidable"];
+/// El grupo de cada material de [`MATERIALES`]: manda en los datos de corte y el refrigerante.
+pub const GRUPOS_MATERIALES: [GrupoMaterial; 11] = {
+    use GrupoMaterial::*;
+    [Madera, Madera, Madera, Madera, Plastico, Plastico, Aluminio, Cobre, Fundicion, Acero, Inoxidable]
+};
 /// Las medidas más grandes que se aceptan (mm).
 const MEDIDA_MAXIMA: i64 = 10_000;
 
@@ -44,6 +52,11 @@ impl Default for Bloque {
 impl Bloque {
     pub fn material(&self) -> &'static str {
         MATERIALES[(self.tipo as usize).min(MATERIALES.len() - 1)]
+    }
+
+    /// El grupo de su material.
+    pub fn grupo(&self) -> GrupoMaterial {
+        GRUPOS_MATERIALES[(self.tipo as usize).min(MATERIALES.len() - 1)]
     }
 
     pub(super) fn esquinas(&self) -> [Punto3; 8] {

@@ -149,8 +149,9 @@ fn enlace_y_validacion() {
     v.poner(8, "-8");
     let t = v.rect_pagina(indice_de(Pagina::Refrigerante)).centro();
     clic(&mut v, t);
+    // Arranca en «Según el material»; dos más abajo, inundación.
     let r = v.rect_selector();
-    elegir(&mut v, r, &[codigo::ABAJO]);
+    elegir(&mut v, r, &[codigo::ABAJO, codigo::ABAJO]);
     assert_eq!(v.op().op.refrigerante, Refrigerante::Inundacion);
     let a = v.rect_boton(true).centro();
     assert_eq!(clic(&mut v, a), Some(RespuestaOperacion::Aceptar));
