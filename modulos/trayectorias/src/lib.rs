@@ -9,6 +9,8 @@
 //! - `agujeros`, `perforado`: las operaciones sobre agujeros y ranuras, los ciclos.
 //! - `pedido`: cómo perforar, cómo planear.
 //! - `relieve`, `en_v`: el tallado de superficies y el tallado en V por la línea del medio.
+//! - `sierra`: el disco que corta rectas.
+//! - `torno`: la pieza que gira: el perfil, el G-code del torno y sus operaciones.
 #![no_std]
 
 pub mod agujeros;
@@ -21,3 +23,4 @@ pub mod perforado;
 pub mod recorte;
 pub mod relieve;
 pub mod sierra;
+pub mod torno;
