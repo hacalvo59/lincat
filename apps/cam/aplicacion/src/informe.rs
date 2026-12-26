@@ -287,7 +287,9 @@ pub fn agujeros(texto: &[u8], mut f: impl FnMut(Agujero)) {
 
 /// Los totales del programa. `radios`: la tabla de compensación (D0, D1, …). Un programa con
 /// un error se cuenta hasta el error y lo dice.
-pub fn totales(texto: &[u8], config: ConfiguracionSimulacion, radios: &[Q64]) -> Result<Totales, TextoFijo<120>> {
+/// `ejes`: la vuelta del programa (un canto escrito de costado se lee con la cara arriba, como lo
+/// muestran la vista y el simulador; los tiempos y los largos no cambian).
+pub fn totales(texto: &[u8], config: ConfiguracionSimulacion, radios: &[Q64], ejes: Option<cam_biblioteca::gcode::Ejes>) -> Result<Totales, TextoFijo<120>> {
     let mut t = Totales {
         movimientos: 0,
         tiempo: Q64::CERO,
@@ -322,7 +324,7 @@ pub fn totales(texto: &[u8], config: ConfiguracionSimulacion, radios: &[Q64]) ->
     });
     agujeros(texto, |_| t.agujeros += 1);
     let mut sim = Simulador::nuevo(config).map_err(|_| TextoFijo::de("la configuración de la simulación no sirve"))?;
-    let mut interprete = Interprete::nuevo(Punto3::ORIGEN, Q64::CERO).con_radios(radios);
+    let mut interprete = Interprete::nuevo(Punto3::ORIGEN, Q64::CERO).con_radios(radios).con_ejes(ejes);
     let (mut pedida, mut herramienta): (Option<u32>, Option<u32>) = (None, None);
     // La operación en curso: su lugar en `empiezan`.
     let mut actual: Option<usize> = None;
@@ -454,7 +456,7 @@ fn num_con(v: Q64, decimales: u32) -> TextoFijo<24> {
 
 /// Escribe la hoja de setup en `hoja`. `programa`: su nombre (o vacío); `verificacion`: lo que
 /// dio la simulación con el material, si se corrió.
-pub fn escribir_hoja(hoja: &mut Hoja, programa: &str, texto: &[u8], config: ConfiguracionSimulacion, radios: &[Q64], biblioteca: &Biblioteca, verificacion: Option<&Verificacion>) {
+pub fn escribir_hoja(hoja: &mut Hoja, programa: &str, texto: &[u8], config: ConfiguracionSimulacion, radios: &[Q64], ejes: Option<cam_biblioteca::gcode::Ejes>, biblioteca: &Biblioteca, verificacion: Option<&Verificacion>) {
     hoja.vaciar();
     let mut r: TextoFijo<200>;
     macro_rules! renglon {
@@ -470,7 +472,7 @@ pub fn escribir_hoja(hoja: &mut Hoja, programa: &str, texto: &[u8], config: Conf
         renglon!("HOJA DE SETUP · {programa}");
     }
     hoja.renglon("");
-    let t = match totales(texto, config, radios) {
+    let t = match totales(texto, config, radios, ejes) {
         Ok(t) => t,
         Err(e) => {
             renglon!("El programa tiene un error: {}", e.como_str());
@@ -649,7 +651,7 @@ M30
         let mut bytes = vec![0u8; HOJA_BYTES];
         let mut inicios = vec![0u32; HOJA_RENGLONES];
         let mut h = Hoja::nueva(&mut bytes, &mut inicios);
-        escribir_hoja(&mut h, "pieza.nc", texto.as_bytes(), ConfiguracionSimulacion::default(), &[], b, v);
+        escribir_hoja(&mut h, "pieza.nc", texto.as_bytes(), ConfiguracionSimulacion::default(), &[], None, b, v);
         assert!(!h.cortada());
         // Los renglones y el texto dicen lo mismo.
         let mut junto = String::new();
@@ -663,7 +665,7 @@ M30
 
     #[test]
     fn totales_operaciones_y_herramientas() {
-        let t = totales(PROGRAMA.as_bytes(), ConfiguracionSimulacion::default(), &[]).unwrap();
+        let t = totales(PROGRAMA.as_bytes(), ConfiguracionSimulacion::default(), &[], None).unwrap();
         assert_eq!(t.material.como_str(), "MDF 110 x 70 x 18");
         assert_eq!(t.origen, Some(2), "G55");
         assert_eq!(t.agujeros, 2);

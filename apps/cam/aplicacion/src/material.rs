@@ -272,6 +272,9 @@ pub struct SimMaterial<'a> {
     grueso: bool,
     /// Tabla de radios de compensación (D0, D1, …) para G41/G42.
     radios: [Q64; cam_biblioteca::trayectoria::MAX_REGISTROS_D],
+    /// La vuelta de ejes del programa: un canto escrito de costado se simula con la cara arriba
+    /// (el material se mira desde arriba).
+    ejes: Option<cam_biblioteca::gcode::Ejes>,
 }
 
 impl<'a> SimMaterial<'a> {
@@ -283,6 +286,15 @@ impl<'a> SimMaterial<'a> {
         }
         if nueva != self.radios {
             self.radios = nueva;
+            self.avance = None;
+        }
+    }
+
+    /// La vuelta de ejes del programa (`None`: tal cual); si cambia, la simulación vuelve a
+    /// empezar.
+    pub fn fijar_ejes(&mut self, ejes: Option<cam_biblioteca::gcode::Ejes>) {
+        if ejes != self.ejes {
+            self.ejes = ejes;
             self.avance = None;
         }
     }
@@ -314,6 +326,7 @@ impl<'a> SimMaterial<'a> {
             fondo: Rgb::new(0, 0, 0),
             grueso: false,
             radios: [CERO; cam_biblioteca::trayectoria::MAX_REGISTROS_D],
+            ejes: None,
         }
     }
 
@@ -397,7 +410,7 @@ impl<'a> SimMaterial<'a> {
                 Avance {
                     pos: 0,
                     numero: 0,
-                    interprete: Interprete::nuevo(P3::ORIGEN, CERO).con_radios(&self.radios),
+                    interprete: Interprete::nuevo(P3::ORIGEN, CERO).con_radios(&self.radios).con_ejes(self.ejes),
                     simulador,
                     actual: None,
                     hecho: CERO,

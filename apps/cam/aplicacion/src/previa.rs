@@ -75,12 +75,13 @@ impl<'a> Previa<'a> {
     /// Arma la vista previa: `generar` escribe el programa renglón por renglón (como el
     /// generador del CAM) y cada renglón pasa por el intérprete, con la tabla de radios del
     /// control (para que la compensación en el control se vea como en la máquina).
-    /// `corrimiento`: del cero del dibujo al de la pieza (`Proceso::desplazamiento`).
-    pub fn armar<E: core::fmt::Display>(&mut self, huella: u64, radios: &[Q64; MAX_REGISTROS_D], corrimiento: Punto2, generar: impl FnOnce(&mut dyn FnMut(&[u8])) -> Result<(), E>) {
+    /// `corrimiento`: del cero del dibujo al de la pieza (`Proceso::desplazamiento`). `ejes`: la
+    /// vuelta de un canto escrito de costado (se ve con la cara arriba).
+    pub fn armar<E: core::fmt::Display>(&mut self, huella: u64, radios: &[Q64; MAX_REGISTROS_D], ejes: Option<cam_biblioteca::gcode::Ejes>, corrimiento: Punto2, generar: impl FnOnce(&mut dyn FnMut(&[u8])) -> Result<(), E>) {
         self.n = 0;
         self.huella = Some(huella);
         self.aviso = TextoFijo::vacio();
-        let mut interprete = Interprete::nuevo(Punto3::ORIGEN, Q64::CERO).con_radios(radios);
+        let mut interprete = Interprete::nuevo(Punto3::ORIGEN, Q64::CERO).con_radios(radios).con_ejes(ejes);
         let mut numero = 0u32;
         let mut error: Option<TextoFijo<200>> = None;
         let mut cortada = false;
@@ -180,7 +181,7 @@ mod tests {
     fn armar(texto: &str, lugar: usize) -> (std::vec::Vec<Trazo>, std::string::String) {
         let mem = std::vec![Trazo::VACIO; lugar].leak();
         let mut v = Previa::nueva(mem);
-        v.armar::<&str>(1, &[Q64::CERO; MAX_REGISTROS_D], Punto2::ORIGEN, |f| {
+        v.armar::<&str>(1, &[Q64::CERO; MAX_REGISTROS_D], None, Punto2::ORIGEN, |f| {
             for l in texto.lines() {
                 f(l.as_bytes());
                 f(b"\n");
@@ -213,7 +214,7 @@ mod tests {
         assert!(t.is_empty() && aviso.starts_with("El programa no se pudo leer"), "{aviso}");
         let mem = std::vec![Trazo::VACIO; 4].leak();
         let mut v = Previa::nueva(mem);
-        v.armar(7, &[Q64::CERO; MAX_REGISTROS_D], Punto2::ORIGEN, |_| Err("falta la herramienta T9"));
+        v.armar(7, &[Q64::CERO; MAX_REGISTROS_D], None, Punto2::ORIGEN, |_| Err("falta la herramienta T9"));
         assert!(v.vigente(7) && !v.vigente(8) && v.trazos().is_empty());
         assert_eq!(v.aviso(), "No se pudo generar: falta la herramienta T9.");
         v.olvidar();

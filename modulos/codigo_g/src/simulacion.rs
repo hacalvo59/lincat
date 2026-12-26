@@ -180,8 +180,14 @@ pub fn resumir(texto: &[u8], config: ConfiguracionSimulacion, origen: Punto3, to
 
 /// Como `resumir`, con la tabla de radios de compensación (D0, D1, …).
 pub fn resumir_con_radios(texto: &[u8], config: ConfiguracionSimulacion, origen: Punto3, tolerancia: Q64, radios: &[Q64]) -> Result<Resumen, ErrorSimulacion> {
+    resumir_con(texto, config, origen, tolerancia, radios, None)
+}
+
+/// Como `resumir_con_radios`, leyendo el programa con una vuelta de ejes (un canto escrito de
+/// costado, como si la cara estuviera arriba: [`crate::gcode::Ejes`]).
+pub fn resumir_con(texto: &[u8], config: ConfiguracionSimulacion, origen: Punto3, tolerancia: Q64, radios: &[Q64], ejes: Option<crate::gcode::Ejes>) -> Result<Resumen, ErrorSimulacion> {
     let mut sim = Simulador::nuevo(config)?;
-    let mut interprete = Interprete::nuevo(origen, tolerancia).con_radios(radios);
+    let mut interprete = Interprete::nuevo(origen, tolerancia).con_radios(radios).con_ejes(ejes);
     let mut r = Resumen {
         movimientos: 0,
         tiempo_total: Q64::CERO,

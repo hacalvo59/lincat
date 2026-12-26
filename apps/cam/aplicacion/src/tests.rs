@@ -6227,6 +6227,83 @@ fn un_canto_de_costado_desde_arriba_es_el_mismo_recorrido() {
     assert!(cam_biblioteca::proceso::Proceso::leer(&t).unwrap().setup.lateral);
 }
 
+/// Un agujero en el canto del frente, según la máquina: la fresadora de tres ejes da vuelta la
+/// pieza; el router con su mecha horizontal T22 lo perfora de costado con la mecha (el ciclo en
+/// G18, con la R sobre el eje de la mecha); el de cinco ejes inclina el cabezal y usa la broca.
+/// Si la cara tiene otra cosa además de agujeros, la mecha no sirve: se dice y se da vuelta. La
+/// vista y el simulador ven el costado con la cara arriba: el agujero queda donde va.
+#[test]
+fn los_agujeros_del_canto_segun_la_maquina() {
+    use cam_biblioteca::proceso::TipoOperacion;
+    let mut a = app_trabajo(120, 80, 18);
+    // La mecha horizontal del router (T22) en la biblioteca: una broca de 5.
+    let mut mecha = *a.biblioteca.buscar(4).unwrap();
+    mecha.numero_t = 22;
+    mecha.corrector_h = 22;
+    mecha.corrector_d = 22;
+    a.biblioteca.agregar(mecha).unwrap();
+    assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Frente));
+    let c = circulo_en_sketch(&mut a, 60, 9, 2);
+    assert!(maquinar(&mut a, &[c], TipoExtrusion::Corte, 20));
+    let generar = |a: &mut App<'static>| -> String {
+        a.ejecutar(id::MECANIZAR);
+        a.modal = Modal::Ninguno;
+        assert_eq!(a.proceso.setup.cara, CaraMecanizado::Frente);
+        for o in a.proceso.operaciones.iter_mut() {
+            o.tipo = TipoOperacion::Perforado;
+            o.herramienta = 4;
+        }
+        assert!(a.generar_programa(), "{:?}", a.texto_modal());
+        core::str::from_utf8(a.editor.texto()).unwrap().to_string()
+    };
+    let hondo_en = |a: &mut App<'static>| {
+        a.ejecutar(id::VERIFICAR);
+        assert_eq!(a.sim.choques(), crate::material::Choques::default());
+        a.sim.altura(60.0, 9.0).unwrap()
+    };
+    // Sin máquina del taller (la fresadora de fábrica): dada vuelta, con la broca.
+    let vuelta = generar(&mut a);
+    assert!(vuelta.contains("(CARA frente ARRIBA - PIEZA DADA VUELTA)") && vuelta.contains("T4 ") && vuelta.contains("G17"), "{vuelta}");
+    let hondo = hondo_en(&mut a);
+    assert!(hondo < -15.0, "el agujero dado vuelta: {hondo}");
+    // El router con perforado: la mecha horizontal que mira al frente.
+    a.cargar_maquinas(Some(include_bytes!("../maquinas.conf.ejemplo")));
+    a.gestor = None;
+    let mecha = generar(&mut a);
+    assert_eq!(a.gestor.as_ref().unwrap().nombre_maquina.como_str(), "Router con perforado");
+    assert!(mecha.contains("(CARA frente - MECHA HORIZONTAL T22)") && mecha.contains("T22 ") && !mecha.contains("T4 "), "{mecha}");
+    assert!(mecha.contains("G18") && !mecha.contains("G17"), "{mecha}");
+    // La R y el fondo van sobre Y (el frente mira a −Y: hacia adentro es +Y).
+    let ciclo = mecha.lines().find(|l| l.contains("G81") || l.contains("G83")).map(String::from);
+    let expandido = mecha.lines().any(|l| l.starts_with("G1 Y"));
+    assert!(ciclo.as_deref().is_some_and(|l| l.contains(" Y") && l.contains(" R-")) || expandido, "{mecha}");
+    assert_eq!(a.proceso.setup.llegada, cam_biblioteca::proceso::Llegada::DadaVuelta, "la llegada no se guarda en el proceso");
+    let costado = hondo_en(&mut a);
+    assert!((costado - hondo).abs() < 0.01, "el mismo agujero visto con la cara arriba: {costado} / {hondo}");
+    // El de cinco ejes: el cabezal se inclina, con la broca de la operación.
+    a.ejecutar(id::MAQUINA_2);
+    let cinco = generar(&mut a);
+    assert!(cinco.contains("(CARA frente - EL CABEZAL SE INCLINA)") && cinco.contains("T4 ") && cinco.contains("G18"), "{cinco}");
+    // Con una ranura además del agujero, la mecha no sirve: se dice y se da vuelta.
+    a.ejecutar(id::MAQUINA_1);
+    assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Frente));
+    let r = rect_en_sketch(&mut a, 80, 4, 110, 14);
+    assert!(maquinar(&mut a, &[r], TipoExtrusion::Corte, 5));
+    a.ejecutar(id::MECANIZAR);
+    a.modal = Modal::Ninguno;
+    // El agujero (el corte de 20) con la broca; la ranura queda con su fresa.
+    for o in a.proceso.operaciones.iter_mut().filter(|o| o.capa.como_str().contains("20")) {
+        o.tipo = TipoOperacion::Perforado;
+        o.herramienta = 4;
+    }
+    assert!(a.proceso.operaciones.iter().any(|o| o.activa && o.tipo != TipoOperacion::Perforado));
+    a.diseno.avisar_publico("");
+    assert!(a.generar_programa(), "{:?}", a.texto_modal());
+    let mixto = core::str::from_utf8(a.editor.texto()).unwrap().to_string();
+    assert!(mixto.contains("PIEZA DADA VUELTA") && !mixto.contains("T22"), "{mixto}");
+    assert!(a.diseno.aviso().contains("mecha horizontal T22 solo perfora"), "{}", a.diseno.aviso());
+}
+
 #[test]
 fn redondeo_del_fondo_es_una_vuelta_en_el_fondo() {
     // Bloque 120 × 80 × 30 con un rebaje 60 × 50 de 20: el borde del fondo redondeado R2 es una

@@ -13,8 +13,8 @@
 use crate::teclado::Teclado;
 use rustgraph_aspecto::{mezclar, Paleta};
 use bus::Evento;
-use codigo_g::gcode::Lineas;
-use codigo_g::simulacion::{resumir_con_radios, ConfiguracionSimulacion, EstadoSimulacion, ErrorSimulacion, MovimientoSimulado, Resumen, Simulador};
+use codigo_g::gcode::{Ejes, Lineas};
+use codigo_g::simulacion::{resumir_con, ConfiguracionSimulacion, EstadoSimulacion, ErrorSimulacion, MovimientoSimulado, Resumen, Simulador};
 use codigo_g::trayectoria::{ErrorTrayectoria, Interprete, TipoMovimiento, Tramo, MAX_REGISTROS_D};
 use motor::q64::{Caja3, Cuaternion, Punto3, Vector3, Q64};
 use motor::{Point2D, Rect};
@@ -405,11 +405,25 @@ pub struct VistaTrayectoria<'a> {
     area: Rect,
     /// Tabla de radios de compensación (D0, D1, …) para G41/G42.
     radios: [Q64; MAX_REGISTROS_D],
+    /// La vuelta de ejes con que se lee el programa (un canto escrito de costado se ve con la
+    /// cara arriba, sobre su bloque).
+    ejes: Option<Ejes>,
     /// F1: la ventana de zoom en curso.
     ventana: ZoomVentana,
 }
 
 impl<'a> VistaTrayectoria<'a> {
+    /// La vuelta de ejes del programa ([`Ejes`]; `None`: tal cual). Si cambia, se recalcula
+    /// todo.
+    pub fn fijar_ejes(&mut self, ejes: Option<Ejes>) {
+        if ejes != self.ejes {
+            self.ejes = ejes;
+            self.version = u64::MAX;
+            self.capa_valida = false;
+            self.progreso = None;
+        }
+    }
+
     /// La tabla de radios de compensación (D0, D1, …). Si cambia, se recalcula todo.
     pub fn fijar_radios(&mut self, radios: &[Q64]) {
         let mut nueva = [Q64::CERO; MAX_REGISTROS_D];
@@ -445,6 +459,7 @@ impl<'a> VistaTrayectoria<'a> {
             raton: Point2D::new(i32::MIN, i32::MIN),
             area: Rect::new(0, 0, 0, 0),
             radios: [Q64::CERO; MAX_REGISTROS_D],
+            ejes: None,
             ventana: ZoomVentana::default(),
         }
     }
@@ -484,7 +499,7 @@ impl<'a> VistaTrayectoria<'a> {
             return;
         }
         self.version = version;
-        match resumir_con_radios(texto, self.config, Punto3::ORIGEN, Q64::CERO, &self.radios) {
+        match resumir_con(texto, self.config, Punto3::ORIGEN, Q64::CERO, &self.radios, self.ejes) {
             Ok(r) => {
                 self.resumen = Some(r);
                 self.error = None;
@@ -615,7 +630,7 @@ impl<'a> VistaTrayectoria<'a> {
         s.clear(c.fondo);
         self.dibujar_grilla(&s, capa_area, c);
         // Programa completo, sin ejecutar.
-        let mut interprete = Interprete::nuevo(Punto3::ORIGEN, Q64::CERO).con_radios(&self.radios);
+        let mut interprete = Interprete::nuevo(Punto3::ORIGEN, Q64::CERO).con_radios(&self.radios).con_ejes(self.ejes);
         for l in Lineas::nuevo(texto) {
             let Ok(l) = l else { break };
             match interprete.procesar(&l) {
@@ -645,7 +660,7 @@ impl<'a> VistaTrayectoria<'a> {
         self.progreso = Simulador::nuevo(self.config).ok().map(|simulador| Progreso {
             pos: 0,
             numero: 0,
-            interprete: Interprete::nuevo(Punto3::ORIGEN, Q64::CERO).con_radios(&self.radios),
+            interprete: Interprete::nuevo(Punto3::ORIGEN, Q64::CERO).con_radios(&self.radios).con_ejes(self.ejes),
             simulador,
             actual: None,
             terminado: false,

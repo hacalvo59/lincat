@@ -505,6 +505,9 @@ pub struct App<'a> {
     pub ver_material: bool,
     /// El bloque de la vista lo puso el proceso (si no, se supone del recorrido).
     bloque_del_proceso: bool,
+    /// La vuelta de ejes del programa generado (un canto de costado se ve, se simula y se
+    /// informa con la cara arriba); `None` si el programa se abrió o se escribió a mano.
+    ejes_programa: Option<cam_biblioteca::gcode::Ejes>,
     dialogo: DialogoArchivo<'a>,
     /// El diálogo de archivos del catálogo: el tensor (abierto, dónde); su contenido es `dialogo`.
     vista_archivos: VistaArchivos,
@@ -712,6 +715,7 @@ impl<'a> App<'a> {
             sim: material::SimMaterial::nueva(m.material, m.material_color),
             ver_material: true,
             bloque_del_proceso: false,
+            ejes_programa: None,
             dialogo,
             vista_archivos: VistaArchivos::nuevo(),
             biblioteca: Biblioteca::de_fabrica(),
@@ -1945,6 +1949,9 @@ impl<'a> App<'a> {
             }
         };
         let radios = g.radios(&self.biblioteca, mascara).unwrap_or([Q64::CERO; cam_biblioteca::trayectoria::MAX_REGISTROS_D]);
+        let alcance = self.ficha_maquina().and_then(|m| m.alcanza(proceso.setup.cara.ejes()[2]));
+        let proceso = proceso.segun_maquina(alcance);
+        let ejes = proceso.ejes_de_vuelta();
         let biblioteca = &self.biblioteca;
         let decimales = self.config.corte.decimales;
         let corrimiento = proceso.desplazamiento();
@@ -1969,7 +1976,7 @@ impl<'a> App<'a> {
         let mut rc = tabla.as_ref().map(|t| RelieveCara { tabla: t, huella: huella_fresa, z });
         let en_v = &mut self.en_v;
         let (elementos, contornos, puntos) = (&mut self.dxf_elementos[..ne + desde_e + extra_e], &mut *self.dxf_contornos, &mut self.dxf_puntos[..np + desde + extra]);
-        self.previa.armar(huella, &radios, corrimiento, |salida| generar_proceso_con(elementos, contornos, puntos, &proceso, &biblioteca, decimales, rc.as_mut(), Some(en_v), salida).map(|_| ()));
+        self.previa.armar(huella, &radios, ejes, corrimiento, |salida| generar_proceso_con(elementos, contornos, puntos, &proceso, &biblioteca, decimales, rc.as_mut(), Some(en_v), salida).map(|_| ()));
         true
     }
 
@@ -2581,6 +2588,7 @@ impl<'a> App<'a> {
         let usa_elegidos = self.proceso.operaciones.iter().any(|o| o.capa.como_str().starts_with("#AGUJEROS "));
         let (ne, np) = if usa_elegidos { (self.dxf_n_elementos + self.dxf_n_elementos_op, self.dxf_n_puntos + self.dxf_n_puntos_op) } else { (self.dxf_n_elementos, self.dxf_n_puntos) };
         let proceso = self.proceso;
+        let proceso = self.proceso_segun_maquina(&proceso);
         // Las huellas del gestor, ANTES de generar: el generador reorienta los
         // contornos del dibujo (concordante) y después ya no es el del trabajo.
         let huellas: [u64; gestor::MAX_OPS] = match (&self.gestor, self.dxf_del_diseno) {
@@ -2676,6 +2684,7 @@ impl<'a> App<'a> {
             P3::new(d.x + m.largo, d.y + m.ancho, proceso.setup.sobreespesor.max(Q64::CERO)),
         ));
         self.bloque_del_proceso = true;
+        self.fijar_ejes_programa(proceso.ejes_de_vuelta());
         self.relieve_armado = fondo;
         self.sim.fijar_bloque(self.vista.material, false);
         self.fijar_pieza_simulada(&proceso);
@@ -2829,6 +2838,30 @@ impl<'a> App<'a> {
     fn olvidar_bloque(&mut self) {
         self.bloque_del_proceso = false;
         self.vista.material = None;
+        self.fijar_ejes_programa(None);
+    }
+
+    /// La vuelta de ejes del programa, para la vista, el simulador y el informe.
+    fn fijar_ejes_programa(&mut self, ejes: Option<cam_biblioteca::gcode::Ejes>) {
+        self.ejes_programa = ejes;
+        self.vista.fijar_ejes(ejes);
+        self.sim.fijar_ejes(ejes);
+    }
+
+    /// El proceso de la cara como lo hace la máquina del grupo ([`Proceso::segun_maquina`]):
+    /// de costado si llega con el cabezal o con una mecha horizontal, en la cara si la pone
+    /// arriba la mesa. Si la mecha horizontal no sirve (la cara tiene otros maquinados), lo dice.
+    fn proceso_segun_maquina(&mut self, proceso: &Proceso) -> Proceso {
+        use cam_biblioteca::maquina::Alcance;
+        let cara = proceso.setup.cara;
+        let alcance = self.ficha_maquina().and_then(|m| m.alcanza(cara.ejes()[2]));
+        let p = proceso.segun_maquina(alcance);
+        if let (true, Some(Alcance::Puesto(t)), cam_biblioteca::proceso::Llegada::DadaVuelta) = (cara.es_canto(), alcance, p.setup.llegada) {
+            let mut aviso: TextoFijo<200> = TextoFijo::vacio();
+            let _ = write!(aviso, "La mecha horizontal T{t} solo perfora y la cara {} tiene otros maquinados: va dando vuelta la pieza.", cara.nombre());
+            self.diseno.avisar_publico(aviso.como_str());
+        }
+        p
     }
 
     /// La pieza exacta del diseño, para marcar los cortes que le entran.
@@ -2901,7 +2934,7 @@ impl<'a> App<'a> {
         }
         self.verificar();
         let nombre = if self.tiene_archivo { nombre_de(self.archivo.como_bytes()) } else { "" };
-        informe::escribir_hoja(&mut self.hoja, nombre, self.editor.texto(), self.config.simulacion, &self.radios, &self.biblioteca, self.verificacion.as_ref());
+        informe::escribir_hoja(&mut self.hoja, nombre, self.editor.texto(), self.config.simulacion, &self.radios, self.ejes_programa, &self.biblioteca, self.verificacion.as_ref());
         self.ventana_informe.abrir(&self.hoja);
         self.modal = Modal::Informe;
     }

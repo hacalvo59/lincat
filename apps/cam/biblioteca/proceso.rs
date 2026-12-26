@@ -78,6 +78,23 @@ pub struct Setup {
     /// Lo que el material sobra arriba de la pieza (mm; 0 = la cara de arriba ya es la de
     /// la pieza). El bloque sube eso sobre z = 0 y el planeado lo saca.
     pub sobreespesor: Q64,
+    /// Cómo llega la máquina a la cara (lo pone [`Proceso::segun_maquina`] al generar, con la
+    /// ficha de la máquina; no se guarda con el proceso).
+    pub llegada: Llegada,
+}
+
+/// Cómo llega la máquina a la cara que se mecaniza ([`crate::maquina::Maquina::alcanza`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum Llegada {
+    /// Se da vuelta la pieza (o el cabezal lateral que se marca a mano, con `lateral`).
+    #[default]
+    DadaVuelta,
+    /// El cabezal se inclina hasta apuntar a la cara.
+    Cabezal,
+    /// La mecha horizontal de ese T (del bloque de perforado) apunta a la cara: solo perfora.
+    Puesto(u32),
+    /// La mesa se inclina hasta poner la cara arriba.
+    Mesa,
 }
 
 /// El origen de trabajo escrito («G55» o «55»): 1 = G54 … 6 = G59.
@@ -553,7 +570,7 @@ impl Default for Proceso {
     fn default() -> Self {
         Self {
             material: Material { nombre: Nombre::nuevo("MDF"), largo: Q64::de_entero(600), ancho: Q64::de_entero(400), espesor: Q64::de_entero(18) },
-            setup: Setup { origen: Origen::Esquina, cara: CaraMecanizado::Arriba, lateral: false, z_seguro: Q64::de_entero(5), sobrepasada: Q64::de_fraccion(1, 2), origen_trabajo: 1, sobreespesor: Q64::CERO },
+            setup: Setup { origen: Origen::Esquina, cara: CaraMecanizado::Arriba, lateral: false, z_seguro: Q64::de_entero(5), sobrepasada: Q64::de_fraccion(1, 2), origen_trabajo: 1, sobreespesor: Q64::CERO, llegada: Llegada::DadaVuelta },
             operaciones: ListaFija::nueva(),
             ciclos_fijos: false,
         }
@@ -769,6 +786,54 @@ impl Proceso {
     pub fn profundidad_punta(&self, op: &Operacion, herramienta: &Herramienta) -> Q64 {
         let punta = if op.tipo == TipoOperacion::Perforado && (op.profundidad == Profundidad::Pasante || op.perforado.comp_punta) { herramienta.longitud_punta() } else { Q64::CERO };
         self.profundidad(op) + punta
+    }
+
+    /// El proceso como lo hace una máquina que llega a la cara con `alcance` (la ficha de la
+    /// máquina lo dice: [`crate::maquina::Maquina::alcanza`]). Solo cambia un canto:
+    ///
+    /// - el cabezal que se inclina: de costado desde arriba (`lateral`), cualquier maquinado;
+    /// - la mecha horizontal de un puesto: de costado y con su T, si todo lo de la cara es
+    ///   perforado (si hay otra cosa, la mecha no sirve y queda como estaba: se da vuelta);
+    /// - la mesa que se inclina: escrito en la cara, como dada vuelta (la mesa la pone arriba);
+    /// - sin alcance: como estaba (se da vuelta, o el cabezal lateral marcado a mano).
+    pub fn segun_maquina(&self, alcance: Option<crate::maquina::Alcance>) -> Proceso {
+        use crate::maquina::Alcance;
+        let mut p = *self;
+        p.setup.llegada = Llegada::DadaVuelta;
+        if !self.setup.cara.es_canto() {
+            return p;
+        }
+        match alcance {
+            Some(Alcance::Cabezal) => {
+                p.setup.lateral = true;
+                p.setup.llegada = Llegada::Cabezal;
+            }
+            Some(Alcance::Puesto(t)) if self.operaciones.iter().filter(|o| o.activa).all(|o| o.tipo == TipoOperacion::Perforado) => {
+                p.setup.lateral = true;
+                p.setup.llegada = Llegada::Puesto(t);
+                for o in p.operaciones.iter_mut().filter(|o| o.activa) {
+                    o.herramienta = t;
+                }
+            }
+            Some(Alcance::Mesa) => {
+                p.setup.lateral = false;
+                p.setup.llegada = Llegada::Mesa;
+            }
+            _ => {}
+        }
+        p
+    }
+
+    /// La vuelta de ejes para leer el programa como si la cara estuviera arriba (la vista y el
+    /// simulador miran desde arriba): solo para un canto escrito de costado.
+    pub fn ejes_de_vuelta(&self) -> Option<crate::gcode::Ejes> {
+        if !(self.setup.lateral && self.setup.cara.es_canto()) {
+            return None;
+        }
+        let m = &self.material;
+        let t = self.setup.cara.trama_desde_arriba(self.setup.cara.medidas_mundo([m.largo, m.ancho, m.espesor]));
+        // máquina = s · cara + c  →  cara = s · máquina − s · c.
+        crate::gcode::Ejes::nueva(t.ejes.map(|(j, s, c)| (j, s, if s < 0 { c } else { -c })))
     }
 
     /// Desplazamiento del dibujo al cero de pieza.
@@ -988,9 +1053,18 @@ fn generar_trasladado(
         }
         w.comentario(core::str::from_utf8(&t[..k]).unwrap_or(""));
         if proceso.setup.cara != CaraMecanizado::Arriba {
+            // Cómo llega la máquina a la cara (antes decía «dada vuelta» también de costado).
+            let mut numero = [0u8; 48];
+            let como: [&str; 2] = match (proceso.setup.llegada, proceso.setup.lateral) {
+                (Llegada::Puesto(t), _) => [" - MECHA HORIZONTAL T", Q64::de_entero(t as i64).escribir_corto(0, &mut numero)],
+                (Llegada::Cabezal, _) => [" - EL CABEZAL SE INCLINA", ""],
+                (Llegada::Mesa, _) => [" - LA MESA LA PONE ARRIBA", ""],
+                (Llegada::DadaVuelta, true) => [" DE COSTADO DESDE ARRIBA", ""],
+                (Llegada::DadaVuelta, false) => [" ARRIBA - PIEZA DADA VUELTA", ""],
+            };
             let mut c = [0u8; 64];
             let mut k = 0;
-            for parte in ["CARA ", proceso.setup.cara.clave(), " ARRIBA - PIEZA DADA VUELTA"] {
+            for parte in ["CARA ", proceso.setup.cara.clave(), como[0], como[1]] {
                 let n = parte.len().min(64 - k);
                 c[k..k + n].copy_from_slice(&parte.as_bytes()[..n]);
                 k += n;

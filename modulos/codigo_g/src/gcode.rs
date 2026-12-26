@@ -75,6 +75,88 @@ impl LineaGcode {
         self.n += 1;
         Ok(())
     }
+
+    /// La misma línea leída en otros ejes (ver [`Ejes`]): las cotas X Y Z van al eje que les
+    /// toca con su signo (y su corrimiento si son absolutas), los centros I J K igual sin
+    /// corrimiento, la R del ciclo fijo (`en_ciclo`) como cota del eje de la herramienta, el plano
+    /// G17/G18/G19 al suyo, y si la vuelta es un espejo, G2 ↔ G3 y G41 ↔ G42. Lo demás no cambia.
+    pub fn en_ejes(&self, e: &Ejes, absoluto: bool, en_ciclo: bool) -> LineaGcode {
+        let mut l = *self;
+        let espejo = e.espejo();
+        let g = |v: i64| Q64::de_entero(v);
+        for p in l.palabras[..l.n as usize].iter_mut() {
+            match p.letra {
+                b'X' | b'Y' | b'Z' => {
+                    if let Some((i, signo, corrimiento)) = e.de_maquina(p.letra - b'X') {
+                        p.letra = b'X' + i;
+                        p.valor = signo * p.valor + if absoluto { corrimiento } else { Q64::CERO };
+                    }
+                }
+                b'I' | b'J' | b'K' => {
+                    if let Some((i, signo, _)) = e.de_maquina(p.letra - b'I') {
+                        p.letra = b'I' + i;
+                        p.valor = signo * p.valor;
+                    }
+                }
+                b'R' if en_ciclo => {
+                    let (_, signo, corrimiento) = e.ejes[2];
+                    p.valor = if signo < 0 { -p.valor } else { p.valor } + if absoluto { corrimiento } else { Q64::CERO };
+                }
+                b'G' => {
+                    let v = p.valor;
+                    let normal = if v == g(17) { Some(2) } else if v == g(18) { Some(1) } else if v == g(19) { Some(0) } else { None };
+                    if let Some((i, _, _)) = normal.and_then(|n| e.de_maquina(n)) {
+                        p.valor = g([19, 18, 17][i as usize]);
+                    } else if espejo {
+                        p.valor = match () {
+                            _ if v == g(2) => g(3),
+                            _ if v == g(3) => g(2),
+                            _ if v == g(41) => g(42),
+                            _ if v == g(42) => g(41),
+                            _ => v,
+                        };
+                    }
+                }
+                _ => {}
+            }
+        }
+        l
+    }
+}
+
+/// Una vuelta de ejes: cada eje de llegada (0 X, 1 Y, 2 Z) sale de un eje de la máquina, con su
+/// signo y su corrimiento (llegada = signo · máquina + corrimiento). Sirve para leer un programa
+/// escrito de costado (un canto con cabezal o con una mecha horizontal) como si la cara estuviera
+/// arriba: así lo recorren la vista y el simulador, que miran desde arriba. Los tres ejes de la
+/// máquina tienen que estar una vez cada uno ([`Ejes::nueva`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Ejes {
+    pub ejes: [(u8, i8, Q64); 3],
+}
+
+impl Ejes {
+    /// `None` si los ejes de la máquina no son X, Y y Z una vez cada uno, o un signo no es ±1.
+    pub fn nueva(ejes: [(u8, i8, Q64); 3]) -> Option<Ejes> {
+        let mut vistos = [false; 3];
+        for &(j, s, _) in &ejes {
+            if j > 2 || vistos[j as usize] || (s != 1 && s != -1) {
+                return None;
+            }
+            vistos[j as usize] = true;
+        }
+        Some(Ejes { ejes })
+    }
+
+    /// El eje de llegada que sale del eje `j` de la máquina, con su signo y su corrimiento.
+    fn de_maquina(&self, j: u8) -> Option<(u8, Q64, Q64)> {
+        self.ejes.iter().position(|e| e.0 == j).map(|i| (i as u8, Q64::de_entero(self.ejes[i].1 as i64), self.ejes[i].2))
+    }
+
+    /// ¿La Z de llegada mira al lado negativo de su eje? Entonces un giro horario visto desde la
+    /// máquina es antihorario visto desde la llegada.
+    pub const fn espejo(&self) -> bool {
+        self.ejes[2].1 < 0
+    }
 }
 
 /// Qué salió mal al leer una línea.

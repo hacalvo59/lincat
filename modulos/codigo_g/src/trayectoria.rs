@@ -15,7 +15,7 @@
 //! (compensación de radio, G87–G89, tiempo inverso) da un error claro en vez de
 //! ignorarse.
 
-use crate::gcode::{ErrorGcode, LineaGcode, Lineas, TipoErrorGcode};
+use crate::gcode::{Ejes, ErrorGcode, LineaGcode, Lineas, TipoErrorGcode};
 use core::fmt;
 use motor::q64::{Ancho, Caja3, Punto3, Vector3, Q64};
 
@@ -381,6 +381,8 @@ pub struct Interprete {
     /// G40 sin movimiento: la anulación se hace con el próximo movimiento.
     anular: bool,
     cola: [Movimiento; MAX_COLA],
+    /// La vuelta de ejes con que se lee el programa (ver [`Interprete::con_ejes`]).
+    ejes: Option<Ejes>,
     n_cola: usize,
     /// Dónde está de verdad el centro de la herramienta (con la compensación, no es la cota programada).
     herr: Punto3,
@@ -415,7 +417,15 @@ impl Interprete {
             cola: [Movimiento::VACIO; MAX_COLA],
             n_cola: 0,
             herr: Punto3::ORIGEN,
+            ejes: None,
         }
+    }
+
+    /// Lee el programa en otros ejes: uno escrito de costado (un canto con cabezal o con una
+    /// mecha horizontal) sale como si la cara estuviera arriba (ver [`Ejes`]). `None`: tal cual.
+    pub fn con_ejes(mut self, ejes: Option<Ejes>) -> Self {
+        self.ejes = ejes;
+        self
     }
 
     /// Con toda la tabla de radios (D0, D1, …).
@@ -447,6 +457,19 @@ impl Interprete {
 
     /// Procesa una línea. Devuelve el movimiento que produce, si produce uno.
     pub fn procesar(&mut self, linea: &LineaGcode) -> Result<Option<Movimiento>, ErrorTrayectoria> {
+        let traducida;
+        let linea = match self.ejes {
+            Some(e) => {
+                let g = |v: i64| linea.codigos(b'G').any(|c| c == Q64::de_entero(v));
+                let absoluto = if g(90) { true } else if g(91) { false } else { self.absoluto };
+                // La R es del ciclo fijo si la línea lo arranca, o si sigue uno sin cortarlo.
+                let arranca = [73, 74, 76, 81, 82, 83, 84, 85, 86, 87, 88, 89].into_iter().any(g);
+                let corta = [0, 1, 2, 3, 80].into_iter().any(g);
+                traducida = linea.en_ejes(&e, absoluto, arranca || (self.ciclo.is_some() && !corta));
+                &traducida
+            }
+            None => linea,
+        };
         let n = linea.numero_linea;
         let error = |tipo| ErrorTrayectoria { linea: n, tipo };
         use TipoErrorTrayectoria as E;
@@ -974,6 +997,44 @@ mod tests {
     }
     fn texto_error(e: ErrorTrayectoria) -> std::string::String {
         std::format!("{e}")
+    }
+
+    /// Los movimientos de `texto` leídos con la vuelta de ejes `e`.
+    fn movimientos_en(texto: &str, e: Option<Ejes>) -> Vec<Movimiento> {
+        let mut v = Vec::new();
+        let mut it = Interprete::nuevo(Punto3::ORIGEN, Q64::CERO).con_ejes(e);
+        for l in Lineas::nuevo(texto.as_bytes()) {
+            let l = l.unwrap();
+            if let Some(m) = it.procesar(&l).unwrap() {
+                v.push(m);
+            }
+            while let Some(m) = it.siguiente() {
+                v.push(m);
+            }
+        }
+        v
+    }
+
+    /// Un canto del frente escrito de costado (u → X, v → Z − 18, hondo → −Y, plano G18) se lee
+    /// con la vuelta como la cara arriba: los mismos movimientos, el arco y el ciclo fijo incluidos.
+    #[test]
+    fn de_costado_se_lee_como_la_cara_arriba() {
+        let arriba = "G21 G90 G17\nG0 X10 Y5 Z5\nG1 Z-2 F100\nG2 X20 Y5 I5 J0\nG98 G81 X30 Y5 Z-6 R1 F50\nX40 Y5\nG80\n";
+        let costado = "G21 G90 G18\nG0 X10 Z-13 Y-5\nG1 Y2 F100\nG3 X20 Z-13 I5 K0\nG98 G81 X30 Z-13 Y6 R-1 F50\nX40 Z-13\nG80\n";
+        let vuelta = Ejes::nueva([(0, 1, Q64::CERO), (2, 1, n(18)), (1, -1, Q64::CERO)]).unwrap();
+        assert!(vuelta.espejo());
+        let a = movimientos_en(arriba, None);
+        let c = movimientos_en(costado, Some(vuelta));
+        assert!(a.len() > 6, "{a:?}");
+        assert_eq!(a, c);
+        // Sin la vuelta, el costado se lee mal sin quejarse: el ciclo perfora a lo largo de Z
+        // (hasta Z-13) en vez de Y. Por eso la vista y el simulador la necesitan.
+        let sin = movimientos_en(costado, None);
+        assert_ne!(sin, a);
+        assert!(sin.iter().any(|m| m.tipo == TipoMovimiento::Lineal && cerca(m.tramo.fin().z, n(-13)) && cerca(m.tramo.fin().x, n(30))), "{sin:?}");
+        // Ejes repetidos o un signo raro: no hay vuelta.
+        assert_eq!(Ejes::nueva([(0, 1, Q64::CERO), (0, 1, Q64::CERO), (1, 1, Q64::CERO)]), None);
+        assert_eq!(Ejes::nueva([(0, 2, Q64::CERO), (2, 1, Q64::CERO), (1, 1, Q64::CERO)]), None);
     }
 
     #[test]

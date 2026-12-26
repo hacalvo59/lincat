@@ -523,6 +523,12 @@ impl<F: FnMut(&[u8])> Escritor<F> {
                 let (j, s, _) = t.ejes[(letra as u8 - b'I') as usize];
                 ((b'I' + j) as char, if s < 0 { -v } else { v })
             }
+            // La R solo la escriben los ciclos de perforado: el nivel de retorno, una cota sobre
+            // el eje de la herramienta (la Z de la figura).
+            (Some(t), 'R') => {
+                let (_, s, c) = t.ejes[2];
+                ('R', if s < 0 { -v } else { v } + c)
+            }
             _ => (letra, v),
         };
         let mut b = [0u8; 48];
