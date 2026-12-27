@@ -52,14 +52,14 @@ use motor::{Point2D, Rect};
 use rustgraph_render::Surface;
 use rustgraph_texto::{ancho_texto_con, Fuente};
 
-const TIPOS_UI: &[&str] = &["Fresa", "Broca", "Sierra", "Agregado", "Macho", "Mandrinador", "Avellanador", "Grabador"];
+const TIPOS_UI: &[&str] = &["Fresa", "Broca", "Sierra", "Agregado", "Macho", "Mandrinador", "Avellanador", "Grabador", "Escariador"];
 const PUNTAS_UI: &[&str] = &["Plana", "Esférica", "Cónica"];
 const LATERAL_UI: &[&str] = &["Sí", "No"];
 const ENTRADA_UI: &[&str] = &["Directa", "Rampa", "Helicoidal"];
 /// El material: «Sin decir» y después los de `MATERIALES`, en su orden.
 const MATERIAL_UI: &[&str] = &["Sin decir", "Metal duro", "HSS", "Cobalto", "Diamante", "Cerámica"];
 /// Las listas del filtro: la primera opción deja pasar todo; después, las de la ficha.
-const F_TIPO_UI: &[&str] = &["Todos los tipos", "Fresa", "Broca", "Sierra", "Agregado", "Macho", "Mandrinador", "Avellanador", "Grabador"];
+const F_TIPO_UI: &[&str] = &["Todos los tipos", "Fresa", "Broca", "Sierra", "Agregado", "Macho", "Mandrinador", "Avellanador", "Grabador", "Escariador"];
 const F_PUNTA_UI: &[&str] = &["Toda punta", "Plana", "Esférica", "Cónica"];
 const F_MATERIAL_UI: &[&str] = &["Todo material", "Metal duro", "HSS", "Cobalto", "Diamante", "Cerámica"];
 

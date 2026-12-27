@@ -14,6 +14,10 @@ pub enum TipoHerramienta {
     Mandrinador,
     Avellanador,
     Grabador,
+    /// Deja el agujero a la medida justa (H7): entra y sale al avance, sin cortar de costado.
+    /// El diámetro es el del agujero que deja; el agujero va abierto antes con una broca un
+    /// poco más chica.
+    Escariador,
     /// De torno, para cilindrar, refrentar y perfilar: una plaquita. El diámetro es el de su
     /// círculo inscripto; el radio de la punta va como punta esférica.
     Torno,
@@ -235,6 +239,16 @@ impl Herramienta {
 
     pub fn puede_mandrinar(&self) -> bool {
         self.tipo == TipoHerramienta::Mandrinador && self.corta_lateralmente() && self.entrada == Entrada::Directa
+    }
+
+    pub fn puede_escariar(&self) -> bool {
+        self.tipo == TipoHerramienta::Escariador && self.entrada == Entrada::Directa
+    }
+
+    /// ¿Perfora (entra derecho en el agujero)? La broca, el escariador, el mandrinador, el
+    /// avellanador y el macho: van en una operación de perforado.
+    pub const fn perfora(&self) -> bool {
+        matches!(self.tipo, TipoHerramienta::Broca | TipoHerramienta::Escariador | TipoHerramienta::Mandrinador | TipoHerramienta::Avellanador | TipoHerramienta::Macho)
     }
 
     pub fn puede_avellanar(&self) -> bool {

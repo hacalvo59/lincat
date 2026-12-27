@@ -1,6 +1,6 @@
 //! La hoja de los parámetros de corte del perforado: el ciclo, el picoteo y la espera (cada uno
-//! se escribe solo en los ciclos que lo usan), a dónde vuelve entre agujeros, el orden y la
-//! compensación de la punta.
+//! se escribe solo en los ciclos que lo usan), a dónde vuelve entre agujeros, el orden, la
+//! compensación de la punta y el chaflán de la boca (con el avellanador).
 
 use super::hoja::{casilla, chico, desplegable, etiqueta, linea, Hoja};
 use super::VentanaOperacion;
@@ -10,7 +10,7 @@ use rustgraph_interfaz::capas::Renglones;
 use rustgraph_logica::{Relaciones, TensorWidget};
 use motor::Rect;
 
-pub(super) const N: usize = 18;
+pub(super) const N: usize = 21;
 
 pub(super) mod fila {
     pub const CICLO_NOMBRE: u8 = 0;
@@ -31,9 +31,12 @@ pub(super) mod fila {
     pub const PUNTA: u8 = 15;
     pub const PUNTA_AYUDA: u8 = 16;
     pub const NOTA: u8 = 17;
+    pub const CHAFLAN_NOMBRE: u8 = 18;
+    pub const CHAFLAN: u8 = 19;
+    pub const CHAFLAN_AYUDA: u8 = 20;
 }
 
-pub(super) const CAMPOS_HOJA: [(usize, u8); 2] = [(9, fila::PICOTEO), (10, fila::ESPERA)];
+pub(super) const CAMPOS_HOJA: [(usize, u8); 3] = [(9, fila::PICOTEO), (10, fila::ESPERA), (55, fila::CHAFLAN)];
 
 const FUNCIONES: [&str; 4] = ["ciclo", "retorno", "orden", "comp_punta"];
 const CONDICIONES: [&str; 5] = ["picoteo", "sin_picoteo", "espera", "sin_espera", "roscado"];
@@ -43,6 +46,7 @@ const AYUDA_PICOTEO: &str = "por picotazo (0 = el paso Z de la herramienta)";
 const AYUDA_ESPERA: &str = "segundos, en el fondo de cada agujero";
 const AYUDA_PUNTA: &str = "suma el largo de la punta a la profundidad (los pasantes, siempre)";
 const NOTA: &str = "Roscado: el avance de bajada de la herramienta tiene que ser paso de la rosca × rpm.";
+const AYUDA_CHAFLAN: &str = "con el avellanador: la hondura sale de cada agujero (0 = sin chaflán)";
 
 static TABLA: Relaciones<N, 0> = {
     let mut r = Relaciones::nueva();
@@ -64,6 +68,9 @@ static TABLA: Relaciones<N, 0> = {
     assert!(casilla(&mut r, "comp_punta", "") == fila::PUNTA);
     assert!(etiqueta(&mut r, AYUDA_PUNTA, variante::TENUE, "") == fila::PUNTA_AYUDA);
     assert!(etiqueta(&mut r, NOTA, variante::TENUE, "roscado") == fila::NOTA);
+    assert!(etiqueta(&mut r, "Chaflán de la boca (mm)", variante::TENUE, "") == fila::CHAFLAN_NOMBRE);
+    assert!(linea(&mut r, "") == fila::CHAFLAN);
+    assert!(etiqueta(&mut r, AYUDA_CHAFLAN, variante::TENUE, "") == fila::CHAFLAN_AYUDA);
     r
 };
 
@@ -82,6 +89,7 @@ pub(super) fn lugares(v: &VentanaOperacion) -> [(u8, Rect); N] {
     let ciclo = v.rect_ciclo();
     let (pic, esp) = (v.rect_campo_texto(9), v.rect_campo_texto(10));
     let (ret, ord, punta) = (v.rect_retorno(), v.rect_orden(), v.rect_comp_punta());
+    let ch = v.rect_campo_texto(55);
     [
         (fila::CICLO_NOMBRE, chico(x, ciclo.y + 6, "Ciclo")),
         (fila::CICLO, ciclo),
@@ -100,7 +108,10 @@ pub(super) fn lugares(v: &VentanaOperacion) -> [(u8, Rect); N] {
         (fila::PUNTA_NOMBRE, chico(x, punta.y + 2, "Compensar la punta")),
         (fila::PUNTA, punta),
         (fila::PUNTA_AYUDA, chico(punta.right() as i32 + 10, punta.y + 2, AYUDA_PUNTA)),
-        (fila::NOTA, chico(x, punta.bottom() as i32 + 18, NOTA)),
+        (fila::NOTA, chico(x, ch.bottom() as i32 + 18, NOTA)),
+        (fila::CHAFLAN_NOMBRE, chico(x, ch.y + 6, "Chaflán de la boca (mm)")),
+        (fila::CHAFLAN, ch),
+        (fila::CHAFLAN_AYUDA, chico(ch.right() as i32 + 10, ch.y + 6, AYUDA_CHAFLAN)),
     ]
 }
 

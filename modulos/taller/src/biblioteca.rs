@@ -1014,7 +1014,7 @@ impl Filtro {
 }
 
 /// Nombres de los tipos, en el orden del enum (para selectores en la UI).
-pub const TIPOS: [(TipoHerramienta, &str); 12] = [
+pub const TIPOS: [(TipoHerramienta, &str); 13] = [
     (TipoHerramienta::Fresa, "fresa"),
     (TipoHerramienta::Broca, "broca"),
     (TipoHerramienta::Sierra, "sierra"),
@@ -1023,6 +1023,7 @@ pub const TIPOS: [(TipoHerramienta, &str); 12] = [
     (TipoHerramienta::Mandrinador, "mandrinador"),
     (TipoHerramienta::Avellanador, "avellanador"),
     (TipoHerramienta::Grabador, "grabador"),
+    (TipoHerramienta::Escariador, "escariador"),
     (TipoHerramienta::Torno, "torno"),
     (TipoHerramienta::Cuchilla, "cuchilla"),
     (TipoHerramienta::Interior, "interior"),

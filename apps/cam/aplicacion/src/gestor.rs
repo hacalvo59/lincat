@@ -20,7 +20,7 @@ use core::fmt::Write;
 use cam_biblioteca::biblioteca::Biblioteca;
 use cam_biblioteca::contorno::{Elemento, Figura};
 use cam_biblioteca::generador::Sentido;
-use cam_biblioteca::herramienta::{CorteLateral, TipoHerramienta};
+use cam_biblioteca::herramienta::CorteLateral;
 use cam_biblioteca::lista::ListaFija;
 use cam_biblioteca::nombre::Nombre;
 use cam_biblioteca::sujecion::{Sujecion, TipoSujecion};
@@ -819,6 +819,11 @@ impl GrupoMaquina {
             h.u64(f.ciclo as u64 | (f.orden as u64) << 8 | (f.retorno_r as u64) << 16 | (f.comp_punta as u64) << 17 | (self.archivos.ciclos_fijos as u64) << 18);
             h.q64(f.picoteo);
             h.q64(f.espera);
+            // El chaflán de la boca, solo si lo hay (las huellas de antes siguen valiendo).
+            if f.chaflan != Q64::CERO {
+                h.u64(0x6368_6166);
+                h.q64(f.chaflan);
+            }
         }
         h.0
     }
@@ -944,7 +949,7 @@ impl GrupoMaquina {
 fn herramienta_sirve(b: &Biblioteca, t: u32, tipo: TipoOperacion) -> bool {
     let Some(f) = b.buscar(t) else { return false };
     match tipo {
-        TipoOperacion::Perforado => f.herramienta.tipo == TipoHerramienta::Broca,
+        TipoOperacion::Perforado => f.herramienta.perfora(),
         TipoOperacion::Grabado => true,
         _ => f.herramienta.corte_lateral == CorteLateral::Si,
     }
@@ -955,7 +960,8 @@ fn herramienta_sirve(b: &Biblioteca, t: u32, tipo: TipoOperacion) -> bool {
 /// broca perfora sus agujeros).
 pub fn propuesta_de(f: &FuenteMaquinado, b: &Biblioteca) -> Fuente {
     let fresa = |t: u32| b.buscar(t).is_some_and(|x| x.herramienta.corte_lateral == CorteLateral::Si);
-    let broca = |t: u32| b.buscar(t).is_some_and(|x| x.herramienta.tipo == TipoHerramienta::Broca);
+    // Lo que perfora (la broca, el escariador, el mandrinador, el avellanador, el macho).
+    let broca = |t: u32| b.buscar(t).is_some_and(|x| x.herramienta.perfora());
     let auto = b.activa.filter(|&t| fresa(t)).or_else(|| b.iter().map(|x| x.numero_t).find(|&t| fresa(t))).unwrap_or(1);
     let (mut tipo, profundidad) = match f.mecanizado {
         Mecanizado::Exterior => (TipoOperacion::ContornoExterior, Profundidad::Pasante),
@@ -1169,6 +1175,9 @@ impl GrupoMaquina {
                 linea(format_args!("perforado.retorno = {}", if f.retorno_r { "r" } else { "inicial" }));
                 linea(format_args!("perforado.orden = {}", f.orden.clave()));
                 linea(format_args!("perforado.comp_punta = {}", si(f.comp_punta)));
+                if f.chaflan != Q64::CERO {
+                    linea(format_args!("perforado.chaflan = {}", q(f.chaflan).como_str()));
+                }
             }
             if o.tipo_manual {
                 linea(format_args!("tipo_manual = si"));
@@ -1415,6 +1424,7 @@ impl GrupoMaquina {
                 }
                 "perforado.orden" => o.op.perforado.orden = ORDENES.iter().copied().find(|c| c.clave() == valor).ok_or(error("orden de los puntos desconocido"))?,
                 "perforado.comp_punta" => o.op.perforado.comp_punta = sino(valor)?,
+                "perforado.chaflan" => o.op.perforado.chaflan = medida(valor)?.max(Q64::CERO),
                 "contorno.entrada" | "contorno.salida" => {
                     let mut partes = valor.split_whitespace();
                     let mut sig = || partes.next().ok_or(error("entrada o salida: largo, perpendicular, radio y barrido"));
@@ -1827,7 +1837,7 @@ mod tests {
         {
             let o = g.op_mut(0).unwrap();
             o.op.tipo = TipoOperacion::Perforado;
-            o.op.perforado = Perforado { ciclo: cam_biblioteca::proceso::CicloPerforado::Roscado, picoteo: Q64::UNO, espera: Q64::MEDIO, retorno_r: true, orden: cam_biblioteca::proceso::OrdenPuntos::ZigzagY, comp_punta: true };
+            o.op.perforado = Perforado { ciclo: cam_biblioteca::proceso::CicloPerforado::Roscado, picoteo: Q64::UNO, espera: Q64::MEDIO, retorno_r: true, orden: cam_biblioteca::proceso::OrdenPuntos::ZigzagY, comp_punta: true, chaflan: Q64::de_fraccion(3, 4) };
         }
         g.herramientas.programa = 4321;
         g.stock.origen = Origen::Centro;

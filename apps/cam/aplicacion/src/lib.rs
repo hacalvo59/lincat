@@ -2128,7 +2128,8 @@ impl<'a> App<'a> {
         let biblioteca = &self.biblioteca;
         let fresa = |t: u32| biblioteca.buscar(t).is_some_and(|f| f.herramienta.corte_lateral == cam_biblioteca::herramienta::CorteLateral::Si);
         let herramienta = biblioteca.activa.filter(|&t| fresa(t)).or_else(|| biblioteca.iter().map(|f| f.numero_t).find(|&t| fresa(t))).unwrap_or(1);
-        let broca = |t: u32| biblioteca.buscar(t).is_some_and(|f| f.herramienta.tipo == cam_biblioteca::herramienta::TipoHerramienta::Broca);
+        // Lo que perfora (la broca, el escariador, el mandrinador, el avellanador, el macho).
+        let broca = |t: u32| biblioteca.buscar(t).is_some_and(|f| f.herramienta.perfora());
         for (g, (nombre, m)) in plan.grupos[..plan.n].iter().enumerate() {
             let (mut tipo, prof) = match *m {
                 diseno::Mecanizado::Exterior => (TipoOperacion::ContornoExterior, Profundidad::Pasante),
@@ -2761,7 +2762,13 @@ impl<'a> App<'a> {
                     let _ = write!(t, " OJO: en {} {} la entrada o la salida chocaban con la pieza: va sin ellas.", rs.sin_entrada, plural(rs.sin_entrada, "contorno", "contornos"));
                 }
                 if rs.diametro_distinto > 0 {
-                    let _ = write!(t, " OJO: {} {} no {} del diámetro de la broca: el agujero sale del tamaño de la broca.", rs.diametro_distinto, plural(rs.diametro_distinto, "círculo", "círculos"), plural(rs.diametro_distinto, "es", "son"));
+                    let _ = write!(t, " OJO: {} {} no {} del diámetro de la herramienta que los perfora: el agujero sale del tamaño de la herramienta.", rs.diametro_distinto, plural(rs.diametro_distinto, "círculo", "círculos"), plural(rs.diametro_distinto, "es", "son"));
+                }
+                if rs.broca_grande > 0 {
+                    let _ = write!(t, " OJO: en {} {} la broca es igual o más grande que el agujero que termina el escariador o el mandrinador: no le deja nada que cortar.", rs.broca_grande, plural(rs.broca_grande, "círculo", "círculos"));
+                }
+                if rs.chaflanes > 0 {
+                    let _ = write!(t, " El avellanador hace el chaflán de la boca en {} {} de agujero.", rs.chaflanes, plural(rs.chaflanes, "medida", "medidas"));
                 }
                 let grupo = proceso.material.grupo;
                 if let Some(tn) = rs.sin_datos_material {
@@ -2794,7 +2801,7 @@ impl<'a> App<'a> {
                 if guardado.is_err() {
                     t.agregar(" (No se pudo guardar el .proceso junto al dibujo.)");
                 }
-                let avisos = rs.sin_puentes + rs.sin_alcanzar + rs.diametro_distinto + rs.sin_entrada + rs.n_sin_datos_material > 0;
+                let avisos = rs.sin_puentes + rs.sin_alcanzar + rs.diametro_distinto + rs.broca_grande + rs.sin_entrada + rs.n_sin_datos_material > 0;
                 self.mensaje(if avisos { "G-code generado, con avisos" } else { "G-code generado" }, t.como_str(), avisos);
                 true
             }

@@ -166,7 +166,17 @@ fn pagina_de_perforado() {
     assert!(v.aplica(Pagina::Corte), "en el perforado, Corte tiene el ciclo");
     let t = v.rect_pagina(indice_de(Pagina::Corte)).centro();
     clic(&mut v, t);
-    assert_eq!(v.campos_de(Pagina::Corte), [9, 10]);
+    assert_eq!(v.campos_de(Pagina::Corte), [9, 10, 55]);
+    // El chaflán de la boca: se escribe siempre; vacío = 0, negativo no.
+    assert!(v.editable(55));
+    v.poner(55, "-1");
+    assert!(!v.aplicar() && v.error().contains("Chaflán"));
+    v.poner(55, "0,5");
+    assert!(v.aplicar(), "{}", v.error());
+    assert_eq!(v.op().op.perforado.chaflan, Q64::de_fraccion(1, 2));
+    v.poner(55, "");
+    assert!(v.aplicar(), "{}", v.error());
+    assert_eq!(v.op().op.perforado.chaflan, Q64::CERO);
     // Picoteo (de fábrica): el picoteo se escribe, la espera no aplica.
     assert!(v.editable(9) && !v.editable(10));
     let c = v.rect_campo_texto(10).centro();

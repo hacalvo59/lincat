@@ -987,6 +987,26 @@ pub struct ResumenProceso {
     pub rampas_en_metal: u32,
     /// En el metal: cajeras «según el material» que van por vueltas de la figura (dinámico).
     pub cajeras_por_vueltas: u32,
+    /// Círculos que abre una broca igual o más grande que el escariador (o el mandrinador) que
+    /// los termina después: no le deja nada que cortar.
+    pub broca_grande: u32,
+    /// Medidas de agujero que llevan chaflán en la boca (una por diámetro distinto).
+    pub chaflanes: u32,
+}
+
+/// El ciclo de perforado según la herramienta: los de taladrar (G81, G83, G73) cambian para el
+/// escariador (G85: entra y sale al avance, deja la pared lisa), el mandrinador (G86: para el
+/// husillo y sale en rápido) y el avellanador (G81: una bajada, sin picoteo). El macho, el
+/// roscado. Lo que se eligió que no es de taladrar (G82, G84, G85, G86) queda.
+pub fn ciclo_para(ciclo: CicloPerforado, tipo: TipoHerramienta) -> CicloPerforado {
+    let de_taladrar = matches!(ciclo, CicloPerforado::Taladrado | CicloPerforado::Picoteo | CicloPerforado::Rompevirutas);
+    match tipo {
+        TipoHerramienta::Escariador if de_taladrar => CicloPerforado::Mandrinado,
+        TipoHerramienta::Mandrinador if de_taladrar => CicloPerforado::MandrinadoParada,
+        TipoHerramienta::Avellanador if de_taladrar => CicloPerforado::Taladrado,
+        TipoHerramienta::Macho if de_taladrar => CicloPerforado::Roscado,
+        _ => ciclo,
+    }
 }
 
 /// Las operaciones que bajan al material fresando (y en el metal, en rampa): los contornos, las
@@ -1432,30 +1452,100 @@ fn generar_trasladado(
             let (a, b) = (d, Punto2::new(d.x + m.largo, d.y + m.ancho));
             r.contornos += crate::generador::planear(a, b, &p, &op.planeado, &mut w).map_err(err)?;
         } else if op.tipo == TipoOperacion::Perforado {
-            // Centros de los círculos y puntos de la capa, de a tandas (el orden
-            // pedido se aplica dentro de cada tanda).
-            let mut tanda = [Punto2::ORIGEN; TANDA_AGUJEROS];
-            let mut nt = 0;
-            // El agujero sale del diámetro de la broca: avisar si el círculo dibujado es otro.
+            let h = &f.herramienta;
+            // El ciclo según la herramienta: los de taladrar (G81, G83, G73) no son para el
+            // escariador (G85: entra y sale al avance), el mandrinador (G86) ni el avellanador
+            // (G81, sin picoteo). Los otros, como se eligieron.
+            let perforado = Perforado { ciclo: ciclo_para(op.perforado.ciclo, h.tipo), ..op.perforado };
+            // El chaflán de la boca: con el avellanador, la profundidad de cada círculo sale de su
+            // radio (la boca queda del diámetro del agujero más dos chaflanes).
+            let chaflan = if op.perforado.chaflan > Q64::CERO {
+                if h.tipo != TipoHerramienta::Avellanador {
+                    return Err(ErrorProceso::Operacion { operacion: i, error: ErrorGenerar::Parametro("el chaflán de la boca va con un avellanador") });
+                }
+                let Some(tan) = h.tan_medio_angulo_punta().filter(|t| *t > Q64::CERO) else {
+                    return Err(ErrorProceso::Operacion { operacion: i, error: ErrorGenerar::Parametro("el avellanador necesita el ángulo de su punta") });
+                };
+                Some((op.perforado.chaflan, tan))
+            } else {
+                None
+            };
+            // El aviso del diámetro: la broca, el escariador y el mandrinador dejan su diámetro;
+            // una broca que abre un agujero que después termina el escariador (o el mandrinador)
+            // en la misma capa deja chico a propósito (se avisa solo si no deja nada que cortar).
+            let termina_despues = proceso.operaciones.iter().skip(i + 1).filter(|o| o.activa && o.tipo == TipoOperacion::Perforado && misma_capa(&o.capa, &op.capa)).filter_map(|o| biblioteca.buscar(o.herramienta)).find(|o| matches!(o.herramienta.tipo, TipoHerramienta::Escariador | TipoHerramienta::Mandrinador)).map(|o| o.herramienta.diametro);
             let tolerancia = Q64::de_fraccion(1, 100);
-            r.diametro_distinto += elementos[..k]
-                .iter()
-                .filter(|e| matches!(e.figura, Figura::Arco { r, .. } if (r + r - p.diametro).abs() > tolerancia))
-                .count() as u32;
-            let centros = elementos[..k].iter().filter_map(|e| if let Figura::Arco { c, .. } = e.figura { Some(c) } else { None });
-            let sueltos = puntos.iter().filter(|q| capa_ok(&q.capa)).map(|q| q.p);
-            for q in centros.chain(sueltos) {
-                tanda[nt] = q;
-                nt += 1;
-                if nt == tanda.len() {
-                    crate::perforado::ordenar(&mut tanda[..nt], op.perforado.orden, p.diametro.max(Q64::de_fraccion(1, 10))).map_err(err)?;
-                    r.agujeros += crate::perforado::perforar(&tanda[..nt], &p, &op.perforado, proceso.ciclos_fijos, &mut w).map_err(err)?;
-                    nt = 0;
+            for e in elementos[..k].iter() {
+                let Figura::Arco { r: radio, .. } = e.figura else { continue };
+                let agujero = radio + radio;
+                match (h.tipo, termina_despues) {
+                    (TipoHerramienta::Broca, Some(_)) => r.broca_grande += (p.diametro >= agujero - tolerancia) as u32,
+                    (TipoHerramienta::Broca | TipoHerramienta::Escariador | TipoHerramienta::Mandrinador, _) => r.diametro_distinto += ((agujero - p.diametro).abs() > tolerancia) as u32,
+                    _ => {}
                 }
             }
-            if nt > 0 {
-                crate::perforado::ordenar(&mut tanda[..nt], op.perforado.orden, p.diametro.max(Q64::de_fraccion(1, 10))).map_err(err)?;
-                r.agujeros += crate::perforado::perforar(&tanda[..nt], &p, &op.perforado, proceso.ciclos_fijos, &mut w).map_err(err)?;
+            // Centros de los círculos y puntos de la capa, de a tandas (el orden pedido se aplica
+            // dentro de cada tanda). Con chaflán, cada radio va con su profundidad.
+            let mut tanda = [Punto2::ORIGEN; TANDA_AGUJEROS];
+            let tirar = |puntos: &mut [Punto2], p: &ParametrosCorte, w: &mut _| -> Result<u32, ErrorProceso> {
+                crate::perforado::ordenar(puntos, perforado.orden, p.diametro.max(Q64::de_fraccion(1, 10))).map_err(err)?;
+                crate::perforado::perforar(puntos, p, &perforado, proceso.ciclos_fijos, w).map_err(err)
+            };
+            let circulos = || elementos[..k].iter().filter_map(|e| if let Figura::Arco { c, r: radio, .. } = e.figura { Some((c, radio)) } else { None });
+            let sueltos = puntos.iter().filter(|q| capa_ok(&q.capa)).map(|q| q.p);
+            match chaflan {
+                None => {
+                    let mut nt = 0;
+                    for q in circulos().map(|(c, _)| c).chain(sueltos) {
+                        tanda[nt] = q;
+                        nt += 1;
+                        if nt == tanda.len() {
+                            r.agujeros += tirar(&mut tanda[..nt], &p, &mut w)?;
+                            nt = 0;
+                        }
+                    }
+                    if nt > 0 {
+                        r.agujeros += tirar(&mut tanda[..nt], &p, &mut w)?;
+                    }
+                }
+                Some((ancho, tan)) => {
+                    // Cada radio distinto (en el orden en que aparece), con su profundidad.
+                    for (j, (_, radio)) in circulos().enumerate() {
+                        if circulos().take(j).any(|(_, otro)| (otro - radio).abs() <= tolerancia) {
+                            continue;
+                        }
+                        if radio + ancho > h.diametro.mul(Q64::MEDIO) {
+                            return Err(ErrorProceso::Operacion { operacion: i, error: ErrorGenerar::Parametro("el avellanador es chico para ese chaflán: la boca queda más ancha que él") });
+                        }
+                        let con_chaflan = ParametrosCorte { profundidad: (radio + ancho) / tan, ..p };
+                        let mut nt = 0;
+                        for (c, _) in circulos().filter(|(_, otro)| (*otro - radio).abs() <= tolerancia) {
+                            tanda[nt] = c;
+                            nt += 1;
+                            if nt == tanda.len() {
+                                r.agujeros += tirar(&mut tanda[..nt], &con_chaflan, &mut w)?;
+                                nt = 0;
+                            }
+                        }
+                        if nt > 0 {
+                            r.agujeros += tirar(&mut tanda[..nt], &con_chaflan, &mut w)?;
+                        }
+                        r.chaflanes += 1;
+                    }
+                    // Los puntos sueltos no tienen diámetro: van a la profundidad de la operación.
+                    let mut nt = 0;
+                    for q in sueltos {
+                        tanda[nt] = q;
+                        nt += 1;
+                        if nt == tanda.len() {
+                            r.agujeros += tirar(&mut tanda[..nt], &p, &mut w)?;
+                            nt = 0;
+                        }
+                    }
+                    if nt > 0 {
+                        r.agujeros += tirar(&mut tanda[..nt], &p, &mut w)?;
+                    }
+                }
             }
         } else if let (Some(pf), true) = (op.contorno.perfil, matches!(op.tipo, TipoOperacion::ContornoExterior | TipoOperacion::ContornoInterior)) {
             // Redondeo o chaflán: una vuelta por la figura; la forma es la de la fresa. Con
@@ -1771,6 +1861,7 @@ impl Proceso {
                         "contorno.esquinas" => o.contorno.esquinas = crate::generador::ESQUINAS.iter().copied().find(|e| e.clave() == v).ok_or(inval)?,
                         "contorno.compensacion" => o.contorno.compensacion = crate::generador::TIPOS_COMPENSACION.iter().copied().find(|c| c.clave() == v).ok_or(inval)?,
                         "orden" => o.perforado.orden = ORDENES.iter().copied().find(|c| c.clave() == v).ok_or(inval)?,
+                        "chaflan_boca" => o.perforado.chaflan = dec()?.max(Q64::CERO),
                         "comp_punta" => {
                             o.perforado.comp_punta = match v {
                                 "si" | "sí" => true,
@@ -2083,6 +2174,10 @@ impl Proceso {
                 if f.comp_punta {
                     linea(&["comp_punta = si"]);
                 }
+                if f.chaflan != d.chaflan {
+                    let n = q(f.chaflan, &mut t);
+                    linea(&["chaflan_boca = ", core::str::from_utf8(&t[..n]).unwrap_or("0")]);
+                }
             }
         }
     }
@@ -2310,7 +2405,7 @@ mod tests {
         pr.ciclos_fijos = true;
         let i = pr.operaciones.iter().position(|o| o.tipo == TipoOperacion::Perforado).unwrap();
         let op = pr.operacion_mut(i).unwrap();
-        op.perforado = Perforado { ciclo: CicloPerforado::Espera, picoteo: Q64::UNO, espera: Q64::MEDIO, retorno_r: true, orden: OrdenPuntos::ZigzagX, comp_punta: true };
+        op.perforado = Perforado { ciclo: CicloPerforado::Espera, picoteo: Q64::UNO, espera: Q64::MEDIO, retorno_r: true, orden: OrdenPuntos::ZigzagX, comp_punta: true, chaflan: Q64::CERO };
         op.profundidad = Profundidad::Fija(Q64::de_entero(3));
         // El archivo guarda todo y lo devuelve igual.
         let mut t = String::new();
@@ -2539,6 +2634,94 @@ mod tests {
         assert_eq!(Proceso::leer(t.as_bytes()).unwrap(), pr);
         pr.operacion_mut(0).unwrap().planeado.paso = Q64::de_entero(7);
         assert!(matches!(generar_con(&pr, &b, &[], &mut []), Err(ErrorProceso::Operacion { error: ErrorGenerar::Parametro(m), .. }) if m.contains("diámetro")));
+    }
+
+    #[test]
+    fn el_agujero_de_precision_broca_chaflan_y_escariador() {
+        use crate::biblioteca::{DatosCorte, Ficha};
+        use crate::herramienta::{Entrada, TipoPunta};
+        // Dos agujeros Ø10 H7 y uno Ø6, en la capa H7.
+        let dxf = "  0\nSECTION\n  2\nENTITIES\n\
+              0\nCIRCLE\n  8\nH7\n 10\n20\n 20\n20\n 40\n5\n\
+              0\nCIRCLE\n  8\nH7\n 10\n60\n 20\n20\n 40\n5\n\
+              0\nCIRCLE\n  8\nH7\n 10\n40\n 20\n40\n 40\n3\n\
+              0\nENDSEC\n  0\nEOF\n";
+        let (mut e, mut pts) = (Vec::new(), Vec::new());
+        leer(dxf.as_bytes(), |i| match i {
+            ItemDxf::Figura(f) => e.push(f),
+            ItemDxf::Punto { p: q, capa, .. } => pts.push(PuntoCapa { p: q, capa }),
+        })
+        .unwrap();
+        // Las herramientas del agujero: no son de fábrica, las pone el taller.
+        let mut b = Biblioteca::de_fabrica();
+        let q = Q64::de_entero;
+        let broca = Herramienta::nueva("Broca 9,8", TipoHerramienta::Broca, Q64::de_fraccion(98, 10), q(60), TipoPunta::Pasante { angulo: q(118), longitud: Q64::de_fraccion(29, 10) }, CorteLateral::No, Entrada::Directa);
+        let avellanador = Herramienta::nueva("Avellanador 90° 16", TipoHerramienta::Avellanador, q(16), q(10), TipoPunta::Pasante { angulo: q(90), longitud: q(8) }, CorteLateral::No, Entrada::Directa);
+        let escariador = Herramienta::nueva("Escariador 10 H7", TipoHerramienta::Escariador, q(10), q(40), TipoPunta::Plana, CorteLateral::No, Entrada::Directa);
+        assert!(escariador.puede_escariar() && escariador.perfora() && avellanador.perfora());
+        for (t, h, rpm) in [(10, broca, 800), (11, avellanador, 600), (12, escariador, 200)] {
+            b.agregar(Ficha { corte: DatosCorte { avance_z: q(60), rpm, ..DatosCorte::default() }, ..Ficha::nueva(t, h) }).unwrap();
+        }
+        let op = |t: u32, prof: i64| {
+            let mut o = Operacion::nueva(TipoOperacion::Perforado, Nombre::nuevo("H7"), t);
+            o.profundidad = Profundidad::Fija(q(prof));
+            o
+        };
+        let mut pr = Proceso::default();
+        pr.ciclos_fijos = true;
+        pr.operaciones.agregar(op(10, 15)).unwrap();
+        let mut chaflan = op(11, 1);
+        chaflan.perforado.chaflan = Q64::de_fraccion(1, 2);
+        pr.operaciones.agregar(chaflan).unwrap();
+        pr.operaciones.agregar(op(12, 12)).unwrap();
+        let (g, r) = generar_con(&pr, &b, &e, &mut pts).unwrap();
+        // La broca de 9,8 no avisa: después el escariador deja el Ø10. Sí avisa el Ø6, que el
+        // escariador de 10 no termina bien (no es su medida).
+        assert_eq!((r.broca_grande, r.diametro_distinto), (1, 1), "{r:?}\n{g}");
+        // El avellanador: sin picoteo (G81) y cada medida a su hondura, 45°: Ø10 → 5 + 0,5;
+        // Ø6 → 3 + 0,5.
+        let desde = g.find("(T11").unwrap();
+        let hasta = g.find("(T12").unwrap();
+        let av = &g[desde..hasta];
+        assert!(av.contains("G81 Z-5.5 ") && av.contains("G81 Z-3.5 ") && !av.contains("G83"), "{av}");
+        assert_eq!(r.chaflanes, 2);
+        // El escariador: G85 (entra y sale al avance), aunque el ciclo de la operación sea el de
+        // fábrica (el picoteo).
+        let esc = &g[hasta..];
+        assert!(esc.contains("G85 Z-12 ") && !esc.contains("G83"), "{esc}");
+        // La broca, con su picoteo de siempre.
+        assert!(g[..desde].contains("G83 "), "{}", &g[..desde]);
+        // Sin el escariador, la broca de 9,8 en el Ø10 avisa (el agujero sale del tamaño de la broca).
+        let mut solo = pr;
+        solo.quitar_operacion(2);
+        let (_, r) = generar_con(&solo, &b, &e, &mut pts).unwrap();
+        assert_eq!((r.broca_grande, r.diametro_distinto), (0, 3), "{r:?}");
+        // Una broca de 10 antes del escariador de 10: no le deja nada que cortar.
+        let mut grande = pr;
+        grande.operacion_mut(0).unwrap().herramienta = 10;
+        let mut b10 = b.clone();
+        let mut f = *b10.buscar(10).unwrap();
+        f.herramienta.diametro = q(10);
+        b10.reemplazar(10, f).unwrap();
+        let (_, r) = generar_con(&grande, &b10, &e, &mut pts).unwrap();
+        assert_eq!(r.broca_grande, 3, "los dos Ø10 y el Ø6: {r:?}");
+        // El chaflán va con el avellanador, y el avellanador tiene que ser más ancho que la boca.
+        let mut mal = pr;
+        mal.operacion_mut(0).unwrap().perforado.chaflan = Q64::UNO;
+        assert!(matches!(generar_con(&mal, &b, &e, &mut pts), Err(ErrorProceso::Operacion { error: ErrorGenerar::Parametro(m), .. }) if m.contains("avellanador")));
+        let mut ancho = pr;
+        ancho.operacion_mut(1).unwrap().perforado.chaflan = q(4);
+        assert!(matches!(generar_con(&ancho, &b, &e, &mut pts), Err(ErrorProceso::Operacion { error: ErrorGenerar::Parametro(m), .. }) if m.contains("chico")));
+        // El archivo guarda el chaflán de la boca.
+        let mut s = Vec::new();
+        pr.escribir(|l| s.extend_from_slice(l));
+        assert!(String::from_utf8(s.clone()).unwrap().contains("chaflan_boca = 0.5\n"));
+        assert_eq!(Proceso::leer(&s).unwrap(), pr);
+        // El ciclo según la herramienta: lo elegido que no es de taladrar queda.
+        assert_eq!(ciclo_para(CicloPerforado::Espera, TipoHerramienta::Escariador), CicloPerforado::Espera);
+        assert_eq!(ciclo_para(CicloPerforado::Picoteo, TipoHerramienta::Mandrinador), CicloPerforado::MandrinadoParada);
+        assert_eq!(ciclo_para(CicloPerforado::Picoteo, TipoHerramienta::Macho), CicloPerforado::Roscado);
+        assert_eq!(ciclo_para(CicloPerforado::Picoteo, TipoHerramienta::Broca), CicloPerforado::Picoteo);
     }
 
     #[test]

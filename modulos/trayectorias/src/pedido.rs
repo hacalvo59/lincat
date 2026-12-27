@@ -107,10 +107,13 @@ pub struct Perforado {
     /// Suma el largo de la punta también en las profundidades fijas (en los
     /// pasantes se suma siempre).
     pub comp_punta: bool,
+    /// Con el avellanador: el chaflán de la boca de cada agujero (mm; 0 = sin chaflán, a la
+    /// profundidad de la operación). La profundidad sale del diámetro de cada círculo.
+    pub chaflan: Q64,
 }
 
 impl Perforado {
-    pub const DE_FABRICA: Perforado = Perforado { ciclo: CicloPerforado::Picoteo, picoteo: Q64::CERO, espera: Q64::CERO, retorno_r: false, orden: OrdenPuntos::Dibujo, comp_punta: false };
+    pub const DE_FABRICA: Perforado = Perforado { ciclo: CicloPerforado::Picoteo, picoteo: Q64::CERO, espera: Q64::CERO, retorno_r: false, orden: OrdenPuntos::Dibujo, comp_punta: false, chaflan: Q64::CERO };
 }
 
 /// Parámetros de un planeado.

@@ -553,6 +553,7 @@ impl<'a> VentanaOperacion<'a> {
         self.poner(28, q(ch.punta).como_str());
         self.poner(9, q(o.op.perforado.picoteo).como_str());
         self.poner(10, q(o.op.perforado.espera).como_str());
+        self.poner(55, q(o.op.perforado.chaflan).como_str());
         self.poner(48, o.op.texto_antes.como_str());
         self.poner(49, o.op.texto_despues.como_str());
         for (k, r) in [(50, o.op.referencia.entrada), (52, o.op.referencia.salida)] {
@@ -685,7 +686,7 @@ impl<'a> VentanaOperacion<'a> {
         match p {
             Pagina::Tipo => &[0],
             Pagina::Corte => match self.op().op.tipo {
-                TipoOperacion::Perforado => &[9, 10],
+                TipoOperacion::Perforado => &[9, 10, 55],
                 TipoOperacion::ContornoExterior | TipoOperacion::ContornoInterior => &[1, 11, 12, 13, 14, 15, 16, 17, 18, 19, 27, 28],
                 TipoOperacion::Vaciado => match self.op().op.cajera.opciones.estrategia {
                     EstrategiaCajera::Zigzag | EstrategiaCajera::UnSentido | EstrategiaCajera::DelMaterial => &[29, 30, 31, 32, 33, 34, 35, 36, 37, 41, 42, 54],
@@ -734,10 +735,11 @@ impl<'a> VentanaOperacion<'a> {
         for f in bib.iter() {
             let h = &f.herramienta;
             let fresa = h.corte_lateral == CorteLateral::Si;
-            let broca = h.tipo == TipoHerramienta::Broca;
+            let broca = h.perfora();
             let entra = match self.filtro {
                 Filtro::Aptas => match tipo {
-                    TipoOperacion::Perforado => broca,
+                    // Lo que perfora: la broca, el escariador, el mandrinador, el avellanador, el macho.
+                    TipoOperacion::Perforado => h.perfora(),
                     TipoOperacion::Grabado => true,
                     _ => fresa,
                 },
@@ -918,6 +920,24 @@ impl<'a> VentanaOperacion<'a> {
         } else {
             None
         };
+        // El chaflán de la boca (perforado): vacío = sin chaflán.
+        let chaflan_boca = if self.campos_de(Pagina::Corte).contains(&55) {
+            let t = self.texto(55);
+            let t = t.como_str().trim();
+            if t.is_empty() {
+                Some(Q64::CERO)
+            } else {
+                match Q64::leer(sin_coma(t).como_bytes()) {
+                    Some(v) if v >= Q64::CERO => Some(v),
+                    _ => {
+                        self.error = TextoFijo::de("Chaflán de la boca: tiene que ser una medida (0 = sin chaflán).");
+                        return false;
+                    }
+                }
+            }
+        } else {
+            None
+        };
         // Los puntos de referencia: X e Y, o ninguno.
         let mut referencia = cam_biblioteca::proceso::Referencia::NINGUNA;
         for (k, nombre) in [(50, "Entrada"), (52, "Salida")] {
@@ -1010,6 +1030,9 @@ impl<'a> VentanaOperacion<'a> {
                 }
                 if o.op.perforado.ciclo == CicloPerforado::Espera {
                     o.op.perforado.espera = leer[10];
+                }
+                if let Some(c) = chaflan_boca {
+                    o.op.perforado.chaflan = c;
                 }
             }
             if let Some(d) = o.enlace.despeje.as_mut().filter(|_| editable[0]) {
@@ -1522,6 +1545,7 @@ impl<'a> VentanaOperacion<'a> {
             4..=8 => self.area.y + 80 + (campo - 4) as i32 * 46,
             9 => self.area.y + 118,
             10 => self.area.y + 164,
+            55 => self.area.y + 344,
             11..=19 => {
                 let (fila, col) = POS_CONTORNO[campo - 11];
                 return Rect::new(x + col * 230, self.area.y + 164 + fila * 46, 90, 30);

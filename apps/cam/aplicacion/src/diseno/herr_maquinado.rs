@@ -74,7 +74,7 @@ impl Diseno<'_> {
             }
             let h = f.herramienta;
             let fresa = h.corte_lateral == CorteLateral::Si && h.tipo == TipoHerramienta::Fresa;
-            let broca = h.tipo == TipoHerramienta::Broca;
+            let broca = h.perfora();
             l.lista[l.n] = Some(HerrCorta { t, nombre: h.nombre, diametro: h.diametro, fresa, broca });
             l.n += 1;
         }
