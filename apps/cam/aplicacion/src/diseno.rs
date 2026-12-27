@@ -755,6 +755,9 @@ pub struct Diseno<'a> {
     /// Los campos de lo que se escribe: el de la medida o el texto ([`TEXTO`]) y el de la altura del
     /// texto ([`ALTURA`]). Del catálogo: los lleva el director.
     campos: LineasFijas<2>,
+    /// El campo de la medida muestra un valor propuesto (la medida de ahora): la primera tecla que
+    /// escribe lo reemplaza entero; una flecha o el retroceso lo dejan para corregirlo.
+    reemplazar: bool,
     pub teclado: Teclado,
     aviso: TextoFijo<240>,
     aviso_error: bool,
@@ -984,6 +987,7 @@ impl<'a> Diseno<'a> {
             arrastro: false,
             entrada: Entrada::Nada,
             campos: LineasFijas::cargar(&DECLARADOS),
+            reemplazar: false,
             teclado,
             aviso: TextoFijo::vacio(),
             aviso_error: false,
@@ -1085,7 +1089,7 @@ impl<'a> Diseno<'a> {
         self.esperando_cara = EsperaCara::Nada;
         self.sel_maquinado = None;
         self.n_sel3d = 0;
-        self.campos.poner(TEXTO, "");
+        self.proponer("");
         self.campos.desenfocar(TEXTO);
         self.herramienta = Herramienta::Seleccionar;
         self.aviso = TextoFijo::vacio();
@@ -1367,7 +1371,7 @@ impl<'a> Diseno<'a> {
         self.herramienta = Herramienta::Seleccionar;
         self.entrada = Entrada::Bisel(chaflan);
         self.previa_bisel = self.clasificar_bisel();
-        self.campos.poner(TEXTO, texto_q(self.medida_bisel, 3).como_str());
+        self.proponer(texto_q(self.medida_bisel, 3).como_str());
         self.campos.enfocar(Some(TEXTO));
         self.aviso = TextoFijo::vacio();
         true
@@ -1694,7 +1698,7 @@ impl<'a> Diseno<'a> {
         };
         self.herramienta = Herramienta::Seleccionar;
         self.entrada = Entrada::Dividir;
-        self.campos.poner(TEXTO, texto_q(Self::w_a_mundo(self.plano_dividir, distancia), 3).como_str());
+        self.proponer(texto_q(Self::w_a_mundo(self.plano_dividir, distancia), 3).como_str());
         self.campos.enfocar(Some(TEXTO));
         self.aviso = TextoFijo::vacio();
         true
@@ -1828,7 +1832,7 @@ impl<'a> Diseno<'a> {
         self.arrastre = Arrastre::Nada;
         self.entrada = Entrada::Nada;
         self.esperando_contorno = None;
-        self.campos.poner(TEXTO, "");
+        self.proponer("");
         self.campos.desenfocar(TEXTO);
         self.herramienta = Herramienta::Seleccionar;
         self.aviso = TextoFijo::vacio();
@@ -2691,7 +2695,7 @@ impl<'a> Diseno<'a> {
         self.herramienta = Herramienta::Seleccionar;
         self.n_pasos = 0;
         self.entrada = Entrada::Densidad;
-        self.campos.poner(TEXTO, texto_q(self.densidad, 6).como_str());
+        self.proponer(texto_q(self.densidad, 6).como_str());
         self.campos.enfocar(Some(TEXTO));
         self.aviso = TextoFijo::vacio();
     }
@@ -3740,7 +3744,7 @@ impl<'a> Diseno<'a> {
                 self.n_pasos = 1;
                 self.entrada = Entrada::MatrizCirc;
                 let t = self.matriz_circ;
-                self.campos.poner(TEXTO, t.como_str());
+                self.proponer(t.como_str());
                 self.campos.enfocar(Some(TEXTO));
             }
             (Herramienta::Paralela | Herramienta::Perpendicular | Herramienta::MasCercana, 0) => {
@@ -3899,7 +3903,7 @@ impl<'a> Diseno<'a> {
 
     fn abrir_texto(&mut self, entrada: Entrada, contenido: &str, altura: Q64) {
         self.entrada = entrada;
-        self.campos.poner(TEXTO, contenido);
+        self.proponer(contenido);
         self.campos.enfocar(Some(TEXTO));
         self.campos.poner(ALTURA, texto_q(altura, 2).como_str());
         self.campos.desenfocar(ALTURA);
@@ -4374,7 +4378,7 @@ impl<'a> Diseno<'a> {
                 self.n_pasos = 0;
                 self.entrada = Entrada::Nada;
                 self.campos.desenfocar(TEXTO);
-                self.campos.poner(TEXTO, "");
+                self.proponer("");
                 if h != Herramienta::Seleccionar && !h.usa_seleccion() {
                     self.n_sel = 0;
                 }
@@ -4460,7 +4464,20 @@ impl<'a> Diseno<'a> {
                 }
             }
             Accion::CotaH | Accion::CotaV => {
-                let par = if solo(0, 1) && self.es_linea(e[0]) { c.extremos(e[0]) } else if solo(2, 0) { Some((p[0], p[1])) } else { None };
+                // Un círculo o un arco se ubica por su centro: solo, desde el cero de la pieza (la
+                // esquina); con un punto elegido, desde ese punto.
+                let redondo = |x: u16| matches!(c.forma(x), Forma::Circulo { .. } | Forma::Arco { .. });
+                let par = if solo(0, 1) && self.es_linea(e[0]) {
+                    c.extremos(e[0])
+                } else if solo(2, 0) {
+                    Some((p[0], p[1]))
+                } else if solo(0, 1) && redondo(e[0]) {
+                    c.centro(e[0]).map(|k| (self.origen, k))
+                } else if solo(1, 1) && redondo(e[0]) {
+                    c.centro(e[0]).map(|k| (p[0], k))
+                } else {
+                    None
+                };
                 par.map(|(x, y)| {
                     let (px, py) = (c.p(x), c.p(y));
                     if a == Accion::CotaH {
@@ -4498,7 +4515,7 @@ impl<'a> Diseno<'a> {
                 } else {
                     self.entrada = Entrada::MatrizRect;
                     let t = self.matriz_rect;
-                    self.campos.poner(TEXTO, t.como_str());
+                    self.proponer(t.como_str());
                     self.campos.enfocar(Some(TEXTO));
                     self.avisar("Matriz rectangular: «columnas filas dx dy» (contando el original) y Enter.", false);
                 }
@@ -4532,7 +4549,7 @@ impl<'a> Diseno<'a> {
                             _ => 0,
                         };
                         self.herr_tocada = false;
-                        self.campos.poner(TEXTO, texto_q(d, 3).como_str());
+                        self.proponer(texto_q(d, 3).como_str());
                         self.campos.enfocar(Some(TEXTO));
                         self.aviso = TextoFijo::vacio();
                         if self.bloque.is_some() {
@@ -4552,7 +4569,7 @@ impl<'a> Diseno<'a> {
                         // Si ya tenía relieve, se propone el suyo; si no, el último.
                         let r = self.croquis.relieve_de(contornos[0]).map_or(self.relieve_ultimo, |i| self.croquis.relieves[i]);
                         self.entrada = Entrada::Relieve;
-                        self.campos.poner(TEXTO, tallado::texto(&r).como_str());
+                        self.proponer(tallado::texto(&r).como_str());
                         self.campos.enfocar(Some(TEXTO));
                         self.aviso = TextoFijo::vacio();
                     }
@@ -4567,7 +4584,7 @@ impl<'a> Diseno<'a> {
                     self.avisar(requisito(a), true);
                 } else {
                     self.entrada = Entrada::Equidistancia;
-                    self.campos.poner(TEXTO, texto_q(self.distancia_equidistancia, 3).como_str());
+                    self.proponer(texto_q(self.distancia_equidistancia, 3).como_str());
                     self.campos.enfocar(Some(TEXTO));
                     self.avisar("Distancia y Enter: positiva hacia afuera (o a la izquierda), negativa hacia adentro.", false);
                 }
@@ -4579,12 +4596,12 @@ impl<'a> Diseno<'a> {
                     self.avisar(requisito(a), true);
                 } else if a == Accion::Empalme {
                     self.entrada = Entrada::Empalme;
-                    self.campos.poner(TEXTO, texto_q(self.radio_empalme, 3).como_str());
+                    self.proponer(texto_q(self.radio_empalme, 3).como_str());
                     self.campos.enfocar(Some(TEXTO));
                     self.avisar("Radio del empalme y Enter.", false);
                 } else {
                     self.entrada = Entrada::Chaflan;
-                    self.campos.poner(TEXTO, texto_q(self.distancia_chaflan, 3).como_str());
+                    self.proponer(texto_q(self.distancia_chaflan, 3).como_str());
                     self.campos.enfocar(Some(TEXTO));
                     self.avisar("Distancia del chaflán (desde la esquina, en cada lado) y Enter.", false);
                 }
@@ -4658,10 +4675,17 @@ impl<'a> Diseno<'a> {
         self.sel_maquinado = None;
     }
 
+    /// Pone en el campo de la medida un valor propuesto: la primera tecla que escribe lo
+    /// reemplaza (vacío no hay nada que reemplazar).
+    fn proponer(&mut self, t: &str) -> bool {
+        self.reemplazar = !t.is_empty();
+        self.campos.poner(TEXTO, t)
+    }
+
     fn editar_cota(&mut self, r: u16) {
         let Some(v) = self.croquis.restricciones[r as usize].tipo.valor() else { return };
         self.entrada = Entrada::Cota(r);
-        self.campos.poner(TEXTO, texto_q(v, 3).como_str());
+        self.proponer(texto_q(v, 3).como_str());
         self.campos.enfocar(Some(TEXTO));
     }
 
@@ -4686,7 +4710,7 @@ impl<'a> Diseno<'a> {
                 self.entrada = Entrada::Nada;
                 self.campos.desenfocar(TEXTO);
                 self.campos.desenfocar(ALTURA);
-                self.campos.poner(TEXTO, "");
+                self.proponer("");
             }
             return;
         }
@@ -4701,13 +4725,13 @@ impl<'a> Diseno<'a> {
         }
         self.entrada = Entrada::Nada;
         self.campos.desenfocar(TEXTO);
-        self.campos.poner(TEXTO, "");
+        self.proponer("");
         match entrada {
             Entrada::Bisel(chaflan) => match Q64::leer(t.como_str().replace_coma().como_bytes()) {
                 _ if !self.sel3d[..self.n_sel3d].iter().any(|s| matches!(s, Sel3::Arista(..))) => {
                     // Sigue abierto: falta elegir.
                     self.entrada = entrada;
-                    self.campos.poner(TEXTO, t.como_str());
+                    self.proponer(t.como_str());
                     self.campos.enfocar(Some(TEXTO));
                     self.avisar("Hacé clic en las aristas que querés redondear y después Enter.", true);
                 }
@@ -4730,7 +4754,7 @@ impl<'a> Diseno<'a> {
                 _ => {
                     self.avisar("La densidad tiene que ser un número mayor que cero (g/mm³).", true);
                     self.entrada = Entrada::Densidad;
-                    self.campos.poner(TEXTO, t.como_str());
+                    self.proponer(t.como_str());
                     self.campos.enfocar(Some(TEXTO));
                 }
             },
@@ -5080,7 +5104,7 @@ impl<'a> Diseno<'a> {
                 self.avisar(x.como_str(), true);
                 // Se queda escribiendo, con lo que había.
                 self.entrada = Entrada::Relieve;
-                self.campos.poner(TEXTO, t);
+                self.proponer(t);
                 self.campos.enfocar(Some(TEXTO));
                 return false;
             }
@@ -6202,7 +6226,7 @@ impl<'a> Diseno<'a> {
                 } else {
                     self.plano_dividir = PLANOS[k];
                     let m = self.medio_de_la_pieza(self.plano_dividir);
-                    self.campos.poner(TEXTO, texto_q(Self::w_a_mundo(self.plano_dividir, m), 3).como_str());
+                    self.proponer(texto_q(Self::w_a_mundo(self.plano_dividir, m), 3).como_str());
                 }
                 return;
             }
@@ -6845,7 +6869,7 @@ impl<'a> Diseno<'a> {
                     if self.entrada != Entrada::Nada {
                         self.entrada = Entrada::Nada;
                         self.campos.desenfocar(TEXTO);
-                        self.campos.poner(TEXTO, "");
+                        self.proponer("");
                     }
                     let e = self.cursor;
                     self.clic_herramienta(e);
@@ -6992,7 +7016,7 @@ impl<'a> Diseno<'a> {
             self.entrada = Entrada::Nada;
             self.campos.desenfocar(TEXTO);
             self.campos.desenfocar(ALTURA);
-            self.campos.poner(TEXTO, "");
+            self.proponer("");
         } else if self.n_pasos > 0 {
             self.n_pasos = 0;
         } else if self.herramienta != Herramienta::Seleccionar {
@@ -7048,6 +7072,11 @@ impl<'a> Diseno<'a> {
                     self.campos.tecla(ALTURA, k, &t);
                 }
                 _ => {
+                    // El valor propuesto se reemplaza con la primera tecla que escribe.
+                    if self.reemplazar && !texto && t.caracter(k).is_some() {
+                        self.campos.borrar(TEXTO);
+                    }
+                    self.reemplazar = false;
                     self.campos.tecla(TEXTO, k, &t);
                 }
             }
@@ -7107,7 +7136,7 @@ impl<'a> Diseno<'a> {
             let signo = ch == '-' && self.herramienta.usa_seleccion();
             if (ch.is_ascii_digit() || ch == '.' || ch == ',' || signo) && self.herramienta != Herramienta::Seleccionar && self.n_pasos > 0 {
                 self.entrada = Entrada::Herramienta;
-                self.campos.poner(TEXTO, "");
+                self.proponer("");
                 self.campos.enfocar(Some(TEXTO));
                 self.campos.tecla(TEXTO, k, &t);
                 return true;
@@ -7222,6 +7251,8 @@ impl<'a> Diseno<'a> {
             }
             Some(2) => {
                 rel(Accion::Cota, "Cota (diámetro o radio)", ic::COTA);
+                rel(Accion::CotaH, "Cota horizontal (centro desde el cero)", ic::COTA_H);
+                rel(Accion::CotaV, "Cota vertical (centro desde el cero)", ic::COTA_V);
             }
             Some(3) => {
                 rel(Accion::Concentrico, "Concéntrica", ic::CONCENTRICO);
@@ -7249,6 +7280,8 @@ impl<'a> Diseno<'a> {
             }
             Some(8) => {
                 rel(Accion::Coincidente, "Coincidente", ic::COINCIDENTE);
+                rel(Accion::CotaH, "Cota horizontal (al centro)", ic::COTA_H);
+                rel(Accion::CotaV, "Cota vertical (al centro)", ic::COTA_V);
             }
             Some(9) => {
                 rel(Accion::Simetrico, "Simétrica", ic::SIMETRICO);
@@ -8635,7 +8668,7 @@ fn requisito(a: Accion) -> &'static str {
         Accion::Simetrico => "Elegí dos puntos y la línea que hace de eje.",
         Accion::Fijar => "Elegí uno o más puntos.",
         Accion::Cota => "Elegí una línea, dos puntos, un círculo, un arco, un punto y una línea, o dos líneas.",
-        Accion::CotaH | Accion::CotaV => "Elegí una línea o dos puntos.",
+        Accion::CotaH | Accion::CotaV => "Elegí una línea, dos puntos o un círculo (se mide su centro desde el cero, o desde un punto elegido con él).",
         Accion::Construccion => "Elegí una o más figuras.",
         Accion::Extruir | Accion::CortarExtrusion => "Elegí una figura de cada contorno cerrado a extruir.",
         Accion::Relieve => "Elegí una figura de cada contorno cerrado a levantar en relieve.",

@@ -7592,3 +7592,60 @@ fn manual_la_tapa_de_punta_a_punta() {
     assert!(matches!(a.modal, Modal::Dialogo(_)), "{:?}", a.texto_modal());
     eprintln!("post: {}", a.nombre_programa_post().como_str());
 }
+
+#[test]
+fn la_cazoleta_del_minifix_con_sus_cotas_desde_las_esquinas() {
+    // Un lateral de 2450 × 600 × 18: la cazoleta de Ø35 con el centro a 64 del costado corto y a
+    // 32 del largo. Con el círculo elegido, la cota horizontal y la vertical miden su centro desde
+    // el cero (la esquina) y se escribe el valor.
+    use crate::diseno::{Accion, Sel};
+    let mut a = app_trabajo(2450, 600, 18);
+    assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
+    mover_mm(&mut a, 300, 300);
+    escribir(&mut a, "c");
+    clic_mm(&mut a, 300, 300);
+    mover_mm(&mut a, 320, 300);
+    escribir(&mut a, "35");
+    tecla(&mut a, codigo::ENTER);
+    tecla(&mut a, codigo::ESC);
+    let k = a.diseno.croquis.vivos_entidades().find(|&e| matches!(a.diseno.croquis.forma(e), Forma::Circulo { .. })).unwrap();
+    assert!(cerca(a.diseno.croquis.radio(k) * Q64::de_entero(2), 35));
+    // La cota horizontal con el círculo solo: se ofrece y abre el valor medido (300).
+    a.diseno.elegir_varios(&[Sel::Entidad(k)]);
+    let mut ofrece = Vec::new();
+    a.diseno.relaciones_posibles(|ac, _, _| ofrece.push(ac));
+    assert!(ofrece.contains(&Accion::CotaH) && ofrece.contains(&Accion::CotaV), "{ofrece:?}");
+    a.diseno.accion(Accion::CotaH);
+    assert!(a.diseno.escribiendo(), "{}", a.diseno.aviso());
+    escribir(&mut a, "64");
+    tecla(&mut a, codigo::ENTER);
+    a.diseno.elegir_varios(&[Sel::Entidad(k)]);
+    a.diseno.accion(Accion::CotaV);
+    assert!(a.diseno.escribiendo(), "{}", a.diseno.aviso());
+    escribir(&mut a, "32");
+    tecla(&mut a, codigo::ENTER);
+    let c = &a.diseno.croquis;
+    let centro = c.p(c.centro(k).unwrap());
+    assert!(cerca(centro.x, 64) && cerca(centro.y, 32), "aviso: {}", a.diseno.aviso());
+    // El círculo queda definido: centro y diámetro.
+    assert_eq!(cotas(&a).len(), 3, "el diámetro y las dos de posición");
+    // Otro tamaño: la cota del diámetro abre su valor (35) y lo escrito lo reemplaza.
+    let r = a.diseno.croquis.vivas_restricciones().find(|&r| matches!(a.diseno.croquis.restricciones[r as usize].tipo, Tipo::Diametro { .. })).expect("la cota del diámetro");
+    a.diseno.elegir_varios(&[Sel::Restriccion(r)]);
+    tecla(&mut a, codigo::ENTER);
+    assert!(a.diseno.escribiendo());
+    escribir(&mut a, "35,5");
+    tecla(&mut a, codigo::ENTER);
+    let c = &a.diseno.croquis;
+    assert!(cerca(c.radio(k) * Q64::de_entero(4), 71), "{:?}", c.radio(k));
+    assert!(cerca(c.p(c.centro(k).unwrap()).x, 64), "el centro no se mueve");
+    // Cortar adentro 13 (propone 18, el espesor: lo escrito lo reemplaza).
+    a.diseno.elegir_varios(&[]);
+    a.diseno.accion(Accion::CortarExtrusion);
+    assert!(a.diseno.escribiendo(), "{}", a.diseno.aviso());
+    escribir(&mut a, "13");
+    tecla(&mut a, codigo::ENTER);
+    assert!(a.diseno.vista_3d(), "{}", a.diseno.aviso());
+    assert!(!hay_material(&a, [64., 32., 6.]) && hay_material(&a, [64., 32., 4.]), "13 de hondo en 18");
+}
+
