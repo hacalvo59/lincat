@@ -3388,7 +3388,7 @@ fn un_bloque_de_acero_va_con_los_datos_del_acero() {
         assert!(a.generar_programa(), "{:?}", a.texto_modal());
         (a.proceso.material.grupo, String::from_utf8(a.editor.texto().to_vec()).unwrap(), a.texto_modal().unwrap_or_default().to_string())
     };
-    let (grupo, mdf, _) = programa(0);
+    let (grupo, mdf, mensaje_mdf) = programa(0);
     assert_eq!(grupo, cam_biblioteca::material::GrupoMaterial::Madera);
     assert!(!mdf.contains("M8") && !mdf.contains("M7"), "{mdf}");
     let acero = crate::diseno::MATERIALES.iter().position(|&m| m == "Acero").unwrap() as u8;
@@ -3396,9 +3396,41 @@ fn un_bloque_de_acero_va_con_los_datos_del_acero() {
     assert_eq!(grupo, cam_biblioteca::material::GrupoMaterial::Acero);
     assert!(g.contains("M8\n"), "{g}");
     assert!(mensaje.contains("datos de corte de cada herramienta para el acero"), "{mensaje}");
+    // El rebaje es una cajera: en el acero va por vueltas de la figura, y el mensaje lo dice.
+    assert!(mensaje.contains("En el acero las cajeras van por vueltas de la figura"), "{mensaje}");
+    assert!(!mensaje_mdf.contains("vueltas"), "{mensaje_mdf}");
     // Las vueltas no son las de la madera.
     let rpm = |t: &str| t.lines().filter_map(|l| l.split_whitespace().find_map(|p| p.strip_prefix('S'))).filter_map(|v| v.parse::<u32>().ok()).max().unwrap();
     assert!(rpm(&g) < rpm(&mdf), "acero {} y MDF {}", rpm(&g), rpm(&mdf));
+}
+
+#[test]
+fn la_cajera_del_acero_va_por_vueltas_y_se_verifica_limpia() {
+    // Un rebaje de 3 en un bloque de acero: la cajera según el material va por vueltas de la
+    // figura (el dinámico), entra en rampa, no choca y deja el piso entero a −3.
+    let mut a = app_trabajo(100, 60, 20);
+    let acero = crate::diseno::MATERIALES.iter().position(|&m| m == "Acero").unwrap() as u8;
+    a.diseno.nuevo_trabajo(Bloque { tipo: acero, largo: Q64::de_entero(100), ancho: Q64::de_entero(60), espesor: Q64::de_entero(20) });
+    assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
+    let rebaje = rect_en_sketch(&mut a, 20, 15, 80, 45);
+    assert!(maquinar(&mut a, &[rebaje], TipoExtrusion::Corte, 3));
+    a.ejecutar(id::MECANIZAR);
+    a.modal = Modal::Ninguno;
+    assert!(a.generar_programa(), "{:?}", a.texto_modal());
+    a.modal = Modal::Ninguno;
+    a.ejecutar(id::VERIFICAR);
+    assert_eq!(a.sim.choques(), crate::material::Choques::default());
+    for (x, y) in [(23., 18.), (50., 30.), (77., 42.), (50., 18.)] {
+        let z = a.sim.altura(x, y).unwrap();
+        assert!((z + 3.).abs() < 0.02, "sin rebajar en ({x}, {y}): {z}");
+    }
+    assert!(a.sim.altura(10., 30.).unwrap().abs() < 0.01, "afuera del rebaje no se toca");
+    if let Ok(dir) = std::env::var("CAPTURAS") {
+        let mut pant = Pantalla_::nueva();
+        a.vista.camara.isometrica();
+        a.dibujar(&pant.s(), 0);
+        rustgraph_png::guardar_surface_png(&format!("{dir}/cajera_acero_vueltas.png"), &pant.s()).ok();
+    }
 }
 
 #[test]

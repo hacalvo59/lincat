@@ -94,11 +94,16 @@ pub enum EstrategiaCajera {
     UnSentido,
     /// Vueltas paralelas al borde y a las islas (offsets), cada vez más adentro.
     Espiral,
-    /// Fresado dinámico: el enganche de la fresa controlado, sin ranurar nunca.
+    /// Fresado dinámico: las vueltas de la figura con paso fino, de adentro hacia afuera.
     Dinamico,
+    /// Según el material de la pieza ([`EstrategiaCajera::para`]): en la madera y el plástico,
+    /// zigzag; en el metal, dinámico. Lo resuelve quien conoce el material (el proceso); si
+    /// llega así al generador, va en zigzag.
+    DelMaterial,
 }
 
-pub const ESTRATEGIAS_CAJERA: [EstrategiaCajera; 4] = [EstrategiaCajera::Zigzag, EstrategiaCajera::UnSentido, EstrategiaCajera::Espiral, EstrategiaCajera::Dinamico];
+/// En el orden de la lista de la ventana: primero, según el material (la de fábrica).
+pub const ESTRATEGIAS_CAJERA: [EstrategiaCajera; 5] = [EstrategiaCajera::DelMaterial, EstrategiaCajera::Zigzag, EstrategiaCajera::UnSentido, EstrategiaCajera::Espiral, EstrategiaCajera::Dinamico];
 
 impl EstrategiaCajera {
     pub const fn nombre(self) -> &'static str {
@@ -107,6 +112,7 @@ impl EstrategiaCajera {
             EstrategiaCajera::UnSentido => "Un sentido",
             EstrategiaCajera::Espiral => "Espiral (paralela al borde)",
             EstrategiaCajera::Dinamico => "Dinámico (vueltas de la figura, paso fino)",
+            EstrategiaCajera::DelMaterial => "Según el material (metal: dinámico)",
         }
     }
     pub const fn clave(self) -> &'static str {
@@ -115,6 +121,17 @@ impl EstrategiaCajera {
             EstrategiaCajera::UnSentido => "un_sentido",
             EstrategiaCajera::Espiral => "espiral",
             EstrategiaCajera::Dinamico => "dinamico",
+            EstrategiaCajera::DelMaterial => "material",
+        }
+    }
+    /// La que va para la pieza: la elegida o, si es según el material, zigzag en la madera y el
+    /// plástico y dinámico en el metal (vueltas de la figura con paso fino: nunca una fila
+    /// entera de lado a lado en el metal).
+    pub const fn para(self, metal: bool) -> EstrategiaCajera {
+        match self {
+            EstrategiaCajera::DelMaterial if metal => EstrategiaCajera::Dinamico,
+            EstrategiaCajera::DelMaterial => EstrategiaCajera::Zigzag,
+            e => e,
         }
     }
 }
@@ -144,7 +161,7 @@ pub struct OpcionesVaciado {
 }
 
 impl OpcionesVaciado {
-    pub const DE_FABRICA: OpcionesVaciado = OpcionesVaciado { estrategia: EstrategiaCajera::Zigzag, de_adentro: true, paso: Q64::CERO, acabados: 1, separacion_acabado: Q64::CERO, acabado_solo_al_fondo: false, helice: Q64::CERO, remecanizar: Q64::CERO, solape_abierta: Q64::CERO, angulo: Q64::CERO };
+    pub const DE_FABRICA: OpcionesVaciado = OpcionesVaciado { estrategia: EstrategiaCajera::DelMaterial, de_adentro: true, paso: Q64::CERO, acabados: 1, separacion_acabado: Q64::CERO, acabado_solo_al_fondo: false, helice: Q64::CERO, remecanizar: Q64::CERO, solape_abierta: Q64::CERO, angulo: Q64::CERO };
 }
 
 /// Las esquinas de afuera de un contorno compensado (donde el camino abre).
@@ -989,7 +1006,8 @@ pub fn vaciar<F: FnMut(&[u8])>(elementos: &mut [Elemento], contornos: &mut [Cont
     let (elementos, contornos): (&[Elemento], &[Contorno]) = (elementos, contornos);
     let radio = p.diametro.mul(Q64::MEDIO);
     let d = if concordante { radio } else { -radio };
-    let ov = &p.vaciado;
+    // Sin material que mande, la de fábrica va en zigzag.
+    let ov = &OpcionesVaciado { estrategia: p.vaciado.estrategia.para(false), ..p.vaciado };
     let minimo = Q64::de_fraccion(1, 100);
     // Dinámico: las mismas vueltas de la figura que la espiral, con el paso chico que da el
     // enganche controlado (ae; 15 % del diámetro si no se pide otro), de adentro hacia afuera.

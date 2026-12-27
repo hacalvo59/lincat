@@ -2774,6 +2774,12 @@ impl<'a> App<'a> {
                 } else if grupo != cam_biblioteca::material::GrupoMaterial::Madera {
                     let _ = write!(t, " Con los datos de corte de cada herramienta para {}.", grupo.en_frase());
                 }
+                if rs.cajeras_por_vueltas > 0 {
+                    let _ = write!(t, " En {} las cajeras van por vueltas de la figura, de adentro hacia afuera y con paso fino.", grupo.en_frase());
+                }
+                if rs.rampas_en_metal > 0 {
+                    let _ = write!(t, " En {} nada entra a pique: {} {} con entrada directa en su herramienta {} en rampa.", grupo.en_frase(), rs.rampas_en_metal, plural(rs.rampas_en_metal, "operación", "operaciones"), plural(rs.rampas_en_metal, "va", "van"));
+                }
                 let sujecion = proceso.setup.sujecion.tipo;
                 if let Some(z) = rs.retiro_subido {
                     let mut b = [0u8; 48];

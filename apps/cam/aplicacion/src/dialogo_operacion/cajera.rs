@@ -125,7 +125,8 @@ fn estrategia(v: &VentanaOperacion) -> EstrategiaCajera {
 
 pub(super) fn condiciones(v: &VentanaOperacion) -> u128 {
     let e = estrategia(v);
-    let filas = matches!(e, EstrategiaCajera::Zigzag | EstrategiaCajera::UnSentido);
+    // Según el material: en la madera son filas (el ángulo vale); en el metal, vueltas.
+    let filas = matches!(e, EstrategiaCajera::Zigzag | EstrategiaCajera::UnSentido | EstrategiaCajera::DelMaterial);
     (e == EstrategiaCajera::Espiral) as u128 | ((e == EstrategiaCajera::Dinamico) as u128) << 1 | (filas as u128) << 2
 }
 
@@ -178,6 +179,8 @@ pub(super) fn textos(v: &VentanaOperacion) -> [TextoFijo<160>; 2] {
     let dinamico = estrategia(v) == EstrategiaCajera::Dinamico;
     if dinamico {
         [TextoFijo::de("Paso lateral (ae, mm)"), TextoFijo::de("0 = el 15 % del diámetro; menor que el diámetro")]
+    } else if estrategia(v) == EstrategiaCajera::DelMaterial {
+        [TextoFijo::de("Paso (mm)"), TextoFijo::de("0 = filas al 45 % (madera) o vueltas al 15 % del diámetro (metal)")]
     } else {
         [TextoFijo::de("Paso entre filas (mm)"), TextoFijo::de("0 = el 45 % del diámetro")]
     }

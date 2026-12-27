@@ -983,6 +983,17 @@ pub struct ResumenProceso {
     /// La altura a la que se subieron los retiros (o el Z seguro, o el despeje) que estaban
     /// abajo de la sujeción.
     pub retiro_subido: Option<Q64>,
+    /// En el metal: operaciones cuya herramienta dice «entrada directa» que van en rampa igual.
+    pub rampas_en_metal: u32,
+    /// En el metal: cajeras «según el material» que van por vueltas de la figura (dinámico).
+    pub cajeras_por_vueltas: u32,
+}
+
+/// Las operaciones que bajan al material fresando (y en el metal, en rampa): los contornos, las
+/// cajeras y el grabado. Las demás tienen su manera (la broca perfora; los agujeros fresados
+/// bajan en hélice; la sierra entra de costado).
+fn entra_en_rampa(t: TipoOperacion) -> bool {
+    matches!(t, TipoOperacion::ContornoExterior | TipoOperacion::ContornoInterior | TipoOperacion::Vaciado | TipoOperacion::Grabado)
 }
 
 /// La altura `z` de un retiro, o la que pasa por arriba de la sujeción (`libre`) si es más;
@@ -1199,7 +1210,8 @@ fn generar_trasladado(
             decimales,
             herramienta: Some((f.numero_t, f.herramienta.nombre)),
             comentario_herramienta: f.comentario,
-            rampa: f.herramienta.entrada != crate::herramienta::Entrada::Directa,
+            // En el metal, ninguna fresa entra a pique: en rampa (o en la hélice de la cajera).
+            rampa: f.herramienta.entrada != crate::herramienta::Entrada::Directa || (grupo.es_metal() && entra_en_rampa(op.tipo)),
             puentes: if matches!(op.tipo, TipoOperacion::ContornoExterior | TipoOperacion::ContornoInterior) { op.puentes.min(MAX_PUENTES) } else { 0 },
             espesor: proceso.material.espesor,
             sobremetal_pared: Q64::CERO,
@@ -1265,6 +1277,13 @@ fn generar_trasladado(
             p.pasadas_z_acabado = c.pasadas_z_acabado;
             p.paso_z_acabado = c.paso_z_acabado;
             p.vaciado = c.opciones;
+            p.vaciado.estrategia = c.opciones.estrategia.para(grupo.es_metal());
+            if p.vaciado.estrategia != c.opciones.estrategia && grupo.es_metal() {
+                r.cajeras_por_vueltas += 1;
+            }
+        }
+        if grupo.es_metal() && entra_en_rampa(op.tipo) && f.herramienta.entrada == crate::herramienta::Entrada::Directa {
+            r.rampas_en_metal += 1;
         }
         validar(&p).map_err(|error| ErrorProceso::Operacion { operacion: i, error })?;
         if op.enlace.despeje.is_some_and(|d| d < p.z_seguro) {
@@ -2793,6 +2812,72 @@ mod tests {
         madera.escribir(|l| v.extend_from_slice(l));
         assert!(!String::from_utf8(v).unwrap().contains("grupo"));
         assert!(Proceso::leer(b"material.grupo = vidrio\n").is_err());
+    }
+
+    #[test]
+    fn en_el_metal_se_entra_en_rampa_y_la_cajera_va_por_vueltas() {
+        use crate::generador::EstrategiaCajera;
+        use crate::herramienta::Entrada;
+        // Una cajera de 3 y un contorno de 3 en el rectángulo de 100 × 60, con la fresa de 6.
+        let mut base = Proceso::default();
+        let mut cajera = Operacion::nueva(TipoOperacion::Vaciado, Nombre::nuevo("CORTE"), 1);
+        cajera.profundidad = Profundidad::Fija(Q64::de_entero(3));
+        let mut contorno = Operacion::nueva(TipoOperacion::ContornoExterior, Nombre::nuevo("CORTE"), 1);
+        contorno.profundidad = Profundidad::Fija(Q64::de_entero(3));
+        base.operaciones.agregar(cajera).unwrap();
+        base.operaciones.agregar(contorno).unwrap();
+        assert_eq!(base.operacion(0).unwrap().cajera.opciones.estrategia, EstrategiaCajera::DelMaterial, "la de fábrica es según el material");
+        let b = Biblioteca::de_fabrica();
+        let con = |grupo: GrupoMaterial, estrategia: EstrategiaCajera, b: &Biblioteca| {
+            let mut p = base;
+            p.material.grupo = grupo;
+            p.operacion_mut(0).unwrap().cajera.opciones.estrategia = estrategia;
+            generar(&p, b).unwrap()
+        };
+        // La madera: según el material es zigzag, y nada que contar.
+        let (madera, r) = con(GrupoMaterial::Madera, EstrategiaCajera::DelMaterial, &b);
+        assert_eq!(madera, con(GrupoMaterial::Madera, EstrategiaCajera::Zigzag, &b).0);
+        assert_eq!((r.cajeras_por_vueltas, r.rampas_en_metal), (0, 0));
+        // El acero: según el material son las vueltas de la figura (el dinámico).
+        let (acero, r) = con(GrupoMaterial::Acero, EstrategiaCajera::DelMaterial, &b);
+        assert_eq!(acero, con(GrupoMaterial::Acero, EstrategiaCajera::Dinamico, &b).0);
+        assert_ne!(acero, con(GrupoMaterial::Acero, EstrategiaCajera::Zigzag, &b).0);
+        assert_eq!(r.cajeras_por_vueltas, 1);
+        // Elegida a mano, la estrategia manda también en el acero.
+        assert_eq!(con(GrupoMaterial::Acero, EstrategiaCajera::Zigzag, &b).1.cajeras_por_vueltas, 0);
+        // Una fresa que dice «entrada directa»: en la madera baja a pique; en el acero va en
+        // rampa igual (el mismo programa que con la fresa de rampa) y se cuenta.
+        let mut directa = b.clone();
+        let mut f = *directa.buscar(1).unwrap();
+        assert_ne!(f.herramienta.entrada, Entrada::Directa, "la de fábrica entra en rampa");
+        f.herramienta.entrada = Entrada::Directa;
+        directa.reemplazar(1, f).unwrap();
+        let (a_pique, r) = con(GrupoMaterial::Madera, EstrategiaCajera::Zigzag, &directa);
+        assert_ne!(a_pique, madera, "en la madera la entrada directa cambia el programa");
+        assert_eq!(r.rampas_en_metal, 0);
+        let (acero_directa, r) = con(GrupoMaterial::Acero, EstrategiaCajera::DelMaterial, &directa);
+        assert_eq!(acero_directa, acero, "en el acero, en rampa igual");
+        assert_eq!(r.rampas_en_metal, 2, "la cajera y el contorno");
+        // Ninguna bajada derecha a material nuevo en el acero: un G1 que solo baja llega a lo sumo
+        // al piso de lo ya cortado (el nivel de antes); más abajo, se baja moviéndose (rampa).
+        let mut cortado = 0.0f64;
+        for l in acero.lines() {
+            let palabra = |c: char| l.split_whitespace().find(|w| w.starts_with(c)).map(|w| &w[1..]);
+            let (x, y, z) = (palabra('X'), palabra('Y'), palabra('Z').and_then(|z: &str| z.parse::<f64>().ok()));
+            if let (true, Some(z)) = (l.starts_with("G1"), z) {
+                if x.is_none() && y.is_none() {
+                    assert!(z >= cortado - 1e-9, "baja a pique en el acero: {l}\n{acero}");
+                } else {
+                    cortado = cortado.min(z);
+                }
+            }
+        }
+        // El archivo: la de fábrica no se escribe; una elegida, sí; y se lee «material».
+        let mut s = Vec::new();
+        base.escribir(|l| s.extend_from_slice(l));
+        assert!(!String::from_utf8(s).unwrap().contains("cajera.estrategia"));
+        let leido = Proceso::leer(b"[operacion]\ntipo = vaciado\ncajera.estrategia = material\n").unwrap();
+        assert_eq!(leido.operacion(0).unwrap().cajera.opciones.estrategia, EstrategiaCajera::DelMaterial);
     }
 
     #[test]

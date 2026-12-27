@@ -688,7 +688,7 @@ impl<'a> VentanaOperacion<'a> {
                 TipoOperacion::Perforado => &[9, 10],
                 TipoOperacion::ContornoExterior | TipoOperacion::ContornoInterior => &[1, 11, 12, 13, 14, 15, 16, 17, 18, 19, 27, 28],
                 TipoOperacion::Vaciado => match self.op().op.cajera.opciones.estrategia {
-                    EstrategiaCajera::Zigzag | EstrategiaCajera::UnSentido => &[29, 30, 31, 32, 33, 34, 35, 36, 37, 41, 42, 54],
+                    EstrategiaCajera::Zigzag | EstrategiaCajera::UnSentido | EstrategiaCajera::DelMaterial => &[29, 30, 31, 32, 33, 34, 35, 36, 37, 41, 42, 54],
                     _ => &[29, 30, 31, 32, 33, 34, 35, 36, 37, 41, 42],
                 },
                 TipoOperacion::Planeado => &[38, 39, 40],
