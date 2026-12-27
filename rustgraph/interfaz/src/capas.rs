@@ -2923,7 +2923,7 @@ mod tests {
                 "lincat"
             }
             fn nota(&self, _e: u8, _k: usize) -> &str {
-                "/home/hac/Escritorio/lincat"
+                "/home/usuario/lincat"
             }
         }
         let q = Q64::de_entero;

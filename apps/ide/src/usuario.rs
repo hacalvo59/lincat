@@ -48,9 +48,9 @@ mod tests {
 
     #[test]
     fn los_grupos_del_usuario() {
-        let texto = b"root:x:0:\nadm:x:4:syslog,hac\nsudo:x:27:hac\nvideo:x:44:otro, hac\nhac:x:1000:\ninput:x:105:\nroto\nmal:x:no:hac\n";
+        let texto = b"root:x:0:\nadm:x:4:syslog,usuario\nsudo:x:27:usuario\nvideo:x:44:otro, usuario\nusuario:x:1000:\ninput:x:105:\nroto\nmal:x:no:usuario\n";
         let mut g = [0u32; MAX_GRUPOS];
-        let n = grupos_de(texto, b"hac", 1000, &mut g);
+        let n = grupos_de(texto, b"usuario", 1000, &mut g);
         assert_eq!(&g[..n], &[1000, 4, 27, 44]);
         // Sin grupos extra: solo el suyo.
         assert_eq!(grupos_de(texto, b"nadie", 1001, &mut g), 1);

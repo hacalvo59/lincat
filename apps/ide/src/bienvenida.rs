@@ -305,7 +305,7 @@ mod tests {
         let mut px = std::vec![0u32; 1000 * 700];
         // SAFETY: el buffer mide 1000 × 700 y vive mientras se usa la vista.
         let s = unsafe { Surface::new(px.as_mut_ptr(), 1000, 700, 1000, 16, 8, 0) };
-        let recientes = [("lincat", "/home/hac/Escritorio/lincat"), ("otro", "/tmp/otro")];
+        let recientes = [("lincat", "/home/usuario/lincat"), ("otro", "/tmp/otro")];
         v.ubicar(B, 2);
         let x = rect_quitar(B, 0);
         let marcas = |px: &[u32]| (x.y..x.y + 32).flat_map(|y| (x.x..x.x + 32).map(move |xx| (xx, y))).filter(|&(xx, y)| px[(y * 1000 + xx) as usize] != px[(x.y * 1000 + x.x) as usize]).count();

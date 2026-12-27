@@ -505,7 +505,7 @@ mod tests {
         let mut f = form();
         let t = Teclado::nuevo(Distribucion::Us);
         let pantalla = Rect::new(0, 0, 800, 520);
-        f.abrir(b"/home/hac/proyectos");
+        f.abrir(b"/home/usuario/proyectos");
         f.poner_nombre("1malo");
         f.procesar(&Evento::TeclaPresionada(codigo::ENTER), pantalla, &t);
         assert!(!f.error.is_empty());
