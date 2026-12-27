@@ -38,6 +38,8 @@ use motor::q64::{Caja3, Punto3, Q64};
 
 pub const MAX_EJES: usize = 9;
 pub const MAX_PUESTOS: usize = 64;
+/// Lugares del almacén de herramientas, como mucho (el T más alto que entra).
+pub const MAX_ALMACEN: u32 = 200;
 pub const MAX_GRUPOS: usize = 8;
 pub const MAX_PUESTOS_GRUPO: usize = 16;
 pub const MAX_ZONAS: usize = 16;
@@ -434,6 +436,9 @@ pub struct Maquina {
     pub clase: Clase,
     pub ejes: ConfiguracionEjes,
     pub cambio: CambioHerramienta,
+    /// Lugares del almacén (el carrusel o la cadena del cambio automático): el T es el lugar, del 1
+    /// al `almacen`. 0 = sin almacén.
+    pub almacen: u32,
     pub puestos: ListaFija<PuestoHerramienta, MAX_PUESTOS>,
     pub grupos: ListaFija<GrupoCabezales, MAX_GRUPOS>,
     pub zonas_seguridad: ListaFija<ZonaSeguridad, MAX_ZONAS>,
@@ -453,6 +458,7 @@ impl Maquina {
             clase,
             ejes: if clase == Clase::Torno { ConfiguracionEjes::torno() } else { ConfiguracionEjes::tres_ejes() },
             cambio,
+            almacen: 0,
             puestos: ListaFija::nueva(),
             grupos: ListaFija::nueva(),
             zonas_seguridad: ListaFija::nueva(),
@@ -468,8 +474,14 @@ impl Maquina {
         for zona in self.zonas_seguridad.iter() {
             zona.validar()?;
         }
-        if self.cambio == CambioHerramienta::Automatico && self.puestos.esta_vacia() {
+        if self.cambio == CambioHerramienta::Automatico && self.puestos.esta_vacia() && self.almacen == 0 {
             return Err(ErrorMaquina::AutomaticoSinPuestos);
+        }
+        if self.almacen > MAX_ALMACEN {
+            return Err(ErrorMaquina::AlmacenGrande(self.almacen));
+        }
+        if self.almacen > 0 && self.cambio != CambioHerramienta::Automatico {
+            return Err(ErrorMaquina::AlmacenSinCambio);
         }
         for (i, p) in self.puestos.iter().enumerate() {
             p.validar()?;
@@ -489,6 +501,12 @@ impl Maquina {
             }
         }
         Ok(())
+    }
+
+    /// Un centro de mecanizado: cambia solo, desde su almacén. Su programa deja preparada la
+    /// herramienta siguiente y le pide al control el largo de cada una (G43).
+    pub const fn con_almacen(&self) -> bool {
+        self.almacen > 0 && matches!(self.cambio, CambioHerramienta::Automatico)
     }
 
     pub fn puesto(&self, numero_t: u32) -> Option<&PuestoHerramienta> {
@@ -615,6 +633,10 @@ pub enum ErrorMaquina {
     ZonaSinNombre,
     ZonaLimites(Nombre),
     AutomaticoSinPuestos,
+    /// Más lugares en el almacén que `MAX_ALMACEN`.
+    AlmacenGrande(u32),
+    /// Un almacén sin el cambio automático.
+    AlmacenSinCambio,
     TRepetido(u32),
     GrupoTInexistente(Nombre, u32),
     TEnVariosGrupos(u32),
@@ -646,7 +668,9 @@ impl fmt::Display for ErrorMaquina {
             SinNombre => write!(f, "la máquina debe tener nombre"),
             ZonaSinNombre => write!(f, "la zona de seguridad debe tener nombre"),
             ZonaLimites(n) => write!(f, "los límites de la zona '{n}' no son válidos"),
-            AutomaticoSinPuestos => write!(f, "el cambio automático requiere al menos un puesto"),
+            AutomaticoSinPuestos => write!(f, "el cambio automático requiere al menos un puesto o un almacén"),
+            AlmacenGrande(n) => write!(f, "el almacén admite hasta {MAX_ALMACEN} lugares (dice {n})"),
+            AlmacenSinCambio => write!(f, "el almacén va con el cambio automático"),
             TRepetido(t) => write!(f, "el número T{t} está repetido"),
             GrupoTInexistente(n, t) => write!(f, "el grupo '{n}' usa el T{t} inexistente"),
             TEnVariosGrupos(t) => write!(f, "el T{t} está en más de un grupo"),
@@ -701,6 +725,16 @@ mod tests {
     fn puestos_grupos_y_zonas() {
         let mut m = Maquina::tres_ejes("R", Clase::Router, CambioHerramienta::Automatico);
         assert_eq!(m.validar(), Err(ErrorMaquina::AutomaticoSinPuestos));
+        // Con almacén, sin puestos: un centro de mecanizado.
+        m.almacen = 24;
+        assert!(m.validar().is_ok() && m.con_almacen());
+        m.almacen = MAX_ALMACEN + 1;
+        assert_eq!(m.validar(), Err(ErrorMaquina::AlmacenGrande(MAX_ALMACEN + 1)));
+        m.almacen = 0;
+        let mut a_mano = Maquina::tres_ejes("F", Clase::Fresadora, CambioHerramienta::Manual);
+        a_mano.almacen = 10;
+        assert_eq!(a_mano.validar(), Err(ErrorMaquina::AlmacenSinCambio));
+        assert!(!a_mano.con_almacen());
         m.puestos.agregar(puesto(1)).unwrap();
         m.puestos.agregar(puesto(2)).unwrap();
         assert_eq!(m.validar(), Ok(()));

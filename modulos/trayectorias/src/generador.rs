@@ -695,6 +695,42 @@ impl<F: FnMut(&[u8])> Escritor<F> {
 
     /// Cambio de herramienta (si hay) y husillo.
     pub fn herramienta(&mut self, p: &ParametrosCorte) {
+        self.cambio(p);
+        self.husillo(p);
+    }
+
+    /// Cambio de herramienta en un centro de mecanizado: el cambio (el M6 del control lleva la
+    /// herramienta a donde se cambia: las coordenadas de la máquina son del CNC), la herramienta
+    /// `siguiente` preparada en el almacén (si hay), el largo de la que entró (G43 H = su T: el
+    /// largo lo mide el taller y lo guarda el control) y el husillo.
+    pub fn herramienta_con_almacen(&mut self, p: &ParametrosCorte, siguiente: Option<u32>) {
+        self.cambio(p);
+        if let Some(s) = siguiente {
+            self.palabra_t(s);
+        }
+        if let Some((t, _)) = p.herramienta {
+            self.texto("G43");
+            let mut b = [0u8; 12];
+            let n = codigo_g::trayectoria::escribir_entero(t, &mut b);
+            self.texto(" H").texto(core::str::from_utf8(&b[..n]).unwrap_or("0")).fin();
+        }
+        self.husillo(p);
+    }
+
+    /// Una línea con solo la T: el almacén la prepara mientras trabaja la otra.
+    fn palabra_t(&mut self, t: u32) {
+        let mut b = [0u8; 12];
+        let n = codigo_g::trayectoria::escribir_entero(t, &mut b);
+        self.texto("T").texto(core::str::from_utf8(&b[..n]).unwrap_or("0")).fin();
+    }
+
+    /// El final de un programa con largos (G43): sin largo.
+    pub fn fin_con_almacen(&mut self) {
+        self.texto("G49").fin();
+    }
+
+    /// El comentario con la herramienta y el cambio (T M6), si hay herramienta.
+    fn cambio(&mut self, p: &ParametrosCorte) {
         if let Some((t, nombre)) = p.herramienta {
             let mut b = [0u8; 12];
             let n = codigo_g::trayectoria::escribir_entero(t, &mut b);
@@ -715,6 +751,9 @@ impl<F: FnMut(&[u8])> Escritor<F> {
             self.comentario(core::str::from_utf8(&linea[..k]).unwrap_or(""));
             self.texto("T").texto(num).texto(" M6").fin();
         }
+    }
+
+    fn husillo(&mut self, p: &ParametrosCorte) {
         self.texto("M3").palabra('S', Q64::de_entero(p.rpm as i64)).fin();
     }
 

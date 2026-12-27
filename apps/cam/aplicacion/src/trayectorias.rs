@@ -65,6 +65,8 @@ pub enum AccionTray {
     AlternarBloqueadas,
     /// Grupo de trayectorias nuevo.
     GrupoNuevo,
+    /// Ordenar cada grupo por herramienta (cambiar menos).
+    OrdenarPorHerramienta,
     /// Propiedades del grupo de máquina: 0 archivos, 1 herramientas, 2 stock.
     Propiedades(u8),
     /// Abrir el diálogo de la operación en una página.
@@ -74,7 +76,7 @@ pub enum AccionTray {
 }
 
 /// Los botones de la barra: (ícono, ayuda, qué hacen). `None` = lo resuelve el panel.
-const BOTONES: [(Ico, &str, Option<AccionTray>); 18] = [
+const BOTONES: [(Ico, &str, Option<AccionTray>); 19] = [
     (ic::ELEGIR_TODAS, "Elegir todas las operaciones", None),
     (ic::ELEGIR_SUCIAS, "Elegir las operaciones sucias", None),
     (ic::REGENERAR, "Regenerar las elegidas (o todas)", Some(AccionTray::Regenerar { solo_sucias: false })),
@@ -93,6 +95,7 @@ const BOTONES: [(Ico, &str, Option<AccionTray>); 18] = [
     (ic::CANCELAR, "Que las elegidas entren o no al programa", Some(AccionTray::AlternarActivas)),
     (ic::FIJAR, "Bloquear o desbloquear las elegidas", Some(AccionTray::AlternarBloqueadas)),
     (ic::GRUPO, "Grupo de trayectorias nuevo (lo próximo entra ahí)", Some(AccionTray::GrupoNuevo)),
+    (ic::ORDENAR, "Ordenar por herramienta: cambiar menos (lo de una capa sigue en su orden)", Some(AccionTray::OrdenarPorHerramienta)),
 ];
 
 /// Una fila del árbol.
@@ -127,7 +130,7 @@ mod fila {
 pub const TENSORES: usize = 2 + N_BOTONES;
 
 /// La función de cada botón (`b0`, `b1`…) y la del árbol (un clic en una fila).
-static FUNCIONES: [&str; N_BOTONES + 1] = ["b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "b10", "b11", "b12", "b13", "b14", "b15", "b16", "b17", "fila"];
+static FUNCIONES: [&str; N_BOTONES + 1] = ["b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "b10", "b11", "b12", "b13", "b14", "b15", "b16", "b17", "b18", "fila"];
 
 const fn q(v: i64) -> Q64 {
     Q64((v as i128) << 64)

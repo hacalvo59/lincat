@@ -282,6 +282,8 @@ pub const FLECHA_AQUI: Ico = Ico::de(&[l(14, 7, 28, 7), l(14, 25, 28, 25), l(14,
 pub const SUBIR: Ico = Ico::de(&[l(6, 26, 26, 26), l(16, 22, 16, 8)], &[l(16, 5, 10, 11), l(16, 5, 22, 11)]);
 /// Bajar la operación.
 pub const BAJAR: Ico = Ico::de(&[l(6, 6, 26, 6), l(16, 10, 16, 24)], &[l(16, 27, 10, 21), l(16, 27, 22, 21)]);
+/// Barras que se juntan: ordenar por herramienta.
+pub const ORDENAR: Ico = Ico::de(&[l(4, 7, 14, 7), l(4, 13, 14, 13), l(4, 19, 20, 19), l(4, 25, 20, 25)], &[l(25, 5, 25, 25), l(25, 25, 21, 21), l(25, 25, 29, 21)]);
 /// Carpeta: grupo de trayectorias.
 pub const GRUPO: Ico = Ico::de(&[l(4, 9, 12, 9), l(12, 9, 15, 12), l(15, 12, 28, 12), l(28, 12, 28, 25), l(28, 25, 4, 25), l(4, 25, 4, 9)], &[l(4, 15, 28, 15)]);
 /// Engranaje: propiedades.

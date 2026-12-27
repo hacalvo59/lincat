@@ -602,6 +602,11 @@ pub struct Proceso {
     pub operaciones: ListaFija<Operacion, MAX_OPERACIONES>,
     /// La máquina acepta ciclos fijos de perforado (G81…); si no, se expanden en G0/G1.
     pub ciclos_fijos: bool,
+    /// Lugares del almacén de la máquina (un centro de mecanizado; 0 = sin almacén). Con
+    /// almacén, cada cambio deja preparada la herramienta siguiente y pide el largo (G43, y G49
+    /// al terminar); un T que no entra en el almacén no se genera. No va al archivo: lo
+    /// da la máquina del taller al generar.
+    pub almacen: u32,
 }
 
 impl Default for Proceso {
@@ -611,6 +616,7 @@ impl Default for Proceso {
             setup: Setup { origen: Origen::Esquina, cara: CaraMecanizado::Arriba, lateral: false, z_seguro: Q64::de_entero(5), sobrepasada: Q64::de_fraccion(1, 2), origen_trabajo: 1, sobreespesor: Q64::CERO, llegada: Llegada::DadaVuelta, sujecion: Sujecion::NINGUNA },
             operaciones: ListaFija::nueva(),
             ciclos_fijos: false,
+            almacen: 0,
         }
     }
 }
@@ -946,6 +952,8 @@ pub enum ErrorProceso {
     Operacion { operacion: usize, error: ErrorGenerar },
     /// La sujeción no agarra el bloque (sus medidas no van).
     Sujecion(ErrorSujecion),
+    /// La herramienta no tiene lugar en el almacén de la máquina (su T pasa los lugares).
+    FueraDelAlmacen { operacion: usize, t: u32, almacen: u32 },
 }
 
 impl fmt::Display for ErrorProceso {
@@ -957,6 +965,7 @@ impl fmt::Display for ErrorProceso {
             ErrorProceso::NoCortaDeCostado { operacion, t } => write!(f, "operación {}: la T{t} no corta de costado (elegí una fresa)", operacion + 1),
             ErrorProceso::Operacion { operacion, error } => write!(f, "operación {}: {error}", operacion + 1),
             ErrorProceso::Sujecion(e) => write!(f, "sujeción: {}", e.mensaje()),
+            ErrorProceso::FueraDelAlmacen { operacion, t, almacen } => write!(f, "operación {}: la T{t} no entra en el almacén de la máquina, que tiene {almacen} lugares (cambiale el número a la herramienta)", operacion + 1),
         }
     }
 }
@@ -1324,7 +1333,16 @@ fn generar_trasladado(
                 }
                 w.texto("M5").fin();
             }
-            w.herramienta(&p);
+            if proceso.almacen > 0 {
+                if f.numero_t == 0 || f.numero_t > proceso.almacen {
+                    return Err(ErrorProceso::FueraDelAlmacen { operacion: i, t: f.numero_t, almacen: proceso.almacen });
+                }
+                // La siguiente que va a entrar: el almacén la prepara mientras esta trabaja.
+                let siguiente = proceso.operaciones.iter().skip(i + 1).filter(|o| o.activa).map(|o| o.herramienta).find(|t| *t != f.numero_t);
+                w.herramienta_con_almacen(&p, siguiente);
+            } else {
+                w.herramienta(&p);
+            }
             t_actual = Some(f.numero_t);
             r.cambios_herramienta += 1;
         }
@@ -1595,6 +1613,9 @@ fn generar_trasladado(
     }
     if refrigerante != Refrigerante::Ninguno {
         w.texto("M9").fin();
+    }
+    if proceso.almacen > 0 {
+        w.fin_con_almacen();
     }
     w.pie();
     r.lineas = w.lineas();
@@ -2814,6 +2835,42 @@ mod tests {
         let res = resumir(g.as_bytes(), ConfiguracionSimulacion::default(), Punto3::ORIGEN, Q64::CERO).unwrap();
         assert_eq!(res.caja_corte.max.x, Q64::de_entero(103));
         assert_eq!(res.caja_corte.min.z, Q64::de_entero(-20));
+    }
+
+    #[test]
+    fn el_centro_de_mecanizado_cambia_desde_el_almacen() {
+        let (e, p) = dibujo();
+        let b = Biblioteca::de_fabrica();
+        let pr = Proceso::proponer(&e, &p, &b);
+        let (sin, _) = generar(&pr, &b).unwrap();
+        // Con almacén: el cambio, la siguiente preparada y el largo de la que entró. Sin G53: el
+        // M6 del control lleva la herramienta a donde se cambia.
+        let mut centro = pr;
+        centro.almacen = 24;
+        let (g, r) = generar(&centro, &b).unwrap();
+        assert_eq!(r.cambios_herramienta, 3);
+        assert!(g.contains("(T4 Broca 5)\nT4 M6\nT5\nG43 H4\nM3 S"), "{g}");
+        assert!(!g.contains("G53"), "{g}");
+        assert!(g.contains("T5 M6\nT1\nG43 H5\n"), "{g}");
+        // La última no prepara ninguna.
+        let t1 = g.find("T1 M6\n").unwrap();
+        assert!(g[t1..].starts_with("T1 M6\nG43 H1\nM3 S"), "{}", &g[t1..]);
+        // Al terminar: sin largo.
+        assert!(g.contains("\nG49\nM5\nM30\n"), "{g}");
+        // Lo que corta es lo mismo que sin almacén.
+        let quitar = |t: &str| -> String { t.lines().filter(|l| !(l.starts_with("G43") || *l == "G49" || (l.starts_with('T') && !l.contains("M6")))).map(|l| std::format!("{l}\n")).collect() };
+        assert_eq!(quitar(&g), quitar(&sin));
+        let res = resumir(g.as_bytes(), ConfiguracionSimulacion::default(), Punto3::ORIGEN, Q64::CERO).unwrap();
+        assert_eq!(res.caja_corte.min.z, Q64::de_entero(-20));
+        // Un T que no entra en el almacén: no se genera y dice cuál.
+        centro.almacen = 4;
+        let err = generar(&centro, &b).unwrap_err();
+        assert!(matches!(err, ErrorProceso::FueraDelAlmacen { t: 5, almacen: 4, .. }), "{err:?}");
+        assert!(std::format!("{err}").contains("la T5 no entra en el almacén de la máquina, que tiene 4 lugares"), "{err}");
+        // El almacén no va al archivo: lo da la máquina.
+        let mut t = String::new();
+        centro.escribir(|l| t.push_str(core::str::from_utf8(l).unwrap()));
+        assert_eq!(Proceso::leer(t.as_bytes()).unwrap().almacen, 0);
     }
 
     #[test]

@@ -1488,7 +1488,7 @@ impl<'a> App<'a> {
             }
             Some(Err(e)) => {
                 let mut t: TextoFijo<240> = TextoFijo::vacio();
-                let _ = write!(t, "{e}. Se cargaron las máquinas de fábrica (una fresadora y un router de tres ejes).");
+                let _ = write!(t, "{e}. Se cargaron las máquinas de fábrica (una fresadora y un router de tres ejes y un centro de mecanizado).");
                 self.mensaje("Máquinas del taller", t.como_str(), true);
                 Maquinas::de_fabrica()
             }
@@ -1764,6 +1764,17 @@ impl<'a> App<'a> {
                     }
                     A::AlternarActivas => g.alternar_activas(elegidas),
                     A::AlternarBloqueadas => g.alternar_bloqueadas(elegidas),
+                    A::OrdenarPorHerramienta => {
+                        let (antes, despues) = g.ordenar_por_herramienta();
+                        self.panel_tray.elegidas = 0;
+                        let mut t: TextoFijo<240> = TextoFijo::vacio();
+                        if despues < antes {
+                            let _ = write!(t, "Ordenado por herramienta: {antes} cambios de herramienta pasan a {despues}. Lo de una misma capa, el planeado, el contorno de afuera y el remecanizado siguen en su orden. Regenerá para ver el programa nuevo.");
+                        } else {
+                            let _ = write!(t, "Ya estaba en el mejor orden: {antes} cambios de herramienta. Lo de una misma capa, el planeado, el contorno de afuera y el remecanizado no se mueven.");
+                        }
+                        self.mensaje("Ordenar por herramienta", t.como_str(), false);
+                    }
                     A::GrupoNuevo => {
                         if let Err(e) = g.grupo_nuevo_al_final() {
                             let mut t: TextoFijo<240> = TextoFijo::vacio();
@@ -1970,8 +1981,10 @@ impl<'a> App<'a> {
             }
         };
         let radios = g.radios(&self.biblioteca, mascara).unwrap_or([Q64::CERO; cam_biblioteca::trayectoria::MAX_REGISTROS_D]);
-        let alcance = self.ficha_maquina().and_then(|m| m.alcanza(proceso.setup.cara.ejes()[2]));
-        let proceso = proceso.segun_maquina(alcance);
+        let ficha = self.ficha_maquina();
+        let alcance = ficha.as_ref().and_then(|m| m.alcanza(proceso.setup.cara.ejes()[2]));
+        let mut proceso = proceso.segun_maquina(alcance);
+        proceso.almacen = almacen_de(ficha.as_ref());
         let ejes = proceso.ejes_de_vuelta();
         let biblioteca = &self.biblioteca;
         let decimales = self.config.corte.decimales;
@@ -2787,6 +2800,9 @@ impl<'a> App<'a> {
                 if rs.rampas_en_metal > 0 {
                     let _ = write!(t, " En {} nada entra a pique: {} {} con entrada directa en su herramienta {} en rampa.", grupo.en_frase(), rs.rampas_en_metal, plural(rs.rampas_en_metal, "operación", "operaciones"), plural(rs.rampas_en_metal, "va", "van"));
                 }
+                if proceso.almacen > 0 {
+                    let _ = write!(t, " Centro de mecanizado: {} {} desde el almacén, con la siguiente preparada y el largo de cada una (G43).", rs.cambios_herramienta, plural(rs.cambios_herramienta, "cambio", "cambios"));
+                }
                 let sujecion = proceso.setup.sujecion.tipo;
                 if let Some(z) = rs.retiro_subido {
                     let mut b = [0u8; 48];
@@ -2915,8 +2931,10 @@ impl<'a> App<'a> {
     fn proceso_segun_maquina(&mut self, proceso: &Proceso) -> Proceso {
         use cam_biblioteca::maquina::Alcance;
         let cara = proceso.setup.cara;
-        let alcance = self.ficha_maquina().and_then(|m| m.alcanza(cara.ejes()[2]));
-        let p = proceso.segun_maquina(alcance);
+        let ficha = self.ficha_maquina();
+        let alcance = ficha.as_ref().and_then(|m| m.alcanza(cara.ejes()[2]));
+        let mut p = proceso.segun_maquina(alcance);
+        p.almacen = almacen_de(ficha.as_ref());
         if let (true, Some(Alcance::Puesto(t)), cam_biblioteca::proceso::Llegada::DadaVuelta) = (cara.es_canto(), alcance, p.setup.llegada) {
             let mut aviso: TextoFijo<200> = TextoFijo::vacio();
             let _ = write!(aviso, "La mecha horizontal T{t} solo perfora y la cara {} tiene otros maquinados: va dando vuelta la pieza.", cara.nombre());
@@ -4368,6 +4386,12 @@ impl<'a> App<'a> {
     fn dibujar_cursor(&self, s: &Surface) {
         rustgraph_interfaz::dibujar_puntero(s, self.raton);
     }
+}
+
+/// Los lugares del almacén de la máquina, si es un centro de mecanizado (cambio automático con
+/// almacén); 0 si no (el programa cambia con T M6, como siempre).
+fn almacen_de(m: Option<&Maquina>) -> u32 {
+    m.filter(|m| m.con_almacen()).map_or(0, |m| m.almacen)
 }
 
 #[cfg(test)]

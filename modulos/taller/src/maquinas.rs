@@ -72,11 +72,15 @@ impl Maquinas {
         Self { lista: core::array::from_fn(|_| Maquina::default()), n: 0 }
     }
 
-    /// Una fresadora y un router de tres ejes, sin puestos.
+    /// Una fresadora y un router de tres ejes, sin puestos, y un centro de mecanizado (la
+    /// fresadora con el cambio automático y un almacén de 24 lugares).
     pub fn de_fabrica() -> Self {
         let mut m = Self::vacia();
         let _ = m.agregar(Maquina::tres_ejes("Fresadora", Clase::Fresadora, CambioHerramienta::Manual));
         let _ = m.agregar(Maquina::tres_ejes("Router", Clase::Router, CambioHerramienta::Manual));
+        let mut centro = Maquina::tres_ejes("Centro de mecanizado", Clase::Fresadora, CambioHerramienta::Automatico);
+        centro.almacen = 24;
+        let _ = m.agregar(centro);
         m
     }
 
@@ -184,6 +188,11 @@ impl Maquinas {
                 CambioHerramienta::CabezalFijo => "cabezal_fijo",
             });
             emitir(&mut l);
+            if m.almacen > 0 {
+                l.push("almacen = ");
+                l.num(m.almacen);
+                emitir(&mut l);
+            }
             for e in m.ejes.ejes.iter() {
                 l.push("eje = ");
                 l.letra(e.eje.letra());
@@ -311,6 +320,9 @@ fn aplicar(m: &mut Maquina, con_ejes: &mut bool, clave: &str, v: &str) -> Result
                 "cabezal_fijo" => CambioHerramienta::CabezalFijo,
                 _ => return Err(inval),
             }
+        }
+        "almacen" | "almacén" => {
+            m.almacen = v.parse().map_err(|_| inval)?;
         }
         // eje = X [min max]  |  eje = A Z [min max] cabezal|mesa [continuo]
         "eje" => {
@@ -458,8 +470,11 @@ eje = Z -500 0
     #[test]
     fn de_fabrica_fresadora_y_router() {
         let m = Maquinas::de_fabrica();
-        assert_eq!(m.len(), 2);
+        assert_eq!(m.len(), 3);
         assert_eq!(m.get(0).unwrap().clase, Clase::Fresadora);
+        let c = m.buscar("centro de mecanizado").unwrap();
+        assert!(c.con_almacen() && c.almacen == 24 && c.clase == Clase::Fresadora);
+        assert!(texto(&m).contains("almacen = 24"), "{}", texto(&m));
         assert_eq!(m.buscar("router").unwrap().clase, Clase::Router);
         let leida = Maquinas::leer(texto(&m).as_bytes()).unwrap();
         assert_eq!(leida, m, "{}", texto(&m));

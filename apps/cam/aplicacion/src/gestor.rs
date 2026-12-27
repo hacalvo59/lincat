@@ -580,6 +580,74 @@ impl GrupoMaquina {
         Some(j)
     }
 
+    /// Los cambios de herramienta del programa: las operaciones que entran (activas y con
+    /// origen), en orden, cada vez que la herramienta no es la de la anterior.
+    pub fn cambios_de_herramienta(&self) -> u32 {
+        let mut anterior = None;
+        let mut n = 0;
+        for o in self.ops[..self.n_ops].iter().filter(|o| o.op.activa && !o.huerfana) {
+            if anterior != Some(o.op.herramienta) {
+                n += 1;
+                anterior = Some(o.op.herramienta);
+            }
+        }
+        n
+    }
+
+    /// ¿La operación `j` (antes) tiene que seguir antes que la `k`? Lo que el orden por
+    /// herramienta no cambia nunca:
+    /// - la misma capa (broca → avellanador → escariador; desbaste → acabado); sin capa son
+    ///   todas;
+    /// - el planeado deja la cara: lo de después no pasa adelante;
+    /// - el contorno de afuera y la sierra sueltan la pieza: no pasan adelante de nada;
+    /// - el remecanizado corta lo que dejaron las de antes;
+    /// - los agujeros de otra operación van después de aquella.
+    fn va_antes(&self, j: usize, k: usize) -> bool {
+        let (a, b) = (&self.ops[j], &self.ops[k]);
+        let (ca, cb) = (self.agujeros_de(a).0, self.agujeros_de(b).0);
+        let misma = ca.esta_en_blanco() || cb.esta_en_blanco() || ca.como_str().eq_ignore_ascii_case(cb.como_str());
+        misma
+            || a.op.tipo == TipoOperacion::Planeado
+            || matches!(b.op.tipo, TipoOperacion::ContornoExterior | TipoOperacion::Sierra)
+            || (b.op.tipo == TipoOperacion::Vaciado && b.op.cajera.opciones.remecanizar > Q64::CERO)
+            || b.agujeros.de.is_some_and(|d| d == a.origen)
+    }
+
+    /// Ordena cada grupo de trayectorias por herramienta, para cambiar menos: sigue con la
+    /// herramienta que está puesta mientras alguna operación suya pueda pasar adelante (ver
+    /// [`Self::va_antes`]); si no, la primera que queda. Lo demás queda en el orden del usuario.
+    /// Devuelve los cambios de herramienta de antes y de después.
+    pub fn ordenar_por_herramienta(&mut self) -> (u32, u32) {
+        let antes = self.cambios_de_herramienta();
+        let mut inicio = 0;
+        while inicio < self.n_ops {
+            let grupo = self.ops[inicio].grupo;
+            let mut fin = inicio;
+            while fin < self.n_ops && self.ops[fin].grupo == grupo {
+                fin += 1;
+            }
+            self.ordenar_tramo(inicio, fin);
+            inicio = fin;
+        }
+        (antes, self.cambios_de_herramienta())
+    }
+
+    /// El orden por herramienta de las operaciones `inicio..fin` (un grupo), en el lugar: la
+    /// elegida en cada paso sube hasta su puesto y las que salta bajan uno, sin cambiar su orden.
+    fn ordenar_tramo(&mut self, inicio: usize, fin: usize) {
+        let mut puesta: Option<u32> = None;
+        for n in inicio..fin {
+            // Las que quedan son n..fin, en el orden del usuario.
+            let libre = |k: usize| (n..k).all(|j| !self.va_antes(j, k));
+            // La que sigue con la herramienta puesta (solo cuentan las que entran al programa).
+            let k = puesta.and_then(|t| (n..fin).find(|&k| self.ops[k].op.activa && !self.ops[k].huerfana && self.ops[k].op.herramienta == t && libre(k))).unwrap_or(n);
+            self.ops[n..=k].rotate_right(1);
+            if self.ops[n].op.activa && !self.ops[n].huerfana {
+                puesta = Some(self.ops[n].op.herramienta);
+            }
+        }
+    }
+
     /// Copia la operación `i` justo después (la copia es manual: no la toca
     /// la sincronización, salvo su geometría si tenía origen).
     pub fn copiar_despues(&mut self, i: usize) -> Result<usize, ErrorGestor> {
@@ -902,7 +970,7 @@ impl GrupoMaquina {
                 let _ = ops.agregar(op);
             }
         }
-        Proceso { material, setup: self.stock, operaciones: ops, ciclos_fijos: self.archivos.ciclos_fijos }
+        Proceso { material, setup: self.stock, operaciones: ops, ciclos_fijos: self.archivos.ciclos_fijos, almacen: 0 }
     }
 
     /// La tabla de radios que tendría el control (registro D = número T): el radio de
@@ -1622,6 +1690,69 @@ mod tests {
         g.sincronizar(&[pieza, rebaje, agujeros], &b).unwrap();
         assert_eq!(g.ops().len(), 3, "sincronizar otra vez no duplica");
         assert_eq!(g.titulo(1).como_str(), "2 - Vaciado - [Cero: Arriba · G54] - [Plano herr.: Arriba] - CORTE 5");
+    }
+
+    #[test]
+    fn ordenar_por_herramienta_cambia_menos_sin_desordenar_lo_que_importa() {
+        let mut g = GrupoMaquina::nuevo(TipoMaquina::Fresadora, Proceso::default().setup);
+        let op = |capa: &str, tipo: TipoOperacion, t: u32, k: u16| {
+            let mut o = OP_VACIA;
+            o.op.tipo = tipo;
+            o.op.capa = Nombre::nuevo(capa);
+            o.op.herramienta = t;
+            o.op.activa = true;
+            o.origen = OrigenOp::Maquinado { hoja: 3, k };
+            o
+        };
+        use TipoOperacion::*;
+        let lista = [
+            op("CARA", Planeado, 5, 0),
+            op("H7", Perforado, 10, 1),
+            op("REBAJE", Vaciado, 1, 2),
+            op("H7", Perforado, 11, 3),
+            op("HUECO", ContornoInterior, 1, 4),
+            op("H7", Perforado, 12, 5),
+            op("M6", Perforado, 10, 6),
+            op("PIEZA", ContornoExterior, 1, 7),
+        ];
+        for (i, o) in lista.iter().enumerate() {
+            g.insertar(i, *o).unwrap();
+        }
+        // Otro grupo: no se mezcla con el primero.
+        g.grupo_nuevo_al_final().unwrap();
+        let mut otro = op("OTRA", Vaciado, 10, 8);
+        otro.grupo = 1;
+        g.insertar(8, otro).unwrap();
+        assert_eq!(g.cambios_de_herramienta(), 9);
+        assert_eq!(g.ordenar_por_herramienta(), (9, 7));
+        let ks: std::vec::Vec<u16> = g.ops().iter().map(|o| match o.origen { OrigenOp::Maquinado { k, .. } => k, _ => 99 }).collect();
+        // El planeado primero; la broca de M6 se junta con la de H7; la cajera y el hueco con la
+        // T1; el avellanador y el escariador de H7 siguen después de su broca y en su orden; el
+        // contorno de afuera, último; el otro grupo, en el suyo.
+        assert_eq!(ks, [0, 1, 6, 2, 4, 3, 5, 7, 8]);
+        assert!(g.ops()[..8].iter().all(|o| o.grupo == 0) && g.ops()[8].grupo == 1);
+        // Ordenado ya, no cambia más.
+        assert_eq!(g.ordenar_por_herramienta(), (7, 7));
+        // Una que no entra al programa no arrastra a nadie ni cuenta.
+        let mut g2 = GrupoMaquina::nuevo(TipoMaquina::Fresadora, Proceso::default().setup);
+        let mut apagada = op("B", Vaciado, 2, 1);
+        apagada.op.activa = false;
+        for (i, o) in [op("A", Vaciado, 1, 0), apagada, op("C", Vaciado, 2, 2), op("D", Vaciado, 1, 3)].iter().enumerate() {
+            g2.insertar(i, *o).unwrap();
+        }
+        assert_eq!(g2.ordenar_por_herramienta(), (3, 2));
+        let ks: std::vec::Vec<u16> = g2.ops().iter().map(|o| match o.origen { OrigenOp::Maquinado { k, .. } => k, _ => 99 }).collect();
+        assert_eq!(ks, [0, 3, 1, 2]);
+        // El remecanizado y los agujeros de otra operación no pasan adelante.
+        let mut g3 = GrupoMaquina::nuevo(TipoMaquina::Fresadora, Proceso::default().setup);
+        let mut resto = op("R", Vaciado, 1, 2);
+        resto.op.cajera.opciones.remecanizar = Q64::de_entero(10);
+        let mut centrar = op("X", Perforado, 1, 4);
+        centrar.agujeros.de = Some(OrigenOp::Maquinado { hoja: 3, k: 3 });
+        for (i, o) in [op("A", Vaciado, 1, 0), op("B", Vaciado, 2, 1), resto, op("Y", Perforado, 3, 3), centrar].iter().enumerate() {
+            g3.insertar(i, *o).unwrap();
+        }
+        assert_eq!(g3.ordenar_por_herramienta(), (5, 5), "nada se puede juntar");
     }
 
     #[test]

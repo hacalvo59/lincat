@@ -460,8 +460,11 @@ impl MenuContextual {
                 panic!("el menú contextual del CAM no se pudo cargar: {t}")
             }
         };
-        let maquinas = [TextoFijo::de("Fresadora"), TextoFijo::de("Router"), TextoFijo::vacio(), TextoFijo::vacio()];
-        Self { d, condiciones: 0, titulo: TextoFijo::vacio(), maquinas, pantalla: Rect::new(0, 0, 1280, 800) }
+        // Los nombres de las máquinas de fábrica (las mismas que carga la app sin `maquinas.conf`).
+        let mut c = Self { d, condiciones: 0, titulo: TextoFijo::vacio(), maquinas: [TextoFijo::vacio(); 4], pantalla: Rect::new(0, 0, 1280, 800) };
+        let fabrica = cam_biblioteca::maquinas::Maquinas::de_fabrica();
+        c.poner_maquinas(fabrica.iter().map(|m| m.nombre.como_str()));
+        c
     }
 
     /// Los textos de la app, en el orden de [`TEXTOS`].

@@ -1,12 +1,16 @@
 # Las máquinas del taller (hasta cuatro). Se eligen en la pestaña Máquina del CAM,
 # con el botón «Máquina». Copiá este archivo como maquinas.conf junto a cam.conf
 # (o indicá «maquinas = ruta» en cam.conf). Sin archivo, el CAM trae una
-# fresadora y un router de tres ejes.
+# fresadora y un router de tres ejes y un centro de mecanizado (24 lugares).
 #
 # Cada máquina empieza con su nombre entre corchetes. Las claves:
 #   clase      = fresadora | router (o pantografo) | torno
 #   cinematica = tres_ejes | cabezal_ab | mesa_ab | mixta
 #   cambio     = ninguno | manual | automatico | cabezal_fijo
+#   almacen    = lugares del almacén (con el cambio automático): el T es el
+#                lugar. Con almacén, el programa deja preparada la herramienta
+#                siguiente y pide el largo de cada una (G43 H = su T; el
+#                largo lo mide el taller y lo guarda el control)
 #   eje        = letra y recorrido; un rotativo dice además alrededor de qué
 #                eje gira y si va en el cabezal o en la mesa (y «continuo»)
 #   puesto     = T de la biblioteca, hacia dónde apunta (vertical | +x | -x |
@@ -46,6 +50,7 @@ eje = B X -90 90 cabezal
 clase = torno
 cambio = manual
 
-[Fresadora]
+[Centro de mecanizado]
 clase = fresadora
-cambio = manual
+cambio = automatico
+almacen = 24

@@ -3516,15 +3516,15 @@ fn la_maquina_del_taller_se_elige_en_su_caja_y_dice_que_caras_alcanza() {
     assert!(maquinar(&mut a, &[e], TipoExtrusion::Corte, 8));
     tecla(&mut a, codigo::ESC);
     let frente = 1u8 << cam_biblioteca::proceso::CARAS_MECANIZADO.iter().position(|&c| c == CaraMecanizado::Frente).unwrap();
-    // Las de fábrica: el botón «Máquina» abre su caja, debajo del botón, con la fresadora y el
-    // router; un clic en una crea el grupo de máquina con ella.
+    // Las de fábrica: el botón «Máquina» abre su caja, debajo del botón, con la fresadora, el
+    // router y el centro de mecanizado; un clic en una crea el grupo de máquina con ella.
     a.cinta.pestana = crate::cinta::PESTANA_MAQUINA;
     a.dibujar(&Pantalla_::nueva().s(), 0);
     let boton = a.cinta.rect_comando(Comando::App(id::MENU_MAQUINA)).expect("botón Máquina");
     clic_en(&mut a, boton.centro());
     assert!(a.contextual.esta_abierto(), "la caja de las máquinas");
-    assert!(a.contextual.tiene("Fresadora") && a.contextual.tiene("Router"));
-    assert!(!a.contextual.tiene("Máquina 3") && !a.contextual.tiene(""), "solo las del taller");
+    assert!(a.contextual.tiene("Fresadora") && a.contextual.tiene("Router") && a.contextual.tiene("Centro de mecanizado"));
+    assert!(!a.contextual.tiene("Máquina 4") && !a.contextual.tiene(""), "solo las del taller");
     let f = a.contextual.centro_de("Fresadora").unwrap();
     assert!(f.y > boton.bottom() as i32, "debajo del botón");
     clic_en(&mut a, f);
@@ -3535,11 +3535,11 @@ fn la_maquina_del_taller_se_elige_en_su_caja_y_dice_que_caras_alcanza() {
     assert_eq!(a.caras_sin_alcance(), frente);
     assert!(a.diseno.aviso().contains("«Fresadora» no alcanza") && a.diseno.aviso().contains(": Frente."), "{}", a.diseno.aviso());
     // Un taller con un router con mechas horizontales (una mira al frente), uno de cinco ejes, un
-    // torno y una fresadora: los cuatro en la caja, por su nombre.
+    // torno y un centro de mecanizado: los cuatro en la caja, por su nombre.
     a.cargar_maquinas(Some(include_bytes!("../maquinas.conf.ejemplo")));
     assert_eq!(a.maquinas.len(), 4, "{:?}", a.texto_modal());
     clic_en(&mut a, boton.centro());
-    let nombres = ["Router con perforado", "Router de cinco ejes", "Torno", "Fresadora"];
+    let nombres = ["Router con perforado", "Router de cinco ejes", "Torno", "Centro de mecanizado"];
     for n in nombres {
         assert!(a.contextual.tiene(n), "{n} en la caja");
     }
@@ -3574,7 +3574,7 @@ fn la_maquina_del_taller_se_elige_en_su_caja_y_dice_que_caras_alcanza() {
     a.cargar_maquinas(Some(b"[Router]\nclase = cepilladora\n"));
     assert!(a.texto_modal().unwrap_or_default().contains("línea 2"), "{:?}", a.texto_modal());
     a.modal = Modal::Ninguno;
-    assert_eq!(a.maquinas.len(), 2);
+    assert_eq!(a.maquinas.len(), 3);
     // El trabajo guardado con una máquina que el taller ya no tiene: una de tres ejes de su clase.
     assert_eq!(a.ficha_maquina().unwrap().nombre.como_str(), "Router de cinco ejes");
     assert_eq!(a.caras_sin_alcance(), frente);
@@ -7455,6 +7455,76 @@ fn moldura_de_borde_a_borde() {
         assert!(z(x, 40.0) > -0.5, "el lomo en x = {x}: {}", z(x, 40.0));
     }
     assert!((z(10.0, 40.0) + 3.0).abs() < 0.3, "el fondo: {}", z(10.0, 40.0));
+}
+
+#[test]
+fn el_centro_de_mecanizado_y_el_orden_por_herramienta() {
+    // La tapa en el centro de mecanizado de fábrica (almacén de 24): el rebaje con la T1, los
+    // agujeros con la T4 y la pieza otra vez con la T1.
+    use crate::trayectorias::AccionTray;
+    let mut a = app_trabajo(200, 120, 18);
+    assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
+    let pieza = rect_en_sketch(&mut a, 10, 10, 190, 110);
+    let rebaje = rect_en_sketch(&mut a, 70, 40, 130, 80);
+    let agujeros = [(25, 25), (175, 25), (25, 95), (175, 95)].map(|(x, y)| {
+        let c = &mut *a.diseno.croquis;
+        let p = c.agregar_punto(Punto2::de_enteros(x, y)).unwrap();
+        c.agregar_circulo(p, Q64::de_fraccion(5, 2), 0).unwrap()
+    });
+    assert!(maquinar(&mut a, &[rebaje], TipoExtrusion::Corte, 6), "{}", a.diseno.aviso());
+    assert!(maquinar(&mut a, &agujeros, TipoExtrusion::Corte, 18), "{}", a.diseno.aviso());
+    elegir_herramienta(&mut a, &agujeros, "T4 Broca 5");
+    tecla(&mut a, codigo::ENTER);
+    assert!(maquinar(&mut a, &[pieza], TipoExtrusion::Saliente, 18), "{}", a.diseno.aviso());
+    tecla(&mut a, codigo::ESC);
+    let n = a.maquinas.iter().position(|m| m.nombre.como_str() == "Centro de mecanizado").expect("de fábrica");
+    a.elegir_maquina_del_taller(n);
+    a.modal = Modal::Ninguno;
+    // El rebaje va antes que los agujeros: T1, T4, T1 (tres cambios).
+    {
+        let g = a.gestor.as_mut().unwrap();
+        let i = g.ops().iter().position(|o| o.op.tipo == cam_biblioteca::proceso::TipoOperacion::Perforado).unwrap();
+        if i == 0 {
+            g.mover(0, 1);
+        }
+        assert_eq!(g.cambios_de_herramienta(), 3);
+    }
+    a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
+    let m = a.texto_modal().unwrap_or("").to_string();
+    a.modal = Modal::Ninguno;
+    assert!(m.contains("Centro de mecanizado: 3 cambios desde el almacén"), "{m}");
+    let g = String::from_utf8_lossy(a.editor.texto()).into_owned();
+    assert!(g.contains("T1 M6\nT4\nG43 H1\n") && g.contains("T4 M6\nT1\nG43 H4\n"), "{g}");
+    assert!(g.contains("\nG49\nM5\nM30\n") && !g.contains("G53"), "{g}");
+    a.accion_trayectorias(AccionTray::Verificar);
+    a.modal = Modal::Ninguno;
+    let c = a.sim.choques();
+    assert_eq!((c.rapidos, c.mordidas), (0, 0), "{c:?}");
+    // Ordenar por herramienta: la pieza se queda al final (suelta la pieza); el rebaje no se
+    // junta con ella, así que no hay nada que ganar.
+    a.accion_trayectorias(AccionTray::OrdenarPorHerramienta);
+    let m = a.texto_modal().unwrap_or("").to_string();
+    a.modal = Modal::Ninguno;
+    assert!(m.contains("Ya estaba en el mejor orden: 3 cambios"), "{m}");
+    // Una copia del rebaje y otra de los agujeros, intercaladas: T1, T4, T1, T4, T1.
+    {
+        let g = a.gestor.as_mut().unwrap();
+        g.copiar_despues(1).unwrap();
+        g.copiar_despues(0).unwrap();
+        g.mover(1, 1);
+        assert_eq!(g.cambios_de_herramienta(), 5);
+    }
+    a.accion_trayectorias(AccionTray::OrdenarPorHerramienta);
+    let m = a.texto_modal().unwrap_or("").to_string();
+    a.modal = Modal::Ninguno;
+    assert!(m.contains("5 cambios de herramienta pasan a 3"), "{m}");
+    let tipos: Vec<_> = a.gestor.as_ref().unwrap().ops().iter().map(|o| (o.op.tipo, o.op.herramienta)).collect();
+    use cam_biblioteca::proceso::TipoOperacion as T;
+    assert_eq!(tipos, [(T::Vaciado, 1), (T::Vaciado, 1), (T::Perforado, 4), (T::Perforado, 4), (T::ContornoExterior, 1)]);
+    a.accion_trayectorias(AccionTray::Regenerar { solo_sucias: false });
+    a.modal = Modal::Ninguno;
+    let g = String::from_utf8_lossy(a.editor.texto()).into_owned();
+    assert_eq!(g.matches(" M6\n").count(), 3, "{g}");
 }
 
 #[test]
