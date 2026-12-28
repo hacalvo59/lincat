@@ -167,6 +167,16 @@ pub enum TipoErrorGcode {
     NumeroInvalido(char),
     NumeroBloqueInvalido,
     DemasiadasPalabras,
+    /// `M98 P<n>`: no hay ningún `O<n>` en el programa.
+    SubprogramaNoEsta(u32),
+    /// `M98` sin el número del subprograma (`P`).
+    LlamadaSinNumero,
+    /// Un `O<n>` que no termina con `M99`.
+    SubprogramaSinFin(u32),
+    /// Subprogramas que se llaman unos a otros más hondo que [`MAX_LLAMADAS`].
+    DemasiadasLlamadas,
+    /// `M99` sin un `M98` que lo haya llamado.
+    VueltaSinLlamada,
 }
 
 /// Error de lectura con su número de línea.
@@ -185,6 +195,11 @@ impl fmt::Display for ErrorGcode {
             TipoErrorGcode::NumeroInvalido(c) => write!(f, "número inválido después de '{c}'"),
             TipoErrorGcode::NumeroBloqueInvalido => write!(f, "número de bloque inválido"),
             TipoErrorGcode::DemasiadasPalabras => write!(f, "más de {MAX_PALABRAS} palabras en la línea"),
+            TipoErrorGcode::SubprogramaNoEsta(n) => write!(f, "M98 llama al subprograma O{n}, que no está en el programa"),
+            TipoErrorGcode::LlamadaSinNumero => write!(f, "M98 sin el número del subprograma (P)"),
+            TipoErrorGcode::SubprogramaSinFin(n) => write!(f, "el subprograma O{n} no termina con M99"),
+            TipoErrorGcode::DemasiadasLlamadas => write!(f, "subprogramas llamados unos dentro de otros más de {MAX_LLAMADAS} veces"),
+            TipoErrorGcode::VueltaSinLlamada => write!(f, "M99 sin un M98 que lo haya llamado"),
         }
     }
 }
@@ -271,22 +286,63 @@ pub fn parsear_linea(texto: &[u8], numero_linea: u32) -> Result<LineaGcode, Erro
 
 /// Recorre un texto G-code línea por línea (acepta `\n` y `\r\n`), devolviendo
 /// solo las líneas con contenido. Sin alloc: sirve para archivos enormes.
+///
+/// **Subprogramas:** un bloque que empieza con `O<n>` y termina con `M99` es un subprograma: el
+/// recorrido del programa lo salta, y `M98 P<n> L<veces>` lo recorre `veces` veces (de fábrica
+/// una) y vuelve a la línea siguiente al `M98`. Las líneas `M98` y `M99` no se devuelven: quien
+/// lee ve las líneas del subprograma como si estuvieran en su lugar, con su número de línea real.
 pub struct Lineas<'a> {
     texto: &'a [u8],
     pos: usize,
     numero: u32,
+    pila: Llamadas,
+}
+
+/// Subprogramas abiertos unos dentro de otros, como mucho.
+pub const MAX_LLAMADAS: usize = 8;
+
+/// Un subprograma que se está recorriendo: dónde empieza, cuántas vueltas le quedan y adónde se
+/// vuelve.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct Llamada {
+    inicio: usize,
+    numero_inicio: u32,
+    quedan: u32,
+    volver: usize,
+    numero_volver: u32,
+}
+
+/// Los subprogramas abiertos (para retomar un recorrido con [`Lineas::desde_con`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Llamadas {
+    abiertas: [Llamada; MAX_LLAMADAS],
+    n: u8,
+}
+
+impl Llamadas {
+    pub const NINGUNA: Llamadas = Llamadas { abiertas: [Llamada { inicio: 0, numero_inicio: 0, quedan: 0, volver: 0, numero_volver: 0 }; MAX_LLAMADAS], n: 0 };
 }
 
 impl<'a> Lineas<'a> {
     pub const fn nuevo(texto: &'a [u8]) -> Self {
-        Self { texto, pos: 0, numero: 0 }
+        Self { texto, pos: 0, numero: 0, pila: Llamadas::NINGUNA }
     }
 
     /// Retoma un recorrido guardado con `posicion()` y `numero()` (para
     /// procesar un programa de a partes, entre frames, sin guardar referencias
     /// al texto).
     pub const fn desde(texto: &'a [u8], pos: usize, numero: u32) -> Self {
-        Self { texto, pos, numero }
+        Self { texto, pos, numero, pila: Llamadas::NINGUNA }
+    }
+
+    /// Como [`Lineas::desde`], con los subprogramas que estaban abiertos ([`Lineas::llamadas`]).
+    pub const fn desde_con(texto: &'a [u8], pos: usize, numero: u32, pila: Llamadas) -> Self {
+        Self { texto, pos, numero, pila }
+    }
+
+    /// Los subprogramas abiertos ahora (para guardarlos con `posicion()` y `numero()`).
+    pub const fn llamadas(&self) -> Llamadas {
+        self.pila
     }
 
     /// Byte donde empieza la próxima línea a leer.
@@ -304,6 +360,59 @@ impl Iterator for Lineas<'_> {
     type Item = Result<LineaGcode, ErrorGcode>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let l = match self.cruda()? {
+                Ok(l) => l,
+                Err(e) => return Some(Err(e)),
+            };
+            let error = |tipo| Some(Err(ErrorGcode { linea: l.numero_linea, tipo }));
+            let es_m = |m: i64| l.codigos(b'M').any(|v| v == Q64::de_entero(m));
+            // La definición de un subprograma: el recorrido la salta entera.
+            if let Some(o) = l.valor(b'O') {
+                let n = o.redondear().max(0) as u32;
+                if !self.saltar_hasta_m99() {
+                    return error(TipoErrorGcode::SubprogramaSinFin(n));
+                }
+                continue;
+            }
+            if es_m(98) {
+                let Some(p) = l.valor(b'P') else { return error(TipoErrorGcode::LlamadaSinNumero) };
+                let n = p.redondear().max(0) as u32;
+                let veces = l.valor(b'L').map_or(1, |v| v.redondear().max(0) as u32);
+                if veces == 0 {
+                    continue;
+                }
+                if self.pila.n as usize >= MAX_LLAMADAS {
+                    return error(TipoErrorGcode::DemasiadasLlamadas);
+                }
+                let Some((inicio, numero_inicio)) = self.buscar(n) else { return error(TipoErrorGcode::SubprogramaNoEsta(n)) };
+                self.pila.abiertas[self.pila.n as usize] = Llamada { inicio, numero_inicio, quedan: veces, volver: self.pos, numero_volver: self.numero };
+                self.pila.n += 1;
+                (self.pos, self.numero) = (inicio, numero_inicio);
+                continue;
+            }
+            if es_m(99) {
+                if self.pila.n == 0 {
+                    return error(TipoErrorGcode::VueltaSinLlamada);
+                }
+                let c = &mut self.pila.abiertas[self.pila.n as usize - 1];
+                c.quedan -= 1;
+                if c.quedan > 0 {
+                    (self.pos, self.numero) = (c.inicio, c.numero_inicio);
+                } else {
+                    (self.pos, self.numero) = (c.volver, c.numero_volver);
+                    self.pila.n -= 1;
+                }
+                continue;
+            }
+            return Some(Ok(l));
+        }
+    }
+}
+
+impl Lineas<'_> {
+    /// La próxima línea con contenido, tal cual (sin seguir subprogramas).
+    fn cruda(&mut self) -> Option<Result<LineaGcode, ErrorGcode>> {
         while self.pos < self.texto.len() {
             let resto = &self.texto[self.pos..];
             let fin = resto.iter().position(|&c| c == b'\n').unwrap_or(resto.len());
@@ -316,6 +425,27 @@ impl Iterator for Lineas<'_> {
             match parsear_linea(cruda, self.numero) {
                 Ok(l) if l.esta_vacia() => continue,
                 otro => return Some(otro),
+            }
+        }
+        None
+    }
+
+    /// Salta hasta pasar el `M99` que cierra el subprograma. `false` si no hay.
+    fn saltar_hasta_m99(&mut self) -> bool {
+        while let Some(l) = self.cruda() {
+            if l.is_ok_and(|l| l.codigos(b'M').any(|v| v == Q64::de_entero(99))) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Dónde empieza el subprograma `O<n>`: la línea siguiente a su cabecera.
+    fn buscar(&self, n: u32) -> Option<(usize, u32)> {
+        let mut otra = Lineas::nuevo(self.texto);
+        while let Some(l) = otra.cruda() {
+            if l.is_ok_and(|l| l.valor(b'O').is_some_and(|o| o == Q64::de_entero(n as i64))) {
+                return Some((otra.pos, otra.numero));
             }
         }
         None
@@ -361,6 +491,54 @@ mod tests {
         assert_eq!(parsear_linea(b"N-1 G0", 1).unwrap_err().tipo, TipoErrorGcode::NumeroBloqueInvalido);
         extern crate std;
         assert_eq!(std::format!("{e}"), "línea 7: falta número después de 'X'");
+    }
+
+    extern crate std;
+
+    /// Las X de las líneas que entrega el recorrido.
+    fn xs(texto: &[u8]) -> Result<std::vec::Vec<i64>, ErrorGcode> {
+        Lineas::nuevo(texto).filter_map(|l| l.map(|l| l.valor(b'X').map(|x| x.redondear())).transpose()).collect()
+    }
+
+    /// M98 recorre el subprograma las veces que dice L y vuelve; la definición no se recorre sola.
+    #[test]
+    fn los_subprogramas_se_llaman_y_vuelven() {
+        let t = b"G0 X1\nM98 P100 L2\nG0 X9\nM30\nO100\nG1 X5\nG1 X6\nM99\n";
+        assert_eq!(xs(t).unwrap(), [1, 5, 6, 5, 6, 9]);
+        // La definición antes del programa: se salta igual. Sin L, una vez.
+        let t = b"O7\nG1 X5\nM99\nG0 X1\nM98 P7\nG0 X9\n";
+        assert_eq!(xs(t).unwrap(), [1, 5, 9]);
+        // Uno dentro de otro.
+        let t = b"M98 P1 L2\nM30\nO1\nG1 X1\nM98 P2 L3\nM99\nO2\nG1 X2\nM99\n";
+        assert_eq!(xs(t).unwrap(), [1, 2, 2, 2, 1, 2, 2, 2]);
+        // Las líneas del subprograma llevan su número real (para marcarlas en el editor).
+        let t = b"M98 P5\nO5\nG1 X3\nM99\n";
+        let l: std::vec::Vec<u32> = Lineas::nuevo(t).map(|l| l.unwrap().numero_linea).collect();
+        assert_eq!(l, [3]);
+    }
+
+    /// Lo que no se puede, con su motivo.
+    #[test]
+    fn los_subprogramas_que_fallan() {
+        let tipo = |t: &[u8]| xs(t).unwrap_err().tipo;
+        assert_eq!(tipo(b"M98 P3\n"), TipoErrorGcode::SubprogramaNoEsta(3));
+        assert_eq!(tipo(b"M98\n"), TipoErrorGcode::LlamadaSinNumero);
+        assert_eq!(tipo(b"G0 X1\nO4\nG1 X2\n"), TipoErrorGcode::SubprogramaSinFin(4));
+        assert_eq!(tipo(b"M99\n"), TipoErrorGcode::VueltaSinLlamada);
+        assert_eq!(tipo(b"M98 P1\nO1\nM98 P1\nM99\n"), TipoErrorGcode::DemasiadasLlamadas);
+        let e = xs(b"G0 X1\nM98 P3\n").unwrap_err();
+        assert_eq!(std::format!("{e}"), "línea 2: M98 llama al subprograma O3, que no está en el programa");
+    }
+
+    /// Retomar a mitad de un subprograma, con sus llamadas guardadas.
+    #[test]
+    fn retomar_dentro_de_un_subprograma() {
+        let t = b"M98 P1 L2\nG0 X9\nM30\nO1\nG1 X1\nG1 X2\nM99\n";
+        let mut l = Lineas::nuevo(t);
+        l.next();
+        let (pos, num, pila) = (l.posicion(), l.numero(), l.llamadas());
+        let resto: std::vec::Vec<i64> = Lineas::desde_con(t, pos, num, pila).map(|l| l.unwrap().valor(b'X').unwrap().redondear()).take(4).collect();
+        assert_eq!(resto, [2, 1, 2, 9]);
     }
 
     #[test]

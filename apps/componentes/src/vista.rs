@@ -13,7 +13,7 @@
 use crate::teclado::Teclado;
 use rustgraph_aspecto::{mezclar, Paleta};
 use bus::Evento;
-use codigo_g::gcode::{Ejes, Lineas};
+use codigo_g::gcode::{Ejes, Lineas, Llamadas};
 use codigo_g::simulacion::{resumir_con, ConfiguracionSimulacion, EstadoSimulacion, ErrorSimulacion, MovimientoSimulado, Resumen, Simulador};
 use codigo_g::trayectoria::{ErrorTrayectoria, Interprete, TipoMovimiento, Tramo, MAX_REGISTROS_D};
 use codigo_g::torno::Anillo;
@@ -350,6 +350,8 @@ fn linea(s: &Surface, a: (i64, i64), b: (i64, i64), estilo: Option<LineStyle>, c
 struct Progreso {
     pos: usize,
     numero: u32,
+    /// Los subprogramas (M98) que quedaron abiertos.
+    llamadas: Llamadas,
     interprete: Interprete,
     simulador: Simulador,
     actual: Option<MovimientoSimulado>,
@@ -743,6 +745,7 @@ impl<'a> VistaTrayectoria<'a> {
         self.progreso = Simulador::nuevo(self.config).ok().map(|simulador| Progreso {
             pos: 0,
             numero: 0,
+            llamadas: Llamadas::NINGUNA,
             interprete: Interprete::nuevo(Punto3::ORIGEN, Q64::CERO).con_radios(&self.radios).con_ejes(self.ejes).con_torno(self.torno),
             simulador,
             actual: None,
@@ -814,7 +817,7 @@ impl<'a> VistaTrayectoria<'a> {
         let area = Rect::new(0, 0, self.capa_area.w, self.capa_area.h);
         // SAFETY: capa validada en `dibujar`.
         let s = unsafe { pantalla.mismo_formato(self.capa.as_mut_ptr(), area.w, area.h, area.w) };
-        let mut lineas = Lineas::desde(texto, pr.pos, pr.numero);
+        let mut lineas = Lineas::desde_con(texto, pr.pos, pr.numero, pr.llamadas);
         loop {
             if let Some(m) = pr.actual {
                 let rapido = m.movimiento.tipo == TipoMovimiento::Rapido;
@@ -882,6 +885,7 @@ impl<'a> VistaTrayectoria<'a> {
         }
         pr.pos = lineas.posicion();
         pr.numero = lineas.numero();
+        pr.llamadas = lineas.llamadas();
         self.progreso = Some(pr);
         self.tiempo_pintado = tiempo;
     }

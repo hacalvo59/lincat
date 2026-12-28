@@ -21,7 +21,7 @@ use core::fmt::Write;
 use rustgraph_aspecto::{mezclar, Paleta};
 use bus::Bus;
 use cam_biblioteca::biblioteca::Biblioteca;
-use cam_biblioteca::gcode::Lineas;
+use cam_biblioteca::gcode::{Lineas, Llamadas};
 use cam_biblioteca::herramienta::TipoPunta;
 use cam_biblioteca::simulacion::{ConfiguracionSimulacion, MovimientoSimulado, Simulador};
 use cam_biblioteca::trayectoria::{Interprete, TipoMovimiento, Tramo};
@@ -243,6 +243,8 @@ impl Pasada {
 struct Avance {
     pos: usize,
     numero: u32,
+    /// Los subprogramas (M98) que quedaron abiertos.
+    llamadas: Llamadas,
     interprete: Interprete,
     simulador: Simulador,
     actual: Option<MovimientoSimulado>,
@@ -462,6 +464,7 @@ impl<'a> SimMaterial<'a> {
                 Avance {
                     pos: 0,
                     numero: 0,
+                    llamadas: Llamadas::NINGUNA,
                     interprete: Interprete::nuevo(P3::ORIGEN, CERO).con_radios(&self.radios).con_ejes(self.ejes),
                     simulador,
                     actual: None,
@@ -488,7 +491,7 @@ impl<'a> SimMaterial<'a> {
         // `None`: hasta el final.
         let hasta = (ms < total_ms).then(|| Q64::de_fraccion(ms.min(i64::MAX as u64) as i64, 1000));
         let mut cambio = false;
-        let mut lineas = Lineas::desde(texto, av.pos, av.numero);
+        let mut lineas = Lineas::desde_con(texto, av.pos, av.numero, av.llamadas);
         loop {
             if let Some(m) = av.actual {
                 let (ini, fin) = (m.tiempo_inicio, m.tiempo_fin);
@@ -555,6 +558,7 @@ impl<'a> SimMaterial<'a> {
         }
         av.pos = lineas.posicion();
         av.numero = lineas.numero();
+        av.llamadas = lineas.llamadas();
         self.avance = Some(av);
         if cambio {
             let _ = self.cambios.publicar_cambio_capa(OBJETO, CAPA_CONTENIDO); // Lleno: el bus lo cuenta en perdidos() y atender() repinta todo.
