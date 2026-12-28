@@ -10,6 +10,7 @@
 //! - `pedido`: cómo perforar, cómo planear.
 //! - `relieve`, `en_v`: el tallado de superficies y el tallado en V por la línea del medio.
 //! - `sierra`: el disco que corta rectas.
+//! - `redonda`: ensayo de la cajera redonda escrita como la sierra (instrucción + setup).
 //! - `torno`: la pieza que gira: el perfil, el G-code del torno y sus operaciones.
 #![no_std]
 
@@ -21,6 +22,7 @@ pub mod pasadas;
 pub mod pedido;
 pub mod perforado;
 pub mod recorte;
+pub mod redonda;
 pub mod relieve;
 pub mod sierra;
 pub mod torno;
