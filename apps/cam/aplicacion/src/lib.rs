@@ -231,12 +231,12 @@ const M_EDITAR: &[ItemMenu] = &[
     ItemMenu::nuevo("Borrar lo elegido", "F5", id::BORRAR),
 ];
 const M_VER: &[ItemMenu] = &[
-    ItemMenu::nuevo("Arriba", "Alt+1", id::SUPERIOR),
+    ItemMenu::nuevo("Superior", "Alt+1", id::SUPERIOR),
     ItemMenu::nuevo("Frente", "Alt+2", id::FRONTAL),
-    ItemMenu::nuevo("Atrás", "Alt+3", id::VISTA_ATRAS),
-    ItemMenu::nuevo("Abajo", "Alt+4", id::VISTA_ABAJO),
-    ItemMenu::nuevo("Derecha", "Alt+5", id::LATERAL),
-    ItemMenu::nuevo("Izquierda", "Alt+6", id::VISTA_IZQUIERDA),
+    ItemMenu::nuevo("Fondo", "Alt+3", id::VISTA_ATRAS),
+    ItemMenu::nuevo("Inferior", "Alt+4", id::VISTA_ABAJO),
+    ItemMenu::nuevo("Lateral derecho", "Alt+5", id::LATERAL),
+    ItemMenu::nuevo("Lateral izquierdo", "Alt+6", id::VISTA_IZQUIERDA),
     ItemMenu::nuevo("Isométrica", "Alt+7", id::ISOMETRICA),
     ItemMenu::nuevo("Vista anterior", "Alt+P", id::VISTA_ANTERIOR),
     ItemMenu::nuevo("Encuadrar", "Alt+F1", id::ENCUADRAR).con_separador(),
@@ -3396,6 +3396,9 @@ impl<'a> App<'a> {
             id::SUPERIOR if self.modo == Modo::Ensamble => self.ensamble.orientar(|c| c.superior()),
             id::FRONTAL if self.modo == Modo::Ensamble => self.ensamble.orientar(|c| c.frontal()),
             id::LATERAL if self.modo == Modo::Ensamble => self.ensamble.orientar(|c| c.lateral()),
+            id::VISTA_ATRAS if self.modo == Modo::Ensamble => self.ensamble.orientar(|c| c.atras()),
+            id::VISTA_ABAJO if self.modo == Modo::Ensamble => self.ensamble.orientar(|c| c.abajo()),
+            id::VISTA_IZQUIERDA if self.modo == Modo::Ensamble => self.ensamble.orientar(|c| c.izquierda()),
             id::ENCUADRAR if self.modo == Modo::Ensamble => self.ensamble.encuadrar(),
             id::MODO_ENSAMBLE => self.fijar_modo(Modo::Ensamble),
             id::INSERTAR_COMPONENTE => {
@@ -4400,12 +4403,12 @@ mod tests;
 /// Nombre y orientación de una vista estándar (las siete estándar).
 fn vista_estandar(v: u16) -> (&'static str, fn(&mut Camara)) {
     match v {
-        id::SUPERIOR => ("Arriba", Camara::superior),
+        id::SUPERIOR => ("Superior", Camara::superior),
         id::FRONTAL => ("Frente", Camara::frontal),
-        id::VISTA_ATRAS => ("Atrás", Camara::atras),
-        id::VISTA_ABAJO => ("Abajo", Camara::abajo),
-        id::LATERAL => ("Derecha", Camara::lateral),
-        id::VISTA_IZQUIERDA => ("Izquierda", Camara::izquierda),
+        id::VISTA_ATRAS => ("Fondo", Camara::atras),
+        id::VISTA_ABAJO => ("Inferior", Camara::abajo),
+        id::LATERAL => ("Lateral derecho", Camara::lateral),
+        id::VISTA_IZQUIERDA => ("Lateral izquierdo", Camara::izquierda),
         _ => ("Isométrica", Camara::isometrica),
     }
 }

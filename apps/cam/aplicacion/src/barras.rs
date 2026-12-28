@@ -246,8 +246,11 @@ pub const VISTA_MODELO: &[BotonChico] = &[
     SEPARADOR,
     bc(ic::ISOMETRICA, id::ISOMETRICA, "Isométrica"),
     bc(ic::SUPERIOR, id::SUPERIOR, "Superior"),
-    bc(ic::FRONTAL, id::FRONTAL, "Frontal"),
-    bc(ic::LATERAL, id::LATERAL, "Lateral"),
+    bc(ic::INFERIOR, id::VISTA_ABAJO, "Inferior"),
+    bc(ic::FRONTAL, id::FRONTAL, "Frente"),
+    bc(ic::FONDO, id::VISTA_ATRAS, "Fondo"),
+    bc(ic::LATERAL_IZQ, id::VISTA_IZQUIERDA, "Lateral izquierdo"),
+    bc(ic::LATERAL, id::LATERAL, "Lateral derecho"),
     SEPARADOR,
     bc(ic::VISTA_SOLIDO, id::ESTILO_SOLIDO, "Sólido (sombreado con aristas)"),
     bc(ic::VISTA_TRANSPARENTE, id::ESTILO_TRANSPARENTE, "Transparente (se ve lo de atrás)"),
@@ -262,8 +265,11 @@ pub const VISTA_PROGRAMA: &[BotonChico] = &[
     SEPARADOR,
     bc(ic::ISOMETRICA, id::ISOMETRICA, "Isométrica"),
     bc(ic::SUPERIOR, id::SUPERIOR, "Superior"),
-    bc(ic::FRONTAL, id::FRONTAL, "Frontal"),
-    bc(ic::LATERAL, id::LATERAL, "Lateral"),
+    bc(ic::INFERIOR, id::VISTA_ABAJO, "Inferior"),
+    bc(ic::FRONTAL, id::FRONTAL, "Frente"),
+    bc(ic::FONDO, id::VISTA_ATRAS, "Fondo"),
+    bc(ic::LATERAL_IZQ, id::VISTA_IZQUIERDA, "Lateral izquierdo"),
+    bc(ic::LATERAL, id::LATERAL, "Lateral derecho"),
 ];
 
 
@@ -309,7 +315,7 @@ mod tests {
         let o = Point2D::new(700, 200);
         e.ubicar(o);
         assert_eq!(reales(&e, VISTA_PROGRAMA), como_antes(VISTA_PROGRAMA, o, true));
-        assert_eq!(e.rect(), Rect::new(700, 200, 5 * 32 + 9 + 8, 38));
+        assert_eq!(e.rect(), Rect::new(700, 200, 8 * 32 + 9 + 8, 38), "encuadrar y las siete vistas");
         // Se mueve con la ventana.
         e.ubicar(Point2D::new(100, 50));
         assert_eq!(reales(&e, VISTA_PROGRAMA), como_antes(VISTA_PROGRAMA, Point2D::new(100, 50), true));

@@ -475,6 +475,48 @@ impl Croquis {
         }
     }
 
+    /// De qué se sostiene el número de la cota `r`: el medio de sus dos puntos (en la horizontal
+    /// y la vertical, de costado el punto más cercano al número), el punto, el
+    /// centro del círculo (con su radio) o el medio de la primera línea del ángulo. Si eso se
+    /// mueve, el número se mueve igual ([`Croquis::acompanar_cota`]).
+    pub fn ancla_cota(&self, r: u16) -> Option<(Punto2, Q64)> {
+        let medio = |a: u16, b: u16| {
+            let (pa, pb) = (self.p(a), self.p(b));
+            Punto2::new((pa.x + pb.x) * Q64::MEDIO, (pa.y + pb.y) * Q64::MEDIO)
+        };
+        let pos = self.restricciones[r as usize].pos;
+        // La horizontal y la vertical: el medio a lo largo, y de costado la altura del punto
+        // más cercano al número (la cota queda a la misma distancia de lo que mide).
+        let cercano = |u: Q64, v: Q64, w: Q64| if (u - w).abs() <= (v - w).abs() { u } else { v };
+        match self.restricciones[r as usize].tipo {
+            Tipo::Distancia { a, b, .. } => Some((medio(a, b), Q64::CERO)),
+            Tipo::DistanciaH { a, b, .. } => Some((Punto2::new(medio(a, b).x, cercano(self.p(a).y, self.p(b).y, pos.y)), Q64::CERO)),
+            Tipo::DistanciaV { a, b, .. } => Some((Punto2::new(cercano(self.p(a).x, self.p(b).x, pos.x), medio(a, b).y), Q64::CERO)),
+            Tipo::DistanciaPuntoLinea { p, .. } => Some((self.p(p), Q64::CERO)),
+            Tipo::Radio { e, .. } | Tipo::Diametro { e, .. } => self.centro(e).map(|c| (self.p(c), self.radio(e))),
+            Tipo::Angulo { e1, .. } => self.extremos(e1).map(|(a, b)| (medio(a, b), Q64::CERO)),
+            _ => None,
+        }
+    }
+
+    /// Lleva el número de la cota `r` con lo que mide: `antes` es su [`Croquis::ancla_cota`]
+    /// de antes del cambio. Se corre lo mismo que el ancla; en un círculo, además, guarda su
+    /// distancia al borde (si el círculo crece, el número sigue afuera).
+    pub fn acompanar_cota(&mut self, r: u16, antes: (Punto2, Q64)) {
+        let Some((ahora, radio)) = self.ancla_cota(r) else { return };
+        let res = &mut self.restricciones[r as usize];
+        if matches!(res.tipo, Tipo::Radio { .. } | Tipo::Diametro { .. }) {
+            let d = res.pos - antes.0;
+            let largo = d.distancia(&Punto2::ORIGEN);
+            if largo > Q64::CERO {
+                let afuera = (largo - antes.1 + radio).max(radio);
+                res.pos = ahora + d.normalizar().escalar(afuera);
+                return;
+            }
+        }
+        res.pos = ahora + (res.pos - antes.0);
+    }
+
     pub fn extremos(&self, e: u16) -> Option<(u16, u16)> {
         match self.forma(e) {
             Forma::Linea { a, b } | Forma::Arco { a, b, .. } => Some((a, b)),
@@ -1158,6 +1200,31 @@ pub(crate) mod pruebas {
         let alto = Q64::de_entero(40) + Q64::de_entero(1125).raiz();
         assert!((c.p(tr).y.0 - alto.0).abs() <= 2, "{:?} contra {alto:?}", c.p(tr).y);
         assert_eq!(c.p(tr).y, c.p(tl).y, "los dos lados, iguales");
+    }
+
+    #[test]
+    fn el_numero_de_la_cota_acompana_a_lo_que_mide() {
+        // Una línea de 100 con su cota 10 más arriba y un círculo de Ø20 con el número 5 afuera
+        // del borde. La línea crece a 200 y el círculo a Ø60: los números siguen al lado.
+        use restriccion::Tipo as T;
+        let c = croquis();
+        let (a, b, ce) = (c.agregar_punto(pt(0, 0)).unwrap(), c.agregar_punto(pt(100, 0)).unwrap(), c.agregar_punto(pt(300, 0)).unwrap());
+        c.agregar_linea(a, b, 0).unwrap();
+        let k = c.agregar_circulo(ce, q(10), 0).unwrap();
+        c.puntos[a as usize].fijo = true;
+        c.puntos[ce as usize].fijo = true;
+        c.agregar_restriccion(T::Horizontal { a, b }, pt(0, 0)).unwrap();
+        let largo = c.agregar_restriccion(T::DistanciaH { a, b, v: q(100), signo: 1 }, pt(50, 10)).unwrap();
+        let diametro = c.agregar_restriccion(T::Diametro { e: k, v: q(20) }, pt(315, 0)).unwrap();
+        let s = pruebas::nuevo::<Resolutor>();
+        assert_eq!(s.resolver(c), Resultado::Resuelto);
+        assert_eq!(c.restricciones[largo as usize].pos, pt(50, 10), "sin cambios no se mueve");
+        c.restricciones[largo as usize].tipo = T::DistanciaH { a, b, v: q(200), signo: 1 };
+        c.restricciones[diametro as usize].tipo = T::Diametro { e: k, v: q(60) };
+        assert_eq!(s.resolver(c), Resultado::Resuelto);
+        assert_eq!(c.p(b), pt(200, 0));
+        assert_eq!(c.restricciones[largo as usize].pos, pt(100, 10), "al medio de la línea, 10 más arriba");
+        assert_eq!(c.restricciones[diametro as usize].pos, pt(335, 0), "5 afuera del borde");
     }
 
     #[test]

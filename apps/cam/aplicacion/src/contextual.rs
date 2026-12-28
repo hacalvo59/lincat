@@ -118,8 +118,11 @@ const SOLIDO: Orden = o("Sólido", "solido", App(id::ESTILO_SOLIDO), ic::VISTA_S
 const TRANSPARENTE: Orden = o("Transparente", "transparente", App(id::ESTILO_TRANSPARENTE), ic::VISTA_TRANSPARENTE);
 const ALAMBRE: Orden = o("Alambre", "alambre", App(id::ESTILO_ALAMBRE), ic::VISTA_ALAMBRE);
 const SUPERIOR: Orden = o("Superior", "superior", App(id::SUPERIOR), ic::SUPERIOR);
-const FRONTAL: Orden = o("Frontal", "frontal", App(id::FRONTAL), ic::FRONTAL);
-const LATERAL: Orden = o("Lateral", "lateral", App(id::LATERAL), ic::LATERAL);
+const INFERIOR: Orden = o("Inferior", "inferior", App(id::VISTA_ABAJO), ic::INFERIOR);
+const FRONTAL: Orden = o("Frente", "frontal", App(id::FRONTAL), ic::FRONTAL);
+const FONDO: Orden = o("Fondo", "fondo", App(id::VISTA_ATRAS), ic::FONDO);
+const LATERAL_IZQ: Orden = o("Lateral izquierdo", "lateral_izquierdo", App(id::VISTA_IZQUIERDA), ic::LATERAL_IZQ);
+const LATERAL: Orden = o("Lateral derecho", "lateral", App(id::LATERAL), ic::LATERAL);
 const PROPIEDADES: Orden = o("Propiedades físicas", "propiedades_fisicas", App(id::PROPIEDADES_FISICAS), ic::MASA);
 const REDONDEO: Orden = o("Redondeo", "redondeo", App(id::REDONDEO), ic::EMPALME);
 const CHAFLAN_3D: Orden = o("Chaflán", "chaflan_3d", App(id::CHAFLAN_3D), ic::CHAFLAN);
@@ -158,7 +161,7 @@ pub const MENUS: &[Menu] = &[
     Menu {
         nombre: "Vista del programa",
         si: "en_vista",
-        ordenes: &[ISOMETRICA, SUPERIOR, FRONTAL, LATERAL, ENCUADRAR.raya(), o("Simular / pausa", "simular", App(id::REPRODUCIR), ic::REPRODUCIR).raya()],
+        ordenes: &[ISOMETRICA, SUPERIOR, INFERIOR, FRONTAL, FONDO, LATERAL_IZQ, LATERAL, ENCUADRAR.raya(), o("Simular / pausa", "simular", App(id::REPRODUCIR), ic::REPRODUCIR).raya()],
     },
     Menu {
         nombre: "G-code",
@@ -231,7 +234,10 @@ pub const MENUS: &[Menu] = &[
             o("Mostrar todos los cuerpos", "mostrar_cuerpos", App(id::MOSTRAR_CUERPOS), ic::CUERPO).ver("hay_ocultos"),
             ISOMETRICA.raya(),
             SUPERIOR,
+            INFERIOR,
             FRONTAL,
+            FONDO,
+            LATERAL_IZQ,
             LATERAL,
             ENCUADRAR.raya(),
             o("Volver al croquis", "volver_al_croquis", App(id::VER_CROQUIS), ic::CROQUIS),

@@ -138,6 +138,9 @@ pub struct Resolutor {
     a: [i128; MAX_ECUACIONES * MAX_VARIABLES],
     /// El punto que se está arrastrando (se trata como anclado).
     arrastrado: u32,
+    /// De qué se sostiene el número de cada cota antes de resolver: al terminar, el número
+    /// acompaña a lo que mide (no queda suelto donde estaba).
+    anclas: [(Punto2, Q64); MAX_RESTRICCIONES],
 }
 
 // SAFETY: enteros, bool, Q64 (i128) y Ancho (dos enteros): el cero es válido para todos.
@@ -292,7 +295,28 @@ impl Resolutor {
     /// Resuelve todo el croquis y analiza qué quedó definido.
     pub fn resolver(&mut self, c: &mut Croquis) -> Resultado {
         self.arrastrado = NINGUNO;
-        self.resolver_con(c, true)
+        self.tomar_anclas(c);
+        let r = self.resolver_con(c, true);
+        self.acompanar_cotas(c);
+        r
+    }
+
+    /// Anota de qué se sostiene el número de cada cota.
+    fn tomar_anclas(&mut self, c: &Croquis) {
+        for r in c.vivas_restricciones() {
+            if let Some(a) = c.ancla_cota(r) {
+                self.anclas[r as usize] = a;
+            }
+        }
+    }
+
+    /// Cada número de cota se corre con lo que mide.
+    fn acompanar_cotas(&self, c: &mut Croquis) {
+        for r in 0..c.n_restricciones as u16 {
+            if c.restricciones[r as usize].tipo.es_cota() {
+                c.acompanar_cota(r, self.anclas[r as usize]);
+            }
+        }
     }
 
     /// Lleva el punto `p` a `destino` y acomoda el resto (sin análisis, para
@@ -305,6 +329,13 @@ impl Resolutor {
         if c.puntos[p as usize].fijo || !c.puntos[p as usize].vivo {
             return Resultado::Conflicto;
         }
+        self.tomar_anclas(c);
+        let r = self.arrastrar_sin_cotas(c, p, destino, antes);
+        self.acompanar_cotas(c);
+        r
+    }
+
+    fn arrastrar_sin_cotas(&mut self, c: &mut Croquis, p: u16, destino: Punto2, antes: Punto2) -> Resultado {
         // 1) El punto exactamente en el ratón; el resto se acomoda.
         c.puntos[p as usize].p = destino;
         self.arrastrado = p as u32;

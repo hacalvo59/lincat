@@ -161,6 +161,14 @@ pub const ISOMETRICA: Ico = Ico::de(CUBO, &[]);
 pub const SUPERIOR: Ico = Ico::de(CUBO, &CUBO_ARRIBA);
 pub const FRONTAL: Ico = Ico::de(CUBO, &CUBO_IZQ);
 pub const LATERAL: Ico = Ico::de(CUBO, &CUBO_DER);
+/// Las caras de atrás del cubo (las que no se ven): cada una comparte el vértice escondido, que
+/// en el dibujo cae sobre el de adelante (16, 16).
+const CUBO_ABAJO: [Trazo; 4] = [l(5, 22, 16, 28), l(16, 28, 27, 22), l(27, 22, 16, 16), l(16, 16, 5, 22)];
+const CUBO_FONDO: [Trazo; 4] = [l(16, 4, 27, 10), l(27, 10, 27, 22), l(27, 22, 16, 16), l(16, 16, 16, 4)];
+const CUBO_IZQ_ATRAS: [Trazo; 4] = [l(5, 10, 16, 4), l(16, 4, 16, 16), l(16, 16, 5, 22), l(5, 22, 5, 10)];
+pub const INFERIOR: Ico = Ico::de(CUBO, &CUBO_ABAJO);
+pub const FONDO: Ico = Ico::de(CUBO, &CUBO_FONDO);
+pub const LATERAL_IZQ: Ico = Ico::de(CUBO, &CUBO_IZQ_ATRAS);
 pub const PIEZA: Ico = Ico::de(CUBO, &CUBO_ARRIBA);
 /// Aristas de atrás del cubo (las que no se ven).
 const CUBO_ATRAS: [Trazo; 3] = [l(16, 22, 5, 16), l(16, 22, 27, 16), l(16, 22, 16, 10)];

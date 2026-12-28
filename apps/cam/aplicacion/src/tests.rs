@@ -1724,12 +1724,17 @@ fn boton_derecho_ofrece_lo_que_sirve() {
     // En 3D: vistas y propiedades.
     derecho_en(&mut a, fondo);
     assert!(a.contextual.tiene("Superior") && a.contextual.tiene("Propiedades físicas"));
+    for v in ["Isométrica", "Superior", "Inferior", "Frente", "Fondo", "Lateral izquierdo", "Lateral derecho"] {
+        assert!(a.contextual.tiene(v), "la vista {v}");
+    }
     tecla(&mut a, codigo::ESC);
     // En el programa: la vista y el editor tienen los suyos.
     a.fijar_modo(Modo::Programa);
     let (editor, vista) = a.areas();
     derecho_en(&mut a, vista.centro());
-    assert!(a.contextual.tiene("Isométrica"));
+    for v in ["Isométrica", "Superior", "Inferior", "Frente", "Fondo", "Lateral izquierdo", "Lateral derecho"] {
+        assert!(a.contextual.tiene(v), "la vista {v} en el programa");
+    }
     tecla(&mut a, codigo::ESC);
     derecho_en(&mut a, editor.centro());
     assert!(a.contextual.tiene("Pegar"));
@@ -4641,12 +4646,12 @@ fn atajos_del_teclado() {
     // Alt+1…7: las siete vistas estándar (se mira desde la dirección dada).
     let r3 = 1.0 / 3f64.sqrt();
     for (k, nombre, desde) in [
-        (2, "Arriba", [0.0, 0.0, 1.0]),
+        (2, "Superior", [0.0, 0.0, 1.0]),
         (3, "Frente", [0.0, -1.0, 0.0]),
-        (4, "Atrás", [0.0, 1.0, 0.0]),
-        (5, "Abajo", [0.0, 0.0, -1.0]),
-        (6, "Derecha", [1.0, 0.0, 0.0]),
-        (7, "Izquierda", [-1.0, 0.0, 0.0]),
+        (4, "Fondo", [0.0, 1.0, 0.0]),
+        (5, "Inferior", [0.0, 0.0, -1.0]),
+        (6, "Lateral derecho", [1.0, 0.0, 0.0]),
+        (7, "Lateral izquierdo", [-1.0, 0.0, 0.0]),
         (8, "Isométrica", [r3, -r3, r3]),
     ] {
         con_alt(&mut a, k);
@@ -4659,7 +4664,7 @@ fn atajos_del_teclado() {
     }
     // Alt+P: la anterior, y otra vez vuelve.
     con_alt(&mut a, 25);
-    assert_eq!(a.diseno.nombre_vista(), "Izquierda");
+    assert_eq!(a.diseno.nombre_vista(), "Lateral izquierdo");
     con_alt(&mut a, 25);
     assert_eq!(a.diseno.nombre_vista(), "Isométrica");
     // F2 aleja a la mitad, Alt+F2 al 80 %, Alt+F1 encuadra.
@@ -4899,7 +4904,7 @@ fn boton_del_medio_rota_alrededor_de_la_pieza() {
     assert!((corrido.x - ahora.x - 30).abs() <= 1 && (corrido.y - ahora.y).abs() <= 1, "{ahora:?} → {corrido:?}");
     // Alt+1 vuelve a una vista estándar exacta.
     con_alt(&mut a, 2);
-    assert_eq!(a.diseno.nombre_vista(), "Arriba");
+    assert_eq!(a.diseno.nombre_vista(), "Superior");
 }
 
 #[test]
@@ -7629,6 +7634,19 @@ fn la_cazoleta_del_minifix_con_sus_cotas_desde_las_esquinas() {
     assert!(cerca(centro.x, 64) && cerca(centro.y, 32), "aviso: {}", a.diseno.aviso());
     // El círculo queda definido: centro y diámetro.
     assert_eq!(cotas(&a).len(), 3, "el diámetro y las dos de posición");
+    // Los números fueron con el círculo (de 300 a 64): ninguno quedó suelto donde estaba (a más
+    // de 80 de lo que mide; se pusieron a menos de 70).
+    let sueltos = |a: &App| {
+        let c = &a.diseno.croquis;
+        c.vivas_restricciones()
+            .filter(|&r| c.restricciones[r as usize].tipo.es_cota())
+            .filter(|&r| {
+                let (ancla, radio) = c.ancla_cota(r).unwrap();
+                c.restricciones[r as usize].pos.distancia(&ancla) > radio + Q64::de_entero(80)
+            })
+            .count()
+    };
+    assert_eq!(sueltos(&a), 0, "los números acompañan a lo que miden");
     // Otro tamaño: la cota del diámetro abre su valor (35) y lo escrito lo reemplaza.
     let r = a.diseno.croquis.vivas_restricciones().find(|&r| matches!(a.diseno.croquis.restricciones[r as usize].tipo, Tipo::Diametro { .. })).expect("la cota del diámetro");
     a.diseno.elegir_varios(&[Sel::Restriccion(r)]);
@@ -7639,6 +7657,7 @@ fn la_cazoleta_del_minifix_con_sus_cotas_desde_las_esquinas() {
     let c = &a.diseno.croquis;
     assert!(cerca(c.radio(k) * Q64::de_entero(4), 71), "{:?}", c.radio(k));
     assert!(cerca(c.p(c.centro(k).unwrap()).x, 64), "el centro no se mueve");
+    assert_eq!(sueltos(&a), 0, "con otro diámetro, el número sigue afuera del círculo");
     // Cortar adentro 13 (propone 18, el espesor: lo escrito lo reemplaza).
     a.diseno.elegir_varios(&[]);
     a.diseno.accion(Accion::CortarExtrusion);
