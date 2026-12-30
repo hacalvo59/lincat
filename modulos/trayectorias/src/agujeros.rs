@@ -31,10 +31,13 @@ pub struct ParamAgujeros {
     pub pasadas_rosca: u8,
     pub rosca_exterior: bool,
     pub rosca_izquierda: bool,
+    /// Ranura: por el tensor (lo escribe el CAM: entra a pique y, si es más ancha que la fresa, la
+    /// pared la compensa el control).
+    pub tensor: bool,
 }
 
 impl ParamAgujeros {
-    pub const DE_FABRICA: ParamAgujeros = ParamAgujeros { diametro: Q64::CERO, paso_radial: Q64::CERO, paso_helice: Q64::CERO, pasadas_rosca: 1, rosca_exterior: false, rosca_izquierda: false };
+    pub const DE_FABRICA: ParamAgujeros = ParamAgujeros { diametro: Q64::CERO, paso_radial: Q64::CERO, paso_helice: Q64::CERO, pasadas_rosca: 1, rosca_exterior: false, rosca_izquierda: false, tensor: false };
 }
 
 /// Tangente de 3° (la pendiente de las rampas).

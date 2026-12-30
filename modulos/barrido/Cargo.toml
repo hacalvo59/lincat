@@ -1,0 +1,13 @@
+[package]
+name = "barrido"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Ensayo: la pieza como imagen. El barrido lee la luz y sus capas; no calcula figuras.
+
+[dependencies]
+motor = { path = "../../modulos/motor" }
+
+[dev-dependencies]
+codigo-g = { path = "../../modulos/codigo_g" }

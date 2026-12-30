@@ -756,7 +756,7 @@ impl GrupoMaquina {
         h.u64(o.op.refrigerante as u64);
         // El relieve, solo en su tipo (así las huellas de antes siguen valiendo).
         if o.op.tipo == TipoOperacion::Relieve {
-            h.u64(0x7265_6c69_6576_65 ^ (o.op.relieve.acabado as u64) ^ (o.op.relieve.en_y as u64) << 1);
+            h.u64(0x7265_6c69_6576_65 ^ (o.op.relieve.acabado as u64) ^ (o.op.relieve.en_y as u64) << 1 ^ (o.op.relieve.tensor as u64) << 2);
         }
         // El texto en el programa, solo si hay (así las huellas de antes siguen valiendo).
         if !o.op.texto_antes.esta_en_blanco() || !o.op.texto_despues.esta_en_blanco() {
@@ -837,7 +837,7 @@ impl GrupoMaquina {
             for v in [a.diametro, a.paso_radial, a.paso_helice, o.op.grabado_ancho] {
                 h.q64(v);
             }
-            h.u64(a.pasadas_rosca as u64 | (a.rosca_exterior as u64) << 8 | (a.rosca_izquierda as u64) << 9);
+            h.u64(a.pasadas_rosca as u64 | (a.rosca_exterior as u64) << 8 | (a.rosca_izquierda as u64) << 9 | (a.tensor as u64) << 10);
         }
         // Lo del planeado solo si no es lo de fábrica.
         if o.op.planeado != cam_biblioteca::proceso::ParamPlaneado::DE_FABRICA {
@@ -981,7 +981,13 @@ impl GrupoMaquina {
         use cam_biblioteca::generador::TipoCompensacion as C;
         let mut r = [Q64::CERO; cam_biblioteca::trayectoria::MAX_REGISTROS_D];
         let contornos = || self.indices_en_proceso(mascara).map(|i| &self.ops[i].op).filter(|o| matches!(o.tipo, TipoOperacion::ContornoExterior | TipoOperacion::ContornoInterior));
-        for o in contornos().filter(|o| o.contorno.compensacion == C::Control) {
+        // En el control: los contornos que lo piden y los vaciados en bloque o por el tensor (la pared con G41 D).
+        let en_control = |o: &&cam_biblioteca::proceso::Operacion| match o.tipo {
+            TipoOperacion::Vaciado => o.cajera.opciones.estrategia.pared_en_el_control(),
+            _ => o.contorno.compensacion.en_el_control(),
+        };
+        let con_registro = || self.indices_en_proceso(mascara).map(|i| &self.ops[i].op).filter(|o| matches!(o.tipo, TipoOperacion::ContornoExterior | TipoOperacion::ContornoInterior | TipoOperacion::Vaciado));
+        for o in con_registro().filter(en_control) {
             let t = o.herramienta;
             if contornos().any(|x| x.herramienta == t && matches!(x.contorno.compensacion, C::Desgaste | C::DesgasteInverso)) {
                 return Err(t);
@@ -1218,7 +1224,7 @@ impl GrupoMaquina {
             linea(format_args!("paso_lateral = {}", q(o.op.paso_lateral).como_str()));
             linea(format_args!("sobremetal = {}", q(o.op.sobremetal).como_str()));
             if o.op.tipo == TipoOperacion::Relieve {
-                linea(format_args!("relieve.estrategia = {}", if o.op.relieve.acabado { "acabado" } else { "desbaste" }));
+                linea(format_args!("relieve.estrategia = {}", o.op.relieve.clave()));
                 linea(format_args!("relieve.direccion = {}", if o.op.relieve.en_y { "y" } else { "x" }));
             }
             match o.op.refrigerante {
@@ -1252,7 +1258,9 @@ impl GrupoMaquina {
             }
             let ag = &o.op.agujeros;
             if *ag != cam_biblioteca::agujeros::ParamAgujeros::DE_FABRICA {
-                linea(format_args!("agujeros = {} {} {} {} {} {}", q(ag.diametro).como_str(), q(ag.paso_radial).como_str(), q(ag.paso_helice).como_str(), ag.pasadas_rosca, si(ag.rosca_exterior), si(ag.rosca_izquierda)));
+                // La ranura por el tensor, al final y solo si va (así los archivos de antes siguen valiendo).
+                let tensor = if ag.tensor { " si" } else { "" };
+                linea(format_args!("agujeros = {} {} {} {} {} {}{tensor}", q(ag.diametro).como_str(), q(ag.paso_radial).como_str(), q(ag.paso_helice).como_str(), ag.pasadas_rosca, si(ag.rosca_exterior), si(ag.rosca_izquierda)));
             }
             if o.op.grabado_ancho != Q64::CERO {
                 linea(format_args!("grabado.ancho = {}", q(o.op.grabado_ancho).como_str()));
@@ -1452,13 +1460,7 @@ impl GrupoMaquina {
                 "puentes" => o.op.puentes = num(valor)?.min(cam_biblioteca::proceso::MAX_PUENTES as u32) as u8,
                 "paso_lateral" => o.op.paso_lateral = medida(valor)?,
                 "sobremetal" => o.op.sobremetal = medida(valor)?,
-                "relieve.estrategia" => {
-                    o.op.relieve.acabado = match valor {
-                        "acabado" => true,
-                        "desbaste" => false,
-                        _ => return Err(error("estrategia del relieve desconocida")),
-                    }
-                }
+                "relieve.estrategia" => o.op.relieve = o.op.relieve.con_clave(valor).ok_or(error("estrategia del relieve desconocida"))?,
                 "relieve.direccion" => {
                     o.op.relieve.en_y = match valor {
                         "y" => true,
@@ -1517,7 +1519,11 @@ impl GrupoMaquina {
                         pasadas_rosca: num(sig()?)?.clamp(1, 255) as u8,
                         rosca_exterior: sino(sig()?)?,
                         rosca_izquierda: sino(sig()?)?,
+                        tensor: false,
                     };
+                    if let Some(t) = partes.next() {
+                        o.op.agujeros.tensor = sino(t)?;
+                    }
                 }
                 "planeado" => {
                     let mut partes = valor.split_whitespace();
@@ -1941,7 +1947,7 @@ mod tests {
             let o = g.op_mut(1).unwrap();
             o.tipo_manual = true;
             o.op.tipo = TipoOperacion::FresadoRosca;
-            o.op.agujeros = cam_biblioteca::agujeros::ParamAgujeros { diametro: Q64::de_entero(12), paso_radial: Q64::UNO, paso_helice: Q64::de_fraccion(7, 4), pasadas_rosca: 2, rosca_exterior: true, rosca_izquierda: false };
+            o.op.agujeros = cam_biblioteca::agujeros::ParamAgujeros { diametro: Q64::de_entero(12), paso_radial: Q64::UNO, paso_helice: Q64::de_fraccion(7, 4), pasadas_rosca: 2, rosca_exterior: true, rosca_izquierda: false, tensor: true };
             o.op.grabado_ancho = Q64::de_fraccion(1, 2);
         }
         let b2 = Biblioteca::de_fabrica();

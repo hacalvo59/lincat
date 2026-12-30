@@ -13,7 +13,7 @@ use rustgraph_interfaz::capas::Renglones;
 use rustgraph_logica::{Relaciones, TensorWidget};
 use motor::Rect;
 
-pub(super) const N: usize = 20;
+pub(super) const N: usize = 22;
 
 pub(super) mod fila {
     pub const SENTIDO_NOMBRE: u8 = 0;
@@ -26,17 +26,20 @@ pub(super) mod fila {
     pub const IZQUIERDA: u8 = 17;
     pub const IZQUIERDA_NOMBRE: u8 = 18;
     pub const NOTA: u8 = 19;
+    pub const TENSOR: u8 = 20;
+    pub const TENSOR_NOMBRE: u8 = 21;
 }
 
 pub(super) const CAMPOS_HOJA: [(usize, u8); 4] = [(43, fila::CAMPOS + 1), (44, fila::CAMPOS + 4), (45, fila::CAMPOS + 7), (46, fila::CAMPOS + 10)];
 
-const FUNCIONES: [&str; 3] = ["sentido_agujeros", "rosca_exterior", "rosca_izquierda"];
-const CONDICIONES: [&str; 6] = ["no_rosca", "rosca", "c43", "c44", "c45", "c46"];
+const FUNCIONES: [&str; 4] = ["sentido_agujeros", "rosca_exterior", "rosca_izquierda", "ranura_tensor"];
+const CONDICIONES: [&str; 7] = ["no_rosca", "rosca", "c43", "c44", "c45", "c46", "ranura"];
 const TEXTOS: [&str; 5] = ["n43", "a43", "n45", "a45", "nota"];
 
 const ROSCA_NOTA: &str = "Siempre concordante: interior sube, exterior baja.";
 const AYUDA_44: &str = "entre pasadas (0 = el 45 % del diámetro; no pasa de 0,95 × el diámetro)";
 const AYUDA_46: &str = "radiales, de la menos honda a la final";
+const TENSOR: &str = "Por el tensor (entra a pique; del ancho de la fresa va por el medio, más ancha la pared con G41)";
 
 static TABLA: Relaciones<N, 0> = {
     let mut r = Relaciones::nueva();
@@ -64,6 +67,8 @@ static TABLA: Relaciones<N, 0> = {
     assert!(casilla(&mut r, "rosca_izquierda", "rosca") == fila::IZQUIERDA);
     assert!(etiqueta(&mut r, "A izquierda", variante::TENUE, "rosca") == fila::IZQUIERDA_NOMBRE);
     assert!(texto_app(&mut r, "nota", variante::TENUE, "") == fila::NOTA);
+    assert!(casilla(&mut r, "ranura_tensor", "ranura") == fila::TENSOR);
+    assert!(etiqueta(&mut r, TENSOR, variante::TENUE, "ranura") == fila::TENSOR_NOMBRE);
     r
 };
 
@@ -78,7 +83,8 @@ fn es_rosca(v: &VentanaOperacion) -> bool {
 pub(super) fn condiciones(v: &VentanaOperacion) -> u128 {
     let campos = v.campos_de(Pagina::Corte);
     let rosca = es_rosca(v);
-    let c = [!rosca, rosca, campos.contains(&43), campos.contains(&44), campos.contains(&45), campos.contains(&46)];
+    let ranura = v.op().op.tipo == TipoOperacion::Ranura;
+    let c = [!rosca, rosca, campos.contains(&43), campos.contains(&44), campos.contains(&45), campos.contains(&46), ranura];
     c.iter().enumerate().fold(0, |b, (k, &si)| b | (si as u128) << k)
 }
 
@@ -102,6 +108,9 @@ pub(super) fn lugares(v: &VentanaOperacion) -> [(u8, Rect); N] {
     l[17] = (fila::IZQUIERDA, izq);
     l[18] = (fila::IZQUIERDA_NOMBRE, chico(izq.right() as i32 + 8, izq.y + 2, "A izquierda"));
     l[19] = (fila::NOTA, renglon(x, v.area.y + 164 + 4 * 46 + 12, derecha));
+    // La ranura no tiene las casillas de la rosca: la suya va en el lugar de la primera.
+    l[20] = (fila::TENSOR, ext);
+    l[21] = (fila::TENSOR_NOMBRE, chico(ext.right() as i32 + 8, ext.y + 2, TENSOR));
     l
 }
 
@@ -132,6 +141,7 @@ pub(super) fn sincronizar(v: &mut VentanaOperacion) {
     h.elegir(fila::SENTIDO, SENTIDOS.len(), (o.sentido == Sentido::Convencional) as usize);
     h.marcar(fila::EXTERIOR, o.agujeros.rosca_exterior);
     h.marcar(fila::IZQUIERDA, o.agujeros.rosca_izquierda);
+    h.marcar(fila::TENSOR, o.agujeros.tensor);
 }
 
 pub(super) fn ejecutar(v: &mut VentanaOperacion, nombre: &str) -> bool {
@@ -147,6 +157,10 @@ pub(super) fn ejecutar(v: &mut VentanaOperacion, nombre: &str) -> bool {
         "rosca_izquierda" => {
             let si = v.agujeros.casilla(fila::IZQUIERDA);
             v.op_mut().op.agujeros.rosca_izquierda = si;
+        }
+        "ranura_tensor" => {
+            let si = v.agujeros.casilla(fila::TENSOR);
+            v.op_mut().op.agujeros.tensor = si;
         }
         _ => return false,
     }

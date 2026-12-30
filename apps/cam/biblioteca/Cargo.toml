@@ -19,6 +19,7 @@ tabla = { path = "../../../modulos/tabla" }
 tensor = { path = "../../../modulos/tensor" }
 croquis = { path = "../../../modulos/croquis" }
 relieve = { path = "../../../modulos/relieve" }
+maquinado = { path = "../../../modulos/maquinado" }
 
 [dev-dependencies]
 rustgraph-texto = { path = "../../../rustgraph/texto" }

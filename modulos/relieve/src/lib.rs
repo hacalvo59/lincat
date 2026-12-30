@@ -525,6 +525,9 @@ pub(crate) fn parabolas(f: &[i64], d: &mut [i64], v: &mut [i64], zn: &mut [i64],
 }
 
 #[cfg(test)]
+mod medida;
+
+#[cfg(test)]
 mod tests {
     extern crate std;
     use super::*;
@@ -723,7 +726,7 @@ mod prueba_aplique {
         let mut huella = vec![Q64::CERO; largo_huella(fresa.radio_celdas(r.paso))];
         let mut z = vec![Q64::CERO; r.celdas()];
         let reloj = std::time::Instant::now();
-        adonde_baja(&tabla, &fresa, &mut huella, &mut z).unwrap();
+        adonde_baja(&tabla, &fresa, Direccion::X, &mut huella, &mut z).unwrap();
         std::eprintln!("adónde baja la fresa, 500×500 con bola de 3: {:?}", reloj.elapsed());
         for k in 0..r.celdas() {
             assert!(z[k] >= tabla.alturas()[k]);

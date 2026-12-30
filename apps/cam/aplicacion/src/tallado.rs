@@ -120,7 +120,7 @@ pub fn propuestas(b: &Biblioteca) -> [Operacion; 2] {
         let mut o = Operacion::nueva(TipoOperacion::Relieve, Nombre::nuevo(capa), t);
         o.nombre = Nombre::nuevo(nombre);
         o.profundidad = Profundidad::Pasante;
-        o.relieve = RelieveOp { acabado, en_y: false };
+        o.relieve = RelieveOp { acabado, en_y: false, tensor: false };
         o.sobremetal = if acabado { Q64::CERO } else { Q64::de_fraccion(3, 10) };
         o
     };

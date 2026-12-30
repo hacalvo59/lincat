@@ -441,7 +441,7 @@ fn validar_contorno(c: &cam_biblioteca::proceso::ParamContorno) -> Option<&'stat
         Some("El arco de entrada o de salida gira como mucho 180°.")
     } else if c.chaflan.is_some_and(|ch| ch.ancho <= Q64::CERO || ch.punta < Q64::CERO) {
         Some("El chaflán necesita un ancho mayor que cero, y la punta no puede ser negativa.")
-    } else if c.chaflan.is_some() && c.compensacion == cam_biblioteca::generador::TipoCompensacion::Control {
+    } else if c.chaflan.is_some() && c.compensacion.en_el_control() {
         Some("El chaflán compensa en la computadora o por desgaste, no en el control.")
     } else if c.compensacion.con_codigos() && (c.entrada_salida.entrada.largo_recta <= Q64::CERO || c.entrada_salida.salida.largo_recta <= Q64::CERO) {
         Some("Con G41/G42 hacen falta rectas de entrada y de salida (página Entrada / salida): ahí arranca y se anula la compensación.")

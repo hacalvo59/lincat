@@ -1,0 +1,15 @@
+[package]
+name = "maquinado"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# El tensor: un maquinado. Hojas de bits apiladas que deciden dónde cortar, qué queda, qué se junta y
+# qué no puede ser; la forma exacta la da la figura. Depende solo de lo común (el número).
+
+[dependencies]
+motor = { path = "../motor" }
+
+[dev-dependencies]
+# El juez de las pruebas: el programa se lee como lo leería la máquina.
+codigo-g = { path = "../codigo_g" }

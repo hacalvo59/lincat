@@ -36,5 +36,6 @@ pub mod capas;
 pub mod proceso;
 pub mod sujecion;
 pub mod torno;
+pub mod tensor;
 #[cfg(test)]
 mod prueba_material;

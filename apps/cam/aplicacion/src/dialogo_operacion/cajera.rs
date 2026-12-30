@@ -181,6 +181,8 @@ pub(super) fn textos(v: &VentanaOperacion) -> [TextoFijo<160>; 2] {
         [TextoFijo::de("Paso lateral (ae, mm)"), TextoFijo::de("0 = el 15 % del diámetro; menor que el diámetro")]
     } else if estrategia(v) == EstrategiaCajera::DelMaterial {
         [TextoFijo::de("Paso (mm)"), TextoFijo::de("0 = filas al 45 % (madera) o vueltas al 15 % del diámetro (metal)")]
+    } else if estrategia(v).pared_en_el_control() {
+        [TextoFijo::de("Paso entre vueltas (mm)"), TextoFijo::de("0 = el 45 % del diámetro; la pared la compensa el control (D = T)")]
     } else {
         [TextoFijo::de("Paso entre filas (mm)"), TextoFijo::de("0 = el 45 % del diámetro")]
     }

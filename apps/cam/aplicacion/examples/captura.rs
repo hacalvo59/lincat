@@ -76,6 +76,7 @@ fn main() {
         imagen_trabajo: Vec::leak(vec![0u8; cam::imagen_relieve::TRABAJO_BYTES]),
         imagen_px: Vec::leak(vec![0u32; cam::imagen_relieve::PIXELES]),
         imagen_marcas: Vec::leak(vec![0u8; cam::imagen_relieve::MARCAS]),
+        tensor: Vec::leak(vec![0u64; cam_biblioteca::tensor::PALABRAS]),
         imagen_vuelta: Vec::leak(vec![motor::q64::Punto2::ORIGEN; cam::imagen_relieve::VUELTA]),
         torno: Vec::leak(vec![motor::q64::Q64::CERO; cam::torno::MUESTRAS]),
         anillos: Vec::leak(vec![cam_biblioteca::torno::Anillo::default(); cam::torno::ANILLOS]),

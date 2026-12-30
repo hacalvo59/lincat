@@ -100,10 +100,19 @@ pub enum EstrategiaCajera {
     /// zigzag; en el metal, dinámico. Lo resuelve quien conoce el material (el proceso); si
     /// llega así al generador, va en zigzag.
     DelMaterial,
+    /// En bloque: un subprograma que solo recorre en XY (del centro afuera y la pared con la
+    /// compensación del control, `G41 D`) y las bajadas afuera, en ciclos iguales que llaman al
+    /// bloque (`M98`). Para círculos enteros y rectángulos derechos (`bloque::FiguraBloque`); lo
+    /// arma el proceso. Si llega así al generador, va en zigzag.
+    EnBloque,
+    /// Por el tensor: hojas de bits deciden dónde (filas del medio afuera, en pedazos) y la pared
+    /// va exacta por la figura del sketch, con la compensación del control (`G41 D`). Cualquier
+    /// figura cerrada con sus islas. Lo arma el proceso; si llega así al generador, va en zigzag.
+    Tensor,
 }
 
 /// En el orden de la lista de la ventana: primero, según el material (la de fábrica).
-pub const ESTRATEGIAS_CAJERA: [EstrategiaCajera; 5] = [EstrategiaCajera::DelMaterial, EstrategiaCajera::Zigzag, EstrategiaCajera::UnSentido, EstrategiaCajera::Espiral, EstrategiaCajera::Dinamico];
+pub const ESTRATEGIAS_CAJERA: [EstrategiaCajera; 7] = [EstrategiaCajera::DelMaterial, EstrategiaCajera::Zigzag, EstrategiaCajera::UnSentido, EstrategiaCajera::Espiral, EstrategiaCajera::Dinamico, EstrategiaCajera::EnBloque, EstrategiaCajera::Tensor];
 
 impl EstrategiaCajera {
     pub const fn nombre(self) -> &'static str {
@@ -113,6 +122,8 @@ impl EstrategiaCajera {
             EstrategiaCajera::Espiral => "Espiral (paralela al borde)",
             EstrategiaCajera::Dinamico => "Dinámico (vueltas de la figura, paso fino)",
             EstrategiaCajera::DelMaterial => "Según el material (metal: dinámico)",
+            EstrategiaCajera::EnBloque => "En bloque (del centro afuera, la pared con G41)",
+            EstrategiaCajera::Tensor => "Por el tensor (cualquier figura, la pared con G41)",
         }
     }
     pub const fn clave(self) -> &'static str {
@@ -122,7 +133,13 @@ impl EstrategiaCajera {
             EstrategiaCajera::Espiral => "espiral",
             EstrategiaCajera::Dinamico => "dinamico",
             EstrategiaCajera::DelMaterial => "material",
+            EstrategiaCajera::EnBloque => "en_bloque",
+            EstrategiaCajera::Tensor => "tensor",
         }
+    }
+    /// La pared la compensa el control (`G41 D`, el registro D = el número T).
+    pub const fn pared_en_el_control(self) -> bool {
+        matches!(self, EstrategiaCajera::EnBloque | EstrategiaCajera::Tensor)
     }
     /// La que va para la pieza: la elegida o, si es según el material, zigzag en la madera y el
     /// plástico y dinámico en el metal (vueltas de la figura con paso fino: nunca una fila
@@ -216,9 +233,12 @@ pub enum TipoCompensacion {
     DesgasteInverso,
     /// El centro de la fresa sobre la geometría, sin compensar.
     Sin,
+    /// Por el tensor: la vuelta exacta por la figura del sketch y el control corre el radio (`G41
+    /// D` = radio); las hojas de bits deciden los niveles y los puentes. Lo arma el proceso.
+    Tensor,
 }
 
-pub const TIPOS_COMPENSACION: [TipoCompensacion; 5] = [TipoCompensacion::Computadora, TipoCompensacion::Control, TipoCompensacion::Desgaste, TipoCompensacion::DesgasteInverso, TipoCompensacion::Sin];
+pub const TIPOS_COMPENSACION: [TipoCompensacion; 6] = [TipoCompensacion::Computadora, TipoCompensacion::Control, TipoCompensacion::Desgaste, TipoCompensacion::DesgasteInverso, TipoCompensacion::Sin, TipoCompensacion::Tensor];
 
 impl TipoCompensacion {
     pub const fn nombre(self) -> &'static str {
@@ -228,6 +248,7 @@ impl TipoCompensacion {
             TipoCompensacion::Desgaste => "Desgaste",
             TipoCompensacion::DesgasteInverso => "Desgaste inverso",
             TipoCompensacion::Sin => "Sin compensar",
+            TipoCompensacion::Tensor => "Por el tensor (control, G41)",
         }
     }
     pub const fn clave(self) -> &'static str {
@@ -237,7 +258,12 @@ impl TipoCompensacion {
             TipoCompensacion::Desgaste => "desgaste",
             TipoCompensacion::DesgasteInverso => "desgaste_inverso",
             TipoCompensacion::Sin => "sin",
+            TipoCompensacion::Tensor => "tensor",
         }
+    }
+    /// ¿El radio lo corre el control (el registro D tiene el radio de la fresa)?
+    pub const fn en_el_control(self) -> bool {
+        matches!(self, TipoCompensacion::Control | TipoCompensacion::Tensor)
     }
     /// ¿El programa lleva G41/G42?
     pub const fn con_codigos(self) -> bool {
@@ -560,6 +586,27 @@ impl<F: FnMut(&[u8])> Escritor<F> {
         let n = t.len();
         tmp[..n].copy_from_slice(t.as_bytes());
         self.texto(core::str::from_utf8(&tmp[..n]).unwrap_or("0"))
+    }
+
+    /// Un número entero pegado a lo anterior, sin espacio: «O» + 1000 → «O1000», «T» + 4 → «T4».
+    pub fn palabra_sin_espacio(&mut self, mut n: u32) -> &mut Self {
+        let mut b = [0u8; 10];
+        let mut d = b.len();
+        loop {
+            d -= 1;
+            b[d] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
+        }
+        self.texto(core::str::from_utf8(&b[d..]).unwrap_or("0"))
+    }
+
+    /// Olvida la F que escribió: la próxima se escribe aunque sea la misma. Va donde el orden en
+    /// que corre el programa no es el del texto (al entrar a un subprograma y al volver de él).
+    pub fn olvidar_avance(&mut self) {
+        self.avance = None;
     }
 
     pub(crate) fn avance(&mut self, f: Q64) -> &mut Self {

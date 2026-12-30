@@ -349,4 +349,128 @@ mod tests {
         // Afuera del barrido: a la punta más cercana (5, 0).
         assert!((distancia_figura(&a, Punto2::de_enteros(5, -3), Q64::de_entero(100)) - Q64::de_entero(3)).abs() < Q64::de_fraccion(1, 1_000_000));
     }
+
+    /// El cono simulado en continuo por el programa (solo G0 y G1, como los escribe el tallado):
+    /// en cada punto de una rejilla de `celda` mm, lo más hondo que llegó (0 = sin tocar).
+    fn conos(s: &str, tan: f64, caja: (f64, f64, f64, f64), celda: f64) -> (Vec<f64>, usize, usize) {
+        let (x0, y0, x1, y1) = caja;
+        let (nx, ny) = (((x1 - x0) / celda) as usize + 1, ((y1 - y0) / celda) as usize + 1);
+        let mut hondo = vec![0f64; nx * ny];
+        let (mut x, mut y, mut z) = (0f64, 0f64, 50f64);
+        for l in s.lines() {
+            let v = |c: char| l.split(' ').find(|w| w.starts_with(c)).map(|w| w[1..].parse::<f64>().unwrap());
+            let (bx, by, bz) = (v('X').unwrap_or(x), v('Y').unwrap_or(y), v('Z').unwrap_or(z));
+            if l.starts_with("G1") {
+                let largo = ((bx - x).powi(2) + (by - y).powi(2)).sqrt();
+                let pasos = (largo / (celda / 4.0)).ceil().max(1.0) as usize;
+                for k in 0..=pasos {
+                    let u = k as f64 / pasos as f64;
+                    let (px, py, pz) = (x + (bx - x) * u, y + (by - y) * u, z + (bz - z) * u);
+                    if pz >= 0.0 {
+                        continue;
+                    }
+                    // El cono corta hasta |z|·tan del eje.
+                    let rr = -pz * tan;
+                    let (i0, i1) = (((px - rr - x0) / celda).floor().max(0.0) as usize, (((px + rr - x0) / celda).ceil() as usize).min(nx - 1));
+                    let (j0, j1) = (((py - rr - y0) / celda).floor().max(0.0) as usize, (((py + rr - y0) / celda).ceil() as usize).min(ny - 1));
+                    for j in j0..=j1 {
+                        for i in i0..=i1 {
+                            let (qx, qy) = (x0 + i as f64 * celda, y0 + j as f64 * celda);
+                            let d = ((qx - px).powi(2) + (qy - py).powi(2)).sqrt();
+                            let corte = -pz - d / tan;
+                            if corte > hondo[j * nx + i] {
+                                hondo[j * nx + i] = corte;
+                            }
+                        }
+                    }
+                }
+            }
+            (x, y, z) = (bx, by, bz);
+        }
+        (hondo, nx, ny)
+    }
+
+    /// ¿Está adentro de la figura? Par-impar con las rectas (rayo hacia +x) y cada círculo.
+    fn adentro(e: &[Elemento], qx: f64, qy: f64) -> bool {
+        let f = |v: Q64| v.0 as f64 / 18_446_744_073_709_551_616.0;
+        let mut dentro = false;
+        for el in e {
+            match el.figura {
+                Figura::Linea { a, b } => {
+                    let (ax, ay, bx, by) = (f(a.x), f(a.y), f(b.x), f(b.y));
+                    if (ay > qy) != (by > qy) && qx < ax + (qy - ay) * (bx - ax) / (by - ay) {
+                        dentro = !dentro;
+                    }
+                }
+                Figura::Arco { c, r, .. } => {
+                    if (qx - f(c.x)).powi(2) + (qy - f(c.y)).powi(2) < f(r).powi(2) {
+                        dentro = !dentro;
+                    }
+                }
+            }
+        }
+        dentro
+    }
+
+    /// La distancia de (qx, qy) al dibujo, en f64 (para el juez).
+    fn al_borde(e: &[Elemento], qx: f64, qy: f64) -> f64 {
+        let q = Punto2::new(Q64((qx * 18_446_744_073_709_551_616.0) as i128), Q64((qy * 18_446_744_073_709_551_616.0) as i128));
+        let d = e.iter().fold(Q64::de_entero(1000), |m, el| m.min(distancia_figura(&el.figura, q, m)));
+        d.0 as f64 / 18_446_744_073_709_551_616.0
+    }
+
+    /// El tallado en V contra la figura: el cono simulado en continuo nunca corta afuera de ella
+    /// (más que el redondeo del programa) y adentro no queda nada sin tocar a más de 0,15 mm del
+    /// borde. Una estrella (rincones hacia adentro y puntas finas), la «O» con arcos, una «L» y el
+    /// cuadrado con fondo plano; fresas de 90° y de 60°.
+    #[test]
+    fn la_v_no_se_pasa_de_la_figura() {
+        let estrella: Vec<Elemento> = {
+            let p: Vec<(i64, i64)> = (0..10)
+                .map(|k| {
+                    let a = std::f64::consts::PI / 2.0 + k as f64 * std::f64::consts::PI / 5.0;
+                    let r = if k % 2 == 0 { 15.0 } else { 6.0 };
+                    ((20.0 + r * a.cos()).round() as i64, (20.0 + r * a.sin()).round() as i64)
+                })
+                .collect();
+            (0..10).map(|k| linea(p[k], p[(k + 1) % 10])).collect()
+        };
+        let o = vec![circulo((20, 20), 16), circulo((20, 20), 10)];
+        let ele = vec![linea((5, 5), (35, 5)), linea((35, 5), (35, 12)), linea((35, 12), (12, 12)), linea((12, 12), (12, 35)), linea((12, 35), (5, 35)), linea((5, 35), (5, 5))];
+        let cuadrado = vec![linea((10, 10), (30, 10)), linea((30, 10), (30, 30)), linea((30, 30), (10, 30)), linea((10, 30), (10, 10))];
+        let tan30 = Q64::de_fraccion(57735, 100_000);
+        let mut mal = Vec::new();
+        for (nombre, figura, tope) in [("estrella", &estrella, 50), ("O", &o, 50), ("L", &ele, 50), ("cuadrado", &cuadrado, 2)] {
+            for (fresa, tan) in [("90°", Q64::UNO), ("60°", tan30)] {
+                let tf = tan.0 as f64 / 18_446_744_073_709_551_616.0;
+                let mut e = figura.clone();
+                let (r, s) = generar(&mut e, 1 << 20, Q64::de_entero(tope), tan);
+                r.unwrap();
+                let celda = 0.1;
+                let (hondo, nx, ny) = conos(&s, tf, (0.0, 0.0, 40.0, 40.0), celda);
+                let (mut afuera, mut donde, mut sin_tocar, mut puntos) = (0f64, (0.0, 0.0), 0usize, 0usize);
+                for j in 0..ny {
+                    for i in 0..nx {
+                        let (qx, qy) = (i as f64 * celda, j as f64 * celda);
+                        let h = hondo[j * nx + i];
+                        if adentro(&e, qx, qy) {
+                            if al_borde(&e, qx, qy) > 0.15 {
+                                puntos += 1;
+                                sin_tocar += usize::from(h <= 0.0);
+                            }
+                        } else if h > afuera {
+                            afuera = h;
+                            donde = (qx, qy);
+                        }
+                    }
+                }
+                std::eprintln!("V {fresa} en la {nombre}: {} líneas; corta afuera {afuera:.4} mm (en {donde:?}); adentro sin tocar {sin_tocar} de {puntos} puntos", s.lines().count());
+                let redondeo = 0.0005 * (1.0 + 1.0 / tf) * 2.0;
+                if afuera > redondeo || sin_tocar > 0 {
+                    mal.push(std::format!("V {fresa} en la {nombre}: corta afuera {afuera:.4} en {donde:?}, sin tocar {sin_tocar}"));
+                }
+            }
+        }
+        assert!(mal.is_empty(), "{mal:#?}");
+    }
 }

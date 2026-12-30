@@ -29,7 +29,7 @@ pub(super) mod fila {
 pub(super) const CAMPOS_HOJA: [(usize, u8); 2] = [(2, fila::CAMPOS + 1), (3, fila::CAMPOS + 4)];
 
 const FUNCIONES: [&str; 2] = ["estrategia_relieve", "direccion_relieve"];
-const ESTRATEGIAS: [&str; 2] = ["Desbaste por niveles", "Acabado en filas"];
+const ESTRATEGIAS: [&str; 3] = ["Desbaste por niveles", "Acabado en filas", "Desbaste por el tensor"];
 const DIRECCIONES: [&str; 2] = ["Filas a lo largo de X", "Filas a lo largo de Y"];
 const CAMPOS: [(&str, &str); 2] = [
     ("Paso lateral (mm)", "entre filas; 0 = la mitad del diámetro (desbaste) o un décimo (acabado)"),
@@ -116,15 +116,16 @@ impl Renglones for Opciones {
 
 pub(super) fn sincronizar(v: &mut VentanaOperacion) {
     let r = v.op().op.relieve;
-    v.relieve.elegir(fila::ESTRATEGIA, ESTRATEGIAS.len(), r.acabado as usize);
+    v.relieve.elegir(fila::ESTRATEGIA, ESTRATEGIAS.len(), if r.tensor && !r.acabado { 2 } else { r.acabado as usize });
     v.relieve.elegir(fila::DIRECCION, DIRECCIONES.len(), r.en_y as usize);
 }
 
 pub(super) fn ejecutar(v: &mut VentanaOperacion, nombre: &str) -> bool {
     match nombre {
         "estrategia_relieve" => {
-            let si = v.relieve.indice(fila::ESTRATEGIA) == 1;
-            v.op_mut().op.relieve.acabado = si;
+            let k = v.relieve.indice(fila::ESTRATEGIA);
+            let r = &mut v.op_mut().op.relieve;
+            (r.acabado, r.tensor) = (k == 1, k == 2);
             true
         }
         "direccion_relieve" => {

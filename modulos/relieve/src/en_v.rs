@@ -347,14 +347,14 @@ impl<'a> LineaMedia<'a> {
         let exacta = |p: Punto2| prof.alto((prof.distancia)(p, cota(&r, dist, p)));
         let antes = VECINOS.iter().map(|&(di, dj)| (i + di, j + dj)).find(|&(a, b)| self.medio_en(a, b) && !self.sin_ver(a, b));
         if let Some((a, b)) = antes {
-            e.punto(centro(a, b), exacta(centro(a, b)), mov);
+            e.punto(centro(a, b), exacta(centro(a, b)), &exacta, mov);
         }
         let (mut ci, mut cj) = (i, j);
         let mut dir: Option<usize> = None;
         let mut vuelta = None;
         loop {
             self.marca[cj as usize * r.nx + ci as usize] |= VISTA;
-            e.punto(centro(ci, cj), exacta(centro(ci, cj)), mov);
+            e.punto(centro(ci, cj), exacta(centro(ci, cj)), &exacta, mov);
             // Primero las de lado (en una escalera, la diagonal saltearía la celda del rincón y
             // quedaría suelta); entre ellas, la que menos gira.
             let giro = |m: usize| dir.map_or(m % 2, |d| {
@@ -376,7 +376,7 @@ impl<'a> LineaMedia<'a> {
                     if let Some((a, b)) = vuelta.filter(|_| antes.is_none() && e.n > 2) {
                         let (di, dj) = (a - ci, b - cj);
                         if di.abs() <= 1 && dj.abs() <= 1 && (a, b) == (i, j) {
-                            e.punto(centro(a, b), exacta(centro(a, b)), mov);
+                            e.punto(centro(a, b), exacta(centro(a, b)), &exacta, mov);
                         }
                     }
                     break;
@@ -459,7 +459,7 @@ impl<'a> LineaMedia<'a> {
             if primero.is_none() {
                 primero = Some(p);
             }
-            e.punto(p, exacta(p), mov);
+            e.punto(p, exacta(p), &exacta, mov);
             // Las cuatro aristas del cuadrado: abajo, derecha, arriba, izquierda.
             let aristas = [(si, sj, true), (si + 1, sj, false), (si, sj + 1, true), (si, sj, false)];
             let entra = aristas.iter().position(|&x| x == (ai, aj, ah)).unwrap_or(0);
@@ -501,7 +501,7 @@ impl<'a> LineaMedia<'a> {
             };
         }
         if let Some(p) = primero {
-            e.punto(p, exacta(p), mov);
+            e.punto(p, exacta(p), &exacta, mov);
         }
         e.terminar(mov)
     }
@@ -543,7 +543,7 @@ impl Emisor {
         Emisor { tol, tol_z: tol.mul(pendiente.max(Q64::UNO)), ancla: None, ventana: [(Punto2::ORIGEN, Q64::CERO); VENTANA], nv: 0, n: 0, previos: [(Punto2::ORIGEN, Q64::CERO); CAMINO_MIN] }
     }
 
-    fn punto(&mut self, p: Punto2, z: Q64, mov: &mut impl FnMut(Mov)) {
+    fn punto(&mut self, p: Punto2, z: Q64, exacta: &impl Fn(Punto2) -> Q64, mov: &mut impl FnMut(Mov)) {
         self.n += 1;
         if self.n < CAMINO_MIN {
             self.previos[self.n - 1] = (p, z);
@@ -557,17 +557,17 @@ impl Emisor {
             self.ancla = Some((p0, z0));
             for m in 1..CAMINO_MIN {
                 let (q, zq) = self.previos[m];
-                self.seguir(q, zq, mov);
+                self.seguir(q, zq, exacta, mov);
             }
             return;
         }
-        self.seguir(p, z, mov);
+        self.seguir(p, z, exacta, mov);
     }
 
     /// Suma `p` a la ventana; si ya no quedan en recta, escribe el último de antes.
-    fn seguir(&mut self, p: Punto2, z: Q64, mov: &mut impl FnMut(Mov)) {
+    fn seguir(&mut self, p: Punto2, z: Q64, exacta: &impl Fn(Punto2) -> Q64, mov: &mut impl FnMut(Mov)) {
         let Some((a, za)) = self.ancla else { return };
-        let recta = self.nv < VENTANA && self.ventana[..self.nv].iter().all(|&(b, zb)| en_recta(a, za, p, z, b, zb, self.tol, self.tol_z));
+        let recta = self.nv < VENTANA && self.ventana[..self.nv].iter().all(|&(b, zb)| en_recta(a, za, p, z, b, zb, self.tol, self.tol_z, exacta));
         if !recta && self.nv > 0 {
             let (l, zl) = self.ventana[self.nv - 1];
             mov(Mov::Cortar(l, zl));
@@ -592,15 +592,17 @@ impl Emisor {
     }
 }
 
-/// ¿`b` queda a menos de `tol` de la recta a → p (y la altura de la recta, a menos de `tol_z`
-/// arriba de la suya y de ¼ de eso abajo)? Sin divisiones: las comparaciones van
-/// multiplicadas por el largo.
-fn en_recta(a: Punto2, za: Q64, p: Punto2, zp: Q64, b: Punto2, zb: Q64, tol: Q64, tol_z: Q64) -> bool {
+/// ¿`b` queda a menos de `tol` de la recta a → p, y la recta pasa por donde está b sin pasarse
+/// del borde? Se mira el punto de la recta que está frente a b: su altura tiene que quedar arriba
+/// de la exacta de ese punto (`exacta`, la distancia al dibujo) y como mucho `tol_z` arriba de b
+/// (más, quedaría sin tallar). Sin divisiones en lo que se descarta.
+#[allow(clippy::too_many_arguments)]
+fn en_recta(a: Punto2, za: Q64, p: Punto2, zp: Q64, b: Punto2, zb: Q64, tol: Q64, tol_z: Q64, exacta: &impl Fn(Punto2) -> Q64) -> bool {
     let (ux, uy) = (p.x - a.x, p.y - a.y);
     let (vx, vy) = (b.x - a.x, b.y - a.y);
     let l2 = ux.mul(ux) + uy.mul(uy);
     if l2 <= Q64::CERO {
-        return vx.mul(vx) + vy.mul(vy) <= tol.mul(tol) && (zb - za).abs() <= tol_z;
+        return vx.mul(vx) + vy.mul(vy) <= tol.mul(tol) && za >= exacta(a) && za - zb <= tol_z;
     }
     let t = vx.mul(ux) + vy.mul(uy);
     if t < Q64::CERO || t > l2 {
@@ -611,10 +613,15 @@ fn en_recta(a: Punto2, za: Q64, p: Punto2, zp: Q64, b: Punto2, zb: Q64, tol: Q64
     if cruz.mul(cruz) > tol.mul(tol).mul(l2) {
         return false;
     }
-    // La altura de la recta en b: za + (zp − za) · t / l2. Más arriba que b, hasta tol_z (queda
-    // un poco sin tallar); más abajo, solo un cuarto (no se pasa del borde).
+    // La altura de la recta frente a b: za + (zp − za) · t / l2; lo que queda arriba de b, por el
+    // largo²: sobra.
     let sobra = (za - zb).mul(l2) + (zp - za).mul(t);
-    sobra <= tol_z.mul(l2) && -sobra <= tol_z.mul(l2).div_entero(4)
+    if sobra > tol_z.mul(l2) {
+        return false;
+    }
+    let f = t / l2;
+    let c = Punto2::new(a.x + ux.mul(f), a.y + uy.mul(f));
+    za + (zp - za).mul(f) >= exacta(c)
 }
 
 #[cfg(test)]

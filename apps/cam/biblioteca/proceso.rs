@@ -239,10 +239,33 @@ pub struct RelieveOp {
     pub acabado: bool,
     /// Filas a lo largo de Y (si no, de X).
     pub en_y: bool,
+    /// El desbaste por el tensor: cada nivel es un vaciado de hojas de bits, del centro hacia
+    /// afuera (solo con `acabado` en falso).
+    pub tensor: bool,
 }
 
 impl RelieveOp {
-    pub const DE_FABRICA: RelieveOp = RelieveOp { acabado: true, en_y: false };
+    pub const DE_FABRICA: RelieveOp = RelieveOp { acabado: true, en_y: false, tensor: false };
+
+    /// La clave de la estrategia en el archivo.
+    pub fn clave(&self) -> &'static str {
+        match (self.acabado, self.tensor) {
+            (true, _) => "acabado",
+            (false, false) => "desbaste",
+            (false, true) => "tensor",
+        }
+    }
+
+    /// La estrategia de su clave (y la dirección como estaba).
+    pub fn con_clave(self, clave: &str) -> Option<RelieveOp> {
+        let (acabado, tensor) = match clave {
+            "acabado" => (true, false),
+            "desbaste" => (false, false),
+            "tensor" => (false, true),
+            _ => return None,
+        };
+        Some(RelieveOp { acabado, tensor, ..self })
+    }
 }
 
 /// Refrigerante de una operación.
@@ -1063,7 +1086,7 @@ pub fn generar_proceso(
     decimales: u32,
     salida: impl FnMut(&[u8]),
 ) -> Result<ResumenProceso, ErrorProceso> {
-    generar_proceso_con(elementos, contornos, puntos, proceso, biblioteca, decimales, None, None, salida)
+    generar_proceso_con(elementos, contornos, puntos, proceso, biblioteca, decimales, None, None, None, salida)
 }
 
 /// El relieve de la cara para las operaciones de relieve: la tabla de alturas (en el plano del
@@ -1100,6 +1123,7 @@ pub fn generar_proceso_con(
     decimales: u32,
     mut relieve: Option<&mut RelieveCara>,
     mut en_v: Option<&mut crate::generador_en_v::MemoriaV>,
+    mut tensor: Option<&mut [u64]>,
     salida: impl FnMut(&[u8]),
 ) -> Result<ResumenProceso, ErrorProceso> {
     let m = &proceso.material;
@@ -1121,10 +1145,15 @@ pub fn generar_proceso_con(
     proceso.setup.sujecion.validar(proceso.caja_bloque()).map_err(ErrorProceso::Sujecion)?;
     let d = proceso.desplazamiento();
     trasladar(elementos, puntos, d);
-    let r = generar_trasladado(elementos, contornos, puntos, proceso, biblioteca, decimales, relieve.as_deref_mut(), en_v.as_deref_mut(), salida);
+    let r = generar_trasladado(elementos, contornos, puntos, proceso, biblioteca, decimales, relieve.as_deref_mut(), en_v.as_deref_mut(), tensor.as_deref_mut(), salida);
     trasladar(elementos, puntos, -d);
     r
 }
+
+/// Los vaciados en bloque de un programa (cada figura, su bloque).
+pub const MAX_BLOQUES: usize = 64;
+/// El número del primer bloque (`O1000`).
+const PRIMER_BLOQUE: u32 = 1000;
 
 fn generar_trasladado(
     elementos: &mut [Elemento],
@@ -1135,6 +1164,7 @@ fn generar_trasladado(
     decimales: u32,
     mut relieve: Option<&mut RelieveCara>,
     mut en_v: Option<&mut crate::generador_en_v::MemoriaV>,
+    mut tensor: Option<&mut [u64]>,
     salida: impl FnMut(&[u8]),
 ) -> Result<ResumenProceso, ErrorProceso> {
     let mut w = escritor(salida, decimales);
@@ -1193,6 +1223,10 @@ fn generar_trasladado(
     }
     let mut t_actual: Option<u32> = None;
     let mut refrigerante = Refrigerante::Ninguno;
+    // Los bloques de los vaciados en bloque: se llaman en la operación y se escriben al final,
+    // después de M30 (O1000, O1001…).
+    let mut bloques: [Option<(trayectorias::bloque::FiguraBloque, trayectorias::bloque::Pasada, usize)>; MAX_BLOQUES] = [None; MAX_BLOQUES];
+    let mut n_bloques = 0usize;
     let n = elementos.len();
     for (i, op) in proceso.operaciones.iter().enumerate() {
         if !op.activa {
@@ -1272,7 +1306,7 @@ fn generar_trasladado(
             p.esquinas = c.esquinas;
             if let Some(ch) = c.chaflan {
                 // Una sola pasada, a la profundidad de la punta, corrida o del borde.
-                if c.compensacion == crate::generador::TipoCompensacion::Control {
+                if c.compensacion.en_el_control() {
                     return Err(mal("el chaflán compensa en la computadora (o por desgaste): en el control el registro D tendría que tener otra cosa que el radio"));
                 }
                 let (o, prof) = geometria_chaflan(&ch, &f.herramienta).map_err(mal)?;
@@ -1384,6 +1418,23 @@ fn generar_trasladado(
             }
         }
         let err = |error| ErrorProceso::Operacion { operacion: i, error };
+        // En bloque y por el tensor se entra a pique y la pared la compensa el control: lo que pide.
+        let a_pique = || -> Result<(), ErrorProceso> {
+            let no = |m| Err(ErrorProceso::Operacion { operacion: i, error: ErrorGenerar::Parametro(m) });
+            if grupo.es_metal() {
+                return no("en bloque y por el tensor se entra a pique: en el metal, el vaciado por vueltas (dinámico)");
+            }
+            if de_costado || (proceso.setup.lateral && proceso.setup.cara.es_canto()) {
+                return no("en bloque y por el tensor la pared la compensa el control en el plano XY: no va en una pared ni de costado");
+            }
+            if f.herramienta.entrada != crate::herramienta::Entrada::Directa {
+                return no("en bloque y por el tensor se entra a pique: la herramienta tiene que entrar directa");
+            }
+            if p.sobremetal_pared != Q64::CERO {
+                return no("en bloque y por el tensor lo que queda en la pared lo da el registro D del control, no el sobremetal");
+            }
+            Ok(())
+        };
         if matches!(op.tipo, TipoOperacion::FresadoCircular | TipoOperacion::MandrinadoHelicoidal | TipoOperacion::FresadoRosca) {
             // Los agujeros de la capa: centros de los círculos (con su radio) y puntos sueltos.
             let o = &op.agujeros;
@@ -1417,6 +1468,12 @@ fn generar_trasladado(
                     r.contornos += 1;
                 }
             }
+        } else if op.tipo == TipoOperacion::Ranura && op.agujeros.tensor {
+            // Por el tensor: del ancho de la fresa, por la línea de centros; más ancha, como cajera.
+            a_pique()?;
+            let Some(memoria) = tensor.as_deref_mut() else { return Err(err(ErrorGenerar::DemasiadoComplejo("por el tensor: falta la memoria de las hojas"))) };
+            let t = u8::try_from(f.numero_t).map_err(|_| err(ErrorGenerar::Parametro("por el tensor: el número de la herramienta pasa de 255")))?;
+            r.contornos += crate::tensor::ranurar_por_el_tensor(&mut elementos[..k], contornos, &p, t, memoria, &mut w).map_err(err)?.contornos;
         } else if op.tipo == TipoOperacion::Ranura {
             // Cada contorno cerrado de la capa tiene que ser un óvalo.
             let nc = crate::contorno::encadenar(&mut elementos[..k], contornos, crate::contorno::TOLERANCIA_UNION);
@@ -1433,10 +1490,12 @@ fn generar_trasladado(
             // La fresa de la herramienta sobre la tabla de la cara; el dibujo va corrido al cero.
             let rc = relieve.as_deref_mut().ok_or(err(ErrorGenerar::Parametro("la operación de relieve necesita el relieve del diseño (los contornos con relieve de la cara)")))?;
             let fresa = fresa_relieve(&f.herramienta);
-            relieve::fresa::adonde_baja(rc.tabla, &fresa, rc.huella, rc.z).map_err(|_| err(ErrorGenerar::Parametro("la fresa es demasiado grande para la tabla del relieve (o su punta no vale)")))?;
+            // Las filas y la tabla de la fresa van en la misma dirección (la prudencia de la tabla
+            // es a lo largo de la fila).
+            let direccion = if op.relieve.en_y { relieve::pasadas::Direccion::Y } else { relieve::pasadas::Direccion::X };
             let o = crate::generador_relieve::ParamRelieve {
                 acabado: op.relieve.acabado,
-                direccion: if op.relieve.en_y { relieve::pasadas::Direccion::Y } else { relieve::pasadas::Direccion::X },
+                direccion,
                 paso_lateral: op.paso_lateral,
                 sobremetal: if op.relieve.acabado { Q64::CERO } else { op.sobremetal },
             };
@@ -1446,8 +1505,16 @@ fn generar_trasladado(
             if op.profundidad == Profundidad::Pasante {
                 p.profundidad = rc.tabla.extremos().0.max(Q64::CERO);
             }
-            let t = crate::generador_relieve::tallar(&rc.tabla.rejilla, rc.z, proceso.desplazamiento(), &o, &p, &mut w).map_err(err)?;
-            r.contornos += t.niveles;
+            if op.relieve.tensor && !op.relieve.acabado {
+                // Por el tensor: la tabla de la fresa no hace falta (las hojas ponen la fresa).
+                let Some(memoria) = tensor.as_deref_mut() else { return Err(err(ErrorGenerar::DemasiadoComplejo("por el tensor: falta la memoria de las hojas"))) };
+                let t = u8::try_from(f.numero_t).map_err(|_| err(ErrorGenerar::Parametro("por el tensor: el número de la herramienta pasa de 255")))?;
+                r.contornos += crate::tensor::desbastar_relieve_por_el_tensor(&rc.tabla.rejilla, rc.tabla.alturas(), proceso.desplazamiento(), op.sobremetal, &p, t, op.paso_lateral, memoria, &mut w).map_err(err)?;
+            } else {
+                relieve::fresa::adonde_baja(rc.tabla, &fresa, direccion, rc.huella, rc.z).map_err(|_| err(ErrorGenerar::Parametro("la fresa es demasiado grande para la tabla del relieve (o su punta no vale)")))?;
+                let t = crate::generador_relieve::tallar(&rc.tabla.rejilla, rc.z, proceso.desplazamiento(), &o, &p, &mut w).map_err(err)?;
+                r.contornos += t.niveles;
+            }
         } else if op.tipo == TipoOperacion::TalladoV {
             // Los contornos cerrados de la capa, por la línea del medio con la fresa en V.
             let mem = en_v.as_deref_mut().ok_or(err(ErrorGenerar::Parametro("el tallado en V necesita su memoria de trabajo")))?;
@@ -1584,6 +1651,47 @@ fn generar_trasladado(
             r.contornos += c.contornos;
             r.sin_alcanzar += c.sin_alcanzar;
             r.sin_entrada += c.sin_entrada;
+        } else if (op.tipo == TipoOperacion::Vaciado && op.cajera.opciones.estrategia.pared_en_el_control())
+            || (matches!(op.tipo, TipoOperacion::ContornoExterior | TipoOperacion::ContornoInterior) && p.compensacion == crate::generador::TipoCompensacion::Tensor)
+        {
+            // En bloque y por el tensor: se entra a pique y la pared la compensa el control.
+            a_pique()?;
+            if op.tipo != TipoOperacion::Vaciado || op.cajera.opciones.estrategia == crate::generador::EstrategiaCajera::Tensor {
+                let Some(memoria) = tensor.as_deref_mut() else { return Err(err(ErrorGenerar::DemasiadoComplejo("por el tensor: falta la memoria de las hojas"))) };
+                let t = u8::try_from(f.numero_t).map_err(|_| err(ErrorGenerar::Parametro("por el tensor: el número de la herramienta pasa de 255")))?;
+                let c = if op.tipo == TipoOperacion::Vaciado {
+                    crate::tensor::vaciar_por_el_tensor(&mut elementos[..k], contornos, &p, t, memoria, &mut w)
+                } else {
+                    crate::tensor::recortar_por_el_tensor(&mut elementos[..k], contornos, &p, t, op.tipo == TipoOperacion::ContornoInterior, memoria, &mut w)
+                }
+                .map_err(err)?;
+                r.contornos += c.contornos;
+            } else {
+                // El bloque solo recorre en XY; aquí van las bajadas, en ciclos iguales hasta el fondo.
+                use trayectorias::bloque::{ciclos, FiguraBloque, Pasada};
+                let h = Pasada { t: f.numero_t, diametro: p.diametro, d: f.numero_t, bajada: if p.paso_z > Q64::CERO { p.paso_z } else { p.profundidad }, avance: p.avance, avance_z: p.avance_z, paso: p.vaciado.paso };
+                let mut figuras = [None; MAX_BLOQUES];
+                let mut nf = 0usize;
+                let hay = FiguraBloque::de(&elementos[..k], |fig| {
+                    if nf < MAX_BLOQUES {
+                        figuras[nf] = Some(fig);
+                    }
+                    nf += 1;
+                });
+                if hay.is_none() {
+                    return Err(err(ErrorGenerar::Parametro("en bloque: la capa tiene que tener solo círculos o un rectángulo derecho")));
+                }
+                if n_bloques + nf > MAX_BLOQUES {
+                    return Err(err(ErrorGenerar::Parametro("en bloque: demasiadas figuras en el programa (hasta 64)")));
+                }
+                for fig in figuras[..nf].iter().flatten() {
+                    fig.probar(&h).map_err(err)?;
+                    ciclos(&mut w, fig.centro(), p.z_superficie, p.profundidad, p.z_seguro, &h, PRIMER_BLOQUE + n_bloques as u32);
+                    bloques[n_bloques] = Some((*fig, h, i));
+                    n_bloques += 1;
+                    r.contornos += 1;
+                }
+            }
         } else {
             let c = if op.tipo == TipoOperacion::Vaciado {
                 crate::generador::vaciar(&mut elementos[..k], contornos, &p, &mut w).map_err(err)?
@@ -1617,7 +1725,19 @@ fn generar_trasladado(
     if proceso.almacen > 0 {
         w.fin_con_almacen();
     }
-    w.pie();
+    if n_bloques == 0 {
+        w.pie();
+    } else {
+        // Los bloques van después del fin del programa: solo se corren cuando se los llama.
+        w.texto("M5").fin();
+        w.texto("M30").fin();
+        for (j, b) in bloques[..n_bloques].iter().enumerate() {
+            if let Some((fig, h, i)) = b {
+                fig.bloque(&mut w, h, PRIMER_BLOQUE + j as u32).map_err(|error| ErrorProceso::Operacion { operacion: *i, error })?;
+            }
+        }
+        w.texto("%").fin();
+    }
     r.lineas = w.lineas();
     Ok(r)
 }
@@ -1684,8 +1804,10 @@ impl Proceso {
         for (i, l) in texto.lines().enumerate() {
             let n = i as u32 + 1;
             let error = |tipo| ErrorArchivoProceso { linea: n, tipo };
-            let l = l.split('#').next().unwrap_or("").trim();
-            if l.is_empty() {
+            // Comentario es la línea que empieza con «#» (las capas propias del CAM, como la del
+            // relieve, empiezan con «#» y van enteras).
+            let l = l.trim();
+            if l.is_empty() || l.starts_with('#') {
                 continue;
             }
             if l == "[operacion]" || l == "[operación]" {
@@ -1747,7 +1869,7 @@ impl Proceso {
                         "profundidad" => o.profundidad = if v == "pasante" { Profundidad::Pasante } else { Profundidad::Fija(dec()?) },
                         "paso_lateral" => o.paso_lateral = dec()?,
                         "sobremetal" => o.sobremetal = dec()?,
-                        "relieve.estrategia" => o.relieve.acabado = match v { "acabado" => true, "desbaste" => false, _ => return Err(inval) },
+                        "relieve.estrategia" => o.relieve = o.relieve.con_clave(v).ok_or(inval)?,
                         "relieve.direccion" => o.relieve.en_y = match v { "y" => true, "x" => false, _ => return Err(inval) },
                         "despeje" => o.enlace.despeje = Some(dec()?),
                         "retiro" => o.enlace.retiro = Some(dec()?),
@@ -1791,16 +1913,16 @@ impl Proceso {
                         "agujeros.paso_radial" => o.agujeros.paso_radial = dec()?,
                         "agujeros.paso_helice" => o.agujeros.paso_helice = dec()?,
                         "agujeros.pasadas_rosca" => o.agujeros.pasadas_rosca = v.parse().map_err(|_| inval)?,
-                        "agujeros.rosca_exterior" | "agujeros.rosca_izquierda" => {
+                        "agujeros.rosca_exterior" | "agujeros.rosca_izquierda" | "ranura.tensor" => {
                             let b = match v {
                                 "si" | "sí" => true,
                                 "no" => false,
                                 _ => return Err(inval),
                             };
-                            if clave == "agujeros.rosca_exterior" {
-                                o.agujeros.rosca_exterior = b;
-                            } else {
-                                o.agujeros.rosca_izquierda = b;
+                            match clave {
+                                "agujeros.rosca_exterior" => o.agujeros.rosca_exterior = b,
+                                "agujeros.rosca_izquierda" => o.agujeros.rosca_izquierda = b,
+                                _ => o.agujeros.tensor = b,
                             }
                         }
                         "grabado.ancho" => o.grabado_ancho = dec()?,
@@ -2000,7 +2122,7 @@ impl Proceso {
             linea(&["sentido = ", if o.sentido == Sentido::Concordante { "concordante" } else { "convencional" }]);
             linea(&["activa = ", if o.activa { "si" } else { "no" }]);
             if o.tipo == TipoOperacion::Relieve {
-                linea(&["relieve.estrategia = ", if o.relieve.acabado { "acabado" } else { "desbaste" }]);
+                linea(&["relieve.estrategia = ", o.relieve.clave()]);
                 linea(&["relieve.direccion = ", if o.relieve.en_y { "y" } else { "x" }]);
                 for (clave, v) in [("paso_lateral = ", o.paso_lateral), ("sobremetal = ", o.sobremetal)] {
                     let n = q(v, &mut t);
@@ -2113,6 +2235,9 @@ impl Proceso {
             }
             if ag.rosca_izquierda {
                 linea(&["agujeros.rosca_izquierda = si"]);
+            }
+            if ag.tensor {
+                linea(&["ranura.tensor = si"]);
             }
             for (clave, r) in [("referencia.entrada = ", o.referencia.entrada), ("referencia.salida = ", o.referencia.salida)] {
                 if let Some(r) = r {
@@ -2311,7 +2436,7 @@ mod tests {
         let mut e2 = e.clone();
         let mut c = [Contorno { ini: 0, n: 0, cerrado: false, profundidad: 0 }; 32];
         let mut s = String::new();
-        let r = generar_proceso_con(&mut e2, &mut c, &mut [], &pr, &b, 3, None, Some(&mut mem), |l| s.push_str(core::str::from_utf8(l).unwrap())).unwrap();
+        let r = generar_proceso_con(&mut e2, &mut c, &mut [], &pr, &b, 3, None, Some(&mut mem), None, |l| s.push_str(core::str::from_utf8(l).unwrap())).unwrap();
         assert!(r.contornos >= 2, "{r:?}");
         let corte = &s[..s.find("(Contorno exterior").unwrap_or(s.len())];
         let zs: Vec<f64> = corte.lines().filter(|l| l.starts_with("G1")).filter_map(|l| l.split(' ').find(|w| w.starts_with('Z'))).map(|w| w[1..].parse().unwrap()).collect();
@@ -2596,6 +2721,546 @@ mod tests {
         assert!(generar(&pr, &b).is_err());
     }
 
+    /// El vaciado en bloque desde el CAM: un rectángulo de 200 × 100 y una cazoleta de Ø35 sin su
+    /// herramienta, los dos a 13 con la fresa de 12 de a 5. Cada figura, su bloque al final del
+    /// programa; las bajadas en la operación; la pared, la compensa el control con D = T.
+    #[test]
+    fn el_vaciado_en_bloque_desde_el_cam() {
+        use crate::biblioteca::{DatosCorte, Ficha};
+        use crate::herramienta::{CorteLateral, Entrada, Herramienta, TipoHerramienta, TipoPunta};
+        use crate::trayectoria::{Interprete, TipoMovimiento, Tramo};
+        let t = "  0\nSECTION\n  2\nENTITIES\n\
+              0\nLWPOLYLINE\n  8\nCAJERA\n 70\n1\n 10\n0\n 20\n0\n 10\n200\n 20\n0\n 10\n200\n 20\n100\n 10\n0\n 20\n100\n\
+              0\nCIRCLE\n  8\nCAZOLETA\n 10\n250\n 20\n50\n 40\n17.5\n\
+              0\nENDSEC\n  0\nEOF\n";
+        let mut e = Vec::new();
+        leer(t.as_bytes(), |i| {
+            if let ItemDxf::Figura(f) = i {
+                e.push(f)
+            }
+        })
+        .unwrap();
+        let q = Q64::de_entero;
+        let mut b = Biblioteca::de_fabrica();
+        let fresa = Herramienta::nueva("Fresa plana 12", TipoHerramienta::Fresa, q(12), q(30), TipoPunta::Plana, CorteLateral::Si, Entrada::Directa);
+        b.agregar(Ficha { corte: DatosCorte { avance: q(3000), avance_z: q(1000), paso_z: q(5), ..DatosCorte::default() }, ..Ficha::nueva(6, fresa) }).unwrap();
+        let mut pr = Proceso::default();
+        pr.material.largo = q(300);
+        pr.material.ancho = q(120);
+        for capa in ["CAJERA", "CAZOLETA"] {
+            let mut op = Operacion::nueva(TipoOperacion::Vaciado, Nombre::nuevo(capa), 6);
+            op.profundidad = Profundidad::Fija(q(13));
+            op.cajera.opciones.estrategia = crate::generador::EstrategiaCajera::EnBloque;
+            let _ = pr.operaciones.agregar(op);
+        }
+        // El archivo guarda la estrategia.
+        let mut a = String::new();
+        pr.escribir(|l| a.push_str(core::str::from_utf8(l).unwrap()));
+        assert!(a.contains("cajera.estrategia = en_bloque\n"), "{a}");
+        assert_eq!(Proceso::leer(a.as_bytes()).unwrap(), pr);
+        let (g, r) = generar_con(&pr, &b, &e, &mut []).unwrap();
+        assert_eq!(r.contornos, 2);
+        // Tres ciclos iguales por figura (13 de a 5: 4,333…), y los dos bloques después de M30.
+        assert_eq!(g.matches("M98 P1000\n").count(), 3, "{g}");
+        assert_eq!(g.matches("M98 P1001\n").count(), 3, "{g}");
+        let fin = g.find("M30\n").unwrap();
+        assert!(fin < g.find("O1000\n").unwrap() && g.find("O1000\n").unwrap() < g.find("O1001\n").unwrap() && g.ends_with("M99\n%\n"), "{g}");
+        assert_eq!(g.matches("G41 D6").count(), 2, "{g}");
+        // Cada bajada lleva su F (vuelve del bloque con la del corte) y el bloque, la suya.
+        for l in g.lines().filter(|l| l.starts_with("G1 Z")) {
+            assert!(l.ends_with(" F1000"), "{l}");
+        }
+        assert_eq!(g.matches("F3000").count(), 2, "{g}");
+        // Con el radio de la de 12 en D6: la pared al dibujo y el fondo a −13, nada más abajo.
+        let mut radios = [Q64::CERO; 8];
+        radios[6] = q(6);
+        let mut it = Interprete::nuevo(Punto3::ORIGEN, Q64::CERO).con_radios(&radios);
+        let num = |v: Q64| v.0 as f64 / 18_446_744_073_709_551_616.0;
+        let (mut caja, mut redondo, mut z_min) = ((f64::MAX, f64::MAX, f64::MIN, f64::MIN), 0f64, 0f64);
+        let mut mirar = |m: crate::trayectoria::Movimiento| {
+            if m.tipo == TipoMovimiento::Rapido {
+                return;
+            }
+            for k in 0..=16 {
+                let p = if matches!(m.tramo, Tramo::Arco(_)) { m.tramo.evaluar(Q64::de_fraccion(k, 16)) } else if k == 0 { m.tramo.inicio() } else { m.tramo.fin() };
+                z_min = z_min.min(num(p.z));
+                if (num(p.z) + 13.0).abs() < 1e-6 {
+                    let (x, y) = (num(p.x), num(p.y));
+                    if x < 220.0 {
+                        caja = (caja.0.min(x - 6.0), caja.1.min(y - 6.0), caja.2.max(x + 6.0), caja.3.max(y + 6.0));
+                    } else {
+                        redondo = redondo.max(((x - 250.0).powi(2) + (y - 50.0).powi(2)).sqrt() + 6.0);
+                    }
+                }
+            }
+        };
+        for l in crate::gcode::Lineas::nuevo(g.as_bytes()) {
+            if let Some(m) = it.procesar(&l.unwrap()).unwrap() {
+                mirar(m);
+                while let Some(m) = it.siguiente() {
+                    mirar(m);
+                }
+            }
+        }
+        it.fin().unwrap();
+        while let Some(m) = it.siguiente() {
+            mirar(m);
+        }
+        let cerca = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        assert!(cerca(caja.0, 0.0) && cerca(caja.1, 0.0) && cerca(caja.2, 200.0) && cerca(caja.3, 100.0), "{caja:?}");
+        assert!(cerca(redondo, 17.5), "{redondo}");
+        assert!(cerca(z_min, -13.0), "{z_min}");
+        // Lo que no se hace en bloque: el metal, otra figura y la fresa que no entra a pique.
+        let mut metal = pr.clone();
+        metal.material.grupo = GrupoMaterial::Aluminio;
+        assert!(generar_con(&metal, &b, &e, &mut []).is_err());
+        let mut otra = pr.clone();
+        otra.operacion_mut(0).unwrap().herramienta = 1;
+        assert!(std::format!("{}", generar_con(&otra, &b, &e, &mut []).unwrap_err()).contains("directa"));
+        let triangulo: Vec<Elemento> = e.iter().copied().take(3).collect();
+        assert!(std::format!("{}", generar_con(&pr, &b, &triangulo, &mut []).unwrap_err()).contains("solo círculos"));
+    }
+
+    /// El vaciado por el tensor desde el CAM: una figura libre del DXF (una polilínea con un lado
+    /// inclinado y una media vuelta en arco) con una isla redonda, a 13 con la fresa de 12 de a 5.
+    /// El lector compensa como el control (D6 = 6 mm) y se mira la fresa en su lugar: nunca pasa la
+    /// pared ni pisa la isla, la pared se toca justo, el fondo es −13 y del piso no queda nada (salvo
+    /// los rincones, donde la fresa redonda no entra).
+    #[test]
+    fn el_vaciado_por_el_tensor_desde_el_cam() {
+        use crate::biblioteca::{DatosCorte, Ficha};
+        use crate::herramienta::{CorteLateral, Entrada, Herramienta, TipoHerramienta, TipoPunta};
+        use crate::trayectoria::{Interprete, TipoMovimiento};
+        let t = "  0\nSECTION\n  2\nENTITIES\n\
+              0\nLWPOLYLINE\n  8\nCAJERA\n 70\n1\n 10\n60\n 20\n0\n 10\n260\n 20\n0\n 10\n260\n 20\n60\n 10\n210\n 20\n100\n 10\n60\n 20\n100\n 42\n1\n\
+              0\nCIRCLE\n  8\nCAJERA\n 10\n120\n 20\n50\n 40\n15\n\
+              0\nENDSEC\n  0\nEOF\n";
+        let mut e = Vec::new();
+        leer(t.as_bytes(), |i| {
+            if let ItemDxf::Figura(f) = i {
+                e.push(f)
+            }
+        })
+        .unwrap();
+        let q = Q64::de_entero;
+        let mut b = Biblioteca::de_fabrica();
+        let fresa = Herramienta::nueva("Fresa plana 12", TipoHerramienta::Fresa, q(12), q(30), TipoPunta::Plana, CorteLateral::Si, Entrada::Directa);
+        b.agregar(Ficha { corte: DatosCorte { avance: q(3000), avance_z: q(1000), paso_z: q(5), ..DatosCorte::default() }, ..Ficha::nueva(6, fresa) }).unwrap();
+        let mut pr = Proceso::default();
+        pr.material.largo = q(300);
+        pr.material.ancho = q(120);
+        let mut op = Operacion::nueva(TipoOperacion::Vaciado, Nombre::nuevo("CAJERA"), 6);
+        op.profundidad = Profundidad::Fija(q(13));
+        op.cajera.opciones.estrategia = crate::generador::EstrategiaCajera::Tensor;
+        let _ = pr.operaciones.agregar(op);
+        // El archivo guarda la estrategia.
+        let mut a = String::new();
+        pr.escribir(|l| a.push_str(core::str::from_utf8(l).unwrap()));
+        assert!(a.contains("cajera.estrategia = tensor\n"), "{a}");
+        assert_eq!(Proceso::leer(a.as_bytes()).unwrap(), pr);
+        let generar = |pr: &Proceso, b: &Biblioteca, con_memoria: bool| {
+            let mut e2 = e.clone();
+            let mut c = [Contorno { ini: 0, n: 0, cerrado: false, profundidad: 0 }; 32];
+            let mut mem = std::vec![0u64; crate::tensor::PALABRAS];
+            let mut s = String::new();
+            let t0 = std::time::Instant::now();
+            let r = generar_proceso_con(&mut e2, &mut c, &mut [], pr, b, 3, None, None, con_memoria.then_some(&mut mem[..]), |l| s.push_str(core::str::from_utf8(l).unwrap()));
+            r.map(|r| (s, r, t0.elapsed().as_secs_f64()))
+        };
+        let (g, r, t_gen) = generar(&pr, &b, true).unwrap();
+        assert_eq!(r.contornos, 2);
+        // Tres niveles (13 de a 5), cada uno con su vuelta por la figura y por la isla, con D6.
+        assert_eq!(g.matches("G41 D6").count(), 6, "{g}");
+        assert!(g.contains("G3 ") || g.contains("G2 "), "la media vuelta va en arco: {g}");
+        // La fresa simulada en una rejilla de 0,25 mm.
+        let mut radios = [Q64::CERO; 8];
+        radios[6] = q(6);
+        let mut it = Interprete::nuevo(Punto3::ORIGEN, Q64::CERO).con_radios(&radios);
+        let num = |v: Q64| v.0 as f64 / 18_446_744_073_709_551_616.0;
+        // Cuánto le falta al centro para tocar la figura (negativo: la fresa pasa la pared o pisa
+        // la isla): la menor distancia del centro a las rectas, al arco y a la isla, menos el radio.
+        // Del lado de la media vuelta (x < 60), la del arco.
+        let lados: [((f64, f64), (f64, f64)); 4] = [((60.0, 0.0), (260.0, 0.0)), ((260.0, 0.0), (260.0, 60.0)), ((260.0, 60.0), (210.0, 100.0)), ((210.0, 100.0), (60.0, 100.0))];
+        let holgura = |x: f64, y: f64| {
+            let mut h = f64::MAX;
+            for ((ax, ay), (bx, by)) in lados {
+                let (dx, dy) = (bx - ax, by - ay);
+                let l = (dx * dx + dy * dy).sqrt();
+                // Del lado de adentro (la figura va en sentido antihorario: adentro, a la izquierda).
+                // La figura es convexa: la distancia a la pared es la menor a sus rectas enteras.
+                h = h.min(((x - ax) * -dy + (y - ay) * dx) / l);
+            }
+            if x < 60.0 {
+                h = h.min(50.0 - ((x - 60.0).powi(2) + (y - 50.0).powi(2)).sqrt());
+            }
+            h = h.min(((x - 120.0).powi(2) + (y - 50.0).powi(2)).sqrt() - 15.0);
+            h - 6.0
+        };
+        let (nx, ny) = (1200usize, 480usize);
+        let mut comido = std::vec![false; nx * ny];
+        let (mut menor, mut z_min, mut z_mal) = (f64::MAX, 0f64, 0usize);
+        let mut mirar = |m: crate::trayectoria::Movimiento| {
+            if m.tipo == TipoMovimiento::Rapido {
+                return;
+            }
+            let (zi, zf) = (num(m.tramo.inicio().z), num(m.tramo.fin().z));
+            z_min = z_min.min(zf);
+            if zi.max(zf) >= 0.0 {
+                return;
+            }
+            let pasos = (num(m.longitud) * 8.0).ceil().max(1.0) as i64;
+            for k in 0..=pasos {
+                let p = m.tramo.evaluar(Q64::de_fraccion(k, pasos));
+                let (x, y) = (num(p.x), num(p.y));
+                menor = menor.min(holgura(x, y));
+                if (num(p.z) + 13.0).abs() > 1e-6 && (num(p.z) + 10.0).abs() > 1e-6 && (num(p.z) + 5.0).abs() > 1e-6 {
+                    z_mal += 1;
+                }
+                if (num(p.z) + 13.0).abs() < 1e-6 {
+                    let (cx, cy) = (x * 4.0, y * 4.0);
+                    for j in ((cy - 24.0).floor().max(0.0) as usize)..=((cy + 24.0).ceil() as usize).min(ny - 1) {
+                        for i in ((cx - 24.0).floor().max(0.0) as usize)..=((cx + 24.0).ceil() as usize).min(nx - 1) {
+                            if (i as f64 - cx).powi(2) + (j as f64 - cy).powi(2) <= 24.0 * 24.0 + 1e-9 {
+                                comido[j * nx + i] = true;
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        for l in crate::gcode::Lineas::nuevo(g.as_bytes()) {
+            if let Some(m) = it.procesar(&l.unwrap()).unwrap() {
+                mirar(m);
+                while let Some(m) = it.siguiente() {
+                    mirar(m);
+                }
+            }
+        }
+        it.fin().unwrap();
+        while let Some(m) = it.siguiente() {
+            mirar(m);
+        }
+        // Lo que queda en el piso: los puntos de adentro a más de 0,5 mm de la pared y de la isla,
+        // lejos de los rincones (la fresa redonda no entra en un rincón).
+        let rincones = [(260.0, 0.0), (260.0, 60.0), (210.0, 100.0)];
+        let mut queda = 0;
+        for j in 0..ny {
+            for i in 0..nx {
+                let (x, y) = (i as f64 / 4.0, j as f64 / 4.0);
+                let adentro = holgura(x, y) + 6.0;
+                if adentro > 0.5 && rincones.iter().all(|&(rx, ry): &(f64, f64)| (x - rx).hypot(y - ry) > 12.0) && !comido[j * nx + i] {
+                    queda += 1;
+                    if std::env::var_os("CAM_PUNTOS").is_some() {
+                        std::eprint!("({x},{y}) ");
+                    }
+                }
+            }
+        }
+        std::eprintln!(
+            "por el tensor desde el CAM: {} líneas en {t_gen:.3} s; la fresa queda a {menor:.6} mm de la pared (lo más cerca); fondo {z_min}; Z fuera de los niveles {z_mal}; quedan {queda} puntos del piso",
+            g.lines().count()
+        );
+        if std::env::var_os("CAM_DIBUJO").is_some() {
+            std::eprintln!("{g}");
+        }
+        assert!(menor > -1e-6 && menor < 1e-6, "la fresa toca la pared justo y no la pasa: {menor}");
+        assert!((z_min + 13.0).abs() < 1e-6 && z_mal == 0);
+        assert_eq!(queda, 0);
+        // Sin la memoria de las hojas lo dice; y en el metal no va (se entra a pique).
+        assert!(std::format!("{}", generar(&pr, &b, false).unwrap_err()).contains("memoria"));
+        let mut metal = pr.clone();
+        metal.material.grupo = GrupoMaterial::Aluminio;
+        assert!(generar(&metal, &b, true).is_err());
+    }
+
+    /// La ranura por el tensor desde el CAM: dos óvalos en el DXF, uno del ancho de la fresa de 6
+    /// (va por la línea de centros, sin compensar) y otro de 20 (se vacía, con la pared en G41), a
+    /// 12 de a 5. El lector compensa como el control (D6 = 3 mm) y se mira la fresa en su lugar:
+    /// nunca pasa la pared de ningún óvalo y del fondo no queda nada.
+    #[test]
+    fn la_ranura_por_el_tensor_desde_el_cam() {
+        use crate::biblioteca::{DatosCorte, Ficha};
+        use crate::herramienta::{CorteLateral, Entrada, Herramienta, TipoHerramienta, TipoPunta};
+        use crate::trayectoria::{Interprete, TipoMovimiento};
+        // Cada óvalo: abajo de c1 a c2, medio círculo, arriba de c2 a c1, medio círculo.
+        let ovalo = |x1: i64, x2: i64, y: i64, r: i64| {
+            std::format!(
+                "  0\nLWPOLYLINE\n  8\nRANURA\n 70\n1\n 10\n{x1}\n 20\n{}\n 10\n{x2}\n 20\n{}\n 42\n1\n 10\n{x2}\n 20\n{}\n 10\n{x1}\n 20\n{}\n 42\n1\n",
+                y - r,
+                y - r,
+                y + r,
+                y + r
+            )
+        };
+        let t = std::format!("  0\nSECTION\n  2\nENTITIES\n{}{}  0\nENDSEC\n  0\nEOF\n", ovalo(20, 80, 20, 3), ovalo(20, 80, 60, 10));
+        let mut e = Vec::new();
+        leer(t.as_bytes(), |i| {
+            if let ItemDxf::Figura(f) = i {
+                e.push(f)
+            }
+        })
+        .unwrap();
+        let q = Q64::de_entero;
+        let mut b = Biblioteca::de_fabrica();
+        let fresa = Herramienta::nueva("Fresa plana 6", TipoHerramienta::Fresa, q(6), q(30), TipoPunta::Plana, CorteLateral::Si, Entrada::Directa);
+        b.agregar(Ficha { corte: DatosCorte { avance: q(2000), avance_z: q(600), paso_z: q(5), ..DatosCorte::default() }, ..Ficha::nueva(6, fresa) }).unwrap();
+        let mut pr = Proceso::default();
+        pr.material.largo = q(100);
+        pr.material.ancho = q(80);
+        let mut op = Operacion::nueva(TipoOperacion::Ranura, Nombre::nuevo("RANURA"), 6);
+        op.profundidad = Profundidad::Fija(q(12));
+        op.agujeros.tensor = true;
+        let _ = pr.operaciones.agregar(op);
+        // El archivo guarda la opción.
+        let mut a = String::new();
+        pr.escribir(|l| a.push_str(core::str::from_utf8(l).unwrap()));
+        assert!(a.contains("ranura.tensor = si\n"), "{a}");
+        assert_eq!(Proceso::leer(a.as_bytes()).unwrap(), pr);
+        let generar = |pr: &Proceso| {
+            let mut e2 = e.clone();
+            let mut c = [Contorno { ini: 0, n: 0, cerrado: false, profundidad: 0 }; 32];
+            let mut mem = std::vec![0u64; crate::tensor::PALABRAS];
+            let mut s = String::new();
+            generar_proceso_con(&mut e2, &mut c, &mut [], pr, &b, 3, None, None, Some(&mut mem[..]), |l| s.push_str(core::str::from_utf8(l).unwrap())).map(|r| (s, r))
+        };
+        let (g, r) = generar(&pr).unwrap();
+        assert_eq!(r.contornos, 2);
+        // La ancha: una vuelta con D6 por nivel (12 de a 5: 3 niveles); la angosta, sin compensar.
+        assert_eq!(g.matches("G41 D6").count(), 3, "{g}");
+        // La fresa simulada en una rejilla de 0,25 mm.
+        let mut radios = [Q64::CERO; 8];
+        radios[6] = q(3);
+        let mut it = Interprete::nuevo(Punto3::ORIGEN, Q64::CERO).con_radios(&radios);
+        let num = |v: Q64| v.0 as f64 / 18_446_744_073_709_551_616.0;
+        // La distancia al segmento de centros de cada óvalo: adentro si es ≤ su radio.
+        let al_medio = |x: f64, y: f64, yc: f64| {
+            let xc = x.clamp(20.0, 80.0);
+            ((x - xc).powi(2) + (y - yc).powi(2)).sqrt()
+        };
+        // Lo que le falta al filo para tocar la pared del óvalo más cercano (negativo: se pasa).
+        let holgura = |x: f64, y: f64| (3.0 - al_medio(x, y, 20.0)).max(10.0 - al_medio(x, y, 60.0)) - 3.0;
+        let (nx, ny) = (400usize, 320usize);
+        let mut fondo = std::vec![false; nx * ny];
+        let (mut menor, mut z_min) = (f64::MAX, 0f64);
+        let mut mirar = |m: crate::trayectoria::Movimiento| {
+            if m.tipo == TipoMovimiento::Rapido {
+                return;
+            }
+            let (zi, zf) = (num(m.tramo.inicio().z), num(m.tramo.fin().z));
+            z_min = z_min.min(zf);
+            if zi.max(zf) >= 0.0 {
+                return;
+            }
+            let pasos = (num(m.longitud) * 8.0).ceil().max(1.0) as i64;
+            for k in 0..=pasos {
+                let p = m.tramo.evaluar(Q64::de_fraccion(k, pasos));
+                let (x, y) = (num(p.x), num(p.y));
+                menor = menor.min(holgura(x, y));
+                if (num(p.z) + 12.0).abs() < 1e-6 {
+                    let (cx, cy) = (x * 4.0, y * 4.0);
+                    for j in ((cy - 12.0).floor().max(0.0) as usize)..=((cy + 12.0).ceil() as usize).min(ny - 1) {
+                        for i in ((cx - 12.0).floor().max(0.0) as usize)..=((cx + 12.0).ceil() as usize).min(nx - 1) {
+                            if (i as f64 - cx).powi(2) + (j as f64 - cy).powi(2) <= 144.0 + 1e-9 {
+                                fondo[j * nx + i] = true;
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        for l in crate::gcode::Lineas::nuevo(g.as_bytes()) {
+            if let Some(m) = it.procesar(&l.unwrap()).unwrap() {
+                mirar(m);
+                while let Some(m) = it.siguiente() {
+                    mirar(m);
+                }
+            }
+        }
+        it.fin().unwrap();
+        while let Some(m) = it.siguiente() {
+            mirar(m);
+        }
+        // Del fondo: los puntos de adentro de cada óvalo a más de 0,05 mm de su pared.
+        let mut queda = 0;
+        for j in 0..ny {
+            for i in 0..nx {
+                let (x, y) = (i as f64 / 4.0, j as f64 / 4.0);
+                let adentro = al_medio(x, y, 20.0) < 3.0 - 0.05 || al_medio(x, y, 60.0) < 10.0 - 0.05;
+                queda += usize::from(adentro && !fondo[j * nx + i]);
+            }
+        }
+        std::eprintln!("ranura por el tensor desde el CAM: {} líneas; la fresa queda a {menor:.6} mm de la pared (lo más cerca); fondo {z_min}; quedan {queda} puntos del fondo", g.lines().count());
+        if std::env::var_os("CAM_DIBUJO").is_some() {
+            std::eprintln!("{g}");
+        }
+        assert!(menor >= -0.0005 * 2f64.sqrt(), "la fresa pasa la pared: {menor}");
+        assert!((z_min + 12.0).abs() < 1e-6, "fondo {z_min}");
+        assert_eq!(queda, 0, "queda fondo sin comer");
+        // La de siempre sigue igual sin la opción; más angosta que la fresa, lo dice.
+        let mut viejo = pr.clone();
+        viejo.operacion_mut(0).unwrap().agujeros.tensor = false;
+        let (gv, _) = generar(&viejo).unwrap();
+        assert!(!gv.contains("G41"), "la de siempre no compensa en el control");
+        let mut ancha = b.clone();
+        ancha.agregar(Ficha { corte: DatosCorte { avance: q(2000), avance_z: q(600), paso_z: q(5), ..DatosCorte::default() }, ..Ficha::nueva(7, Herramienta::nueva("Fresa plana 8", TipoHerramienta::Fresa, q(8), q(30), TipoPunta::Plana, CorteLateral::Si, Entrada::Directa)) }).unwrap();
+        let mut con_8 = pr.clone();
+        con_8.operacion_mut(0).unwrap().herramienta = 7;
+        let mut e2 = e.clone();
+        let mut c = [Contorno { ini: 0, n: 0, cerrado: false, profundidad: 0 }; 32];
+        let mut mem = std::vec![0u64; crate::tensor::PALABRAS];
+        let mal = generar_proceso_con(&mut e2, &mut c, &mut [], &con_8, &ancha, 3, None, None, Some(&mut mem[..]), |_| {}).unwrap_err();
+        assert!(std::format!("{mal}").contains("más ancha que la ranura"), "{mal}");
+    }
+
+    /// El recorte por el tensor desde el CAM: la misma figura libre del DXF, por fuera y pasante
+    /// (18 mm de a 6 con la de 12), con 4 puentes. El lector compensa como el control (D6 = 6 mm) y
+    /// se mira la fresa cada 1/8 mm: nunca entra en la pieza y la toca justo; en la última vuelta
+    /// sube cuatro veces al alto del puente (2 mm) y baja.
+    #[test]
+    fn el_recorte_por_el_tensor_desde_el_cam() {
+        use crate::biblioteca::{DatosCorte, Ficha};
+        use crate::herramienta::{CorteLateral, Entrada, Herramienta, TipoHerramienta, TipoPunta};
+        use crate::trayectoria::{Interprete, TipoMovimiento};
+        let t = "  0\nSECTION\n  2\nENTITIES\n\
+              0\nLWPOLYLINE\n  8\nPIEZA\n 70\n1\n 10\n60\n 20\n10\n 10\n260\n 20\n10\n 10\n260\n 20\n70\n 10\n210\n 20\n110\n 10\n60\n 20\n110\n 42\n1\n\
+              0\nENDSEC\n  0\nEOF\n";
+        let mut e = Vec::new();
+        leer(t.as_bytes(), |i| {
+            if let ItemDxf::Figura(f) = i {
+                e.push(f)
+            }
+        })
+        .unwrap();
+        let q = Q64::de_entero;
+        let mut b = Biblioteca::de_fabrica();
+        let fresa = Herramienta::nueva("Fresa plana 12", TipoHerramienta::Fresa, q(12), q(30), TipoPunta::Plana, CorteLateral::Si, Entrada::Directa);
+        b.agregar(Ficha { corte: DatosCorte { avance: q(3000), avance_z: q(1000), paso_z: q(6), ..DatosCorte::default() }, ..Ficha::nueva(6, fresa) }).unwrap();
+        let mut pr = Proceso::default();
+        pr.material.largo = q(320);
+        pr.material.ancho = q(140);
+        pr.material.espesor = q(18);
+        let mut op = Operacion::nueva(TipoOperacion::ContornoExterior, Nombre::nuevo("PIEZA"), 6);
+        op.profundidad = Profundidad::Fija(q(18));
+        op.puentes = 4;
+        op.contorno.compensacion = crate::generador::TipoCompensacion::Tensor;
+        let _ = pr.operaciones.agregar(op);
+        let mut a = String::new();
+        pr.escribir(|l| a.push_str(core::str::from_utf8(l).unwrap()));
+        assert!(a.contains("contorno.compensacion = tensor\n"), "{a}");
+        assert_eq!(Proceso::leer(a.as_bytes()).unwrap(), pr);
+        let mut e2 = e.clone();
+        let mut c = [Contorno { ini: 0, n: 0, cerrado: false, profundidad: 0 }; 32];
+        let mut mem = std::vec![0u64; crate::tensor::PALABRAS];
+        let mut g = String::new();
+        let r = generar_proceso_con(&mut e2, &mut c, &mut [], &pr, &b, 3, None, None, Some(&mut mem[..]), |l| g.push_str(core::str::from_utf8(l).unwrap())).unwrap();
+        assert_eq!(r.contornos, 1);
+        if std::env::var_os("CAM_DIBUJO").is_some() {
+            std::eprintln!("{g}");
+        }
+        // Tres vueltas enteras (−6, −12, −16: hasta el alto de los puentes) y la última, a −18, con
+        // los cuatro puentes: sube a −16 y baja a −18.
+        assert_eq!(g.matches("G41 D6").count(), 4, "{g}");
+        assert_eq!(g.lines().filter(|l| l.starts_with("G1 Z-16")).count(), 1 + 4, "{g}");
+        let mut radios = [Q64::CERO; 8];
+        radios[6] = q(6);
+        let mut it = Interprete::nuevo(Punto3::ORIGEN, Q64::CERO).con_radios(&radios);
+        let num = |v: Q64| v.0 as f64 / 18_446_744_073_709_551_616.0;
+        // La distancia del centro a la pieza (la figura es convexa: afuera, a sus lados y a la
+        // media vuelta; adentro, negativa).
+        let lados: [((f64, f64), (f64, f64)); 4] = [((60.0, 10.0), (260.0, 10.0)), ((260.0, 10.0), (260.0, 70.0)), ((260.0, 70.0), (210.0, 110.0)), ((210.0, 110.0), (60.0, 110.0))];
+        let distancia = |x: f64, y: f64| {
+            let mut adentro = f64::MAX;
+            let mut d = f64::MAX;
+            for ((ax, ay), (bx, by)) in lados {
+                let (dx, dy) = (bx - ax, by - ay);
+                let l2 = dx * dx + dy * dy;
+                adentro = adentro.min(((x - ax) * -dy + (y - ay) * dx) / l2.sqrt());
+                let k = (((x - ax) * dx + (y - ay) * dy) / l2).clamp(0.0, 1.0);
+                d = d.min((x - ax - k * dx).hypot(y - ay - k * dy));
+            }
+            let al_centro = (x - 60.0).hypot(y - 60.0);
+            if x < 60.0 {
+                adentro = adentro.min(50.0 - al_centro);
+                d = d.min((al_centro - 50.0).abs());
+            }
+            if adentro > 0.0 { -adentro } else { d }
+        };
+        let (mut menor, mut z_min) = (f64::MAX, 0f64);
+        let mut mirar = |m: crate::trayectoria::Movimiento| {
+            if m.tipo == TipoMovimiento::Rapido {
+                return;
+            }
+            z_min = z_min.min(num(m.tramo.fin().z));
+            if num(m.tramo.inicio().z).max(num(m.tramo.fin().z)) >= 0.0 {
+                return;
+            }
+            let pasos = (num(m.longitud) * 8.0).ceil().max(1.0) as i64;
+            for k in 0..=pasos {
+                let p = m.tramo.evaluar(Q64::de_fraccion(k, pasos));
+                menor = menor.min(distancia(num(p.x), num(p.y)) - 6.0);
+            }
+        };
+        for l in crate::gcode::Lineas::nuevo(g.as_bytes()) {
+            if let Some(m) = it.procesar(&l.unwrap()).unwrap() {
+                mirar(m);
+                while let Some(m) = it.siguiente() {
+                    mirar(m);
+                }
+            }
+        }
+        it.fin().unwrap();
+        while let Some(m) = it.siguiente() {
+            mirar(m);
+        }
+        std::eprintln!("recorte por el tensor desde el CAM: {} líneas; la fresa queda a {menor:.6} mm de la pieza (lo más cerca); fondo {z_min}", g.lines().count());
+        // Lo que puede mover el redondeo del programa (3 decimales) donde un arco se parte en un
+        // puente: el punto escrito cae a lo sumo medio milésimo de cada eje fuera del arco.
+        let redondeo = 0.0005 * 2f64.sqrt();
+        assert!(menor > -redondeo && menor < redondeo, "la fresa toca la pieza justo y no entra: {menor}");
+        assert!((z_min + 18.0).abs() < 1e-6, "{z_min}");
+        // Por dentro (el agujero): la fresa va adentro de la figura y la toca justo; los puentes
+        // sujetan la tapa.
+        let mut adentro = pr.clone();
+        adentro.operacion_mut(0).unwrap().tipo = TipoOperacion::ContornoInterior;
+        let mut g = String::new();
+        generar_proceso_con(&mut e.clone(), &mut c, &mut [], &adentro, &b, 3, None, None, Some(&mut mem[..]), |l| g.push_str(core::str::from_utf8(l).unwrap())).unwrap();
+        assert_eq!(g.lines().filter(|l| l.starts_with("G1 Z-16")).count(), 1 + 4, "{g}");
+        let mut it = Interprete::nuevo(Punto3::ORIGEN, Q64::CERO).con_radios(&radios);
+        let (mut menor, mut donde) = (f64::MAX, (0.0, 0.0, 0u32));
+        let mut mirar = |m: crate::trayectoria::Movimiento| {
+            if m.tipo == TipoMovimiento::Rapido || num(m.tramo.inicio().z).max(num(m.tramo.fin().z)) >= 0.0 {
+                return;
+            }
+            let pasos = (num(m.longitud) * 8.0).ceil().max(1.0) as i64;
+            for k in 0..=pasos {
+                let p = m.tramo.evaluar(Q64::de_fraccion(k, pasos));
+                // Adentro, lo que le falta al filo para la pared (negativo: la pasó).
+                let h = -distancia(num(p.x), num(p.y)) - 6.0;
+                if h < menor {
+                    menor = h;
+                    donde = (num(p.x), num(p.y), m.linea);
+                }
+            }
+        };
+        for l in crate::gcode::Lineas::nuevo(g.as_bytes()) {
+            if let Some(m) = it.procesar(&l.unwrap()).unwrap() {
+                mirar(m);
+                while let Some(m) = it.siguiente() {
+                    mirar(m);
+                }
+            }
+        }
+        it.fin().unwrap();
+        while let Some(m) = it.siguiente() {
+            mirar(m);
+        }
+        std::eprintln!("recorte por dentro por el tensor desde el CAM: {} líneas; la fresa queda a {menor:.6} mm de la pared (en {donde:?})", g.lines().count());
+        if std::env::var_os("CAM_DIBUJO").is_some() {
+            std::eprintln!("{g}");
+        }
+        assert!(menor > -redondeo && menor < redondeo, "por dentro, la fresa toca la pared justo y no la pasa: {menor}");
+    }
+
     #[test]
     fn planeado_del_material() {
         let b = Biblioteca::de_fabrica();
@@ -2804,7 +3469,7 @@ mod tests {
         pr.operacion_mut(0).unwrap().herramienta = 1;
         assert!(std::format!("{}", generar_con(&pr, &b, &e, &mut pts).unwrap_err()).contains("punta cónica"));
         // El archivo.
-        let mut pr = con(TipoOperacion::FresadoRosca, "AG", chica, ParamAgujeros { diametro: Q64::de_entero(12), paso_radial: Q64::UNO, paso_helice: Q64::de_fraccion(7, 4), pasadas_rosca: 3, rosca_exterior: true, rosca_izquierda: true });
+        let mut pr = con(TipoOperacion::FresadoRosca, "AG", chica, ParamAgujeros { diametro: Q64::de_entero(12), paso_radial: Q64::UNO, paso_helice: Q64::de_fraccion(7, 4), pasadas_rosca: 3, rosca_exterior: true, rosca_izquierda: true, tensor: false });
         pr.operacion_mut(0).unwrap().grabado_ancho = Q64::de_fraccion(1, 2);
         let mut t = String::new();
         pr.escribir(|l| t.push_str(core::str::from_utf8(l).unwrap()));

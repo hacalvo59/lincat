@@ -76,6 +76,7 @@ fn memoria() -> Memoria<'static> {
             marca: reserva(vec![0u8; crate::tallado::CELDAS]),
             trabajo: reserva(vec![0i64; crate::tallado::LARGO_TRABAJO_V]),
         },
+        tensor: reserva(vec![0u64; cam_biblioteca::tensor::PALABRAS]),
         imagen_archivo: reserva(vec![0u8; crate::imagen_relieve::ARCHIVO_BYTES]),
         imagen_trabajo: reserva(vec![0u8; crate::imagen_relieve::TRABAJO_BYTES]),
         imagen_px: reserva(vec![0u32; crate::imagen_relieve::PIXELES]),
@@ -7178,6 +7179,35 @@ fn aplique_tallado_de_punta_a_punta() {
         a.dibujar(&pant.s(), 0);
         rustgraph_png::guardar_surface_png(&format!("{dir}/aplique_tallado.png"), &pant.s()).ok();
     }
+    // El mismo desbaste por el tensor: el archivo guarda la estrategia, el programa no corta arriba
+    // de la superficie ni más hondo que el fondo, y el simulador no ve choques ni mordidas.
+    let k = (0..a.proceso.operaciones.len()).find(|&k| a.proceso.operaciones.iter().nth(k).is_some_and(|o| o.tipo == cam_biblioteca::proceso::TipoOperacion::Relieve && !o.relieve.acabado)).unwrap();
+    a.proceso.operacion_mut(k).unwrap().relieve.tensor = true;
+    let mut texto = String::new();
+    a.proceso.escribir(|l| texto.push_str(core::str::from_utf8(l).unwrap()));
+    assert!(texto.contains("relieve.estrategia = tensor\n"), "{texto}");
+    assert_eq!(cam_biblioteca::proceso::Proceso::leer(texto.as_bytes()).unwrap(), a.proceso);
+    assert!(a.generar_programa(), "{:?}", a.texto_modal());
+    a.modal = Modal::Ninguno;
+    let g2 = String::from(core::str::from_utf8(a.editor.texto()).unwrap());
+    assert_ne!(g2, g, "el desbaste cambió");
+    let mut z_min = f64::MAX;
+    for l in g2.lines().filter(|l| l.starts_with("G1")) {
+        if let Some(z) = l.split(' ').find(|w| w.starts_with('Z')) {
+            let z: f64 = z[1..].parse().unwrap();
+            assert!(z <= 1e-9, "corta arriba de la superficie: {l}");
+            z_min = z_min.min(z);
+        }
+    }
+    assert!((z_min + 6.0).abs() < 0.01, "lo más hondo, el fondo: {z_min}");
+    a.ejecutar(id::VERIFICAR);
+    let c = a.sim.choques();
+    assert_eq!((c.rapidos, c.mordidas), (0, 0), "por el tensor: {c:?}");
+    let z = |x, y| a.sim.altura(x, y).unwrap();
+    assert!(z(60., 40.) > -0.3, "por el tensor, lo alto del domo del centro: {}", z(60., 40.));
+    assert!((z(60. + 23.5, 40.) + 6.0).abs() < 0.3, "por el tensor, el fondo: {}", z(83.5, 40.));
+    assert!(z(5., 5.).abs() < 0.01, "por el tensor, afuera del aro sin tocar");
+    std::eprintln!("aplique tallado: {} líneas con el desbaste de siempre, {} por el tensor", g.lines().count(), g2.lines().count());
 }
 
 #[test]

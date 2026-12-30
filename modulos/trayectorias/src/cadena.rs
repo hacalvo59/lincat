@@ -24,9 +24,9 @@ const PENDIENTE: Q64 = Q64::de_fraccion(524, 10_000);
 /// Bajada al salir de un puente (mm de Z por mm de camino).
 const BAJADA_PUENTE: Q64 = Q64::MEDIO;
 /// Ancho que queda de cada puente (mm).
-const ANCHO_PUENTE: Q64 = Q64::de_entero(6);
+pub const ANCHO_PUENTE: Q64 = Q64::de_entero(6);
 /// Alto de cada puente (mm), sin pasar de medio espesor.
-const ALTO_PUENTE: Q64 = Q64::de_entero(2);
+pub const ALTO_PUENTE: Q64 = Q64::de_entero(2);
 /// Lo más que se cuenta de sobrepasada al reservar la bajada de un puente (mm).
 const SOBREPASADA_MAX: Q64 = Q64::de_entero(2);
 /// Cuánto se aparta una cuerda del arco que reemplaza (mm).

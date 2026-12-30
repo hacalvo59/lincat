@@ -128,7 +128,7 @@ mod tests {
         let fresa = Fresa { punta: Punta::Bola, radio: Q64::de_entero(2) };
         let mut huella = vec![Q64::CERO; largo_huella(fresa.radio_celdas(r.paso))];
         let mut z = vec![Q64::CERO; r.celdas()];
-        adonde_baja(&tabla, &fresa, &mut huella, &mut z).unwrap();
+        adonde_baja(&tabla, &fresa, Direccion::X, &mut huella, &mut z).unwrap();
         let p = ParametrosCorte { diametro: Q64::de_entero(4), profundidad: Q64::de_entero(4), paso_z: Q64::de_fraccion(3, 2), decimales: 3, ..ParametrosCorte::default() };
         let corrido = Punto2::de_enteros(-20, -20);
         // Acabado: Z entre el fondo (−4) y la superficie (0); X e Y corridos al cero de pieza.

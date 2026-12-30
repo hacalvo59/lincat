@@ -10,6 +10,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "barrido"
+version = "0.1.0"
+dependencies = [
+ "codigo-g",
+ "motor",
+]
+
+[[package]]
 name = "bus"
 version = "0.1.0"
 dependencies = [
@@ -52,6 +60,7 @@ dependencies = [
  "dibujo",
  "fijos",
  "funcion-mat",
+ "maquinado",
  "motor",
  "relieve",
  "rustgraph-png",
@@ -238,6 +247,14 @@ dependencies = [
 [[package]]
 name = "kernel"
 version = "0.1.0"
+
+[[package]]
+name = "maquinado"
+version = "0.1.0"
+dependencies = [
+ "codigo-g",
+ "motor",
+]
 
 [[package]]
 name = "motor"

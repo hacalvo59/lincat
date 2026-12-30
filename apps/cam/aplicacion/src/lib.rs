@@ -362,6 +362,8 @@ pub struct Memoria<'a> {
     pub relieve: tallado::MemoriaRelieve<'a>,
     /// La línea del medio del tallado en V.
     pub en_v: tallado::MemoriaV<'a>,
+    /// Las hojas de bits del vaciado por el tensor ([`cam_biblioteca::tensor::PALABRAS`]).
+    pub tensor: &'a mut [u64],
     /// La imagen de los relieves «imagen»: el archivo PNG ([`imagen_relieve::ARCHIVO_BYTES`]),
     /// su trabajo ([`imagen_relieve::TRABAJO_BYTES`]) y los píxeles ([`imagen_relieve::PIXELES`]).
     pub imagen_archivo: &'a mut [u8],
@@ -537,6 +539,8 @@ pub struct App<'a> {
     relieve: tallado::MemoriaRelieve<'a>,
     /// La memoria del tallado en V.
     en_v: tallado::MemoriaV<'a>,
+    /// Las hojas de bits del vaciado por el tensor.
+    tensor: &'a mut [u64],
     /// La imagen de los relieves «imagen» (la última leída).
     imagen: imagen_relieve::CacheImagen<'a>,
     /// La rejilla y el Z del fondo del relieve del último programa (para comparar la pieza en
@@ -741,6 +745,7 @@ impl<'a> App<'a> {
             hoja: informe::Hoja::nueva(m.hoja, m.hoja_renglones),
             relieve: m.relieve,
             en_v: m.en_v,
+            tensor: m.tensor,
             imagen: imagen_relieve::CacheImagen::nueva(m.imagen_archivo, m.imagen_trabajo, m.imagen_px, m.imagen_marcas, m.imagen_vuelta),
             relieve_armado: None,
             ventana_informe: ventana_informe::VentanaInforme::nueva(Teclado::nuevo(config.teclado), tomar(&mut campos, ventana_informe::CAMPOS)),
@@ -2009,8 +2014,9 @@ impl<'a> App<'a> {
         };
         let mut rc = tabla.as_ref().map(|t| RelieveCara { tabla: t, huella: huella_fresa, z });
         let en_v = &mut self.en_v;
+        let tensor = &mut *self.tensor;
         let (elementos, contornos, puntos) = (&mut self.dxf_elementos[..ne + desde_e + extra_e], &mut *self.dxf_contornos, &mut self.dxf_puntos[..np + desde + extra]);
-        self.previa.armar(huella, &radios, ejes, corrimiento, |salida| generar_proceso_con(elementos, contornos, puntos, &proceso, &biblioteca, decimales, rc.as_mut(), Some(en_v), salida).map(|_| ()));
+        self.previa.armar(huella, &radios, ejes, corrimiento, |salida| generar_proceso_con(elementos, contornos, puntos, &proceso, &biblioteca, decimales, rc.as_mut(), Some(en_v), Some(tensor), salida).map(|_| ()));
         true
     }
 
@@ -2661,11 +2667,12 @@ impl<'a> App<'a> {
         });
         let mut rc = tabla.as_ref().map(|t| RelieveCara { tabla: t, huella: huella_fresa, z });
         let en_v = &mut self.en_v;
+        let tensor = &mut *self.tensor;
         let (elementos, contornos, puntos) = (&mut self.dxf_elementos[..ne], &mut *self.dxf_contornos, &mut self.dxf_puntos[..np]);
         // Ensayo sin escribir: si el proceso tiene un error o el programa no
         // entra, se avisa y el editor queda como estaba.
         let mut total = 0usize;
-        let ensayo = generar_proceso_con(elementos, contornos, puntos, &proceso, &biblioteca, decimales, rc.as_mut(), Some(&mut *en_v), |l| total += l.len());
+        let ensayo = generar_proceso_con(elementos, contornos, puntos, &proceso, &biblioteca, decimales, rc.as_mut(), Some(&mut *en_v), Some(&mut *tensor), |l| total += l.len());
         match ensayo {
             Err(e) => {
                 let mut t: TextoFijo<240> = TextoFijo::vacio();
@@ -2687,7 +2694,7 @@ impl<'a> App<'a> {
         let carga = self.editor.cargar_desde(|buf| {
             let mut pos = 0usize;
             let mut desborde = false;
-            match generar_proceso_con(elementos, contornos, puntos, &proceso, &biblioteca, decimales, rc.as_mut(), Some(&mut *en_v), |linea| {
+            match generar_proceso_con(elementos, contornos, puntos, &proceso, &biblioteca, decimales, rc.as_mut(), Some(&mut *en_v), Some(&mut *tensor), |linea| {
                 if pos + linea.len() <= buf.len() {
                     buf[pos..pos + linea.len()].copy_from_slice(linea);
                     pos += linea.len();
