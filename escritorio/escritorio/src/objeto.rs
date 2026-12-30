@@ -126,8 +126,6 @@ impl Transformacion {
 pub struct ObjetoUniversal {
     pub id: u8,
     pub titulo: &'static str,
-    /// Flags de cómputo (COMPUTO_LINEA, …) que usa la tabla de lógica.
-    pub flags_computo: u32,
     estado: u8,
     /// Tamaño base, sin transformar.
     ancho: u32,
@@ -159,7 +157,7 @@ impl ObjetoUniversal {
 
     /// Objeto con marco de ventana, ocupando `rect` en pantalla.
     pub fn ventana(id: u8, rect: Rect, titulo: &'static str) -> Self {
-        let mut o = Self::calculo(id);
+        let mut o = Self::sin_marco(id);
         o.titulo = titulo;
         o.estado = VISIBLE | CON_MARCO;
         o.activas = tabla_ids::ACTIVAS_DISENO & SENALES;
@@ -170,12 +168,11 @@ impl ObjetoUniversal {
         o
     }
 
-    /// Objeto solo de cómputo: visible para el bus, sin marco ni dibujo.
-    pub fn calculo(id: u8) -> Self {
+    /// Objeto sin marco ni dibujo: la base de los demás.
+    pub fn sin_marco(id: u8) -> Self {
         Self {
             id,
             titulo: "",
-            flags_computo: 0,
             estado: VISIBLE,
             ancho: 0,
             alto: 0,
@@ -249,9 +246,6 @@ impl ObjetoUniversal {
     pub fn minimizar(&mut self) { self.poner_estado(MINIMIZADO, true); }
     pub fn restaurar(&mut self) { self.poner_estado(MINIMIZADO, false); }
 
-    pub fn activar_flag(&mut self, flag: u32) { self.flags_computo |= flag; }
-    pub fn desactivar_flag(&mut self, flag: u32) { self.flags_computo &= !flag; }
-    pub const fn tiene_flag(&self, flag: u32) -> bool { self.flags_computo & flag != 0 }
 
     // ── Capa 0: transformación ───────────────────────────────────────
 
@@ -1300,8 +1294,8 @@ mod tests {
     }
 
     #[test]
-    fn objeto_de_calculo_no_se_dibuja() {
-        let o = ObjetoUniversal::calculo(3);
+    fn objeto_sin_marco_no_se_dibuja() {
+        let o = ObjetoUniversal::sin_marco(3);
         assert!(o.es_visible());
         assert!(o.area().is_empty());
         assert!(!o.contiene(0, 0));
@@ -1736,7 +1730,7 @@ mod tests {
         assert_eq!(o.tomar_cambios(), 1 | (tabla_ids::ACTIVAS_DISENO & SENALES & !(1 << matriz::BRILLO)), "el brillo está apagado");
         o.cerrar();
         assert_eq!(o.activas() & CONTROL, 0, "cerrado no se compone");
-        assert_eq!(ObjetoUniversal::calculo(2).activas(), 0, "el de cómputo no dibuja nada");
+        assert_eq!(ObjetoUniversal::sin_marco(2).activas(), 0, "el que no tiene marco no dibuja nada");
     }
 
     #[test]
@@ -1775,7 +1769,7 @@ mod tests {
         let mut reg = RegistroObjetos::nuevo();
         assert!(reg.agregar(ObjetoUniversal::ventana(1, Rect::new(0, 0, 100, 100), "a")));
         assert!(reg.agregar(ObjetoUniversal::ventana(2, Rect::new(50, 50, 100, 100), "b")));
-        assert!(!reg.agregar(ObjetoUniversal::calculo(2)), "id repetido");
+        assert!(!reg.agregar(ObjetoUniversal::sin_marco(2)), "id repetido");
         // Zona común: gana la última (dibujada encima).
         assert_eq!(reg.en_punto(75, 75), Some(2));
         // Si la 1 está activa, va encima.
@@ -1797,9 +1791,9 @@ mod tests {
     fn registro_lleno() {
         let mut reg = RegistroObjetos::nuevo();
         for i in 0..MAX_OBJETOS as u8 {
-            assert!(reg.agregar(ObjetoUniversal::calculo(i)));
+            assert!(reg.agregar(ObjetoUniversal::sin_marco(i)));
         }
-        assert!(!reg.agregar(ObjetoUniversal::calculo(200)));
+        assert!(!reg.agregar(ObjetoUniversal::sin_marco(200)));
         assert_eq!(reg.len(), MAX_OBJETOS);
     }
 }

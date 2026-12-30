@@ -1,8 +1,6 @@
 
 use bus::Bus;
-use bus::evento_registro::Evento;
 use crate::contenido::{Contenido, ErrorContenido};
-use crate::logica::ejecutar_logica;
 use crate::objeto::{ObjetoUniversal, RegistroObjetos, ACTIVO, CON_MARCO, VISIBLE};
 use rustgraph_aspecto::Paleta;
 use motor::Rect;
@@ -167,36 +165,6 @@ impl<'a> Escritorio<'a> {
     pub fn danio_de(&mut self, id: u8) -> Option<(Rect, Rect)> {
         self.objetos.buscar_mut(id).map(|o| o.tomar_danio())
     }
-
-    // ── Cómputo ──────────────────────────────────────────────────────
-
-    /// Procesa un registro fijo. Si es un pedido válido, busca el objeto
-    /// destino, ejecuta la tabla de lógica única y publica la respuesta en el
-    /// bus. Devuelve el resultado del cálculo si se ejecutó algo.
-    pub fn procesar_registro(&self, evento: Evento) -> Option<u32> {
-        if !evento.es_request() {
-            return None;
-        }
-        let flags = evento.flags();
-        let dato_util = evento.dato as u32;
-        if flags == 0 {
-            return None;
-        }
-        // El destino debe existir y estar visible.
-        if !self.objetos.buscar(evento.entidad())?.es_visible() {
-            return None;
-        }
-        let resultado = ejecutar_logica(flags, dato_util)?;
-        // Si el bus está lleno la respuesta no viaja: el bus lo cuenta en
-        // `perdidos()` y quien pidió lo ve; el resultado se devuelve igual.
-        let _viajo = self.bus.publicar_registro(Evento::responder(evento, resultado as u128));
-        Some(resultado)
-    }
-
-    /// Lee un evento de registro del bus, lo procesa y publica la respuesta.
-    pub fn procesar_un_evento(&self) -> Option<u32> {
-        self.bus.recibir_registro().and_then(|r| self.procesar_registro(r))
-    }
 }
 
 impl Default for Escritorio<'static> {
@@ -211,101 +179,6 @@ impl Default for Escritorio<'static> {
 mod tests {
     use super::*;
     use crate::objeto::ObjetoUniversal;
-    use crate::logica::{COMPUTO_ARCO, COMPUTO_LINEA};
-
-    fn armar_request(entidad: u8, matriz: u8, flags: u32, dato: u32) -> Evento {
-        Evento::request_con_flags(entidad, matriz, flags, dato as u128)
-    }
-
-    #[test]
-    fn escritorio_procesa_request_con_linea_y_entidad_registrada() {
-        let mut esc = Escritorio::sin_contenido();
-        esc.registrar(ObjetoUniversal::calculo(1));
-
-        let raw = armar_request(1, 0, COMPUTO_LINEA, 100);
-        let resultado = esc.procesar_registro(raw);
-        assert_eq!(resultado, Some(110)); // 100 + 10
-    }
-
-    #[test]
-    fn escritorio_ignora_evento_de_entidad_no_registrada() {
-        let esc = Escritorio::sin_contenido();
-        // No hay ninguna entidad registrada
-        let raw = armar_request(99, 0, COMPUTO_LINEA, 100);
-        let resultado = esc.procesar_registro(raw);
-        assert_eq!(resultado, None);
-    }
-
-    #[test]
-    fn escritorio_publica_respuesta_en_bus_con_entidad() {
-        let mut esc = Escritorio::sin_contenido();
-        esc.registrar(ObjetoUniversal::calculo(5));
-        let raw_req = armar_request(5, 2, COMPUTO_LINEA | COMPUTO_ARCO, 100);
-        assert!(esc.bus.publicar_registro(raw_req));
-
-        let resultado = esc.procesar_un_evento();
-        assert_eq!(resultado, Some(130)); // 100 + 10 + 20
-
-        // Verificar que hay un Response en el bus
-        let resp = esc.bus.recibir_registro().unwrap();
-        assert!(resp.es_response());
-        assert_eq!(resp.entidad(), 5);
-        assert_eq!(resp.matriz(), 2);
-        assert_eq!(resp.dato, 130);
-    }
-
-    #[test]
-    fn escritorio_procesa_varios_eventos_distintas_entidades() {
-        let mut esc = Escritorio::sin_contenido();
-        esc.registrar(ObjetoUniversal::calculo(10));
-        esc.registrar(ObjetoUniversal::calculo(20));
-
-        assert!(esc.bus.publicar_registro(armar_request(10, 0, COMPUTO_LINEA, 100)));
-        assert!(esc.bus.publicar_registro(armar_request(20, 1, COMPUTO_LINEA | COMPUTO_ARCO, 100)));
-
-        let r1 = esc.procesar_un_evento();
-        let r2 = esc.procesar_un_evento();
-        assert_eq!(r1, Some(110));
-        assert_eq!(r2, Some(130));
-    }
-
-    #[test]
-    fn escritorio_entidad_invisible_no_procesa() {
-        let mut esc = Escritorio::sin_contenido();
-        let mut e = ObjetoUniversal::calculo(7);
-        e.cerrar();
-        assert!(esc.registrar(e), "registrar debe retornar true");
-
-        // Verificar que la entidad está registrada y es invisible
-        let entidad_registrada = esc.buscar(7).expect("entidad 7 debe existir");
-        assert!(!entidad_registrada.es_visible(), "entidad 7 debe ser invisible");
-
-        let raw = armar_request(7, 0, COMPUTO_LINEA, 100);
-        let evento = raw;
-        assert!(evento.es_request(), "debe ser request");
-        assert_eq!(evento.entidad(), 7, "entidad debe ser 7");
-        assert_eq!(evento.matriz(), 0, "matriz debe ser 0");
-
-        let flags = evento.flags();
-        let dato_util = evento.dato as u32;
-        assert!(flags != 0, "flags no debe ser cero");
-        assert_eq!(dato_util, 100, "dato útil debe ser 100");
-
-        // Verificar que buscar encuentra la entidad con visible=false
-        let entidad_buscada = esc.buscar(evento.entidad()).unwrap();
-        assert!(!entidad_buscada.es_visible(), "entidad buscada debe ser invisible");
-
-        // Ahora llamar a procesar_registro
-        let resultado = esc.procesar_registro(raw);
-        assert_eq!(resultado, None, "entidad invisible no debe procesarse");
-    }
-
-    #[test]
-    fn escritorio_bus_vacio_devuelve_none() {
-        let esc = Escritorio::sin_contenido();
-        let resultado = esc.procesar_un_evento();
-        assert_eq!(resultado, None);
-    }
 
     #[test]
     fn activar_marca_viejo_y_nuevo_y_publica_flags() {
@@ -336,16 +209,6 @@ mod tests {
         assert_eq!(esc.activo(), None);
     }
 
-    #[test]
-    fn evento_responder_preserva_entidad_y_matriz() {
-        let req = Evento::request(7, 3, 500);
-        let resp = Evento::responder(req, 42);
-        assert!(resp.es_response());
-        assert_eq!(resp.entidad(), 7);
-        assert_eq!(resp.matriz(), 3);
-        assert_eq!(resp.dato, 42);
-    }
-
     /// Flujo completo del demo, sin pantalla: dos buffers que se alternan (page
     /// flip), cambios → flags por el bus → daño → repintado SOLO de las zonas
     /// dañadas. Cada frame debe quedar idéntico a redibujar todo desde cero.
@@ -373,7 +236,7 @@ mod tests {
         esc.llenar_capa(10, 1, 0x004400);
         esc.poner_celda(10, 2, 5, 5, 0xFFFFFF);
         esc.registrar(ObjetoUniversal::ventana(11, Rect::new(150, 60, 120, 90), "B"));
-        esc.registrar(ObjetoUniversal::calculo(1));
+        esc.registrar(ObjetoUniversal::sin_marco(1));
         esc.activar(Some(10));
         esc.publicar_cambios(&Bus::nuevo()); // el estado inicial no es un cambio
         for id in [10, 11] {

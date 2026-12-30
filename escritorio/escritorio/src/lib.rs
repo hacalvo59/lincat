@@ -11,6 +11,5 @@
 
 pub mod contenido;
 pub mod escritorio;
-pub mod logica;
 pub mod objeto;
 pub mod tabla_ids;

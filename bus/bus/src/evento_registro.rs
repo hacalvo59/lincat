@@ -168,7 +168,7 @@ impl Evento {
         Self { cab: cabecera(TIPO_REQUEST, entidad, matriz, FORMATO_ENTERO, 0), control: 0, dato }
     }
 
-    /// Pedido con flags de cómputo (`logica::COMPUTO_*`) y un dato entero.
+    /// Pedido con sus flags (8 bits de la cabecera) y un dato entero.
     pub const fn request_con_flags(entidad: u8, matriz: u8, flags: u32, dato: u128) -> Self {
         Self { cab: cabecera(TIPO_REQUEST, entidad, matriz, FORMATO_ENTERO, flags), control: 0, dato }
     }

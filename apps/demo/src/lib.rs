@@ -19,8 +19,6 @@
 #![cfg_attr(not(test), no_std)]
 
 use escritorio::escritorio::Escritorio;
-use bus::evento_registro::Evento as EventoRegistro;
-use escritorio::logica::{COMPUTO_ARCO, COMPUTO_CERRADO, COMPUTO_LINEA};
 use escritorio::objeto::{BotonCabecera, ObjetoUniversal, ACTIVO, CON_MARCO, VISIBLE};
 use compositor::{Compositor, Error as ErrorCapas};
 use escritorio::contenido::{Contenido, ErrorContenido, CELDAS_BLOQUE};
@@ -135,8 +133,6 @@ pub const NBOT: usize = 3;
 /// Id de las piezas del catálogo en el bus de capas (0..=127 entra en el registro de 64 bits),
 /// lejos de los ids de los ObjetoUniversal del escritorio.
 const ID_PIEZA_BASE: u8 = 100;
-/// Id de la ventana que muestra el último cálculo.
-const ID_VENTANA_CALCULO: u8 = 12;
 
 /// Escala de un paso de +/- (×1.25 y su inversa).
 const ESCALA_PASO: Q64 = Q64::de_fraccion(5, 4);
@@ -310,9 +306,8 @@ pub struct App {
     /// Las piezas del catálogo: la ventana del muestrario, la vista y la barra.
     d: Piezas,
     escritorio: Escritorio<'static>,
-    ultimo_resultado: u32,
     saliendo: bool,
-    /// Los botones que pidieron su cálculo y todavía no lo tuvieron (bus lleno).
+    /// Los botones apretados cuya acción todavía no se hizo.
     pendiente: [bool; NBOT],
 
     // Cursor y arrastres
@@ -404,21 +399,15 @@ impl App {
 
         // ── Escritorio: un solo registro de ObjetoUniversal ──
         let mut escritorio = Escritorio::nuevo(Contenido::nuevo(mem.contenido));
-        // Objetos de cómputo (sin marco): destino de los requests de los botones.
-        for bi in 0..NBOT {
-            escritorio.registrar(ObjetoUniversal::calculo(bi as u8));
-        }
         // Ventanas: capa 1 = fondo de color, capa 2 = flecha encima (z mayor).
         let (wm, hm) = (w as i32, h as i32);
-        let ventanas: [(u8, Rect, &'static str, u32, u32); 3] = [
-            (10, Rect::new(wm / 2 - 240, hm / 2 - 80, 200, 120), "Ventana A", COMPUTO_LINEA, 0x004400),
-            (11, Rect::new(wm / 2 + 40, hm / 2 - 80, 200, 120), "Ventana B", COMPUTO_ARCO, 0x000044),
-            (ID_VENTANA_CALCULO, Rect::new(wm / 2 - 100, hm / 2 + 60, 200, 100), "Ventana C", COMPUTO_CERRADO, 0x440000),
+        let ventanas: [(u8, Rect, &'static str, u32); 3] = [
+            (10, Rect::new(wm / 2 - 240, hm / 2 - 80, 200, 120), "Ventana A", 0x004400),
+            (11, Rect::new(wm / 2 + 40, hm / 2 - 80, 200, 120), "Ventana B", 0x000044),
+            (12, Rect::new(wm / 2 - 100, hm / 2 + 60, 200, 100), "Ventana C", 0x440000),
         ];
-        for (id, r, titulo, flag, color) in ventanas {
-            let mut v = ObjetoUniversal::ventana(id, r, titulo);
-            v.activar_flag(flag);
-            escritorio.registrar(v);
+        for (id, r, titulo, color) in ventanas {
+            escritorio.registrar(ObjetoUniversal::ventana(id, r, titulo));
             // Capa 1 (16 × 16): el fondo; capa 2 (16 × 16): la flecha; capa 3 (64 × 64): un aro.
             for (capa, lado) in [(1, 16), (2, 16), (3, 64)] {
                 escritorio.crear_capa(id, capa, lado, lado).map_err(ErrorApp::Contenido)?;
@@ -438,7 +427,6 @@ impl App {
             usar_claro: false,
             d,
             escritorio,
-            ultimo_resultado: 0,
             saliendo: false,
             pendiente: [false; NBOT],
             mx: w as i32 / 2,
@@ -768,21 +756,7 @@ impl App {
             if !self.pendiente[bi] {
                 continue;
             }
-            // El botón envía un Request al escritorio para calcular.
-            let flags = match bi {
-                0 => COMPUTO_LINEA,
-                1 => COMPUTO_LINEA | COMPUTO_ARCO,
-                _ => COMPUTO_LINEA | COMPUTO_ARCO | COMPUTO_CERRADO,
-            };
-            let req = EventoRegistro::request_con_flags(bi as u8, 0, flags, 100);
-            if !self.escritorio.bus.publicar_registro(req) {
-                continue; // Bus lleno: el pedido queda para la vuelta siguiente.
-            }
             self.pendiente[bi] = false;
-            if let Some(res) = self.escritorio.procesar_un_evento() {
-                self.ultimo_resultado = res;
-            }
-            let _ = self.escritorio.bus.recibir_registro(); // la respuesta ya se usó
             match bi {
                 0 => self.usar_claro = !self.usar_claro,
                 1 => {
@@ -792,9 +766,6 @@ impl App {
                 _ => self.saliendo = true,
             }
         }
-        // La ventana C muestra el último cálculo en su capa 1 (solo marca si cambió).
-        let color = if self.ultimo_resultado > 0 { 0x00FF00 | ((self.ultimo_resultado & 0xFF) << 16) } else { 0x440000 };
-        self.escritorio.llenar_capa(ID_VENTANA_CALCULO, 1, color);
     }
 
     /// Marca para rearmar la zona que ocupa la ventana `id`.
@@ -929,7 +900,7 @@ impl App {
         let ult = if self.n_pts > 0 { self.pts[self.n_pts - 1] } else { (0, 0) };
         firma(&[
             self.mx, self.my, self.paso_malla(), self.off_x, self.off_y, self.n_pts as i32,
-            ult.0, ult.1, self.ultimo_resultado as i32, self.ventanas_visibles() as i32,
+            ult.0, ult.1, self.ventanas_visibles() as i32,
         ])
     }
 
@@ -1015,11 +986,10 @@ impl App {
         let capas = if self.sin_lugar { "Capas (sin lugar!)" } else { "Capas" };
         let _ = write!(
             t,
-            "   Rast: {}   {}: {}   Esc: {}   Win: {}   Skip: {}",
+            "   Rast: {}   {}: {}   Win: {}   Skip: {}",
             self.rast_mostrado,
             capas,
             self.capas_mostrado,
-            self.ultimo_resultado,
             self.ventanas_visibles(),
             self.skips_mostrado
         );
