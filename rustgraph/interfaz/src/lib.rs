@@ -41,5 +41,5 @@ pub use dialogo::Respuesta;
 pub use lanzador::{AccionLanzador, Lanzador};
 pub use lineas::{solo_lineas, EnLasLineas, Lineas, LineasFijas};
 pub use menu::{ItemMenu, Menu};
-pub use puntero::dibujar_puntero;
+pub use puntero::{dibujar_cruz, dibujar_puntero};
 pub use pestanas::{AccionPestana, ALTO_PESTANAS};

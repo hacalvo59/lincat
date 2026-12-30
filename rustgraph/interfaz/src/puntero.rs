@@ -136,9 +136,51 @@ pub fn dibujar_puntero(s: &Surface, p: Point2D) {
     }
 }
 
+/// Largo de cada brazo de la cruz, desde el centro, en píxeles.
+pub const BRAZO_CRUZ: i32 = 14;
+/// El hueco del centro: el punto que se marca queda a la vista.
+const HUECO_CRUZ: i32 = 3;
+
+/// Dibuja la cruz de dibujar con el centro en `p`: cuatro brazos finos y claros, con un filo
+/// oscuro de un píxel a cada lado (se ve sobre lo claro y sobre lo oscuro), y un hueco en el
+/// centro para que se vea el punto. Es el puntero para marcar un punto exacto en un dibujo.
+pub fn dibujar_cruz(s: &Surface, p: Point2D) {
+    let (claro, negro) = (Rgb::new(235, 235, 235), Rgb::new(0, 0, 0));
+    for d in HUECO_CRUZ..=BRAZO_CRUZ {
+        for (sx, sy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let (x, y) = (p.x + sx * d, p.y + sy * d);
+            // El filo, a los dos lados del brazo.
+            s.blend_pixel(x + sy, y + sx, negro, 150);
+            s.blend_pixel(x - sy, y - sx, negro, 150);
+            s.blend_pixel(x, y, claro, 255);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_cruz_deja_el_centro_libre_y_tiene_sus_cuatro_brazos() {
+        let mut px = [0u32; 41 * 41];
+        // SAFETY: `px` mide 41 × 41 y vive más que la superficie.
+        let s = unsafe { Surface::new(px.as_mut_ptr(), 41, 41, 41, 16, 8, 0) };
+        dibujar_cruz(&s, Point2D::new(20, 20));
+        let en = |x: i32, y: i32| px[(y * 41 + x) as usize] & 0xFF_FFFF;
+        let claro = (235 << 16) | (235 << 8) | 235;
+        // El centro y el hueco, sin tocar.
+        for d in 0..HUECO_CRUZ {
+            assert_eq!(en(20 + d, 20), 0);
+        }
+        // Los cuatro brazos, claros hasta su largo y no más.
+        for (sx, sy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            for d in HUECO_CRUZ..=BRAZO_CRUZ {
+                assert_eq!(en(20 + sx * d, 20 + sy * d), claro, "brazo {sx},{sy} en {d}");
+            }
+            assert_eq!(en(20 + sx * (BRAZO_CRUZ + 1), 20 + sy * (BRAZO_CRUZ + 1)), 0);
+        }
+    }
 
     #[test]
     fn la_forma_entra_entera_y_tiene_punta() {

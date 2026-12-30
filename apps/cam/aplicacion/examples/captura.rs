@@ -161,6 +161,39 @@ fn main() {
         app.evento(&Evento::MouseMove(p));
         app.dibujar(&s, 0);
         guardar("0c_sketch.png", &s);
+        // El círculo mientras se estira: la medida en su recuadro; al escribir, el campo en la figura.
+        tecla(&mut app, 46); // C
+        clic(&mut app, 60, 50);
+        let p = mm(&app, 66, 50);
+        app.evento(&Evento::MouseMove(p));
+        app.dibujar(&s, 0);
+        guardar("0c1_circulo_medida.png", &s);
+        numero(&mut app, "30");
+        app.dibujar(&s, 0);
+        guardar("0c2_circulo_escrito.png", &s);
+        for _ in 0..3 {
+            tecla(&mut app, 1); // Esc: la medida, el centro y la herramienta
+        }
+        // Un agujero ubicado desde la arista derecha: la arista, el círculo y la cota (30 mm).
+        let (agujero, derecha) = {
+            let c = &app.diseno.croquis;
+            let agujero = c.vivos_entidades().find(|&e| matches!(c.forma(e), croquis::Forma::Circulo { .. }) && c.p(c.centro(e).unwrap()).y < motor::q64::Q64::de_entero(50)).unwrap();
+            let derecha = c.vivos_entidades().find(|&e| match c.forma(e) {
+                croquis::Forma::Linea { a, b } => c.entidades[e as usize].construccion && c.p(a).x == motor::q64::Q64::de_entero(160) && c.p(b).x == motor::q64::Q64::de_entero(160),
+                _ => false,
+            }).unwrap();
+            (agujero, derecha)
+        };
+        app.diseno.elegir_varios(&[Sel::Entidad(derecha), Sel::Entidad(agujero)]);
+        app.diseno.accion(Accion::Cota);
+        numero(&mut app, "30");
+        tecla(&mut app, 28);
+        app.diseno.elegir_varios(&[]);
+        let p = mm(&app, 160, 50);
+        app.evento(&Evento::MouseMove(p));
+        app.dibujar(&s, 0);
+        guardar("0c3_cota_desde_arista.png", &s);
+        app.diseno.deshacer(); // las capturas que siguen, como estaban
         // Cortar adentro sin elegir: pide el clic; después, la profundidad.
         let boton = app.cinta.rect_comando(Comando::Diseno(Accion::CortarExtrusion)).expect("Cortar adentro").centro();
         apretar(&mut app, boton);

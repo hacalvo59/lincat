@@ -668,6 +668,11 @@ fn escribir(a: &mut App, t: &str) {
     }
 }
 
+/// Lo dibujado del sketch: sin lo de construcción (las aristas de la cara, por ejemplo).
+fn dibujadas(c: &croquis::Croquis) -> usize {
+    c.vivos_entidades().filter(|&e| !c.entidades[e as usize].construccion).count()
+}
+
 fn cerca(a: Q64, b: i64) -> bool {
     (a - Q64::de_entero(b)).abs() < Q64::de_fraccion(1, 1000)
 }
@@ -755,6 +760,80 @@ fn circulo_con_diametro_y_cota_editable() {
     escribir(&mut a, "30");
     tecla(&mut a, codigo::ENTER);
     assert!(cerca(a.diseno.croquis.radio(k), 15), "{:?}", a.diseno.croquis.radio(k));
+}
+
+#[test]
+fn dentro_de_la_vista_el_puntero_es_la_cruz_y_en_lo_demas_la_flecha() {
+    let mut a = app_diseno();
+    mover_mm(&mut a, 40, 40);
+    assert!(a.puntero_en_cruz(), "sobre el dibujo: la cruz");
+    // Sobre el panel de la izquierda: la flecha.
+    let r = a.diseno.rect_cuerpo_panel();
+    a.evento(&Evento::MouseMove(Point2D::new(r.x + 20, r.y + 20)));
+    assert!(!a.puntero_en_cruz(), "sobre el panel: la flecha");
+    // En 3D, dentro de la vista, también la cruz.
+    a.evento(&Evento::MouseMove(a.diseno.punto_en_pantalla(Punto2::de_enteros(40, 40))));
+    a.diseno.fijar_3d(true);
+    assert!(a.puntero_en_cruz(), "en 3D: la cruz");
+    a.diseno.fijar_3d(false);
+    // Sobre un panel flotante puesto encima del dibujo: la flecha.
+    let p = a.diseno.punto_en_pantalla(Punto2::de_enteros(40, 40));
+    a.paneles.fijar_lugar(crate::paneles::IdPanel::Vista, crate::paneles::Lugar::Flotante(Point2D::new(p.x - 10, p.y - 10)));
+    let mut pant = Pantalla_::nueva();
+    a.dibujar(&pant.s(), 0); // los paneles se ubican al dibujar
+    a.evento(&Evento::MouseMove(p));
+    assert!(!a.puntero_en_cruz(), "sobre el panel flotante: la flecha");
+}
+
+#[test]
+fn la_medida_se_escribe_en_la_figura_y_no_en_el_panel() {
+    let mut a = app_diseno();
+    mover_mm(&mut a, 40, 40);
+    escribir(&mut a, "c");
+    clic_mm(&mut a, 40, 40);
+    mover_mm(&mut a, 47, 40);
+    // Antes de escribir: ningún campo, la medida va en su recuadro junto al cursor.
+    assert_eq!(a.diseno.campo_de_medida(), (None, false));
+    escribir(&mut a, "25");
+    // El campo está junto al cursor, arriba a la derecha, y el panel no tiene otro.
+    let cursor = a.diseno.punto_en_pantalla(Punto2::de_enteros(47, 40));
+    let (r, en_panel) = a.diseno.campo_de_medida();
+    let r = r.expect("el campo va en la figura");
+    assert!(!en_panel, "el panel no muestra el campo");
+    assert!(r.x > cursor.x && r.x - cursor.x < 30 && r.bottom() as i32 <= cursor.y, "{r:?} {cursor:?}");
+    // La vista previa sigue lo escrito.
+    assert_eq!(a.diseno.medida_escrita(), Some(([Q64::de_entero(25), Q64::CERO], 1)));
+    tecla(&mut a, codigo::ENTER);
+    let k = a.diseno.croquis.vivos_entidades().next().unwrap();
+    assert!(cerca(a.diseno.croquis.radio(k) * Q64::de_entero(2), 25));
+    assert_eq!(a.diseno.campo_de_medida(), (None, false), "con Enter el campo se va");
+}
+
+#[test]
+fn el_rectangulo_pasa_del_ancho_al_alto_con_tab() {
+    let mut a = app_diseno();
+    mover_mm(&mut a, 10, 10);
+    escribir(&mut a, "r");
+    clic_mm(&mut a, 10, 10);
+    mover_mm(&mut a, 30, 30);
+    escribir(&mut a, "40");
+    tecla(&mut a, codigo::TAB);
+    tecla(&mut a, codigo::TAB); // un segundo Tab no agrega otro espacio
+    escribir(&mut a, "20");
+    assert_eq!(a.diseno.medida_escrita(), Some(([Q64::de_entero(40), Q64::de_entero(20)], 2)));
+    tecla(&mut a, codigo::ENTER);
+    assert_eq!(lineas(&a), 4);
+    let c = &a.diseno.croquis;
+    let (mut lo, mut hi) = (Punto2::new(Q64::de_entero(1000), Q64::de_entero(1000)), Punto2::new(-Q64::de_entero(1000), -Q64::de_entero(1000)));
+    for e in c.vivos_entidades() {
+        if let Some((p, q)) = c.extremos(e) {
+            for v in [c.p(p), c.p(q)] {
+                lo = Punto2::new(lo.x.min(v.x), lo.y.min(v.y));
+                hi = Punto2::new(hi.x.max(v.x), hi.y.max(v.y));
+            }
+        }
+    }
+    assert!(cerca(hi.x - lo.x, 40) && cerca(hi.y - lo.y, 20), "{lo:?} {hi:?}");
 }
 
 #[test]
@@ -3124,7 +3203,7 @@ fn sketch_con_clics_de_la_cara_al_agujero() {
     let f = a.diseno.centro_fila("Sketch 1").unwrap();
     clic_en(&mut a, f);
     assert!(a.diseno.en_sketch());
-    assert_eq!(a.diseno.croquis.vivos_entidades().count(), 1);
+    assert_eq!(dibujadas(&a.diseno.croquis), 1, "el agujero (las aristas de la cara son de construcción)");
     // Esc sale al bloque.
     tecla(&mut a, codigo::ESC);
     assert!(a.diseno.vista_3d());
@@ -3723,7 +3802,7 @@ fn borrar_un_maquinado_del_arbol_deja_el_dibujo() {
     clic_en(&mut a, fila);
     tecla(&mut a, codigo::SUPRIMIR);
     assert!(hay_material(&a, [30., 30., 18.]), "el maquinado se fue");
-    assert_eq!(a.diseno.croquis.vivos_entidades().count(), 1, "el dibujo queda");
+    assert_eq!(dibujadas(&a.diseno.croquis), 1, "el dibujo queda");
     assert!(a.diseno.deshacer());
     assert!(!hay_material(&a, [30., 30., 18.]));
     // Otro clic en la fila edita la profundidad.
@@ -6356,7 +6435,7 @@ fn redondeo_y_chaflan_son_una_vuelta_con_su_fresa() {
     let h = a.diseno.hoja();
     let lados: Vec<u16> = {
         let c = &a.diseno.croquis;
-        c.vivos_entidades().filter(|&e| matches!(c.forma(e), Forma::Linea { .. })).collect()
+        c.vivos_entidades().filter(|&e| matches!(c.forma(e), Forma::Linea { .. }) && !c.entidades[e as usize].construccion).collect()
     };
     assert_eq!(lados.len(), 4);
     assert!(a.diseno.redondear_lados(h, 0, 1, &lados, Q64::de_entero(3), false));
@@ -6554,7 +6633,7 @@ fn redondeo_del_fondo_es_una_vuelta_en_el_fondo() {
     let padre = a.diseno.hoja();
     let lados: Vec<u16> = {
         let c = a.diseno.croquis_de_hoja(padre);
-        c.vivos_entidades().filter(|&e| matches!(c.forma(e), Forma::Linea { .. })).collect()
+        c.vivos_entidades().filter(|&e| matches!(c.forma(e), Forma::Linea { .. }) && !c.entidades[e as usize].construccion).collect()
     };
     assert_eq!(lados.len(), 4);
     assert!(a.diseno.redondear_lados(padre, 0, 0, &lados, Q64::de_entero(2), false));
@@ -7626,6 +7705,71 @@ fn manual_la_tapa_de_punta_a_punta() {
     a.accion_trayectorias(AccionTray::Post);
     assert!(matches!(a.modal, Modal::Dialogo(_)), "{:?}", a.texto_modal());
     eprintln!("post: {}", a.nombre_programa_post().como_str());
+}
+
+#[test]
+fn el_circulo_se_ubica_desde_las_aristas_que_se_elijan() {
+    // Un frente de 600 × 400 × 18: el círculo de Ø35 a 64 del borde derecho y a 32 del de arriba.
+    // Se elige la arista y el círculo, y se da la cota. Al agrandar el material, el círculo sigue
+    // a esas distancias de sus bordes.
+    use crate::diseno::{Accion, Sel};
+    let mut a = app_trabajo(600, 400, 18);
+    assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
+    mover_mm(&mut a, 300, 200);
+    escribir(&mut a, "c");
+    clic_mm(&mut a, 300, 200);
+    mover_mm(&mut a, 320, 200);
+    escribir(&mut a, "35");
+    tecla(&mut a, codigo::ENTER);
+    tecla(&mut a, codigo::ESC);
+    let c = &a.diseno.croquis;
+    let k = c.vivos_entidades().find(|&e| matches!(c.forma(e), Forma::Circulo { .. })).unwrap();
+    // Las cuatro aristas de la cara están, de construcción (no se maquinan).
+    let aristas: Vec<u16> = c.vivos_entidades().filter(|&e| c.entidades[e as usize].construccion && matches!(c.forma(e), Forma::Linea { .. })).collect();
+    assert_eq!(aristas.len(), 4);
+    let arista = |a: &App, vertical: bool, lejos: i64| {
+        let c = &a.diseno.croquis;
+        *aristas.iter().find(|&&e| {
+            let (p, q) = c.extremos(e).unwrap();
+            let (p, q) = (c.p(p), c.p(q));
+            if vertical { p.x == q.x && cerca(p.x, lejos) } else { p.y == q.y && cerca(p.y, lejos) }
+        }).unwrap()
+    };
+    let (derecha, arriba) = (arista(&a, true, 600), arista(&a, false, 400));
+    // La arista derecha y el círculo: se ofrece la cota, y mide del centro a la arista.
+    a.diseno.elegir_varios(&[Sel::Entidad(derecha), Sel::Entidad(k)]);
+    let mut ofrece = Vec::new();
+    a.diseno.relaciones_posibles(|ac, _, _| ofrece.push(ac));
+    assert!(ofrece.contains(&Accion::Cota), "{ofrece:?}");
+    a.diseno.accion(Accion::Cota);
+    assert!(a.diseno.escribiendo(), "{}", a.diseno.aviso());
+    escribir(&mut a, "64");
+    tecla(&mut a, codigo::ENTER);
+    // La de arriba, con la cota vertical.
+    a.diseno.elegir_varios(&[Sel::Entidad(arriba), Sel::Entidad(k)]);
+    a.diseno.accion(Accion::CotaV);
+    assert!(a.diseno.escribiendo(), "{}", a.diseno.aviso());
+    escribir(&mut a, "32");
+    tecla(&mut a, codigo::ENTER);
+    let centro = |a: &App| {
+        let c = &a.diseno.croquis;
+        c.p(c.centro(k).unwrap())
+    };
+    let m = centro(&a);
+    assert!(cerca(m.x, 600 - 64) && cerca(m.y, 400 - 32), "{m:?} aviso: {}", a.diseno.aviso());
+    // El material crece: el círculo sigue a 64 del borde derecho y a 32 del de arriba.
+    a.diseno.cambiar_material(Bloque { tipo: 0, largo: Q64::de_entero(800), ancho: Q64::de_entero(500), espesor: Q64::de_entero(18) });
+    let m = centro(&a);
+    assert!(cerca(m.x, 800 - 64) && cerca(m.y, 500 - 32), "{m:?}");
+    // Las aristas no salen al dibujo ni al maquinado: solo el círculo.
+    let mut trazos = 0;
+    a.diseno.croquis.trazos(|_, _| trazos += 1);
+    assert_eq!(trazos, 1);
+    // Volver a entrar al sketch no repite las aristas.
+    a.diseno.terminar();
+    assert!(a.diseno.sketch_en_bloque(CaraMecanizado::Arriba));
+    let c = &a.diseno.croquis;
+    assert_eq!(c.vivos_entidades().filter(|&e| c.entidades[e as usize].construccion).count(), 4);
 }
 
 #[test]

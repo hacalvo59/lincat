@@ -262,10 +262,22 @@ impl<'a> Diseno<'a> {
         true
     }
 
-    /// Cambia el material: los sketchs siguen en sus caras y los pasantes, pasantes.
+    /// Cambia el material: los sketchs siguen en sus caras y los pasantes, pasantes. Las esquinas
+    /// de cada cara siguen al borde nuevo, y con ellas lo que está acotado desde ellas.
     pub fn cambiar_material(&mut self, b: Bloque) {
         if self.bloque != Some(b) {
+            let antes: [Option<[Punto2; 4]>; MAX_HOJAS] = core::array::from_fn(|h| if self.es_sketch(h) { self.esquinas_cara(h) } else { None });
             self.bloque = Some(b);
+            for (h, viejas) in antes.iter().enumerate() {
+                let (Some(viejas), Some(nuevas)) = (*viejas, self.esquinas_cara(h)) else { continue };
+                let c: &mut Croquis = if h == self.hoja { &mut *self.croquis } else { &mut *self.guardados[h] };
+                for (v, n) in viejas.iter().zip(nuevas) {
+                    if let Some(i) = c.punto_cercano(*v, Q64::EPSILON).filter(|&i| c.puntos[i as usize].fijo) {
+                        c.puntos[i as usize].p = n;
+                    }
+                }
+                self.resolutor.resolver(c);
+            }
             self.confirmar();
             if self.vista3d {
                 self.encuadrar_3d();
@@ -466,6 +478,47 @@ impl<'a> Diseno<'a> {
     }
 
     /// Lo que ocupa el bloque en el sketch que se edita.
+    /// Las cuatro esquinas de la cara del material donde está la hoja `h`, en su sketch. `None`
+    /// si la hoja no está en una cara del material.
+    pub(super) fn esquinas_cara(&self, h: usize) -> Option<[Punto2; 4]> {
+        let b = self.bloque?;
+        if !matches!(self.apoyos.get(h), Some(Apoyo::Bloque(_))) {
+            return None;
+        }
+        let (lo, hi) = b.silueta(&self.soporte(h));
+        Some([lo, Punto2::new(hi.x, lo.y), hi, Punto2::new(lo.x, hi.y)])
+    }
+
+    /// Las aristas de la cara, líneas de referencia del sketch activo: se eligen para acotar
+    /// desde ellas (de este borde tanto, de este otro tanto). Son de construcción (no se
+    /// maquinan) y sus extremos son las esquinas, fijas: al cambiar el material siguen al borde.
+    pub(super) fn fijar_aristas(&mut self) {
+        let Some(esquinas) = self.esquinas_cara(self.hoja) else { return };
+        let mut k = [0u16; 4];
+        for (k, q) in k.iter_mut().zip(esquinas) {
+            let Some(i) = self.croquis.punto_cercano(q, Q64::EPSILON).or_else(|| self.croquis.agregar_punto(q)) else { return };
+            self.croquis.puntos[i as usize].fijo = true;
+            *k = i;
+        }
+        for j in 0..4 {
+            let (a, b) = (k[j], k[(j + 1) % 4]);
+            let ya = self.croquis.vivos_entidades().any(|e| matches!(self.croquis.forma(e), Forma::Linea { a: x, b: y } if (x, y) == (a, b) || (x, y) == (b, a)));
+            if !ya {
+                if let Some(e) = self.croquis.agregar_linea(a, b, 0) {
+                    self.croquis.entidades[e as usize].construccion = true;
+                }
+            }
+        }
+    }
+
+    /// ¿La entidad `e` es una arista de la cara (de las que pone `fijar_aristas`)?
+    pub(super) fn es_arista_cara(&self, e: u16, esquinas: &Option<[Punto2; 4]>) -> bool {
+        let Some(q) = esquinas else { return false };
+        let c = &*self.croquis;
+        let en_esquina = |p: u16| c.puntos[p as usize].fijo && q.iter().any(|&v| c.p(p) == v);
+        c.entidades[e as usize].construccion && matches!(c.forma(e), Forma::Linea { a, b } if en_esquina(a) && en_esquina(b))
+    }
+
     pub(super) fn silueta_bloque(&self) -> Option<(Punto2, Punto2)> {
         let b = self.bloque?;
         Some(b.silueta(&self.soporte(self.hoja)))

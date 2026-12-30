@@ -397,6 +397,14 @@ impl<'a> Paneles<'a> {
         self.paneles[id as usize].rect
     }
 
+    /// ¿Un panel flotante (o uno que se está arrastrando) tapa el punto `p`?
+    pub fn tapa(&self, p: Point2D) -> bool {
+        (0..N_PANELES).any(|i| {
+            let flota = !matches!(self.paneles[i].lugar, Lugar::Acoplado(_)) || self.arrastre.is_some_and(|a| a.i == i);
+            flota && self.visible_i(i) && self.paneles[i].rect.contains(p)
+        })
+    }
+
     /// Las flechitas, si no entran todos los acoplados: (anteriores, siguientes).
     pub fn flechas(&self) -> Option<(Rect, Rect)> {
         self.flechas

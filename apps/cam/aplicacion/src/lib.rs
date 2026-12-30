@@ -4392,9 +4392,30 @@ impl<'a> App<'a> {
         self.abajo.dibujar(s, p, modo, (t.como_str(), None), (d.como_str(), color));
     }
 
-    /// Puntero (no hay compositor: lo dibuja la app).
+    /// Puntero (no hay compositor: lo dibuja la app). Dentro de la vista (el viewport, en 2D y en
+    /// 3D, del diseño y del ensamble), la cruz, para marcar el punto exacto; en lo demás (menús,
+    /// paneles, botones), la flecha.
     fn dibujar_cursor(&self, s: &Surface) {
-        rustgraph_interfaz::dibujar_puntero(s, self.raton);
+        if self.puntero_en_cruz() {
+            rustgraph_interfaz::dibujar_cruz(s, self.raton);
+        } else {
+            rustgraph_interfaz::dibujar_puntero(s, self.raton);
+        }
+    }
+
+    /// ¿El ratón está dentro de la vista, sin nada encima? (Ahí el puntero es la cruz.)
+    pub(crate) fn puntero_en_cruz(&self) -> bool {
+        let vista = match self.modo {
+            Modo::Diseno => Some(self.diseno.vista()),
+            Modo::Ensamble => Some(self.ensamble.lienzo()),
+            _ => None,
+        };
+        self.pantalla == Pantalla::Principal
+            && vista.is_some_and(|r| r.contains(self.raton))
+            && self.modal == Modal::Ninguno
+            && !self.menu.abierto()
+            && !self.contextual.esta_abierto()
+            && !self.paneles.tapa(self.raton)
     }
 }
 

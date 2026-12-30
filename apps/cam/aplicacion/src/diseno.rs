@@ -873,6 +873,27 @@ fn texto_q(v: Q64, decimales: u32) -> TextoFijo<32> {
     TextoFijo::de(v.escribir_corto(decimales, &mut b))
 }
 
+/// La dirección de `a` hacia `b`; hacia +X si son el mismo punto.
+fn direccion_a(a: Punto2, b: Punto2) -> Punto2 {
+    let d = (b - a).normalizar();
+    if d == Punto2::ORIGEN { Punto2::new(Q64::UNO, Q64::CERO) } else { d }
+}
+
+/// Las medidas escritas para una herramienta: una o dos, separadas por espacio, «x», «;» o «*».
+/// `None` si alguna no es un número o si hay más de dos.
+fn leer_medidas(t: &str) -> Option<([Q64; 2], usize)> {
+    let mut v = [Q64::CERO; 2];
+    let mut n = 0;
+    for p in t.split(|c: char| c == ' ' || c == 'x' || c == 'X' || c == ';' || c == '*').filter(|p| !p.is_empty()) {
+        if n == 2 {
+            return None;
+        }
+        v[n] = Q64::leer(p.replace_coma().como_bytes())?;
+        n += 1;
+    }
+    Some((v, n))
+}
+
 /// Con los decimales fijos («100.00»), como se muestran las medidas y las propiedades.
 fn texto_fijo(v: Q64, decimales: u32) -> TextoFijo<32> {
     let mut b = [0u8; 48];
@@ -1827,6 +1848,7 @@ impl<'a> Diseno<'a> {
         }
         self.traer_hoja(h);
         self.buscar_origen();
+        self.fijar_aristas();
         self.n_pasos = 0;
         self.n_sel = 0;
         self.arrastre = Arrastre::Nada;
@@ -4188,19 +4210,7 @@ impl<'a> Diseno<'a> {
 
     /// Medida escrita para la herramienta en curso.
     fn medida_herramienta(&mut self, texto: &str) -> bool {
-        let numeros = |t: &str| {
-            let mut v = [Q64::CERO; 2];
-            let mut n = 0;
-            for p in t.split(|c: char| c == ' ' || c == 'x' || c == 'X' || c == ';' || c == '*').filter(|p| !p.is_empty()) {
-                if n == 2 {
-                    return None;
-                }
-                v[n] = Q64::leer(p.replace_coma().como_bytes())?;
-                n += 1;
-            }
-            Some((v, n))
-        };
-        let Some((v, n)) = numeros(texto) else {
+        let Some((v, n)) = leer_medidas(texto) else {
             self.avisar("No es una medida válida.", true);
             return false;
         };
@@ -4213,10 +4223,7 @@ impl<'a> Diseno<'a> {
         match (self.herramienta, self.n_pasos) {
             (Herramienta::Linea, k) if k >= 1 && n == 1 => {
                 let a = self.pasos[k - 1];
-                let mut dir = (cursor - a.pos).normalizar();
-                if dir == Punto2::ORIGEN {
-                    dir = Punto2::new(Q64::UNO, Q64::CERO);
-                }
+                let dir = direccion_a(a.pos, cursor);
                 let b = Enganche { pos: a.pos + dir.escalar(v[0]), punto: None, sobre: None, alineado: self.cursor.alineado };
                 if let Some(fin) = self.crear_linea(a, b, Some(v[0])) {
                     self.pasos[0] = Enganche { pos: self.croquis.p(fin), punto: Some(fin), sobre: None, alineado: 0 };
@@ -4246,10 +4253,7 @@ impl<'a> Diseno<'a> {
             (Herramienta::Arco, 1) if n == 1 => {
                 // Radio: el inicio va en la dirección del cursor.
                 let c = self.pasos[0].pos;
-                let mut dir = (cursor - c).normalizar();
-                if dir == Punto2::ORIGEN {
-                    dir = Punto2::new(Q64::UNO, Q64::CERO);
-                }
+                let dir = direccion_a(c, cursor);
                 self.pasos[1] = Enganche { pos: c + dir.escalar(v[0]), punto: None, sobre: None, alineado: 0 };
                 self.n_pasos = 2;
                 self.avisar("Radio fijado: clic en el punto final del arco.", false);
@@ -4454,6 +4458,16 @@ impl<'a> Diseno<'a> {
                     let d = u.cruz(&(c.p(p[0]) - c.p(x)));
                     let pie = croquis::proyectar_recta(c.p(p[0]), c.p(x), c.p(y));
                     Some((Tipo::DistanciaPuntoLinea { p: p[0], e: e[0], v: d.abs(), signo: signo_de(d) }, self.pos_cota(punto_medio(pie, c.p(p[0])))))
+                } else if let Some((l, k)) = (solo(0, 2) && self.es_curva(e[0]) != self.es_curva(e[1]) && (self.es_linea(e[0]) || self.es_linea(e[1])))
+                    .then(|| if self.es_linea(e[0]) { (e[0], e[1]) } else { (e[1], e[0]) })
+                {
+                    // De la línea (una arista de la cara, por ejemplo) al centro del círculo o arco.
+                    let pc = c.centro(k).unwrap_or(0);
+                    let (x, y) = c.extremos(l).unwrap_or((0, 0));
+                    let u = (c.p(y) - c.p(x)).normalizar();
+                    let d = u.cruz(&(c.p(pc) - c.p(x)));
+                    let pie = croquis::proyectar_recta(c.p(pc), c.p(x), c.p(y));
+                    Some((Tipo::DistanciaPuntoLinea { p: pc, e: l, v: d.abs(), signo: signo_de(d) }, self.pos_cota(punto_medio(pie, c.p(pc)))))
                 } else if solo(0, 2) && self.es_linea(e[0]) && self.es_linea(e[1]) {
                     let d = |x: u16| c.extremos(x).map(|(a, b)| c.p(b) - c.p(a)).unwrap_or(Punto2::ORIGEN);
                     let v = Q64::atan2(d(e[0]).cruz(&d(e[1])), d(e[0]).punto(&d(e[1])));
@@ -4475,6 +4489,11 @@ impl<'a> Diseno<'a> {
                     c.centro(e[0]).map(|k| (self.origen, k))
                 } else if solo(1, 1) && redondo(e[0]) {
                     c.centro(e[0]).map(|k| (p[0], k))
+                } else if solo(0, 2) && redondo(e[0]) != redondo(e[1]) && (self.es_linea(e[0]) || self.es_linea(e[1])) {
+                    // Desde una línea (una arista de la cara): la horizontal mide desde una
+                    // vertical y la vertical desde una horizontal.
+                    let (l, k) = if self.es_linea(e[0]) { (e[0], e[1]) } else { (e[1], e[0]) };
+                    c.extremos(l).zip(c.centro(k)).map(|((x, _), k)| (x, k))
                 } else {
                     None
                 };
@@ -6027,6 +6046,11 @@ impl<'a> Diseno<'a> {
         }
     }
 
+    /// La vista (el viewport): todo lo que no es el panel, en 2D y en 3D.
+    pub fn vista(&self) -> Rect {
+        self.lienzo()
+    }
+
     /// Posición del cursor en el croquis (mm), si está sobre el dibujo 2D.
     pub fn cursor_mm(&self) -> Option<Punto2> {
         (self.sobre_lienzo && !self.vista3d).then_some(self.cursor.pos)
@@ -6475,7 +6499,7 @@ impl<'a> Diseno<'a> {
             tipo = Some(Rect::new(x, y, w, 26));
             y += 34;
         }
-        if !matches!(self.entrada, Entrada::Nada | Entrada::Cota(_) | Entrada::Combinar | Entrada::Material) {
+        if !matches!(self.entrada, Entrada::Nada | Entrada::Herramienta | Entrada::Cota(_) | Entrada::Combinar | Entrada::Material) {
             y += 18;
             campo = Some(Rect::new(x, y, w, 28));
             y += 36;
@@ -7068,6 +7092,12 @@ impl<'a> Diseno<'a> {
                     let altura = self.campos.foco() == Some(ALTURA);
                     self.campos.enfocar(Some(if altura { TEXTO } else { ALTURA }));
                 }
+                codigo::TAB if self.entrada == Entrada::Herramienta && self.usa_dos_medidas() => {
+                    // Del ancho al alto (o de dx a dy): un espacio las separa.
+                    if !self.campos.campo(TEXTO).texto().trim_end().contains(' ') && !self.campos.campo(TEXTO).texto().is_empty() {
+                        self.campos.tecla(TEXTO, codigo::ESPACIO, &t);
+                    }
+                }
                 _ if texto && self.campos.foco() == Some(ALTURA) => {
                     self.campos.tecla(ALTURA, k, &t);
                 }
@@ -7261,6 +7291,9 @@ impl<'a> Diseno<'a> {
             }
             Some(4) => {
                 rel(Accion::Tangente, "Tangente", ic::TANGENTE);
+                rel(Accion::Cota, "Cota (del centro a la línea)", ic::COTA);
+                rel(Accion::CotaH, "Cota horizontal (centro desde la línea)", ic::COTA_H);
+                rel(Accion::CotaV, "Cota vertical (centro desde la línea)", ic::COTA_V);
             }
             Some(5) => {
                 rel(Accion::Fijar, "Fijar", ic::FIJAR);
@@ -7498,6 +7531,7 @@ impl<'a> Diseno<'a> {
             self.dibujar_etiquetas_extrusion(&sl, p, lienzo);
             self.dibujar_restricciones(&sl, p, lienzo);
             self.dibujar_vista_previa(&sl, p, lienzo);
+            self.dibujar_medida_en_cursor(&sl, p);
         }
         self.dibujar_triedro(&sl, p, lienzo);
         if self.ventana.activo() {
@@ -8040,14 +8074,22 @@ impl<'a> Diseno<'a> {
         } else {
             None
         };
+        let esquinas = self.esquinas_cara(self.hoja);
         for e in c.vivos_entidades() {
             let ent = c.entidades[e as usize];
             let elegida = self.esta_elegido(Sel::Entidad(e));
-            let mut color = if elegida { naranja } else { self.color_entidad(p, e) };
-            if bajo == Some(Sel::Entidad(e)) && !elegida {
-                color = mezclar(Rgb::new(255, 255, 255), color, 90);
+            // Las aristas de la cara: el borde del material ya se ve; se marcan solo al tocarlas
+            // (gruesas, para que se vea que se eligen) o elegidas.
+            let arista = self.es_arista_cara(e, &esquinas);
+            let tocada = bajo == Some(Sel::Entidad(e));
+            if arista && !elegida && !tocada {
+                continue;
             }
-            let elegida = elegida || a_recortar == Some(e);
+            let mut color = if elegida { naranja } else { self.color_entidad(p, e) };
+            if tocada && !elegida {
+                color = if arista { mezclar(naranja, p.vista, 170) } else { mezclar(Rgb::new(255, 255, 255), color, 90) };
+            }
+            let elegida = elegida || a_recortar == Some(e) || (arista && tocada);
             if a_recortar == Some(e) {
                 color = p.destructivo;
             }
@@ -8236,6 +8278,70 @@ impl<'a> Diseno<'a> {
         }
     }
 
+    /// La medida que se está escribiendo para la herramienta, si es una figura que se puede
+    /// mostrar (mayores que cero). Mientras se escribe, la vista previa la sigue.
+    pub(crate) fn medida_escrita(&self) -> Option<([Q64; 2], usize)> {
+        if self.entrada != Entrada::Herramienta {
+            return None;
+        }
+        let (v, n) = leer_medidas(self.campos.campo(TEXTO).texto())?;
+        (n > 0 && v[..n].iter().all(|&m| m > Q64::CERO)).then_some((v, n))
+    }
+
+    /// Para las pruebas: dónde va el campo de la medida escrita (junto al cursor) y si el panel
+    /// también muestra uno.
+    #[cfg(test)]
+    pub(crate) fn campo_de_medida(&self) -> (Option<Rect>, bool) {
+        let en_figura = (self.entrada == Entrada::Herramienta && self.sobre_lienzo).then(|| self.rect_medida(110));
+        (en_figura, self.disposicion().campo.is_some())
+    }
+
+    /// ¿La herramienta en curso lleva dos medidas (ancho y alto, dx y dy)?
+    fn usa_dos_medidas(&self) -> bool {
+        matches!(self.herramienta, Herramienta::Rectangulo | Herramienta::Mover | Herramienta::Copiar)
+    }
+
+    /// Lugar de la medida junto al cursor (arriba a la derecha), de `ancho` píxeles.
+    fn rect_medida(&self, ancho: u32) -> Rect {
+        let (x, y) = self.a_pantalla(self.cursor.pos);
+        Rect::new(x as i32 + 14, y as i32 - 40, ancho, 26)
+    }
+
+    /// La medida de la figura mientras se estira: en un recuadro junto al cursor, para que se vea
+    /// que se puede escribir encima. Cuando se escribe, el campo toma su lugar.
+    fn etiqueta_medida(&self, s: &Surface, p: &Paleta, texto: &str) {
+        if self.entrada == Entrada::Herramienta {
+            return;
+        }
+        let r = self.rect_medida(ancho_texto_con(texto, &Fuente::PEQUENA) + 16);
+        s.fill_rounded_rect(r, 4, mezclar(p.vista, Rgb::new(0, 0, 0), 200));
+        s.stroke_rect(r, 1, mezclar(p.texto_tenue, p.vista, 140));
+        dibujar_texto_con(s, r.x + 8, r.y + 6, texto, &Fuente::PEQUENA, p.texto_tenue);
+    }
+
+    /// El campo de la medida escrita, en la figura misma (no en el panel).
+    fn dibujar_medida_en_cursor(&self, s: &Surface, p: &Paleta) {
+        if self.entrada != Entrada::Herramienta || !self.sobre_lienzo {
+            return;
+        }
+        let campo = self.campos.campo(TEXTO);
+        let texto = campo.texto();
+        let marcador = self.etiqueta_campo();
+        let ancho = ancho_texto_con(if texto.is_empty() { marcador } else { texto }, &Fuente::PEQUENA) + 40;
+        let mut r = self.rect_medida(ancho.max(110));
+        // Qué medida es: el diámetro del círculo, el radio del arco.
+        let signo = match self.herramienta {
+            Herramienta::Circulo => "Ø",
+            Herramienta::Arco => "R",
+            _ => "",
+        };
+        if !signo.is_empty() {
+            dibujar_texto_con(s, r.x, r.y + 6, signo, &Fuente::PEQUENA, p.texto);
+            r.x += ancho_texto_con(signo, &Fuente::PEQUENA) as i32 + 4;
+        }
+        self.campos.dibujar_en(s, p, TEXTO, r, marcador);
+    }
+
     fn dibujar_vista_previa(&self, s: &Surface, p: &Paleta, area: Rect) {
         if let Arrastre::Ventana(desde) = self.arrastre {
             if self.arrastro {
@@ -8276,6 +8382,7 @@ impl<'a> Diseno<'a> {
         }
         let a = self.pasos[0].pos;
         let estilo = Some(LineStyle::Dashed { dash: 5, gap: 3 });
+        let escrita = self.medida_escrita();
         if let Some(t) = self.transformacion_en_curso(cur.pos) {
             self.dibujar_fantasma(s, t, guia, area);
             match t {
@@ -8291,16 +8398,26 @@ impl<'a> Diseno<'a> {
         match self.herramienta {
             Herramienta::Linea => {
                 let a = self.pasos[self.n_pasos - 1].pos;
-                self.linea(s, a, cur.pos, None, guia, area);
+                let b = match escrita {
+                    Some((v, 1)) => a + direccion_a(a, cur.pos).escalar(v[0]),
+                    _ => cur.pos,
+                };
+                self.linea(s, a, b, None, guia, area);
                 if cur.alineado != 0 {
                     dibujar_texto_con(s, x + 10, y + 8, if cur.alineado == 1 { "H" } else { "V" }, &Fuente::PEQUENA, guia);
                 }
                 let mut t: TextoFijo<32> = TextoFijo::vacio();
-                t.agregar(texto_q(a.distancia(&cur.pos), 2).como_str());
-                dibujar_texto_con(s, x + 12, y - 22, t.como_str(), &Fuente::PEQUENA, p.texto_tenue);
+                t.agregar(texto_q(a.distancia(&b), 2).como_str());
+                self.etiqueta_medida(s, p, t.como_str());
             }
             Herramienta::Rectangulo => {
-                let b = cur.pos;
+                let b = match escrita {
+                    Some((v, n)) => {
+                        let (w, h) = if n == 2 { (v[0], v[1]) } else { (v[0], v[0]) };
+                        Punto2::new(if cur.pos.x < a.x { a.x - w } else { a.x + w }, if cur.pos.y < a.y { a.y - h } else { a.y + h })
+                    }
+                    None => cur.pos,
+                };
                 let (q1, q3) = (Punto2::new(b.x, a.y), Punto2::new(a.x, b.y));
                 self.linea(s, a, q1, None, guia, area);
                 self.linea(s, q1, b, None, guia, area);
@@ -8308,20 +8425,31 @@ impl<'a> Diseno<'a> {
                 self.linea(s, q3, a, None, guia, area);
                 let mut t: TextoFijo<48> = TextoFijo::vacio();
                 let _ = write!(t, "{} × {}", texto_q((b.x - a.x).abs(), 2).como_str(), texto_q((b.y - a.y).abs(), 2).como_str());
-                dibujar_texto_con(s, x + 12, y - 22, t.como_str(), &Fuente::PEQUENA, p.texto_tenue);
+                self.etiqueta_medida(s, p, t.como_str());
             }
             Herramienta::Circulo => {
-                let r = a.distancia(&cur.pos);
+                let r = match escrita {
+                    Some((v, 1)) => v[0].mul(Q64::MEDIO),
+                    _ => a.distancia(&cur.pos),
+                };
                 self.arco(s, a, r, Q64::CERO, Q64::TAU, None, false, guia, area);
-                self.linea(s, a, cur.pos, estilo, guia, area);
+                self.linea(s, a, a + direccion_a(a, cur.pos).escalar(r), estilo, guia, area);
                 let mut t: TextoFijo<32> = TextoFijo::vacio();
                 t.agregar("Ø");
                 t.agregar(texto_q(r + r, 2).como_str());
-                dibujar_texto_con(s, x + 12, y - 22, t.como_str(), &Fuente::PEQUENA, p.texto_tenue);
+                self.etiqueta_medida(s, p, t.como_str());
             }
             Herramienta::Arco => {
                 if self.n_pasos == 1 {
-                    self.linea(s, a, cur.pos, estilo, guia, area);
+                    let r = match escrita {
+                        Some((v, 1)) => v[0],
+                        _ => a.distancia(&cur.pos),
+                    };
+                    self.linea(s, a, a + direccion_a(a, cur.pos).escalar(r), estilo, guia, area);
+                    let mut t: TextoFijo<32> = TextoFijo::vacio();
+                    t.agregar("R");
+                    t.agregar(texto_q(r, 2).como_str());
+                    self.etiqueta_medida(s, p, t.como_str());
                 } else {
                     let ini = self.pasos[1].pos;
                     let r = a.distancia(&ini);
