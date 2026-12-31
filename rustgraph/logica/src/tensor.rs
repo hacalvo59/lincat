@@ -79,8 +79,14 @@ pub mod c0 {
 
 /// Las casillas de las matrices 1 a 6 (las capas de apariencia).
 pub mod cn {
-    /// El id de la variante: qué efecto dibuja la capa.
+    /// El id de la variante: qué efecto dibuja la capa (bits 0 a 7). En la capa Contenido, la
+    /// misma casilla lleva el color propio del widget (desde la versión 28): bit 8 = hay color
+    /// propio; bits 16 a 39 el color 0xRRGGBB.
     pub const VARIANTE: u8 = 0;
+    /// El bit que dice que el widget tiene color propio (el negro también es un color).
+    pub const COLOR_HAY: u128 = 1 << 8;
+    /// Desde qué bit va el color propio.
+    pub const COLOR_DESDE: u32 = 16;
     /// Dónde se dibuja, si no es todo el widget (el resaltado de un renglón): x, y, ancho, alto.
     /// En la capa Contenido, la parte que trabaja: el riel del deslizador, la lista de la
     /// desplegable y del menú.
@@ -441,10 +447,34 @@ impl TensorWidget {
         self.leer(Dir::nueva(capa, cn::VARIANTE)).0 as u8
     }
 
-    /// Pone la variante de la capa `capa`. `false` si la capa no existe (la 0 no tiene variante).
+    /// Pone la variante de la capa `capa` (sin tocar el color propio, que va en la misma
+    /// casilla). `false` si la capa no existe (la 0 no tiene variante).
     #[must_use = "devuelve false si la capa no existe"]
     pub fn poner_variante(&mut self, capa: u8, v: u8) -> bool {
-        capa != 0 && (capa as usize) < MATRICES && self.escribir(Dir::nueva(capa, cn::VARIANTE), Q64(v as i128))
+        if capa == 0 || capa as usize >= MATRICES {
+            return false;
+        }
+        let d = Dir::nueva(capa, cn::VARIANTE);
+        let resto = self.leer(d).0 as u128 & !0xFF;
+        self.escribir(d, Q64((resto | v as u128) as i128))
+    }
+
+    /// Guarda el color propio del widget (0xRRGGBB) en la casilla de la variante de su capa
+    /// Contenido (ver [`cn::COLOR_HAY`]).
+    pub fn poner_color(&mut self, color: u32) {
+        let d = Dir::nueva(capa::CONTENIDO, cn::VARIANTE);
+        let v = self.leer(d).0 as u128 & 0xFF;
+        let casilla = v | cn::COLOR_HAY | ((color & 0xFF_FFFF) as u128) << cn::COLOR_DESDE;
+        assert!(self.escribir(d, Q64(casilla as i128)), "la casilla existe");
+    }
+
+    /// El color propio del widget (0xRRGGBB), si la app le puso uno; `None`: el del tema.
+    pub const fn color(&self) -> Option<u32> {
+        let c = self.leer(Dir::nueva(capa::CONTENIDO, cn::VARIANTE)).0 as u128;
+        if c & cn::COLOR_HAY == 0 {
+            return None;
+        }
+        Some((c >> cn::COLOR_DESDE) as u32 & 0xFF_FFFF)
     }
 
     /// El valor del widget (casilla [`cn::VALOR`] de su capa Contenido).

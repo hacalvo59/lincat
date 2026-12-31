@@ -835,14 +835,12 @@ impl Surface {
                         }
                         Capa::Biselado { luz, sombra } => {
                             // Línea de 1 px clara arriba, oscura abajo (estilo clásico 3D).
+                            // El filo es el anillo de 1 px de adentro: la mitad de arriba
+                            // clara y la de abajo oscura.
                             if sdf <= 0 {
-                                let dy_top = sdf_round_rect(x, y, cx, cy, hw - 1, hh - 1, (radius - 1).max(0));
-                                if dy_top > -1 && dy_top <= 0 {
-                                    self.blend_pixel(x, y, luz, 128);
-                                }
-                                let dy_bot = sdf_round_rect(x, y, cx, cy, hw - 1, hh - 1, (radius - 1).max(0));
-                                if dy_bot > 0 - 1 && dy_bot < 1 {
-                                    self.blend_pixel(x, y, sombra, 128);
+                                let filo = sdf_round_rect(x, y, cx, cy, hw - 1, hh - 1, (radius - 1).max(0));
+                                if filo > -1 && filo < 1 {
+                                    self.blend_pixel(x, y, if y < cy { luz } else { sombra }, 128);
                                 }
                             }
                         }

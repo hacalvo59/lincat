@@ -15,6 +15,13 @@ path = "src/main.rs"
 test = false  # sin libc ni std: no puede llevar el arnés de pruebas
 bench = false
 
+# El segundo: cada widget con su color propio (`.color(…)`), sin tocar el tema.
+[[bin]]
+name = "colores"
+path = "src/bin/colores.rs"
+test = false
+bench = false
+
 [dev-dependencies]
 x11 = { path = "../../escritorio/x11" }
 rustgraph-logica = { path = "../../rustgraph/logica" }

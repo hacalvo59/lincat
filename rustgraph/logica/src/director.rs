@@ -204,6 +204,8 @@ pub enum TipoError {
     SinValor,
     /// La app dio más números de los que se guardan (desde la versión 24).
     DemasiadosValores,
+    /// La app dio más funciones de las que entran junto con las acciones (desde la versión 28).
+    DemasiadasFunciones,
     /// Hay más gráficos que corren de los que se guardan (desde la versión 24).
     DemasiadosGraficos,
     /// Un gráfico que corre no tiene memoria para sus valores de antes (desde la versión 24).
@@ -314,6 +316,7 @@ impl ErrorCarga {
                 sugerir(w, self.sugerencia, "agregá el número a los valores de la app o corregí el nombre")
             }
             TipoError::DemasiadosValores => write!(w, "la app tiene {t} números y se guardan {e}; nombrá solo los que se muestran"),
+            TipoError::DemasiadasFunciones => write!(w, "la app tiene {t} funciones y entran {e}; repartilas en otra ventana"),
             TipoError::DemasiadosGraficos => write!(w, "hay {t} gráficos que corren y se guardan {e}; repartilos en otra ventana"),
             TipoError::SinMemoriaGrafico => write!(w, "el gráfico de la fila {} no tiene memoria para sus valores de antes; dásela con dar_historias (arrancar_app la pide sola)", self.entidad),
             TipoError::DemasiadasCondiciones => write!(w, "la app tiene {t} condiciones y entran {e}; juntá las que van siempre juntas"),
@@ -707,6 +710,12 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
         if fila.pildora {
             assert!(t.poner_variante(capa::BORDE, variante::PILDORA));
         }
+        if fila.relieve {
+            assert!(t.poner_variante(capa::SOMBRA, variante::RELIEVE));
+        }
+        if let Some(c) = fila.color {
+            t.poner_color(c);
+        }
         if let Some(sombra) = fila.sombra {
             t.poner_sombra(sombra);
         }
@@ -1047,7 +1056,18 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
                 let p = crate::divisor::partes(&self.tensores.as_ref()[de as usize]);
                 return Ok(p[if lado == 0 { 0 } else { 2 }].map(Q64::de_entero));
             }
-            Lugar::En(r) => return Ok(self.puesto[e as usize].unwrap_or(r)),
+            Lugar::En(r) => {
+                if let Some(puesto) = self.puesto[e as usize] {
+                    return Ok(puesto);
+                }
+                // Sin ancho ni alto (`desde(x, y)`): lo que mide lo que muestra (su texto con su
+                // relleno; los que no se miden así, su tamaño de siempre).
+                if r[2] == Q64::CERO && r[3] == Q64::CERO {
+                    let (w, h) = self.minimo_propio(fila);
+                    return Ok([r[0], r[1], q(w), q(h)]);
+                }
+                return Ok(r);
+            }
             Lugar::BordeDerecho(_) => unreachable!("la caja del borde se coloca aparte"),
         };
         let [px, py, pw, ph] = self.tensores.as_ref()[de as usize].rect(Dir::c0(c0::LUGAR_X)).map(|v| v.piso());
@@ -2227,7 +2247,7 @@ impl<'a, S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>, const R: usize, const
     }
 
     /// Enciende o apaga la capa `capa` (1 a 6: Contenido … Reserva) de una entidad: el «ojo» de
-    /// la capa. Es lo que cambia un tema (el de CNC apaga Sombra, Resaltado y Brillo); el widget y
+    /// la capa. Es lo que cambia un tema (el del CNC apaga Resaltado y Brillo y deja la Sombra, por el relieve); el widget y
     /// su lógica no cambian. `false` si no existe la entidad o la capa (la 0, la transformación,
     /// siempre está; el bit 7, «a la vista», lo pone su lógica).
     #[must_use = "devuelve false si la entidad o la capa no existen"]
@@ -2926,5 +2946,25 @@ mod tests {
         // De vuelta como era.
         assert!(d.transformar(0, (Q64::CERO, Q64::CERO), Cuaternion::IDENTIDAD, Q64::UNO));
         assert!(encima(&mut d, 110, 120) && !crate::transformacion::transformado(d.tensor(0).unwrap()));
+    }
+
+    /// `desde(x, y)`: sin ancho ni alto, el widget mide lo que mide su texto (el botón, con su
+    /// relleno); con `en(x, y, ancho, alto)`, el que se dio.
+    #[test]
+    fn desde_mide_el_texto() {
+        use crate::encadenar::{desde, en};
+        static R: Relaciones<3, 0> = Relaciones::nueva()
+            .etiqueta("Hola, mundo", desde(40, 40))
+            .boton("Salir", desde(40, 90), "")
+            .boton("Fijo", en(40, 140, 200, 50), "");
+        let app = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [q(640), q(480)] };
+        let d = Director::cargar(&R, &app, [TensorWidget::nuevo(), TensorWidget::nuevo(), TensorWidget::nuevo()]).unwrap();
+        let [x, y, w, h] = d.lugar(0).unwrap();
+        assert_eq!((x, y), (40, 40));
+        assert_eq!(w, rustgraph_texto::ancho_texto_con("Hola, mundo", &rustgraph_texto::Fuente::NORMAL) as i64, "la etiqueta, del ancho de su texto");
+        assert!(h > 0);
+        let b = d.lugar(1).unwrap();
+        assert_eq!(b[2], rustgraph_texto::ancho_texto_con("Salir", &rustgraph_texto::Fuente::NEGRITA) as i64 + 2 * medida::RELLENO, "el botón, su texto más el relleno");
+        assert_eq!(d.lugar(2).unwrap(), [40, 140, 200, 50], "con en(...), el tamaño dado");
     }
 }

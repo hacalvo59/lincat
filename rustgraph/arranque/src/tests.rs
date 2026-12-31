@@ -119,15 +119,19 @@ fn esc_sin_dueno_sale() {
 
 #[test]
 fn un_destino_que_la_app_no_tiene_no_carga() {
+    // «salir» es una acción y siempre está; «abrir» no la tiene ni la app ni la librería.
+    static ABRIR: Relaciones<2, 0> = Relaciones::nueva()
+        .etiqueta("Hola, mundo", crate::en(40, 40, 300, 30))
+        .boton("Abrir", crate::en(40, 90, 110, 34), "abrir");
     let mut t = tensores();
     let otra = Simple { funciones: &["guardar"], al_tocar: |_: &'static str| Seguir::Si };
-    let Err(e) = Puerta::nueva(&VENTANA, &otra, (640, 480), &mut t) else {
-        panic!("tenía que fallar: la app no tiene «salir»");
+    let Err(e) = Puerta::nueva(&ABRIR, &otra, (640, 480), &mut t) else {
+        panic!("tenía que fallar: la app no tiene «abrir»");
     };
     assert_eq!(e.tipo, TipoError::SinDestino);
     let mut buf = [0u8; rustgraph_logica::LARGO_MENSAJE];
     let mensaje = e.escribir(&mut buf).unwrap();
-    assert!(mensaje.contains("salir"), "{mensaje}");
+    assert!(mensaje.contains("abrir"), "{mensaje}");
 }
 
 #[test]
@@ -545,4 +549,101 @@ fn juntar_arma_la_ruta_del_escritorio() {
     let n = crate::juntar(&mut ruta, &[b"/run/user/1000", b"/", b"wayland-0"]).expect("entra");
     assert_eq!(&ruta[..n], b"/run/user/1000/wayland-0");
     assert_eq!(crate::juntar(&mut ruta, &[]), Some(0));
+}
+
+/// El hola corto: la misma ventana en cadena, y el botón lleva a la acción salir.
+static CORTA: Relaciones<2, 0> = Relaciones::nueva()
+    .etiqueta("Hola, mundo", crate::en(40, 40, 300, 30))
+    .boton("Salir", crate::en(40, 90, 110, 34), crate::SALIR)
+    .sugerido();
+
+/// Toca el botón de `ventana` en una app sin funciones propias y dice qué pasó.
+fn tocar_sin_funciones(ventana: &Relaciones<2, 0>) -> (Seguir, i32) {
+    let mut t = tensores();
+    let mut sola = crate::puerta::Sola;
+    let mut puerta = Puerta::nueva(ventana, &sola, (640, 480), &mut t).unwrap();
+    puerta.evento(&Evento::MouseClick(MEDIO_BOTON), &mut sola);
+    (puerta.evento(&Evento::MouseSuelto(MEDIO_BOTON), &mut sola), puerta.codigo_de_salida())
+}
+
+#[test]
+fn el_hola_corto_es_la_misma_ventana() {
+    for e in 0..2 {
+        assert_eq!(CORTA.fila(e), VENTANA.fila(e), "fila {e}");
+    }
+}
+
+#[test]
+fn la_accion_salir_no_la_escribe_la_app() {
+    assert_eq!(tocar_sin_funciones(&CORTA), (Seguir::Salir, crate::salida::BIEN));
+}
+
+#[test]
+fn cada_accion_termina_con_su_codigo() {
+    use crate::{ACEPTAR, CANCELAR, CERRAR, SALIR};
+    for (accion, codigo) in [(SALIR, 0), (CERRAR, 0), (ACEPTAR, 0), (CANCELAR, crate::salida::CANCELADO)] {
+        let mut r = Relaciones::<2, 0>::nueva().etiqueta("", crate::en(40, 40, 300, 30));
+        declarar(r.agregar(widget::BOTON, "B", crate::en(40, 90, 110, 34), accion));
+        assert_eq!(tocar_sin_funciones(&r), (Seguir::Salir, codigo), "{accion}");
+    }
+    assert_eq!([SALIR, CERRAR, ACEPTAR, CANCELAR], ["salir", "cerrar", "aceptar", "cancelar"]);
+}
+
+#[test]
+fn una_funcion_de_la_app_con_el_nombre_de_una_accion_la_reemplaza() {
+    // La app guarda antes de salir: corre la suya, no la de la librería.
+    let mut t = tensores();
+    let mut veces = 0;
+    let mut la_app = app(|_| {
+        veces += 1;
+        Seguir::Si
+    });
+    let mut puerta = Puerta::nueva(&CORTA, &la_app, (640, 480), &mut t).unwrap();
+    puerta.evento(&Evento::MouseClick(MEDIO_BOTON), &mut la_app);
+    assert_eq!(puerta.evento(&Evento::MouseSuelto(MEDIO_BOTON), &mut la_app), Seguir::Si);
+    drop(la_app);
+    assert_eq!(veces, 1);
+}
+
+#[test]
+fn las_funciones_propias_y_las_acciones_conviven() {
+    // Un botón lleva a la app y otro a la acción salir, sin que la app la nombre.
+    static DOS: Relaciones<2, 0> = Relaciones::nueva()
+        .boton("Hacer", crate::en(40, 40, 110, 34), "hacer")
+        .boton("Salir", crate::en(40, 90, 110, 34), crate::SALIR);
+    let mut t = tensores();
+    let mut hechas = 0;
+    let mut la_app = Simple {
+        funciones: &["hacer"],
+        al_tocar: |_| {
+            hechas += 1;
+            Seguir::Si
+        },
+    };
+    let mut puerta = Puerta::nueva(&DOS, &la_app, (640, 480), &mut t).unwrap();
+    let hacer = Point2D::new(95, 57);
+    puerta.evento(&Evento::MouseClick(hacer), &mut la_app);
+    assert_eq!(puerta.evento(&Evento::MouseSuelto(hacer), &mut la_app), Seguir::Si);
+    puerta.evento(&Evento::MouseClick(MEDIO_BOTON), &mut la_app);
+    assert_eq!(puerta.evento(&Evento::MouseSuelto(MEDIO_BOTON), &mut la_app), Seguir::Salir);
+    drop(la_app);
+    assert_eq!(hechas, 1);
+}
+
+#[test]
+fn un_destino_que_no_existe_se_dice_al_cargar() {
+    static MAL: Relaciones<1, 0> = Relaciones::nueva().boton("Salir", crate::en(0, 0, 10, 10), "salirr");
+    let mut t = [TensorWidget::nuevo()];
+    let e = Puerta::nueva(&MAL, &crate::puerta::Sola, (640, 480), &mut t).err().expect("no carga");
+    assert_eq!(e.tipo, TipoError::SinDestino);
+    assert_eq!(e.sugerencia, Some("salir"), "sugiere la acción parecida");
+}
+
+#[test]
+fn demasiadas_funciones_se_dice_al_cargar() {
+    static MUCHAS: [&str; crate::MAX_FUNCIONES + 1] = [""; crate::MAX_FUNCIONES + 1];
+    let mut t = tensores();
+    let la_app = Simple { funciones: &MUCHAS, al_tocar: |_| Seguir::Si };
+    let e = Puerta::nueva(&CORTA, &la_app, (640, 480), &mut t).err().expect("no carga");
+    assert_eq!((e.tipo, e.tiene, e.entran), (TipoError::DemasiadasFunciones, crate::MAX_FUNCIONES + 1, crate::MAX_FUNCIONES));
 }

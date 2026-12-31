@@ -108,8 +108,11 @@ llevada a los widgets (no hay Wayland ni Mutter):
 
 ## 5. CNC y diseño, mismo widget
 
-- **CNC:** que cumpla, siempre igual. Se encienden solo transformación y
-  contenido; tiempo por cuadro mínimo y constante (tema determinista).
+- **CNC:** que cumpla, siempre igual. Se encienden transformación, contenido y
+  sombra; tiempo por cuadro mínimo y constante (tema determinista). La sombra va
+  porque el relieve de los botones ayuda a ver qué se aprieta en el taller y cuesta
+  poco: la superficie es chica, cada capa se dibuja una vez y da el mismo resultado
+  siempre (decidido el 2026-12-31). Las demás capas de efecto quedan apagadas.
 - **Diseño:** lo visual importa; se encienden las capas de efecto.
 - El código y el bus no cambian: solo los flags (parte del tema).
 

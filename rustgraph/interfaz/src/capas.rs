@@ -6,7 +6,7 @@
 use crate::menu::{pintar_caja_por_capas, MARGEN_OPCION};
 use motor::q64::Q64;
 use motor::Rect;
-use rustgraph_aspecto::{mezclar, Icono, Paleta};
+use rustgraph_aspecto::{letra_sobre, mezclar, rgb_de, Icono, Paleta};
 use rustgraph_catalogo::{capa, variante, widget};
 use rustgraph_logica::director::medida;
 use rustgraph_texto::{dibujar_texto, i64_a_dec};
@@ -27,9 +27,11 @@ where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
 {
     let Some(t) = d.tensor(e) else { return };
+    let propia = paleta_de(p, t);
+    let p = &propia;
     match d.widget(e) {
         Some(widget::CAJA) => dibujar_caja(s, p, d, e, t, textos),
-        Some(widget::BOTON) => dibujar_boton_con(s, p, d, e, &estilo_boton(p, t.variante(capa::CONTENIDO))),
+        Some(widget::BOTON) => dibujar_boton_con(s, p, d, e, &estilo_boton_tensor(p, t)),
         Some(widget::ETIQUETA) => dibujar_etiqueta(s, p, d, e, textos),
         Some(widget::CASILLA) if d.tensor(e).is_some_and(crate::interruptor::es_encendido) => crate::interruptor::dibujar_encendido(s, p, d, e),
         Some(widget::CASILLA) => dibujar_casilla_con(s, p, d, e, &estilo_casilla(p, false), &estilo_casilla(p, true)),
@@ -38,8 +40,8 @@ where
         Some(widget::DESLIZADOR) => dibujar_deslizador_con(s, p, d, e, &estilo_riel(p), &estilo_pomo(p)),
         Some(widget::DESPLEGABLE) => dibujar_desplegable_con(s, p, d, e, &estilo_boton(p, variante::NORMAL), &estilo_lista(p)),
         Some(widget::MENU) => dibujar_menu_con(s, p, d, e, &estilo_boton(p, variante::NORMAL), &estilo_lista(p)),
-        Some(widget::PANEL) => dibujar_fondo_con(s, d, e, RADIO_PANEL, &estilo_panel(p)),
-        Some(widget::GRILLA) => dibujar_fondo_con(s, d, e, RADIO_BOTON, &estilo_panel(p)),
+        Some(widget::PANEL) => dibujar_fondo_con(s, d, e, RADIO_PANEL, &estilo_panel_de(p, t.color().map_or(p.vista, rgb_de))),
+        Some(widget::GRILLA) => dibujar_fondo_con(s, d, e, RADIO_BOTON, &estilo_panel_de(p, t.color().map_or(p.vista, rgb_de))),
         Some(widget::DESPLAZABLE) => dibujar_desplazable_con(s, p, d, e, &estilo_panel(p)),
         Some(widget::VENTANA) => dibujar_ventana_con(s, p, d, e, &estilo_ventana(p)),
         Some(widget::CONTEXTUAL) => dibujar_contextual(s, p, d, e, textos, &SinRenglones),
@@ -64,6 +66,12 @@ where
         Some(widget::GLOBO | widget::VISTA | widget::ARCHIVOS) => {}
         _ => {}
     }
+}
+
+/// La paleta con que se dibuja el widget: la del tema, o con el color propio del widget
+/// (`.color(c)`) en lugar del acento.
+fn paleta_de(p: &Paleta, t: &TensorWidget) -> Paleta {
+    t.color().map_or(*p, |c| p.con_acento(rgb_de(c)))
 }
 
 /// Los renglones de la app (los títulos de las pestañas): el texto del renglón `k` de la
@@ -302,6 +310,8 @@ where
     S: AsRef<[TensorWidget]> + AsMut<[TensorWidget]>,
 {
     let (w, t) = (d.widget(e), d.tensor(e));
+    let propia = t.map_or(*p, |t| paleta_de(p, t));
+    let p = &propia;
     // La luz que corre por el borde (capa Resaltado), encima del widget, después de pintarlo.
     if pase == Pase::Widgets {
         dibujar_pase_widgets(s, p, d, e, textos, renglones, w, t);
@@ -1092,9 +1102,14 @@ const fn borde_fino(p: &Paleta) -> Rgb {
 /// El panel (y la grilla y el desplazable): una sombra corta (Sombra), el fondo de la vista
 /// (Contenido) y el contorno fino (Borde).
 pub const fn estilo_panel(p: &Paleta) -> Estilo {
+    estilo_panel_de(p, p.vista)
+}
+
+/// El panel con otro relleno: el color propio que le puso la app (`.color(c)`).
+pub const fn estilo_panel_de(p: &Paleta, relleno: Rgb) -> Estilo {
     Estilo::vacio()
         .con(Capa::Sombra { dx: 0, dy: 1, blur: 3, spread: 0, color: Rgb::new(0, 0, 0), alpha: if p.oscura { 90 } else { 28 } }, SIEMPRE)
-        .con(Capa::Relleno(Pintura::Solido(p.vista)), SIEMPRE)
+        .con(Capa::Relleno(Pintura::Solido(relleno)), SIEMPRE)
         .con(Capa::Borde { grosor: 1, pintura: Pintura::Solido(borde_fino(p)), lado: Lado::Dentro }, SIEMPRE)
 }
 
@@ -1215,6 +1230,8 @@ where
 {
     let Some(t) = d.tensor(e) else { return };
     let Some(r) = lugar_visible(t) else { return };
+    // El color que da la app al dibujar manda; si no, el propio del widget (`.color(c)`).
+    let propio = propio.or(t.color().map(rgb_de));
     if t.encendida(capa::CONTENIDO) {
         // Con `titulo_de`, el texto de la app; si no, su etiqueta. La variante dice la letra y
         // el color: chica y tenue, negrita, o del color de lo destructivo (un error).
@@ -1222,11 +1239,7 @@ where
         if t.variante(capa::CONTENIDO) == variante::CARTEL {
             // El cartel: la caja redondeada y el texto en negrita, centrado.
             let fondo = propio.unwrap_or(p.acento);
-            let letra = match propio {
-                None => p.sobre_acento,
-                Some(c) if (c.r as u32 * 299 + c.g as u32 * 587 + c.b as u32 * 114) / 1000 > 150 => Rgb::new(20, 20, 20),
-                Some(_) => Rgb::new(255, 255, 255),
-            };
+            let letra = propio.map_or(p.sobre_acento, letra_sobre);
             s.fill_rounded_rect(r, RADIO_CARTEL, fondo);
             let f = &Fuente::NEGRITA;
             let w = ancho_texto_con(texto, f) as i32;
@@ -1512,13 +1525,59 @@ pub const RADIO_BOTON: u32 = 6;
 /// La pila de capas de un botón de esa variante, con los colores de la paleta. Es la de
 /// siempre; para otros efectos se arma otra y se dibuja con [`dibujar_boton_con`].
 pub const fn estilo_boton(p: &Paleta, v: u8) -> Estilo {
+    estilo_boton_de(p, v, None)
+}
+
+/// Los cuatro tonos de un botón pintado de `c`: en reposo, con el puntero encima (más
+/// claro), hundido (más oscuro) y el anillo del foco.
+const fn tonos_de(p: &Paleta, c: Rgb) -> (Rgb, Rgb, Rgb, Rgb) {
+    (c, mezclar(Rgb::new(255, 255, 255), c, 26), mezclar(Rgb::new(0, 0, 0), c, 40), mezclar(c, p.fondo, 150))
+}
+
+/// Los tonos del botón: los de su color propio, o los de su variante.
+const fn tonos_boton(p: &Paleta, v: u8, propio: Option<Rgb>) -> (Rgb, Rgb, Rgb, Rgb) {
+    match (propio, v) {
+        (Some(c), _) => tonos_de(p, c),
+        (None, variante::SUGERIDO) => tonos_de(p, p.acento),
+        (None, variante::DESTRUCTIVO) => tonos_de(p, p.destructivo),
+        (None, _) => (p.control(), p.control_hover(), p.control_presionado(), mezclar(p.acento, p.fondo, 150)),
+    }
+}
+
+/// La pila del botón según su tensor: su variante, su color propio y, si lo pidió y su capa
+/// Sombra está encendida, el relieve. El plano no lleva relieve (no tiene fondo).
+pub fn estilo_boton_tensor(p: &Paleta, t: &TensorWidget) -> Estilo {
+    let v = t.variante(capa::CONTENIDO);
+    let propio = t.color().map(rgb_de);
+    let relieve = t.variante(capa::SOMBRA) == variante::RELIEVE && t.encendida(capa::SOMBRA) && v != variante::PLANO;
+    if relieve { estilo_boton_relieve(p, v, propio) } else { estilo_boton_de(p, v, propio) }
+}
+
+/// El cuerpo de `c` con volumen: más claro arriba, más oscuro abajo.
+const fn cuerpo_con_volumen(c: Rgb) -> Pintura {
+    Pintura::Vertical(mezclar(Rgb::new(255, 255, 255), c, 40), mezclar(Rgb::new(0, 0, 0), c, 40))
+}
+
+/// El botón con relieve: una sombra abajo, el cuerpo más claro arriba que abajo y un filo de
+/// luz arriba y de sombra abajo. Al apretarlo, sin sombra de afuera y con una adentro: se hunde.
+pub const fn estilo_boton_relieve(p: &Paleta, v: u8, propio: Option<Rgb>) -> Estilo {
+    let (normal, hover, presionado, foco) = tonos_boton(p, v, propio);
     let blanco = Rgb::new(255, 255, 255);
     let negro = Rgb::new(0, 0, 0);
-    let (normal, hover, presionado, foco) = match v {
-        variante::SUGERIDO => (p.acento, p.acento_hover(), p.acento_presionado(), mezclar(p.acento, p.fondo, 150)),
-        variante::DESTRUCTIVO => (p.destructivo, mezclar(blanco, p.destructivo, 26), mezclar(negro, p.destructivo, 40), mezclar(p.destructivo, p.fondo, 150)),
-        _ => (p.control(), p.control_hover(), p.control_presionado(), mezclar(p.acento, p.fondo, 150)),
-    };
+    Estilo::vacio()
+        .con(Capa::Sombra { dx: 0, dy: 2, blur: 5, spread: 0, color: negro, alpha: if p.oscura { 150 } else { 70 } }, NORMAL | HOVER | FOCO)
+        .con(Capa::Relleno(cuerpo_con_volumen(normal)), NORMAL)
+        .con(Capa::Relleno(cuerpo_con_volumen(hover)), HOVER)
+        .con(Capa::Relleno(Pintura::Solido(presionado)), PRESIONADO)
+        .con(Capa::SombraInterior { dx: 0, dy: 2, blur: 4, color: negro, alpha: 110 }, PRESIONADO)
+        .con(Capa::Biselado { luz: mezclar(blanco, normal, 110), sombra: mezclar(negro, normal, 90) }, NORMAL | HOVER)
+        .con(Capa::Borde { grosor: 2, pintura: Pintura::Solido(foco), lado: Lado::Fuera }, FOCO)
+}
+
+/// El botón de esa variante con su color propio (`.color(c)`), si la app le puso uno: el
+/// relleno es ese color en vez del de la variante.
+pub const fn estilo_boton_de(p: &Paleta, v: u8, propio: Option<Rgb>) -> Estilo {
+    let (normal, hover, presionado, foco) = tonos_boton(p, v, propio);
     let anillo = Capa::Borde { grosor: 2, pintura: Pintura::Solido(foco), lado: Lado::Fuera };
     if v == variante::PLANO {
         // Sin fondo en reposo: solo con el puntero encima o hundido.
@@ -1634,9 +1693,13 @@ where
         return;
     }
     let texto = d.etiqueta(e).unwrap_or("");
-    let color = match t.variante(capa::CONTENIDO) {
-        variante::SUGERIDO | variante::DESTRUCTIVO => p.sobre_acento,
-        _ => p.texto,
+    // Con color propio, la letra que se lee sobre él (el botón plano no tiene fondo: la letra
+    // es de ese color).
+    let color = match (t.color().map(rgb_de), t.variante(capa::CONTENIDO)) {
+        (Some(c), variante::PLANO) => c,
+        (Some(c), _) => letra_sobre(c),
+        (None, variante::SUGERIDO | variante::DESTRUCTIVO) => p.sobre_acento,
+        (None, _) => p.texto,
     };
     // Con ícono (`r.icono(n)`): el dibujo a la izquierda del texto, y los dos juntos al medio.
     let n = t.leer(Dir::nueva(capa::CONTENIDO, cn::ICONO)).piso();
@@ -1990,6 +2053,114 @@ mod tests {
         }
         let ancho = |px: &std::vec::Vec<u32>| (0..240).rev().find(|&x| (0..50).any(|y| px[y * 240 + x] != 0)).unwrap_or(0);
         assert!(ancho(&caras[1]) < ancho(&caras[0]), "la chica, más angosta");
+    }
+
+    /// El color propio (versión 28): el botón y el panel se rellenan de él, con la letra que
+    /// se lee encima; la etiqueta escribe con él. Sin color, igual que siempre.
+    #[test]
+    fn el_color_propio_pinta_el_boton_el_panel_y_la_etiqueta() {
+        use rustgraph_aspecto::color::{AMARILLO, AZUL, VERDE};
+        use rustgraph_logica::en;
+        static CON: Relaciones<3, 0> = Relaciones::nueva()
+            .boton("Marcha", en(10, 10, 120, 40), "").sugerido().color(VERDE)
+            .con(widget::PANEL, "", en(10, 60, 120, 40), "").color(AZUL)
+            .etiqueta("Atención", en(140, 10, 90, 24)).color(AMARILLO);
+        static SIN: Relaciones<3, 0> = Relaciones::nueva()
+            .boton("Marcha", en(10, 10, 120, 40), "").sugerido()
+            .con(widget::PANEL, "", en(10, 60, 120, 40), "")
+            .etiqueta("Atención", en(140, 10, 90, 24));
+        let pintar = |r: &'static Relaciones<3, 0>| {
+            let app = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [Q64::de_entero(240), Q64::de_entero(110)] };
+            let d = Director::cargar(r, &app, [TensorWidget::nuevo(), TensorWidget::nuevo(), TensorWidget::nuevo()]).unwrap();
+            let mut px = std::vec![0u32; 240 * 110];
+            // SAFETY: el buffer mide 240 × 110 y vive mientras se usa la vista.
+            let s = unsafe { Surface::new(px.as_mut_ptr(), 240, 110, 240, 16, 8, 0) };
+            dibujar_todos(&s, &Paleta::oscura(), &d, &[]);
+            px
+        };
+        let (con, sin) = (pintar(&CON), pintar(&SIN));
+        let en_px = |px: &std::vec::Vec<u32>, x: usize, y: usize| px[y * 240 + x] & 0xFF_FFFF;
+        assert_eq!(en_px(&con, 16, 30), VERDE, "el botón, relleno de verde");
+        let acento = Paleta::oscura().acento;
+        let acento = (acento.r as u32) << 16 | (acento.g as u32) << 8 | acento.b as u32;
+        assert_eq!(en_px(&sin, 16, 30), acento, "sin color, el acento del tema");
+        assert_eq!(en_px(&con, 70, 80), AZUL, "el panel, de azul");
+        let letra = (140..230).flat_map(|x| (10..34).map(move |y| (x, y)));
+        assert!(letra.clone().any(|(x, y)| en_px(&con, x, y) == AMARILLO), "la etiqueta escribe en amarillo");
+        assert!(!letra.clone().any(|(x, y)| en_px(&sin, x, y) == AMARILLO));
+        // La letra del botón verde se lee: es blanca.
+        assert!((10..130).flat_map(|x| (10..50).map(move |y| (x, y))).any(|(x, y)| en_px(&con, x, y) == 0xFF_FF_FF));
+    }
+
+    /// Los demás widgets también toman el color propio: lo que pintan con el acento del tema
+    /// (la marca de la casilla, el lleno del deslizador y del progreso) sale de ese color.
+    #[test]
+    fn el_color_propio_llega_a_la_casilla_el_deslizador_y_el_progreso() {
+        use rustgraph_aspecto::color::VIOLETA;
+        use rustgraph_logica::en;
+        let pintar = |con: bool| {
+            let r: &'static mut Relaciones<3, 0> = std::boxed::Box::leak(std::boxed::Box::new(Relaciones::nueva()));
+            for (k, w) in [widget::CASILLA, widget::DESLIZADOR, widget::PROGRESO].into_iter().enumerate() {
+                r.agregar(w, "", en(10, 10 + 40 * k as i64, 200, 24), "").unwrap();
+                let (_, max) = (r.fila(k as u8).unwrap().min, r.fila(k as u8).unwrap().max);
+                r.valor(max).unwrap();
+                if con {
+                    r.poner_color(VIOLETA).unwrap();
+                }
+            }
+            let app = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [Q64::de_entero(240), Q64::de_entero(140)] };
+            let d = Director::cargar(r, &app, [TensorWidget::nuevo(), TensorWidget::nuevo(), TensorWidget::nuevo()]).unwrap();
+            let mut px = std::vec![0u32; 240 * 140];
+            // SAFETY: el buffer mide 240 × 140 y vive mientras se usa la vista.
+            let s = unsafe { Surface::new(px.as_mut_ptr(), 240, 140, 240, 16, 8, 0) };
+            dibujar_todos(&s, &Paleta::oscura(), &d, &[]);
+            px
+        };
+        let (con, sin) = (pintar(true), pintar(false));
+        for (k, nombre) in ["casilla", "deslizador", "progreso"].into_iter().enumerate() {
+            let franja = |px: &std::vec::Vec<u32>| (0..240).flat_map(|x| (10 + 40 * k..34 + 40 * k).map(move |y| (x, y))).any(|(x, y)| px[y * 240 + x] & 0xFF_FFFF == VIOLETA);
+            assert!(franja(&con), "{nombre}: con color, pinta en violeta");
+            assert!(!franja(&sin), "{nombre}: sin color, nada violeta");
+        }
+    }
+
+    /// El relieve (versión 28): sombra debajo del botón y el cuerpo más claro arriba que
+    /// abajo; sin él, plano. Con la capa Sombra apagada, plano otra vez.
+    /// Y el botón cuadrado con `.oblongo()` es redondo: sus esquinas quedan sin pintar.
+    #[test]
+    fn el_relieve_da_volumen_y_el_oblongo_cuadrado_es_redondo() {
+        use rustgraph_aspecto::color::AZUL;
+        use rustgraph_logica::en;
+        static PLANO: Relaciones<1, 0> = Relaciones::nueva().boton("", en(20, 10, 100, 40), "").color(AZUL);
+        static RELIEVE: Relaciones<1, 0> = Relaciones::nueva().boton("", en(20, 10, 100, 40), "").color(AZUL).relieve();
+        static REDONDO: Relaciones<1, 0> = Relaciones::nueva().boton("", en(20, 10, 40, 40), "").color(AZUL).oblongo();
+        // Sobre un fondo gris: una sombra negra sobre negro no se vería.
+        const GRIS: u32 = 0x40_40_40;
+        let pintar = |r: &'static Relaciones<1, 0>, sin_sombra: bool| {
+            let app = Aplicacion { funciones: &[], condiciones: &[], textos: &[], paneles: &[], pantalla: [Q64::de_entero(140), Q64::de_entero(70)] };
+            let mut d = Director::cargar(r, &app, [TensorWidget::nuevo()]).unwrap();
+            if sin_sombra {
+                assert!(d.encender(0, capa::SOMBRA, false));
+            }
+            let mut px = std::vec![GRIS; 140 * 70];
+            // SAFETY: el buffer mide 140 × 70 y vive mientras se usa la vista.
+            let s = unsafe { Surface::new(px.as_mut_ptr(), 140, 70, 140, 16, 8, 0) };
+            dibujar_todos(&s, &Paleta::oscura(), &d, &[]);
+            px
+        };
+        let luz = |v: u32| ((v >> 16) & 0xff) + ((v >> 8) & 0xff) + (v & 0xff);
+        let (plano, relieve, cnc) = (pintar(&PLANO, false), pintar(&RELIEVE, false), pintar(&RELIEVE, true));
+        // Debajo del botón (y = 52): con relieve hay sombra; plano, nada.
+        assert_eq!(plano[52 * 140 + 70], GRIS, "plano: sin sombra debajo");
+        assert!(luz(relieve[52 * 140 + 70]) < luz(GRIS), "relieve: la sombra asoma debajo");
+        // El cuerpo: plano, parejo; con relieve, más claro arriba que abajo.
+        assert_eq!(plano[14 * 140 + 30], plano[46 * 140 + 30]);
+        assert!(luz(relieve[14 * 140 + 30]) > luz(relieve[46 * 140 + 30]), "relieve: más claro arriba");
+        assert_eq!(cnc, plano, "con la capa Sombra apagada, el relieve vuelve a ser plano");
+        // El redondo: el centro pintado; la esquina de su cuadro, no.
+        let redondo = pintar(&REDONDO, false);
+        assert_eq!(redondo[30 * 140 + 40] & 0xFF_FFFF, AZUL, "el centro, azul");
+        assert_eq!(redondo[11 * 140 + 21], GRIS, "la esquina, sin pintar: es redondo");
     }
 
     /// La etiqueta con un texto de la app (versión 18): dice ese texto, igual que una etiqueta

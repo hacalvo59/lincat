@@ -5,8 +5,8 @@
 //! - [`Icono`]: íconos simbólicos monocromo, vectoriales, dibujados con bordes
 //!   suavizados a cualquier tamaño y teñidos con un solo color.
 //!
-//! Estilo plano y sobrio: superficies lisas, esquinas redondeadas, un acento
-//! azul y trazos de grosor uniforme. Todo el dibujo es propio; no usa recursos
+//! Estilo plano y sobrio: superficies lisas, esquinas redondeadas, el acento
+//! naranja de LINCAT (el verde manzana en el tema verde) y trazos de grosor uniforme. Todo el dibujo es propio; no usa recursos
 //! de ningún otro toolkit. Sin alloc, sin floats.
 
 #![no_std]
@@ -16,6 +16,37 @@ use rustgraph_render::{cobertura16, isqrt64, Rgb, Surface};
 // ══════════════════════════════════════════════════════════════════════════════
 // 1. PALETA
 // ══════════════════════════════════════════════════════════════════════════════
+
+/// Colores con nombre, como 0xRRGGBB, para el color propio de un widget
+/// (`.color(VERDE)`). Cualquier otro se escribe con su número: `.color(0x2E7D32)`.
+pub mod color {
+    pub const ROJO: u32 = 0xD3_2F_2F;
+    pub const VERDE: u32 = 0x2E_7D_32;
+    pub const AZUL: u32 = 0x15_65_C0;
+    pub const CELESTE: u32 = 0x02_88_D1;
+    pub const AMARILLO: u32 = 0xF9_A8_25;
+    /// El naranja de LINCAT del tema claro (el oscuro usa 0xF5821E).
+    pub const NARANJA: u32 = 0xE0_6C_00;
+    pub const VIOLETA: u32 = 0x6A_1B_9A;
+    pub const GRIS: u32 = 0x75_75_75;
+    pub const BLANCO: u32 = 0xFF_FF_FF;
+    pub const NEGRO: u32 = 0x00_00_00;
+}
+
+/// El color 0xRRGGBB como [`Rgb`].
+pub const fn rgb_de(c: u32) -> Rgb {
+    Rgb::new((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
+/// La letra que se lee sobre el fondo `c`: casi negra sobre un fondo claro, blanca sobre uno
+/// oscuro.
+pub const fn letra_sobre(c: Rgb) -> Rgb {
+    if (c.r as u32 * 299 + c.g as u32 * 587 + c.b as u32 * 114) / 1000 > 150 {
+        Rgb::new(20, 20, 20)
+    } else {
+        Rgb::new(255, 255, 255)
+    }
+}
 
 /// Mezcla `a` sobre `b` con opacidad `t` (0–255). `const` para armar temas.
 pub const fn mezclar(a: Rgb, b: Rgb, t: u8) -> Rgb {
@@ -170,6 +201,15 @@ impl Paleta {
     }
     /// Riel de sliders / barras de progreso.
     pub const fn riel(&self) -> Rgb { mezclar(self.texto, self.fondo, 38) }
+    /// La misma paleta con otro acento: la que usa un widget con color propio (`.color(c)`).
+    /// Lo que cada widget pinta con el acento (la marca de la casilla, el lleno del
+    /// deslizador, la aguja) sale de ese color; la letra encima, la que se lee sobre él.
+    pub const fn con_acento(mut self, c: Rgb) -> Self {
+        self.acento = c;
+        self.sobre_acento = letra_sobre(c);
+        self
+    }
+
     /// Acento un poco más claro (hover sobre botón sugerido).
     pub const fn acento_hover(&self) -> Rgb { mezclar(Rgb::new(255, 255, 255), self.acento, 26) }
     /// Acento más oscuro (botón sugerido presionado).

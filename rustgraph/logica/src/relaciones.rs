@@ -105,6 +105,11 @@ pub struct Relacion {
     pub luz_que_corre: Option<crate::LuzQueCorre>,
     /// Con forma de píldora (`r.pildora()`): las puntas son medio círculo.
     pub pildora: bool,
+    /// Su color propio, como 0xRRGGBB (`r.poner_color(c)`; desde la versión 28): el que pone
+    /// la app a mano, sin importar lo que hace ni lo que dice. `None`: el del tema.
+    pub color: Option<u32>,
+    /// Con relieve (`r.poner_relieve()`; desde la versión 28): el botón con volumen.
+    pub relieve: bool,
     /// Cómo se porta adentro de un contenedor que reparte (`r.acomodo(Acomodo { … })`): si se
     /// estira, cómo se alinea, su mínimo. Desde la versión 26.
     pub acomodo: Option<Acomodo>,
@@ -313,12 +318,16 @@ pub enum ErrorRelacion {
     NoLlevaSombra,
     /// La sombra pide de más: un color, un corrimiento o un difuminado fuera de lo que entra.
     SombraFuera,
+    /// Un color que no es 0xRRGGBB (pasa de 0xFFFFFF; desde la versión 28).
+    ColorFuera,
     /// La luz propia es del panel y de la grilla (desde la versión 23).
     NoLlevaLuz,
     /// La luz que corre es del botón, del panel y de la etiqueta (desde la versión 24).
     NoCorreLuz,
     /// La forma de píldora es del botón.
     PildoraSinBoton,
+    /// El relieve es del botón (desde la versión 28).
+    RelieveSinBoton,
     /// La luz que corre pide de más: un color, una vuelta, un largo, un grosor o una fuerza
     /// fuera de lo que entra.
     LuzQueCorreFuera,
@@ -358,11 +367,13 @@ impl ErrorRelacion {
             ErrorRelacion::SoloHerramienta => "la ayuda aparte (ayuda) es del botón con ícono (herramienta); en otro widget, el texto es su etiqueta",
             ErrorRelacion::NoSeEsconde => "este widget aparece y se esconde solo (un menú, un diálogo); no lleva ver: sacalo",
             ErrorRelacion::SoloContextual => "los dibujos (con_iconos) y las órdenes que se esconden (ver) son del menú contextual, y el título (titulo_de) del menú contextual, la etiqueta, el medidor, el vúmetro, el indicador, el gráfico o la dona; en otro widget, sacalos",
+            ErrorRelacion::ColorFuera => "el color va como 0xRRGGBB: de 0x000000 a 0xFFFFFF",
             ErrorRelacion::NoLlevaSombra => "el widget de arriba no tiene capa de sombra (la tienen el panel, la ventana, el botón y los que tienen fondo); sacá la sombra o ponela en el panel que lo lleva",
             ErrorRelacion::SombraFuera => "la sombra pide de más: el color va de 0x000000 a 0xFFFFFF, dx y dy de -32 a 32 píxeles y blur hasta 48; achicá el número",
             ErrorRelacion::NoLlevaLuz => "la luz propia es del panel y de la grilla (los que tienen fondo); ponela en el panel que lo lleva",
             ErrorRelacion::LuzFuera => "la luz pide de más: el color va de 0x000000 a 0xFFFFFF y el alcance de 1 a 4096 píxeles",
             ErrorRelacion::NoReparte => "solo un panel o una ventana reparten su espacio entre lo que llevan adentro; poné el reparto debajo de uno de ellos",
+            ErrorRelacion::RelieveSinBoton => "el relieve es del botón; ponelo después de agregar uno",
             ErrorRelacion::PildoraSinBoton => "la forma de píldora es del botón; ponela después de agregar uno",
             ErrorRelacion::NoCorreLuz => "la luz que corre por el borde es del botón, del panel y de la etiqueta; ponela en uno de ellos",
             ErrorRelacion::LuzQueCorreFuera => "la luz que corre pide de más: el color va de 0x000000 a 0xFFFFFF, la fuerza de 1 a 255, la vuelta de 200 a 60000 ms, el largo de 1 a 50 por ciento y el grosor de 1 a 8 píxeles",
@@ -456,7 +467,7 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
             Some(DefWidget { valor: Valor::Fijo { min, max } | Valor::Libre { min, max }, .. }) => (Q64::de_entero(min), Q64::de_entero(max)),
             _ => (Q64::CERO, Q64::CERO),
         };
-        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max, filas: 1, columnas: 1, icono: 0, si: "", activo_si: "", un_clic: false, al: [""; AVISOS_AL], titulo_de: "", iconos: false, ayuda: "", ayuda_de_la_app: false, ver: "", sombra: None, luz: None, valor_de: "", luz_que_corre: None, pildora: false, acomodo: None, reparto: None });
+        self.filas[self.n] = Some(Relacion { widget, etiqueta, lugar, destino, primera: self.n_opciones as u16, opciones: 0, variante: 0, valor: min, min, max, filas: 1, columnas: 1, icono: 0, si: "", activo_si: "", un_clic: false, al: [""; AVISOS_AL], titulo_de: "", iconos: false, ayuda: "", ayuda_de_la_app: false, ver: "", sombra: None, luz: None, valor_de: "", luz_que_corre: None, pildora: false, color: None, relieve: false, acomodo: None, reparto: None });
         self.n += 1;
         Ok((self.n - 1) as u8)
     }
@@ -600,6 +611,39 @@ impl<const R: usize, const O: usize> Relaciones<R, O> {
             return Err(ErrorRelacion::LuzQueCorreFuera);
         }
         fila.luz_que_corre = Some(l);
+        self.filas[self.n - 1] = Some(fila);
+        Ok(())
+    }
+
+    /// Le da un color propio al último widget declarado, como 0xRRGGBB, sin importar lo que
+    /// hace ni lo que dice: `declarar(r.poner_color(0x2E7D32))`. Cada widget lo usa donde va
+    /// su color principal (el botón y el panel, el relleno; la etiqueta, la letra). Se suma a
+    /// la variante. Desde la versión 28.
+    pub const fn poner_color(&mut self, color: u32) -> Result<(), ErrorRelacion> {
+        let mut fila = match self.ultima() {
+            Ok(f) => f,
+            Err(e) => return Err(e),
+        };
+        if color > 0xFF_FFFF {
+            return Err(ErrorRelacion::ColorFuera);
+        }
+        fila.color = Some(color);
+        self.filas[self.n - 1] = Some(fila);
+        Ok(())
+    }
+
+    /// Le da relieve al último botón declarado: sombra abajo, más claro arriba que abajo y un
+    /// filo de luz; hundido al apretarlo (`declarar(r.poner_relieve())`). Se suma a la variante
+    /// y al color propio. Desde la versión 28.
+    pub const fn poner_relieve(&mut self) -> Result<(), ErrorRelacion> {
+        let mut fila = match self.ultima() {
+            Ok(f) => f,
+            Err(e) => return Err(e),
+        };
+        if fila.widget != widget::BOTON {
+            return Err(ErrorRelacion::RelieveSinBoton);
+        }
+        fila.relieve = true;
         self.filas[self.n - 1] = Some(fila);
         Ok(())
     }

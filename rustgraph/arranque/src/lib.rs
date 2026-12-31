@@ -3,7 +3,20 @@
 //! Una app dice dos cosas y nada más:
 //!
 //! - **qué widgets tiene** (sus [`Relaciones`]: etiqueta, lugar y destino de cada uno);
-//! - **qué hace cuando se toca uno** (una función que recibe el nombre del destino).
+//! - **qué hace cuando se toca uno**, solo si hace algo suyo: salir, cerrar, aceptar y cancelar
+//!   ya vienen hechas ([`SALIR`], [`CERRAR`], [`ACEPTAR`], [`CANCELAR`]).
+//!
+//! ```text
+//!  use rustgraph_arranque::*;
+//!
+//!  static VENTANA: Relaciones<2, 0> = Relaciones::nueva()
+//!      .etiqueta("Hola, mundo", en(40, 40, 300, 30))
+//!      .boton("Salir", en(40, 90, 110, 34), SALIR).sugerido();
+//!
+//!  fn principal() -> i32 {
+//!      arrancar(&VENTANA)
+//!  }
+//! ```
 //!
 //! [`arrancar`] hace todo lo demás, en este orden:
 //!
@@ -32,6 +45,7 @@ mod tests;
 
 pub use puerta::App;
 pub use puerta::Puerta;
+pub use puerta::MAX_FUNCIONES;
 pub use puerta::MAX_GRAFICOS;
 pub use puerta::PUNTOS_GRAFICO;
 pub use puerta::Seguir;
@@ -44,11 +58,15 @@ pub use valores::MAX_VALORES;
 pub use bus::Evento;
 pub use motor::q64::Q64;
 pub use motor::Point2D;
+pub use rustgraph_aspecto::color::*;
 pub use rustgraph_aspecto::Paleta;
 pub use rustgraph_catalogo::icono;
 pub use rustgraph_catalogo::variante;
 pub use rustgraph_catalogo::widget;
+pub use rustgraph_catalogo::accion;
 pub use rustgraph_logica::declarar;
+pub use rustgraph_logica::desde;
+pub use rustgraph_logica::en;
 pub use rustgraph_logica::{Acomodo, Alinear, Direccion, Reparto};
 pub use rustgraph_logica::Esquina;
 pub use rustgraph_logica::Luz;
@@ -75,6 +93,15 @@ pub const fn q(pixeles: i64) -> Q64 {
     Q64::de_entero(pixeles)
 }
 
+/// La acción salir: un widget con este destino termina el programa. La app no la escribe.
+pub const SALIR: &str = rustgraph_catalogo::nombre_de_accion(accion::SALIR);
+/// La acción cerrar: cierra la ventana (en una app de una sola ventana, termina el programa).
+pub const CERRAR: &str = rustgraph_catalogo::nombre_de_accion(accion::CERRAR);
+/// La acción aceptar: termina con [`salida::BIEN`].
+pub const ACEPTAR: &str = rustgraph_catalogo::nombre_de_accion(accion::ACEPTAR);
+/// La acción cancelar: termina con [`salida::CANCELADO`], para que el que la llamó lo sepa.
+pub const CANCELAR: &str = rustgraph_catalogo::nombre_de_accion(accion::CANCELAR);
+
 /// Lo que devuelve [`arrancar`] cuando termina: el código de salida del programa.
 pub mod salida {
     /// Terminó bien: la app pidió salir (o se apretó Esc).
@@ -89,23 +116,36 @@ pub mod salida {
     pub const SIN_MEMORIA: i32 = 4;
     /// Los widgets no cargaron (el mensaje dice qué falta).
     pub const NO_CARGO: i32 = 5;
+    /// Terminó bien, con la acción cancelar.
+    pub const CANCELADO: i32 = 6;
 }
 
 /// Espera cuando no hay nada que dibujar: 1 ms (no se nota y no gasta el procesador).
 #[cfg(not(test))]
 const REPOSO_NS: u64 = 1_000_000;
 
-/// Arranca la app más simple y no vuelve hasta que termina.
+/// Arranca la app más simple, la que no tiene funciones propias: sus widgets solo llevan a las
+/// acciones ([`SALIR`], [`CERRAR`], [`ACEPTAR`], [`CANCELAR`]). No vuelve hasta que termina.
+///
+/// Devuelve el código de salida (ver [`salida`]). Esc termina si ningún widget lo usa. Si la
+/// app hace algo suyo al tocar, [`arrancar_con`].
+#[cfg(not(test))]
+pub fn arrancar<const R: usize, const O: usize>(relaciones: &'static Relaciones<R, O>) -> i32 {
+    arrancar_app(relaciones, &mut puerta::Sola)
+}
+
+/// Arranca una app con funciones propias y no vuelve hasta que termina.
 ///
 /// - `relaciones`: los widgets de la app.
-/// - `funciones`: los nombres de los destinos, los mismos que usan las relaciones.
+/// - `funciones`: los nombres de sus destinos, los mismos que usan las relaciones (las acciones
+///   no van: ya las conoce RustGraph).
 /// - `al_tocar`: lo que hace la app cuando se toca un widget. Recibe el nombre del destino y
 ///   dice si sigue ([`Seguir::Si`]) o termina ([`Seguir::Salir`]).
 ///
-/// Devuelve el código de salida (ver [`salida`]). Esc termina si ningún widget lo usa. Para
-/// una app con textos que cambian o con reloj, [`arrancar_app`].
+/// Devuelve el código de salida (ver [`salida`]). Para una app con textos que cambian o con
+/// reloj, [`arrancar_app`].
 #[cfg(not(test))]
-pub fn arrancar<const R: usize, const O: usize>(
+pub fn arrancar_con<const R: usize, const O: usize>(
     relaciones: &'static Relaciones<R, O>,
     funciones: &'static [&'static str],
     al_tocar: impl FnMut(&'static str) -> Seguir,
@@ -245,7 +285,7 @@ fn en_x11<const R: usize, const O: usize>(relaciones: &'static Relaciones<R, O>,
         }
         while let Some(evento) = ventana.leer_evento() {
             if puerta.evento(&evento, app) == Seguir::Salir {
-                return salida::BIEN;
+                return puerta.codigo_de_salida();
             }
         }
         if ventana.pidio_cerrar() {
@@ -337,7 +377,7 @@ fn en_pantalla<const R: usize, const O: usize>(relaciones: &'static Relaciones<R
             entrada.fijar_posicion(puerta.puntero());
             while let Some(evento) = entrada.leer_evento() {
                 if puerta.evento(&evento, app) == Seguir::Salir {
-                    return salida::BIEN;
+                    return puerta.codigo_de_salida();
                 }
             }
         }
@@ -422,7 +462,7 @@ fn en_ventana<const R: usize, const O: usize>(relaciones: &'static Relaciones<R,
             let pedido = match reparto {
                 marco::Pedido::App(e) => {
                     if puerta.evento(&e, app) == Seguir::Salir {
-                        return salida::BIEN;
+                        return puerta.codigo_de_salida();
                     }
                     Ok(())
                 }

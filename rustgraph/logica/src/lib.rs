@@ -22,6 +22,7 @@ pub mod acomodo;
 pub mod arbol;
 pub mod campo;
 pub mod dialogo;
+pub mod encadenar;
 pub mod divisor;
 pub mod globo;
 pub mod vista;
@@ -41,6 +42,7 @@ pub mod widgets;
 
 pub use acomodo::{Acomodo, Alinear, Direccion, Reparto};
 pub use director::{bytes_memoria, Aplicacion, Director, ErrorCarga, Renglon, Salida, TipoError, LARGO_MENSAJE};
+pub use encadenar::{desde, en};
 pub use entrada::{Entrada, Suceso};
 pub use funciones::{funcion, Funcion};
 pub use luz::{Esquina, Luz, LuzQueCorre, MAX_GROSOR_LUZ, VUELTA_MAX_MS, VUELTA_MIN_MS};

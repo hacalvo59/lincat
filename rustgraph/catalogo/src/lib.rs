@@ -24,7 +24,7 @@
 
 /// La versión de todos los catálogos juntos. Sube cuando se agrega un número; nunca se cambia
 /// lo que un número ya significa.
-pub const VERSION: u16 = 27;
+pub const VERSION: u16 = 28;
 
 /// Los catálogos.
 pub mod cat {
@@ -40,10 +40,13 @@ pub mod cat {
     pub const AVISOS: u8 = 4;
     /// Los íconos que se dibujan (el de un botón de herramientas…; desde la versión 6).
     pub const ICONOS: u8 = 5;
+    /// Lo que hace la ventana sin que la app escriba nada: salir, cerrar, aceptar, cancelar
+    /// (desde la versión 28).
+    pub const ACCIONES: u8 = 6;
 }
 
 /// Cantidad de catálogos.
-pub const N_CATALOGOS: u8 = 6;
+pub const N_CATALOGOS: u8 = 7;
 
 /// Una clave: catálogo (byte alto) y número (byte bajo).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -625,6 +628,37 @@ pub const ICONOS: [Entrada; 31] = [
     entrada(icono::ENCENDER, "encender"),
 ];
 
+/// Las acciones: lo que hace la ventana cuando se toca un widget que lleva a una de ellas, sin
+/// que la app escriba nada (desde la versión 28). El nombre es el destino del widget: un botón
+/// con destino «salir» termina el programa. Si la app tiene una función con el mismo nombre,
+/// corre la de la app. El 0 es «ninguna».
+pub mod accion {
+    /// Termina el programa (código 0).
+    pub const SALIR: u8 = 1;
+    /// Cierra la ventana: en una app de una sola ventana, termina el programa (código 0).
+    pub const CERRAR: u8 = 2;
+    /// Acepta y termina (código 0): el que la llamó sabe que se aceptó.
+    pub const ACEPTAR: u8 = 3;
+    /// Cancela y termina con su propio código: el que la llamó sabe que se canceló.
+    pub const CANCELAR: u8 = 4;
+}
+
+pub const ACCIONES: [Entrada; 4] = [
+    entrada(accion::SALIR, "salir"),
+    entrada(accion::CERRAR, "cerrar"),
+    entrada(accion::ACEPTAR, "aceptar"),
+    entrada(accion::CANCELAR, "cancelar"),
+];
+
+/// El nombre de una acción (su destino), o `""` si no existe. Para declararla con su número:
+/// `nombre_de_accion(accion::SALIR)` es «salir».
+pub const fn nombre_de_accion(numero: u8) -> &'static str {
+    match nombre(Clave::nueva(cat::ACCIONES, numero)) {
+        Some(n) => n,
+        None => "",
+    }
+}
+
 /// Las variantes de un widget: qué aspecto toma con el mismo código (la casilla `VARIANTE` de
 /// su capa Contenido). El número es el lugar en esta lista; desde la versión 2.
 pub mod variante {
@@ -680,8 +714,13 @@ pub mod variante {
     /// El panel sin dibujo: no pinta fondo, sombra ni borde; solo agrupa y reparte lo que lleva
     /// adentro (el que llena la ventana y arma las filas y columnas; desde la versión 26).
     pub const VACIO: u8 = 17;
+    /// El relieve: el botón con volumen (sombra abajo, más claro arriba que abajo y un filo de
+    /// luz); hundido al apretarlo. Va en la capa Sombra del botón, así se suma a la variante del
+    /// Contenido y al color propio (`.relieve()`); con la capa Sombra apagada
+    /// vuelve a ser plano. Desde la versión 28.
+    pub const RELIEVE: u8 = 18;
     /// Cuántas hay.
-    pub const N: u8 = 18;
+    pub const N: u8 = 19;
 }
 
 /// Los nodos de lógica: qué funciones corren y en qué orden (en `rustgraph-logica`, `nodos`).
@@ -783,6 +822,7 @@ const fn filas(catalogo: u8) -> Option<&'static [Entrada]> {
         cat::CAPAS => Some(&CAPAS),
         cat::AVISOS => Some(&AVISOS),
         cat::ICONOS => Some(&ICONOS),
+        cat::ACCIONES => Some(&ACCIONES),
         _ => None,
     }
 }
@@ -822,7 +862,7 @@ mod tests {
 
     #[test]
     fn los_catalogos_son_distintos_y_estan_todos() {
-        let c = [cat::WIDGETS, cat::FUNCIONES, cat::LOGICA, cat::CAPAS, cat::AVISOS, cat::ICONOS];
+        let c = [cat::WIDGETS, cat::FUNCIONES, cat::LOGICA, cat::CAPAS, cat::AVISOS, cat::ICONOS, cat::ACCIONES];
         assert_eq!(c.len(), N_CATALOGOS as usize);
         for (i, a) in c.iter().enumerate() {
             assert_eq!(*a as usize, i, "los catálogos van seguidos desde 0");
@@ -876,6 +916,9 @@ mod tests {
         assert!(!existe(Clave::nueva(cat::WIDGETS, 0)), "los widgets empiezan en 1: el 0 es «ninguno»");
         assert!(!existe(Clave::nueva(cat::LOGICA, 0)), "los nodos empiezan en 1: el 0 es «ninguno»");
         assert!(!existe(Clave::nueva(cat::FUNCIONES, 0)), "las funciones empiezan en 1: el 0 es «ninguna»");
+        assert!(!existe(Clave::nueva(cat::ACCIONES, 0)), "las acciones empiezan en 1: el 0 es «ninguna»");
+        assert_eq!(nombre_de_accion(0), "");
+        assert_eq!(nombre_de_accion(accion::SALIR), "salir");
         assert_eq!(buscar(cat::CAPAS, "Sombrero"), None);
         assert_eq!(buscar(cat::CAPAS, "Sombra"), Some(Clave::nueva(cat::CAPAS, capa::SOMBRA)));
     }

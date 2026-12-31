@@ -34,6 +34,8 @@ use rustgraph_logica::TipoError;
 use rustgraph_render::Rgb;
 use rustgraph_render::Surface;
 use rustgraph_catalogo::widget;
+use rustgraph_catalogo::accion;
+use rustgraph_catalogo::ACCIONES;
 use rustgraph_teclado::codigo;
 use rustgraph_teclado::Distribucion;
 use rustgraph_teclado::Teclado;
@@ -51,6 +53,8 @@ pub const PUNTOS_GRAFICO: usize = 240;
 pub const MAX_GRAFICOS: usize = 8;
 /// Ningún gráfico.
 const SIN_GRAFICO: u8 = u8::MAX;
+/// Cuántas funciones puede tener una app (las acciones de la librería van aparte).
+pub const MAX_FUNCIONES: usize = 252;
 
 /// Lo que responde la app después de tocar un widget.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -62,8 +66,12 @@ pub enum Seguir {
 }
 
 /// Lo que una app le cuenta a RustGraph. Solo `funciones` y `al_tocar` son obligatorias.
+///
+/// Las acciones del catálogo (`salir`, `cerrar`, `aceptar`, `cancelar`) no hace falta
+/// nombrarlas: un widget que lleva a una de ellas la corre solo. Si la app tiene una función
+/// con el mismo nombre, corre la de la app.
 pub trait App {
-    /// Los nombres de las funciones de la app: los destinos de los widgets.
+    /// Los nombres de las funciones de la app: los destinos de los widgets (sin las acciones).
     fn funciones(&self) -> &'static [&'static str];
 
     /// Se tocó un widget: `funcion` es el nombre de su destino. La app puede cambiar sus
@@ -95,6 +103,19 @@ pub trait App {
     fn al_pasar(&mut self, _ns: u64, _textos: &mut Textos, _valores: &mut Valores) {}
 }
 
+/// La app sin funciones propias: sus widgets solo llevan a las acciones del catálogo.
+pub(crate) struct Sola;
+
+impl App for Sola {
+    fn funciones(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn al_tocar(&mut self, _funcion: &'static str, _textos: &mut Textos, _valores: &mut Valores) -> Seguir {
+        Seguir::Si
+    }
+}
+
 /// La app más simple: una lista de funciones y qué hacer al tocar.
 pub(crate) struct Simple<F> {
     pub funciones: &'static [&'static str],
@@ -115,8 +136,11 @@ impl<F: FnMut(&'static str) -> Seguir> App for Simple<F> {
 pub struct Puerta<'a, const R: usize, const O: usize> {
     /// Quien maneja los widgets: los carga, les pasa cada evento y dice qué se tocó.
     director: Director<'a, &'a mut [TensorWidget], R, O>,
-    /// Los nombres de los destinos; el número de cada uno es su lugar en la lista.
+    /// Los nombres de los destinos de la app; el número de cada uno es su lugar en la lista.
+    /// Después de los de la app vienen las acciones del catálogo, en su orden.
     funciones: &'static [&'static str],
+    /// Se terminó con la acción cancelar.
+    cancelada: bool,
     /// Los textos que cambian, con su valor de ahora.
     textos: Textos,
     /// Los números que cambian, con su valor de ahora.
@@ -190,8 +214,19 @@ impl<'a, const R: usize, const O: usize> Puerta<'a, R, O> {
                 graficos += 1;
             }
         }
+        // Los destinos: primero los de la app, después las acciones (así una función de la app
+        // con el nombre de una acción la reemplaza).
+        let propias = app.funciones();
+        if propias.len() > MAX_FUNCIONES {
+            return Err(demasiados(TipoError::DemasiadasFunciones, propias.len(), MAX_FUNCIONES));
+        }
+        let mut destinos = [""; MAX_FUNCIONES + ACCIONES.len()];
+        destinos[..propias.len()].copy_from_slice(propias);
+        for (k, a) in ACCIONES.iter().enumerate() {
+            destinos[propias.len() + k] = a.nombre;
+        }
         let datos = Aplicacion {
-            funciones: app.funciones(),
+            funciones: &destinos[..propias.len() + ACCIONES.len()],
             condiciones: &[],
             textos: app.textos(),
             paneles: &[],
@@ -200,7 +235,8 @@ impl<'a, const R: usize, const O: usize> Puerta<'a, R, O> {
         let director = Director::cargar(relaciones, &datos, tensores)?;
         Ok(Puerta {
             director,
-            funciones: app.funciones(),
+            funciones: propias,
+            cancelada: false,
             textos,
             valores,
             valor_de,
@@ -352,7 +388,11 @@ impl<'a, const R: usize, const O: usize> Puerta<'a, R, O> {
         let mut seguir = Seguir::Si;
         for &numero in respuesta.funciones() {
             let Some(&nombre) = self.funciones.get(numero as usize) else {
-                continue;
+                // Una acción del catálogo: todas terminan; cancelar, con su propio código.
+                let Some(a) = ACCIONES.get(numero as usize - self.funciones.len()) else { continue };
+                self.cancelada = a.numero == accion::CANCELAR;
+                seguir = Seguir::Salir;
+                break;
             };
             if app.al_tocar(nombre, &mut self.textos, &mut self.valores) == Seguir::Salir {
                 seguir = Seguir::Salir;
@@ -371,6 +411,12 @@ impl<'a, const R: usize, const O: usize> Puerta<'a, R, O> {
             return Seguir::Salir;
         }
         Seguir::Si
+    }
+
+    /// El código con que termina el programa después de [`Seguir::Salir`]: el de cancelado si
+    /// se tocó un widget que lleva a la acción cancelar; si no, el de bien.
+    pub fn codigo_de_salida(&self) -> i32 {
+        if self.cancelada { crate::salida::CANCELADO } else { crate::salida::BIEN }
     }
 
     /// Pasa el tiempo: `ns` nanosegundos desde que arrancó. Si la app cambió un texto o un
