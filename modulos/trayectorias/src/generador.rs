@@ -609,7 +609,8 @@ impl<F: FnMut(&[u8])> Escritor<F> {
         self.avance = None;
     }
 
-    pub(crate) fn avance(&mut self, f: Q64) -> &mut Self {
+    /// El avance (F), solo si cambió desde el último escrito.
+    pub fn avance(&mut self, f: Q64) -> &mut Self {
         if self.avance != Some(f) {
             self.avance = Some(f);
             self.palabra('F', f);

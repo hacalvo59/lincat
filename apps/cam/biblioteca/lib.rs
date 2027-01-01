@@ -30,9 +30,10 @@ pub use taller::{biblioteca, herramienta, maquina, maquinas, material, perfil};
 pub use trayectorias::{agujeros, generador, sierra};
 pub use trayectorias::relieve as generador_relieve;
 pub use trayectorias::en_v as generador_en_v;
-use trayectorias::perforado;
 
 pub mod capas;
+pub mod pasos;
+pub mod perforado;
 pub mod proceso;
 pub mod sujecion;
 pub mod torno;

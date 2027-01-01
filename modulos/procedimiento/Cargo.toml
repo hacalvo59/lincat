@@ -1,0 +1,11 @@
+[package]
+name = "procedimiento"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Un solo procedimiento: lugares (el tensor), tablas chicas con la respuesta en el cruce, un
+# recorrido que lleva algo y un texto W que dice dónde mirar. No sabe de nada más: ni de
+# geometría, ni de máquinas, ni de otro módulo.
+
+[dependencies]

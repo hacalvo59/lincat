@@ -62,6 +62,7 @@ dependencies = [
  "funcion-mat",
  "maquinado",
  "motor",
+ "procedimiento",
  "relieve",
  "rustgraph-png",
  "rustgraph-render",
@@ -258,6 +259,10 @@ dependencies = [
 
 [[package]]
 name = "motor"
+version = "0.1.0"
+
+[[package]]
+name = "procedimiento"
 version = "0.1.0"
 
 [[package]]
