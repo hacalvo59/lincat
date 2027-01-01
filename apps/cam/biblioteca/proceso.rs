@@ -34,7 +34,8 @@
 use crate::biblioteca::{leer_decimal, Biblioteca};
 use crate::material::{Enfriado, GrupoMaterial};
 use crate::contorno::{Contorno, Elemento, Figura};
-use crate::generador::{cortar, escritor, validar, ErrorGenerar, Lado, ParametrosCorte, Sentido};
+use crate::vuelta::cortar;
+use crate::generador::{escritor, validar, ErrorGenerar, Lado, ParametrosCorte, Sentido};
 use crate::herramienta::{CorteLateral, Herramienta, TipoHerramienta};
 use crate::lista::ListaFija;
 use crate::nombre::Nombre;
