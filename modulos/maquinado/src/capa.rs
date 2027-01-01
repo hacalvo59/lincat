@@ -3,7 +3,7 @@
 //! herramientas: solo rechaza lo que no puede ser. La forma del camino es la del sketch; los bits
 //! deciden dónde cortar. Todo en puntos de la cara (el tamaño del punto lo pone quien llama).
 
-use crate::figura::{self, Tramo, MAX_TRAMOS};
+use crate::figura::{self, Tramo, MAX_TRAMOS, NADA};
 use crate::{Hoja, niveles, palabras};
 use motor::q64::Q64;
 
@@ -191,6 +191,9 @@ pub enum Paso {
     /// Tallado: la punta va derecho hasta (x, y) a `z_um` micras de hondo. `fila_nueva`: levanta y
     /// entra ahí (empieza otra fila).
     Tallar { x: usize, y: usize, z_um: usize, fila_nueva: bool },
+    /// La vuelta que sigue entra por este punto (puntos del centro de la herramienta, exacto) y no
+    /// por el de dos radios, que no deja lugar a la fresa (vaciado).
+    Entrada { x: Q64, y: Q64 },
     /// Hacia dónde se inclina la herramienta (5 ejes), en grados: `a` cuánto, `c` hacia dónde se va
     /// el mango (0 = +x, 90 = +y). El control resuelve sus ejes; la punta sigue en X Y Z.
     Orientar { a: i32, c: i32 },
@@ -327,14 +330,37 @@ impl Hoja<'_> {
     }
 }
 
+/// El disco que achica la figura para el centro de la fresa de radio `r`, como radio al cuadrado: el
+/// radio más √2 puntos. El rincón de la figura cae en un punto encendido (el dibujo marca lo de
+/// adentro y el borde) y el primer punto apagado puede estar en diagonal, a √2: con un punto solo,
+/// la fila se metía hasta (√2 − 1) punto en la pared. En enteros, el mayor r2 ≤ (r + √2)² =
+/// r² + 2 + 2√2·r, con 2√2·r = √(8r²) tomado por abajo.
+pub fn disco_justo(r: usize) -> usize {
+    let (n, mut raiz, mut bit) = (8 * r * r, 0usize, 1usize << (usize::BITS - 2));
+    while bit > n {
+        bit >>= 2;
+    }
+    let mut resto = n;
+    while bit != 0 {
+        if resto >= raiz + bit {
+            resto -= raiz + bit;
+            raiz = (raiz >> 1) + bit;
+        } else {
+            raiz >>= 1;
+        }
+        bit >>= 2;
+    }
+    r * r + 2 + raiz
+}
+
 /// El vaciado de la hoja `figura` (lo que hay que sacar) con la plana de radio `r` y paso `paso`:
-/// el centro es la figura achicada un punto más que el radio (prudente: la vuelta del sketch limpia
-/// esa franja); cada pedazo del centro (una semilla ensanchada hasta que no crece) da sus filas,
+/// el centro es la figura achicada por el radio más √2 puntos ([`disco_justo`]; la vuelta del
+/// sketch limpia esa franja); cada pedazo del centro (una semilla ensanchada hasta que no crece) da sus filas,
 /// repartidas parejo y del medio hacia afuera, en tramos. Hojas de trabajo: las cinco de la mesa.
 pub fn vaciar(figura: &Hoja, r: usize, paso: usize, mesa: &mut Mesa, mut paso_maquina: impl FnMut(Paso)) {
     let [centro, pedazo, franja, parte, junto] = &mut mesa.h;
     centro.copiar(figura);
-    centro.disco(r + 1, false, franja, parte, junto);
+    centro.disco_cuadrado(disco_justo(r), false, franja, parte, junto);
     let pf = palabras(centro.ancho);
     while let Some((x, y)) = centro.primero() {
         centro.pedazo_desde(x, y, pedazo);
@@ -397,6 +423,47 @@ fn filas(parte: &Hoja, paso: usize, ultimo: &mut Option<(usize, usize)>, paso_ma
 }
 
 impl Capa<'_> {
+    /// Cuánto lugar hay alrededor de `p` (puntos): la distancia exacta a la pared más cercana de
+    /// todas las figuras de la capa.
+    fn lugar(&self, p: (Q64, Q64)) -> Q64 {
+        let mut menor = Q64::MAX;
+        for &(f, _) in self.figuras.iter().flatten() {
+            let mut buf = [NADA; 4];
+            for &t in f.tramos(self.tramos, &mut buf) {
+                menor = menor.min(figura::dist2(figura::cercano(t, p), p));
+            }
+        }
+        menor.raiz()
+    }
+
+    /// Por dónde entra la vuelta de una figura del vaciado. La de siempre es el punto a dos radios por
+    /// la normal del arranque; si ahí la fresa no cabe (otra pared a menos de un radio: al bajar la
+    /// mordía), el punto de esa normal, entre uno y dos radios, con más lugar, si la fresa cabe (de a
+    /// 1/16 de punto). `None`: la de siempre (cabe, o no hay otra mejor).
+    fn entrada(&self, f: Figura, signo: Signo, r: usize) -> Option<(Q64, Q64)> {
+        if matches!(f, Figura::Linea { .. }) {
+            return None;
+        }
+        let (mut buf, mut ruta) = ([NADA; 4], [NADA; MAX_TRAMOS + 1]);
+        let rc = figura::recorrido(f.tramos(self.tramos, &mut buf), signo == Signo::Come, &mut ruta)?;
+        let (a, dir) = (rc.arranque, rc.direccion);
+        let largo = (dir.0.mul(dir.0) + dir.1.mul(dir.1)).raiz();
+        let en = |d: Q64| (a.0 - dir.1.mul(d) / largo, a.1 + dir.0.mul(d) / largo);
+        let radio = Q64::de_entero(r as i64);
+        if self.lugar(en(radio * Q64::de_entero(2))) >= radio {
+            return None;
+        }
+        let mut mejor: Option<((Q64, Q64), Q64)> = None;
+        for k in (16 * r as i64..=32 * r as i64).rev() {
+            let p = en(Q64::de_fraccion(k, 16));
+            let l = self.lugar(p);
+            if l >= radio && mejor.is_none_or(|(_, m)| l > m) {
+                mejor = Some((p, l));
+            }
+        }
+        mejor.map(|(p, _)| p)
+    }
+
     /// Hace la capa con su herramienta (ya revisada): entrega los pasos para la máquina de a uno.
     /// `figura` es una hoja del tamaño de la cara (se usa para el vaciado).
     pub fn hacer(&self, h: &Herramienta, figura: &mut Hoja, mesa: &mut Mesa, paso: usize, mut paso_maquina: impl FnMut(Paso)) {
@@ -411,8 +478,12 @@ impl Capa<'_> {
                     dibujar(&mut mesa.h[0], f, self.tramos);
                     if signo == Signo::Come { figura.o(&mesa.h[0]) } else { figura.y_no(&mesa.h[0]) }
                 }
-                vaciar(figura, h.diametro / 2, paso, mesa, &mut paso_maquina);
+                let r = h.diametro / 2;
+                vaciar(figura, r, paso, mesa, &mut paso_maquina);
                 for &(f, signo) in self.figuras.iter().flatten() {
+                    if let Some((x, y)) = self.entrada(f, signo, r) {
+                        paso_maquina(Paso::Entrada { x, y });
+                    }
                     paso_maquina(Paso::Vuelta(f, signo));
                 }
             }

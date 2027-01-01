@@ -260,3 +260,5 @@ impl<const N: usize> Tensor<'_, N> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod no_muerde;

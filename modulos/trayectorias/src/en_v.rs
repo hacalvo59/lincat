@@ -142,6 +142,8 @@ pub fn tallar_v<F: FnMut(&[u8])>(elementos: &[Elemento], contornos: &[Contorno],
         nivel = nivel + paso;
     }
     t.caminos = lm.recorrer_medio(&prof, &mut mov).map_err(|_| ErrorGenerar::Parametro("el tallado en V no pudo recorrer la línea del medio"))?;
+    // Las cumbres que la línea del medio no tocó (el centro de un redondo).
+    t.caminos += lm.recorrer_cumbres(&prof, &mut mov).map_err(|_| ErrorGenerar::Parametro("el tallado en V no pudo tallar las cumbres"))?;
     w.texto("G0").palabra('Z', p.z_seguro).fin();
     Ok(t)
 }
@@ -318,6 +320,42 @@ mod tests {
             assert!(-z <= d + 0.002, "se pasa en ({x}, {y}): {z} con {d}");
         }
         assert!(xs.iter().chain(&ys).all(|&v| (0.0..=20.0).contains(&v)));
+    }
+
+    /// El centro de un redondo con fondo plano. Su línea del medio puede no estar (la regla del medio
+    /// no marca el centro de un círculo en toda rejilla) o ser un camino de menos de tres celdas, que
+    /// no se escribe: antes, en el medio quedaba un pico (con un círculo de 6, fresa de 90° y tope 5,
+    /// la única vuelta del fondo va a 1 mm del centro y el pico medía 1 mm, más que la loma entre
+    /// vueltas). Ahora la fresa baja en la cumbre de la distancia y entre ella y las vueltas queda la
+    /// loma de siempre: a lo sumo medio paso lateral (0,6) más una celda, por la pendiente (1). Tres
+    /// círculos en rejillas donde el centro no tiene línea del medio, la tiene de dos celdas (no se
+    /// escribe) y de tres (se escribe: no hace falta la cumbre), y el primero con un rectángulo al
+    /// lado.
+    #[test]
+    fn el_centro_de_un_redondo_se_talla() {
+        // El último, con un rectángulo al lado (cambia la rejilla): el centro es un camino de dos
+        // celdas que no se escribe, y la cumbre está junto a él.
+        let rect = || vec![linea((2, 2), (12, 2)), linea((12, 2), (12, 7)), linea((12, 7), (2, 7)), linea((2, 7), (2, 2))];
+        for (cx, cy, rr, celdas, cumbre, con_rect) in [(22, 12, 6, 1usize << 17, 1, false), (21, 13, 7, 1 << 16, 1, false), (20, 20, 5, 1 << 17, 0, false), (22, 12, 6, 1 << 17, 1, true)] {
+            let mut e = if con_rect { rect() } else { vec![] };
+            e.push(circulo((cx, cy), rr));
+            let (r, s) = generar(&mut e, celdas, Q64::de_entero(5), Q64::UNO);
+            let t = r.unwrap();
+            let caja = (cx as f64 - rr as f64, cy as f64 - rr as f64, cx as f64 + rr as f64, cy as f64 + rr as f64);
+            let (hondo, nx, _) = conos(&s, 1.0, caja, 0.02);
+            let mut falta = 0f64;
+            for (k, &h) in hondo.iter().enumerate() {
+                let (x, y) = (caja.0 + (k % nx) as f64 * 0.02, caja.1 + (k / nx) as f64 * 0.02);
+                // El fondo plano: a 5 o más del borde.
+                if (x - cx as f64).hypot(y - cy as f64) <= rr as f64 - 5.0 {
+                    falta = falta.max(5.0 - h);
+                }
+            }
+            let cual = std::format!("el círculo de {rr} en ({cx}, {cy}) con {celdas} celdas{}", if con_rect { " y el rectángulo" } else { "" });
+            assert!(falta <= 0.6 + 0.07, "{cual}: en el fondo plano queda {falta} mm sin tallar");
+            assert!(valores(&s, 'Z').iter().all(|&z| z >= -5.0 - 1e-9), "{cual}: nada debajo del tope");
+            assert!(t.caminos >= cumbre, "{cual}: {} caminos", t.caminos);
+        }
     }
 
     #[test]

@@ -47,6 +47,10 @@ const BORRAR: u8 = 4;
 const CRUCE_H: u8 = 8;
 /// … y hacia (i, j + 1).
 const CRUCE_V: u8 = 16;
+/// La celda quedó en un camino que se escribió (la fresa pasó por ella).
+const CORTADO: u8 = 32;
+/// Una cumbre de la distancia con algo cortado a estas celdas o menos ya quedó tallada.
+const CERCA_CUMBRE: isize = 2;
 
 /// La memoria de una rejilla de `nx` × `ny`: la distancia (i64), la celda de afuera más cercana
 /// (u32), las marcas (u8) y el trabajo de una fila o columna (i64).
@@ -313,7 +317,7 @@ impl<'a> LineaMedia<'a> {
         }
         let r = self.rejilla;
         for m in self.marca.iter_mut() {
-            *m &= !VISTA;
+            *m &= !(VISTA | CORTADO);
         }
         let mut caminos = 0;
         loop {
@@ -353,7 +357,7 @@ impl<'a> LineaMedia<'a> {
         let mut dir: Option<usize> = None;
         let mut vuelta = None;
         loop {
-            self.marca[cj as usize * r.nx + ci as usize] |= VISTA;
+            self.marca[cj as usize * r.nx + ci as usize] |= VISTA | CORTADO;
             e.punto(centro(ci, cj), exacta(centro(ci, cj)), &exacta, mov);
             // Primero las de lado (en una escalera, la diagonal saltearía la celda del rincón y
             // quedaría suelta); entre ellas, la que menos gira.
@@ -383,8 +387,64 @@ impl<'a> LineaMedia<'a> {
                 }
             }
         }
-        e.terminar(mov)
+        // Un camino corto no se escribe: sus celdas (a lo sumo dos, la primera y la última) no quedan
+        // cortadas.
+        let hecho = e.terminar(mov);
+        if !hecho {
+            for (a, b) in [(i, j), (ci, cj)] {
+                self.marca[b as usize * r.nx + a as usize] &= !CORTADO;
+            }
+        }
+        hecho
     }
+
+    /// Las cumbres de la distancia que la línea del medio no tocó: el centro de una figura redonda
+    /// (la regla del medio puede no marcarlo, o dejarlo en un camino de menos de tres celdas que no
+    /// se escribe). Sin esto, en el fondo plano quedaba un pico en el medio, más alto que la loma
+    /// entre vueltas, y una figura chica en V pura podía quedar sin tallar. Una cumbre es una celda
+    /// de adentro sin ninguna más lejos del borde ni nada cortado a [`CERCA_CUMBRE`] celdas: la fresa
+    /// baja ahí a su profundidad y sube, y la celda queda cortada (en un empate, la primera en el
+    /// orden de las filas; las otras ya la tienen cerca). Se llama después de [`LineaMedia::recorrer_medio`]. Devuelve cuántas.
+    pub fn recorrer_cumbres<D: Fn(Punto2, Q64) -> Q64>(&mut self, prof: &Profundidad<D>, mut mov: impl FnMut(Mov)) -> Result<u32, ErrorRelieve> {
+        if !self.medida {
+            return Err(ErrorRelieve::Forma);
+        }
+        let r = self.rejilla;
+        let (nx, ny) = (r.nx as isize, r.ny as isize);
+        let mut cumbres = 0;
+        for k in 0..r.celdas() {
+            let d = self.dist[k];
+            if d <= 0 {
+                continue;
+            }
+            let (i, j) = ((k % r.nx) as isize, (k / r.nx) as isize);
+            let mut es = true;
+            'mira: for dj in -CERCA_CUMBRE..=CERCA_CUMBRE {
+                for di in -CERCA_CUMBRE..=CERCA_CUMBRE {
+                    let (a, b) = (i + di, j + dj);
+                    if a < 0 || b < 0 || a >= nx || b >= ny {
+                        continue;
+                    }
+                    let m = b as usize * r.nx + a as usize;
+                    if self.marca[m] & CORTADO != 0 || self.dist[m] > d {
+                        es = false;
+                        break 'mira;
+                    }
+                }
+            }
+            if es {
+                let p = r.centro(i as usize, j as usize);
+                let z = prof.alto((prof.distancia)(p, cota(&r, self.dist, p)));
+                mov(Mov::Ir(p));
+                mov(Mov::Bajar(z));
+                mov(Mov::Retirar);
+                self.marca[k] |= CORTADO;
+                cumbres += 1;
+            }
+        }
+        Ok(cumbres)
+    }
+
 
     /// Da vueltas a la distancia `nivel` (mm) del borde, a la altura de `prof` (con el tope
     /// es el fondo plano). Devuelve cuántas vueltas hubo. Las celdas del borde de la rejilla
@@ -712,6 +772,39 @@ mod tests {
             // Pocos caminos (el medio y sus cuatro ramas) y pocos puntos (los de la recta no).
             assert!(c.len() <= 6, "{} caminos", c.len());
             assert!(c.iter().map(|v| v.len()).sum::<usize>() < 60, "demasiados puntos");
+        });
+    }
+
+    /// Un redondo chico con el centro justo en la esquina de cuatro celdas, simétrico exacto (un
+    /// octavo del círculo, copiado espejado; celdas de 1/8): las cuatro están a la misma distancia
+    /// del borde. La fresa baja una sola vez, junto al centro: la primera queda cortada y las otras
+    /// la tienen cerca.
+    #[test]
+    fn un_redondo_en_la_esquina_tiene_una_cumbre() {
+        // El octavo de 0° a 45° (sin las puntas), y sus espejos, en vuelta.
+        let octavo: Vec<(Q64, Q64)> = (1..12).map(|k| { let a = k as f64 * std::f64::consts::FRAC_PI_4 / 12.0; (q(3.0 * a.cos()), q(3.0 * a.sin())) }).collect();
+        let mut v: Vec<(Q64, Q64)> = vec![(q(3.0), Q64::CERO)];
+        v.extend(octavo.iter().copied());
+        v.push((q(3.0 * std::f64::consts::FRAC_1_SQRT_2), q(3.0 * std::f64::consts::FRAC_1_SQRT_2)));
+        v.extend(octavo.iter().rev().map(|&(x, y)| (y, x)));
+        let cuarto = v.clone();
+        v.extend(cuarto.iter().map(|&(x, y)| (Q64::CERO - y, x)));
+        v.extend(cuarto.iter().map(|&(x, y)| (Q64::CERO - x, Q64::CERO - y)));
+        v.extend(cuarto.iter().map(|&(x, y)| (y, Q64::CERO - x)));
+        let pol: Vec<Punto2> = v.iter().map(|&(x, y)| Punto2::new(q(20.0) + x, q(20.0) + y)).collect();
+        let r = Rejilla::cubrir(p(15.0, 15.0), p(25.0, 25.0), Q64::de_fraccion(1, 8)).unwrap();
+        con_linea(r, |l| {
+            l.sumar(&pol).unwrap();
+            l.medir();
+            let dist = |x: Punto2, _: Q64| q(dist_pol(&pol, x));
+            let prof = Profundidad { pendiente: Q64::UNO, tope: Q64::de_entero(100), distancia: dist };
+            let mut m = Vec::new();
+            l.recorrer_medio(&prof, |x| m.push(x)).unwrap();
+            assert_eq!(caminos(&m).len(), 0, "sin línea del medio");
+            let mut bajadas = Vec::new();
+            let n = l.recorrer_cumbres(&prof, |x| if let Mov::Ir(q) = x { bajadas.push(q) }).unwrap();
+            assert_eq!(n, 1, "una sola bajada: {bajadas:?}");
+            assert!((num(bajadas[0].x) - 20.0).abs() == 1.0 / 16.0 && (num(bajadas[0].y) - 20.0).abs() == 1.0 / 16.0, "junto al centro: {:?}", bajadas[0]);
         });
     }
 

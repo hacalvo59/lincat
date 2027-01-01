@@ -50,11 +50,13 @@ pub struct Escritor<'a> {
     /// Terminó una vuelta y la herramienta sigue abajo en su punto de salida: si la próxima entra
     /// ahí mismo (el nivel siguiente de la misma figura), baja sin levantar.
     quieto_en: Option<(Q64, Q64)>,
+    /// La vuelta que sigue entra por aquí (puntos) y no a dos radios (lo dijo el tensor).
+    entrada: Option<(Q64, Q64)>,
 }
 
 impl<'a> Escritor<'a> {
     pub fn nuevo(buf: &'a mut [u8], punto: Q64, seguro: Q64, avance: Q64, avance_z: Q64) -> Self {
-        Self { buf, largo: 0, punto, origen: (Q64::CERO, Q64::CERO), superficie: Q64::CERO, punto_z: punto, decimales: Some(4), seguro, avance, avance_z, numero: 0, radio: 0, fondo: 0, arriba: true, tramos: &[], ruta: [NADA; MAX_TRAMOS + 1], n_ruta: 0, i_ruta: 0, abierta: false, afuera: (Q64::CERO, Q64::CERO), actual: (Q64::CERO, Q64::CERO), quieto_en: None }
+        Self { buf, largo: 0, punto, origen: (Q64::CERO, Q64::CERO), superficie: Q64::CERO, punto_z: punto, decimales: Some(4), seguro, avance, avance_z, numero: 0, radio: 0, fondo: 0, arriba: true, tramos: &[], ruta: [NADA; MAX_TRAMOS + 1], n_ruta: 0, i_ruta: 0, abierta: false, afuera: (Q64::CERO, Q64::CERO), actual: (Q64::CERO, Q64::CERO), quieto_en: None, entrada: None }
     }
 
     /// La cara en la máquina: dónde cae su punto (0, 0) y su superficie (mm), y cuántos milímetros
@@ -222,6 +224,10 @@ impl<'a> Escritor<'a> {
                 self.empezar(f, signo)?;
                 self.terminar()
             }
+            Paso::Entrada { x, y } => {
+                self.entrada = Some((x, y));
+                Ok(())
+            }
             Paso::Nivel(z) => {
                 self.fondo = z;
                 Ok(())
@@ -300,10 +306,13 @@ impl<'a> Escritor<'a> {
         let tramos = f.tramos(self.tramos, &mut buf);
         let Some(r) = figura::recorrido(tramos, signo == Signo::Come, &mut self.ruta) else { return Ok(()) };
         let (m, a, dir) = (r.n, r.arranque, r.direccion);
-        // La normal de la izquierda del camino, a dos radios.
+        // La normal de la izquierda del camino, a dos radios, o donde dijo el tensor.
         let largo = (dir.0.mul(dir.0) + dir.1.mul(dir.1)).raiz();
         let d = Q64::de_entero(2 * self.radio as i64);
-        let p = (a.0 - dir.1.mul(d) / largo, a.1 + dir.0.mul(d) / largo);
+        let p = match self.entrada.take() {
+            Some(p) => p,
+            None => (a.0 - dir.1.mul(d) / largo, a.1 + dir.0.mul(d) / largo),
+        };
         self.entrar(self.qx(p.0), self.qy(p.1))?;
         self.d()?;
         self.ir("G1", self.qx(a.0), self.qy(a.1))?;

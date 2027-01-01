@@ -1374,7 +1374,7 @@ fn el_tensor_junta_todo() {
                 corte.poner(x0, y, x1, y);
             }
             Paso::Vuelta(..) => vueltas += 1,
-            Paso::Pedazo | Paso::Nivel(_) | Paso::Empieza(..) | Paso::Saltito { .. } | Paso::Termina | Paso::Tallar { .. } | Paso::Orientar { .. } => {}
+            Paso::Pedazo | Paso::Entrada { .. } | Paso::Nivel(_) | Paso::Empieza(..) | Paso::Saltito { .. } | Paso::Termina | Paso::Tallar { .. } | Paso::Orientar { .. } => {}
             Paso::Trazo(_) => trazos += 1,
         });
         t_hacer += t0.elapsed().as_secs_f64();
@@ -2776,9 +2776,15 @@ fn el_codigo_w_como_enlace() {
     ];
     let mut con_isla = Capa::una(Cara::Arriba, Hacer::Vaciado, 7, Figura::Rect { x0: 1400, y0: 300, x1: 2199, y1: 899 }, 32);
     con_isla.figuras[1] = Some((Figura::Circulo { cx: 1800, cy: 600, r: 120 }, Signo::Queda));
+    // Tres islas a un pasillo de la fresa más dos puntos: la vuelta de la del medio entra corrida.
+    let mut juntas = Capa::una(Cara::Arriba, Hacer::Vaciado, 7, Figura::Rect { x0: 100, y0: 1000, x1: 1300, y1: 1500 }, 32);
+    juntas.figuras[1] = Some((Figura::Rect { x0: 650, y0: 1050, x1: 690, y1: 1450 }, Signo::Queda));
+    juntas.figuras[2] = Some((Figura::Rect { x0: 550, y0: 1050, x1: 600, y1: 1450 }, Signo::Queda));
+    juntas.figuras[3] = Some((Figura::Rect { x0: 740, y0: 1050, x1: 790, y1: 1450 }, Signo::Queda));
     let capas = [
         ("vaciado Ø300", Capa::una(Cara::Arriba, Hacer::Vaciado, 7, Figura::Circulo { cx: 700, cy: 700, r: 600 }, 52)),
         ("vaciado con isla", con_isla),
+        ("islas juntas", juntas),
         ("cazoleta", Capa::una(Cara::Arriba, Hacer::Perforado, 2, Figura::Circulo { cx: 1800, cy: 1300, r: 70 }, 52)),
         ("ranura de 10", Capa::una(Cara::Arriba, Hacer::Ranura, 6, Figura::Linea { x0: 0, y0: 1520, x1: 2399, y1: 1520 }, 32)),
     ];
@@ -2794,10 +2800,13 @@ fn el_codigo_w_como_enlace() {
             let h = capa.revisar(&setup).unwrap();
             let mut o = std::vec![Orden::Herramienta { numero: h.numero, radio: h.diametro / 2, fondo: capa.fondo }];
             capa.hacer(h, &mut figura, &mut mesa, h.diametro * 9 / 20, |p| o.push(Orden::Paso(p)));
+            if *nombre == "islas juntas" {
+                assert!(o.iter().any(|x| matches!(x, Orden::Paso(Paso::Entrada { .. }))), "las islas juntas llevan una entrada corrida");
+            }
             placa.extend_from_slice(&o);
             todas.push((std::string::String::from(*nombre), o));
         }
-        todas.push((std::string::String::from("las cuatro en un programa"), placa));
+        todas.push((std::string::String::from("las cinco en un programa"), placa));
     }
     // El recorte con puentes.
     {

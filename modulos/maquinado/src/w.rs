@@ -203,6 +203,10 @@ impl<'a> EscritorW<'a> {
                     self.nums(&[x, y, z])?;
                 }
                 Paso::Termina => self.poner("TERMINA")?,
+                Paso::Entrada { x, y } => {
+                    self.poner("ENTRADA")?;
+                    self.exacto(&[x, y])?;
+                }
                 Paso::Tallar { x, y, z_um, fila_nueva } => {
                     self.poner("TALLAR")?;
                     self.nums(&[x, y, z_um])?;
@@ -372,6 +376,7 @@ impl<'a> LectorW<'a> {
             }
             b"SALTITO" => Orden::Paso(Paso::Saltito { x: p.n()?, y: p.n()?, z: p.n()? }),
             b"TERMINA" => Orden::Paso(Paso::Termina),
+            b"ENTRADA" => Orden::Paso(Paso::Entrada { x: p.q()?, y: p.q()? }),
             b"TALLAR" => {
                 let (x, y, z_um) = (p.n()?, p.n()?, p.n()?);
                 let [r, e, n] = p.marcas()?;
