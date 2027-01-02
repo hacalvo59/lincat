@@ -8,15 +8,18 @@
 //! abierta): la z es la lectura del tensor en cada tick, medida desde el nivel, así que los
 //! niveles con la misma bajada son la misma secuencia. Antes de escribir, una corrida en seco
 //! mira si cada vuelta entra en sus lugares; si alguna no, el corte entero va por `trayectorias`.
+//! Los puentes son un piso de la misma lectura (el tope con puentes del tensor), con su punta
+//! medida también desde el nivel.
 //!
 //! Va por acá lo que ya pasó, comparado renglón por renglón: la vuelta sobre la línea (lado
-//! centro, o sin compensar con una sola pasada y sin sobremetal), con o sin rampa, sin puentes y
-//! sin entradas ni salidas. Lo demás sigue por `trayectorias` hasta que pase.
+//! centro, o sin compensar con una sola pasada y sin sobremetal), con o sin rampa y con o sin
+//! puentes, sin entradas ni salidas. Lo demás sigue por `trayectorias` hasta que pase.
 
 use crate::carga::{self, Hoja};
 use crate::generador::{Cortado, ErrorGenerar, Escritor, Lado, ParametrosCorte, Sentido, TipoCompensacion};
 use crate::pasos::{self, ANTIHORARIO, HORARIO, LINEA, RAPIDO, RETIRA, SUBE, ZETA};
-use tensor::Tensor;
+use tabla::flag;
+use tensor::{Tensor, TICKS_POR_MM};
 use dibujo::contorno::{anidar, area, encadenar, invertir, Contorno, Elemento, Figura, TOLERANCIA_UNION};
 use motor::q64::{Ancho, Punto2, Q64};
 use trayectorias::pedido::Perforado;
@@ -37,6 +40,11 @@ const NO_ENTRA: ErrorGenerar = ErrorGenerar::DemasiadoComplejo("la vuelta del co
 /// Mm → ticks (µm) del camino, al más cercano.
 fn ticks(v: Q64) -> i64 {
     ((v.0.saturating_mul(1000) + (1 << 63)) >> 64) as i64
+}
+
+/// El largo de un camino: la suma de sus figuras.
+fn largo_camino(figs: &[Elemento]) -> Q64 {
+    figs.iter().fold(Q64::CERO, |s, e| s + largo_figura(&e.figura))
 }
 
 fn largo_figura(f: &Figura) -> Q64 {
@@ -88,11 +96,22 @@ const PENDIENTE: Q64 = Q64::de_fraccion(524, 10_000);
 const QUIEBRE: i128 = 64 << 32;
 /// Niveles de un contorno, como mucho (cada uno dice qué secuencia lleva).
 const MAX_NIVELES: usize = 4096;
+/// Bajada al salir de un puente (mm de z por mm de camino).
+const BAJADA_PUENTE: Q64 = Q64::MEDIO;
+/// Ancho que queda de cada puente (mm).
+const ANCHO_PUENTE: Q64 = Q64::de_entero(6);
+/// Alto de cada puente (mm), sin pasar de medio espesor.
+const ALTO_PUENTE: Q64 = Q64::de_entero(2);
+/// Lo más que se cuenta de sobrepasada al reservar la bajada de un puente (mm).
+const SOBREPASADA_MAX: Q64 = Q64::de_entero(2);
+/// Saltos de un tramo, como mucho (uno por puente).
+const MAX_SALTOS: usize = 256;
+/// Cortes de un tramo, como mucho (seis por puente).
+const MAX_CORTES: usize = 2048;
 
 /// ¿Esta vuelta ya va por el procedimiento (por sus parámetros)? Lo que no, va por `trayectorias`.
 fn ya_paso(p: &ParametrosCorte) -> bool {
     let radio = p.diametro.mul(Q64::MEDIO);
-    let suelta = p.puentes > 0 && p.espesor > Q64::CERO && p.profundidad >= p.espesor - Q64::de_fraccion(1, 10_000);
     let sin_compensar = p.compensacion == TipoCompensacion::Sin && p.pasadas.n == 1 && p.pasadas.extra[0] + p.sobremetal_pared == Q64::CERO;
     let sobre_la_linea = p.lado == Lado::Centro || radio <= Q64::CERO || sin_compensar;
     // Los niveles bien separados (si no, el de hoy no escribe la bajada).
@@ -102,7 +121,7 @@ fn ya_paso(p: &ParametrosCorte) -> bool {
         antes = Some(z);
         ok
     });
-    !suelta && !p.entrada_salida.activa() && sobre_la_linea && p.z_avance.is_none_or(|z| z > p.z_superficie) && separados && niveles(p).count() < MAX_NIVELES
+    !p.entrada_salida.activa() && sobre_la_linea && p.z_avance.is_none_or(|z| z > p.z_superficie) && separados && niveles(p).count() < MAX_NIVELES
 }
 
 /// Dónde está la punta: el lugar y la z (en la carga, medida desde el nivel).
@@ -118,6 +137,29 @@ struct Cadena<'a> {
     largo: Q64,
     ticks: i64,
     cerrado: bool,
+    puentes: Option<Puentes>,
+}
+
+/// Los puentes de un camino (lo que carga el tope con puentes, en ticks): cuántos, su medio
+/// ancho (puente + radio) y su punta.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Puentes {
+    n: u32,
+    medio: u64,
+    arriba: Q64,
+}
+
+impl Puentes {
+    /// Los que entran en `largo` mm (ninguno = `None`): cada uno con lugar para su bajada y un
+    /// resto que se corte del todo. `espesor` es lo que hay debajo de la superficie.
+    fn repartir(cantidad: u8, largo: Q64, radio: Q64, espesor: Q64) -> Option<Puentes> {
+        let alto = ALTO_PUENTE.min(espesor.mul(Q64::MEDIO));
+        let medio = ANCHO_PUENTE.mul(Q64::MEDIO) + radio;
+        let lugar = (medio + (alto + SOBREPASADA_MAX) / BAJADA_PUENTE + radio) * Q64::de_entero(2);
+        // Un camino que mide justo lo que piden n puentes los tiene (sin depender de un crudo).
+        let n = (cantidad as i64).min(((largo + JUSTO) / lugar).piso()).max(0) as u32;
+        (n > 0).then(|| Puentes { n, medio: ticks(medio).max(0) as u64, arriba: alto - espesor })
+    }
 }
 
 /// El punto de la figura `f` (que ocupa los ticks `s0`..`s1`) en el tick `t`; las puntas, las
@@ -158,6 +200,8 @@ struct Carga<'h, 'l> {
     p: &'h ParametrosCorte,
     dec: u32,
     resolucion: Q64,
+    /// La z del nivel que se carga (las z de la carga se miden desde ahí).
+    base: Q64,
 }
 
 impl Carga<'_, '_> {
@@ -235,8 +279,9 @@ impl Carga<'_, '_> {
     }
 
     /// Del tick `desde` al `hasta` (hacia atrás si es menor): la z va de `z0` a `z1` en los
-    /// primeros `rampa` ticks y después queda en `z1`. Cada z es la lectura del tensor en su tick;
-    /// las figuras se parten donde la lectura se quiebra.
+    /// primeros `rampa` ticks y después queda en `z1` (o sobre los puentes). Cada z es la lectura
+    /// del tensor en su tick; las figuras se parten donde la lectura se quiebra. Las z van medidas
+    /// desde el nivel (`self.base`): lo alto de los puentes también.
     #[allow(clippy::too_many_arguments)]
     fn tramo(&mut self, c: &Cadena, desde: i64, hasta: i64, z0: Q64, z1: Q64, rampa: i64, punta: &mut Punta) -> Result<(), ErrorGenerar> {
         let n = (hasta - desde).abs();
@@ -245,13 +290,21 @@ impl Carga<'_, '_> {
         }
         let atras = hasta < desde;
         let rampa = rampa.clamp(0, n);
+        // El tensor: la cadena desde donde arranca, la rampa y el tope (o el tope con puentes).
         let mut t = Tensor::VACIO;
+        t.poner_flag(flag::ATRAS, atras);
+        t.cadena(c.ticks as u64, desde.clamp(0, c.ticks) as u64)?;
         if rampa > 0 {
             t.suma(z0, z1 - z0, rampa as u64)?;
         } else {
             t.suma(z1, Q64::CERO, 1)?;
         }
-        t.tope(z0.min(z1), z0.max(z1))?;
+        let (lo, hi) = (z0.min(z1), z0.max(z1));
+        let arriba = c.puentes.map(|p| p.arriba - self.base);
+        match c.puentes {
+            Some(p) => t.puentes(lo, hi, p.n, c.ticks as u64, p.medio, p.arriba - self.base, BAJADA_PUENTE)?,
+            None => t.tope(lo, hi)?,
+        }
         let c0 = t.correr(&[])?;
         let z = |k: i64| {
             let mut c = c0;
@@ -260,10 +313,98 @@ impl Carga<'_, '_> {
         };
         let s_de = |k: i64| if atras { desde - k } else { desde + k };
         let k_de = |s: i64| if atras { desde - s } else { s - desde };
-        // Dónde se quiebra la lectura: el fin de la rampa, en el tick donde de verdad cambia la
-        // pendiente (a lo sumo unos ticks de lo calculado).
+
+        // Dónde puede quebrarse la lectura: el fin de la rampa y, con puentes, sus bordes y los
+        // cruces de sus bajadas con la rampa y con lo plano. Se calcula aproximado y se busca el
+        // tick donde la lectura cambia de pendiente de verdad.
+        let mut cortes = [0i64; MAX_CORTES];
+        let mut nc = 0;
+        // Los saltos son los bordes de entrada de los puentes: el salto va en el primer tick del
+        // valor nuevo (hacia adelante, el primero del puente; hacia atrás, el primero fuera de
+        // él), si la z de verdad cambia ahí.
+        let mut saltos = [0i64; MAX_SALTOS];
+        let mut nsaltos = 0;
+        let mut poner = |k: i64| {
+            if k > 0 && k < n && nc < MAX_CORTES {
+                cortes[nc] = k;
+                nc += 1;
+            }
+        };
+        if rampa > 0 {
+            poner(rampa);
+        }
+        if let (Some(p), Some(arriba)) = (c.puentes, arriba) {
+            let (np, l, m) = (p.n as i64, c.ticks, p.medio as i64);
+            let (s_lo, s_hi) = (desde.min(hasta), desde.max(hasta));
+            let por_mm = Q64::de_entero(TICKS_POR_MM as i64);
+            // La rampa por tick, con su signo en el sentido de la S.
+            let dz = if rampa > 0 { (z1 - z0) / Q64::de_entero(rampa) } else { Q64::CERO };
+            let baja = BAJADA_PUENTE / por_mm;
+            for k in (s_lo * np / l).clamp(0, np - 1)..=(s_hi * np / l).clamp(0, np - 1) {
+                let centro = tensor::centro_puente(l, np, k);
+                let fin = centro + m;
+                // Hay salto si la z cambia ahí más del doble de lo que venía cambiando por tick
+                // (más un nanómetro); si no, el borde es un quiebre más.
+                let ks = if atras { k_de(centro - m) + 1 } else { k_de(centro - m) };
+                if ks > 0 && ks < n {
+                    let antes = if ks >= 2 { (z(ks - 1) - z(ks - 2)).abs() } else { Q64::CERO };
+                    if (z(ks) - z(ks - 1)).abs() > antes + antes + Q64::de_fraccion(1, 1_000_000_000) && nsaltos < MAX_SALTOS {
+                        saltos[nsaltos] = ks;
+                        nsaltos += 1;
+                    } else {
+                        poner(ks);
+                    }
+                }
+                poner(k_de(fin));
+                for v in [z0, z1] {
+                    poner(k_de(fin + ((arriba - v) / baja).piso()));
+                }
+                // Cruces de la rampa con lo alto del puente y con su bajada (en ticks recorridos).
+                if dz != Q64::CERO {
+                    poner(((arriba - z0) / dz).piso());
+                    let sentido = if atras { -baja } else { baja };
+                    let den = dz + sentido;
+                    if den != Q64::CERO {
+                        let arr = arriba - Q64((desde - fin) as i128 * baja.0);
+                        poner(((arr - z0) / den).piso());
+                    }
+                }
+            }
+        }
+        let saltos = &saltos[..nsaltos];
+        // Cada candidato se ubica en el tick exacto del quiebre (a lo sumo unos ticks de lo
+        // calculado) y solo quedan los que de verdad quiebran. Junto a un salto no se busca: el
+        // salto ya parte ahí.
         let quiebre = |k: i64| ((z(k + 1) - z(k)) - (z(k) - z(k - 1))).abs().0;
-        let corte = if rampa > 0 && rampa < n { (rampa - 4..=rampa + 4).filter(|&k| k > 0 && k < n).max_by_key(|&k| quiebre(k)).filter(|&k| quiebre(k) > QUIEBRE) } else { None };
+        let mut utiles = 0;
+        for i in 0..nc {
+            let cerca_de_salto = |k: i64| saltos.iter().any(|&s| (k - s).abs() <= 1);
+            let mejor = (cortes[i] - 4..=cortes[i] + 4).filter(|&k| k > 0 && k < n && !cerca_de_salto(k)).max_by_key(|&k| quiebre(k));
+            if let Some(k) = mejor.filter(|&k| quiebre(k) > QUIEBRE) {
+                cortes[utiles] = k;
+                utiles += 1;
+            }
+        }
+        for &k in saltos {
+            if utiles < MAX_CORTES {
+                cortes[utiles] = k;
+                utiles += 1;
+            }
+        }
+        let cortes = &mut cortes[..utiles];
+        cortes.sort_unstable();
+        let mut distintos = 0;
+        for i in 0..cortes.len() {
+            if distintos == 0 || cortes[i] != cortes[distintos - 1] {
+                cortes[distintos] = cortes[i];
+                distintos += 1;
+            }
+        }
+        let cortes = &cortes[..distintos];
+
+        // Las figuras en el orden del tramo, partidas en los cortes. Cada punta es la lectura de
+        // su tick; si un pedazo termina en un salto, termina con la lectura de su último tick y el
+        // salto queda vertical.
         let (s_lo, s_hi) = (desde.min(hasta), desde.max(hasta));
         let figura = |f: &Figura, s0: i64, s1: i64, carga: &mut Self, punta: &mut Punta| -> Result<(), ErrorGenerar> {
             let (a, b) = (s0.max(s_lo), s1.min(s_hi));
@@ -272,9 +413,10 @@ impl Carga<'_, '_> {
             }
             let (ka, kb) = if atras { (k_de(b), k_de(a)) } else { (k_de(a), k_de(b)) };
             let mut previo = ka;
-            for kv in corte.filter(|&k| k > ka && k < kb).into_iter().chain(core::iter::once(kb)) {
+            for kv in cortes.iter().copied().filter(|&k| k > ka && k < kb).chain(core::iter::once(kb)) {
                 let ku = previo;
                 previo = kv;
+                let zv = if saltos.contains(&kv) { z(kv - 1) } else { z(kv) };
                 let (su, sv) = (s_de(ku), s_de(kv));
                 let arco = match *f {
                     Figura::Arco { c, r, .. } => {
@@ -283,7 +425,7 @@ impl Carga<'_, '_> {
                     }
                     Figura::Linea { .. } => None,
                 };
-                carga.pedazo(&Pedazo { a: lectura(f, s0, s1, su), b: lectura(f, s0, s1, sv), arco }, z(ku), z(kv), punta)?;
+                carga.pedazo(&Pedazo { a: lectura(f, s0, s1, su), b: lectura(f, s0, s1, sv), arco }, z(ku), zv, punta)?;
             }
             Ok(())
         };
@@ -362,9 +504,9 @@ fn parte_de(za: Q64, zb: Q64, k: i64, de: i64) -> Q64 {
 /// misma forma (la misma bajada, desde el mismo lugar) son la misma secuencia, guardada una vez, y
 /// el W pone cada una en su nivel. Al final, el remate de la cuña y el retiro. Sin escritor, solo
 /// mira si entra.
-fn contorno<F: FnMut(&[u8])>(figs: &[Elemento], cerrado: bool, p: &ParametrosCorte, escribir: Option<&mut Escritor<F>>) -> Result<(), ErrorGenerar> {
-    let largo = figs.iter().fold(Q64::CERO, |s, e| s + largo_figura(&e.figura));
-    let c = Cadena { figs, largo, ticks: ticks(largo), cerrado };
+fn contorno<F: FnMut(&[u8])>(figs: &[Elemento], cerrado: bool, puentes: Option<Puentes>, p: &ParametrosCorte, escribir: Option<&mut Escritor<F>>) -> Result<(), ErrorGenerar> {
+    let largo = largo_camino(figs);
+    let c = Cadena { figs, largo, ticks: ticks(largo), cerrado, puentes };
     if c.ticks < 1 {
         return Ok(());
     }
@@ -372,12 +514,13 @@ fn contorno<F: FnMut(&[u8])>(figs: &[Elemento], cerrado: bool, p: &ParametrosCor
     let inicio = figs[0].figura.inicio();
     let mut lugares = [0i128; carga::LUGARES];
     let mut h = Hoja::nueva(&mut lugares, NO_ENTRA);
-    let mut carga = Carga { h: &mut h, p, dec, resolucion: Q64::de_fraccion(1, 10i64.pow(dec)) };
+    let mut carga = Carga { h: &mut h, p, dec, resolucion: Q64::de_fraccion(1, 10i64.pow(dec)), base: Q64::CERO };
     let mut sim = [0u8; MAX_NIVELES + 1];
     let (mut punta, mut ultima, mut n) = (None::<Punta>, (Q64::CERO, Q64::CERO), 0);
     for (k, (za, zb)) in niveles(p).enumerate() {
         let desde = carga.h.pasos();
         // Todo medido desde el nivel: la z que sigue es 0.
+        carga.base = zb;
         let mut q = match punta {
             Some(q) if cerrado => Punta { p: q.p, z: q.z - zb },
             _ => carga.ir(inicio, if p.rampa { za - zb } else { Q64::CERO })?,
@@ -443,7 +586,19 @@ pub fn cortar<F: FnMut(&[u8])>(elementos: &mut [Elemento], contornos: &mut [Cont
     }
     // Antes de escribir nada, si cada vuelta entra en sus lugares; si alguna no, todo el corte va
     // por `trayectorias`.
-    let entra = contornos.iter().all(|c| contorno::<F>(&elementos[c.ini as usize..(c.ini + c.n) as usize], c.cerrado, p, None).is_ok());
+    // Los puentes van en lo que se suelta, no alrededor de las islas.
+    let suelta = p.puentes > 0 && p.espesor > Q64::CERO && p.profundidad >= p.espesor - Q64::de_fraccion(1, 10_000);
+    let puentes_de = |c: &Contorno, tramo: &[Elemento]| {
+        if suelta && c.cerrado && c.profundidad % 2 == 0 {
+            Some(Puentes::repartir(p.puentes, largo_camino(tramo), p.diametro.mul(Q64::MEDIO), p.espesor - p.z_superficie))
+        } else {
+            None
+        }
+    };
+    let entra = contornos.iter().all(|c| {
+        let tramo = &elementos[c.ini as usize..(c.ini + c.n) as usize];
+        contorno::<F>(tramo, c.cerrado, puentes_de(c, tramo).flatten(), p, None).is_ok()
+    });
     if !entra {
         // `trayectorias` encadena y orienta igual: con las figuras ya en orden no cambia nada.
         return crate::generador::cortar(elementos, contornos_todos, puntos, p, w);
@@ -454,7 +609,13 @@ pub fn cortar<F: FnMut(&[u8])>(elementos: &mut [Elemento], contornos: &mut [Cont
     let max_prof = contornos.iter().map(|c| c.profundidad).max().unwrap_or(0);
     for prof in (0..=max_prof).rev() {
         for c in contornos.iter().filter(|c| c.profundidad == prof) {
-            contorno(&elementos[c.ini as usize..(c.ini + c.n) as usize], c.cerrado, p, Some(&mut *w))?;
+            let tramo = &elementos[c.ini as usize..(c.ini + c.n) as usize];
+            // Si no le entra ningún puente, se suelta (y se cuenta).
+            let puentes = puentes_de(c, tramo);
+            if puentes == Some(None) {
+                r.sin_puentes += 1;
+            }
+            contorno(tramo, c.cerrado, puentes.flatten(), p, Some(&mut *w))?;
             r.contornos += 1;
         }
     }
