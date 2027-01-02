@@ -44,6 +44,9 @@ pub const LINEA: i128 = 17;
 pub const SUBE: i128 = 18;
 /// En corte hasta la cota z, en el mismo lugar (G1 Z).
 pub const ZETA: i128 = 19;
+/// El código de compensación al principio del renglón que sigue: `a` = 41 o 42 (con `D` = `b`)
+/// o 40.
+pub const CODIGO: i128 = 20;
 /// Lugares de cada paso.
 pub const PASO: usize = 8;
 
@@ -179,6 +182,34 @@ fn escribir_desde<F: FnMut(&[u8])>(
                 w.texto("").palabra('X', x).palabra('Y', y).fin();
                 (*px, *py) = (Some(x), Some(y));
             }
+            CODIGO => {
+                // «G41 D…», «G42 D…» o «G40», armado sin memoria de más.
+                let mut t = [0u8; 16];
+                t[..3].copy_from_slice(match a {
+                    41 => b"G41",
+                    42 => b"G42",
+                    40 => b"G40",
+                    _ => return Err(Falla::PasoDesconocido(n)),
+                });
+                let mut largo = 3;
+                if a != 40 {
+                    let mut d = u32::try_from(b).map_err(|_| Falla::PasoDesconocido(n))?;
+                    let mut cifras = [0u8; 10];
+                    let mut k = cifras.len();
+                    loop {
+                        k -= 1;
+                        cifras[k] = b'0' + (d % 10) as u8;
+                        d /= 10;
+                        if d == 0 {
+                            break;
+                        }
+                    }
+                    t[3..5].copy_from_slice(b" D");
+                    t[5..5 + cifras.len() - k].copy_from_slice(&cifras[k..]);
+                    largo = 5 + cifras.len() - k;
+                }
+                w.antes(core::str::from_utf8(&t[..largo]).unwrap_or(""));
+            }
             FIN_FIJO => {
                 w.texto("G80").fin();
                 *ciclo = None;
@@ -245,6 +276,12 @@ mod tests {
     }
 
     #[test]
+    fn el_codigo_de_compensacion_va_delante() {
+        let g = escrito(&[CODIGO, 0, 0, 0, 42, 12, 0, 0, LINEA, q(1, 1), 0, 0, 0, 0, 0, 0, CODIGO, 0, 0, 0, 40, 0, 0, 0, LINEA, q(2, 1), 0, 0, 0, 0, 0, 0]).unwrap();
+        assert!(g.contains("G42 D12 G1 X1 Y0 F800") && g.contains("G40 G1 X2 Y0"), "{g}");
+    }
+
+    #[test]
     fn lo_mal_dicho_se_dice() {
         assert_eq!(escrito(&[RAPIDO, 0, 0]), Err(Falla::PasosIncompletos));
         assert_eq!(escrito(&[RAPIDO, 0, 0, 0, 0, 0, 0, 0, 99, 0, 0, 0, 0, 0, 0, 0]), Err(Falla::PasoDesconocido(1)));
@@ -252,6 +289,8 @@ mod tests {
         // Un ciclo fijo sin su modo, un id que no es de la tabla, una letra que no va.
         assert_eq!(escrito(&[FIJO, 0, 0, 0, 0, 0, 0, 0]), Err(Falla::CicloDesconocido(0)));
         assert_eq!(escrito(&[AGUJERO, 0, 0, 0, 0, 0, 0, 0]), Err(Falla::CicloDesconocido(0)));
+        assert_eq!(escrito(&[CODIGO, 0, 0, 0, 43, 1, 0, 0]), Err(Falla::PasoDesconocido(0)));
+        assert_eq!(escrito(&[CODIGO, 0, 0, 0, 41, -1, 0, 0]), Err(Falla::PasoDesconocido(0)));
         assert_eq!(escrito(&[MODO, 0, 0, 0x7f_i128 << 64, 0, 0, 0, 0]), Err(Falla::CicloDesconocido(0)));
         assert_eq!(escrito(&[MODO, 0, 0, tabla::id::PICOTEO as i128, 0, b'X' as i128, 0, 0]), Err(Falla::CicloDesconocido(0)));
     }

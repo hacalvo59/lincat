@@ -471,7 +471,7 @@ pub struct Escritor<F: FnMut(&[u8])> {
 
 impl<F: FnMut(&[u8])> Escritor<F> {
     /// Pone `t` al principio de la próxima línea que se escriba.
-    pub(crate) fn antes(&mut self, t: &str) {
+    pub fn antes(&mut self, t: &str) {
         let mut cambiado = [0u8; 24];
         let t = self.cambiar_lado(t, &mut cambiado);
         let n = t.len().min(self.antes.len());

@@ -3,7 +3,7 @@
 
 extern crate std;
 use super::*;
-use crate::generador::{escritor, Esquinas, PasadasXY, TipoCompensacion};
+use crate::generador::{escritor, EntradaSalida, Esquinas, Guia, PasadasXY, TipoCompensacion};
 use fijos::nombre::Nombre;
 use std::string::String;
 use std::vec::Vec;
@@ -129,6 +129,9 @@ fn parametros() -> Vec<ParametrosCorte> {
         ParametrosCorte { profundidad: q(20, 3), paso_z: q(7, 3), z_superficie: q(-1, 3), avance: q(2000, 3), ..base },
         ParametrosCorte { profundidad: n(30), paso_z: n(12), avance_z: n(300), ..base },
         ParametrosCorte { avance_z: q(100, 3), avance: n(1000), ..base },
+        // El plano de avance bajo (por debajo de la superficie) y dos niveles casi iguales.
+        ParametrosCorte { z_avance: Some(n(-3)), ..base },
+        ParametrosCorte { pasadas_z_acabado: 1, paso_z_acabado: q(1, 100_000), ..base },
         // Se suelta: con puentes (los que entran), varios niveles debajo de su punta.
         ParametrosCorte { puentes: 4, espesor: n(6), ..base },
         ParametrosCorte { puentes: 3, espesor: n(6), ..base },
@@ -136,6 +139,14 @@ fn parametros() -> Vec<ParametrosCorte> {
         ParametrosCorte { esquinas: Esquinas::Agudas, diametro: n(10), ..base },
         ParametrosCorte { esquinas: Esquinas::Ninguna, diametro: q(7, 2), ..base },
         ParametrosCorte { pasadas: PasadasXY { acabado: 1, acabado_solo_al_fondo: true, ..PasadasXY::UNA }, ..base },
+        // Pasadas laterales y sobremetal.
+        ParametrosCorte { pasadas: PasadasXY::nuevas(2, n(2), 1, q(1, 4), true).unwrap(), sobremetal_pared: q(1, 5), ..base },
+        ParametrosCorte { pasadas: PasadasXY::nuevas(3, q(7, 3), 0, Q64::CERO, false).unwrap(), puentes: 2, espesor: n(6), ..base },
+        // Entradas y salidas: recta y arco, solo recta tangente, solo arco; con puentes; con la
+        // herramienta (la D de G41/G42).
+        ParametrosCorte { entrada_salida: EntradaSalida { entrada: Guia { largo_recta: n(4), perpendicular: true, radio_arco: n(3), barrido_arco: n(90) }, salida: Guia { largo_recta: n(3), perpendicular: false, radio_arco: Q64::CERO, barrido_arco: Q64::CERO }, solape: q(1, 2) }, herramienta: Some((7, Nombre::VACIO)), ..base },
+        ParametrosCorte { entrada_salida: EntradaSalida { entrada: Guia { largo_recta: q(13, 3), perpendicular: false, radio_arco: Q64::CERO, barrido_arco: Q64::CERO }, salida: Guia { largo_recta: Q64::CERO, perpendicular: false, radio_arco: q(5, 2), barrido_arco: n(60) }, solape: n(2) }, puentes: 2, espesor: n(6), ..base },
+        ParametrosCorte { entrada_salida: EntradaSalida { entrada: Guia { largo_recta: n(25), perpendicular: true, radio_arco: n(12), barrido_arco: n(90) }, salida: Guia { largo_recta: n(25), perpendicular: true, radio_arco: n(12), barrido_arco: n(90) }, solape: Q64::CERO }, pasadas: PasadasXY::nuevas(2, n(2), 0, Q64::CERO, false).unwrap(), ..base },
         // El segundo nivel cruza la punta del puente (−4) a un tercio de su rampa, dentro del puente.
         ParametrosCorte { puentes: 2, espesor: n(6), paso_z: n(3), ..base },
         ParametrosCorte { puentes: 2, espesor: n(6), profundidad: q(13, 2), paso_z: q(3, 4), z_avance: Some(n(3)), ..base },
@@ -175,22 +186,16 @@ fn el_contorno_como_el_de_trayectorias() {
 fn lo_que_no_paso_va_por_trayectorias() {
     let figs = &piezas()[1].1;
     let base = ParametrosCorte { profundidad: n(6), paso_z: n(2), z_seguro: n(10), rampa: false, lado: Lado::Centro, ..ParametrosCorte::default() };
-    let otros = [
-        ParametrosCorte { lado: Lado::Exterior, compensacion: TipoCompensacion::Computadora, pasadas: PasadasXY::nuevas(2, n(2), 0, Q64::CERO, false).unwrap(), ..base },
-        ParametrosCorte { lado: Lado::Exterior, compensacion: TipoCompensacion::Sin, sobremetal_pared: q(1, 2), ..base },
-        ParametrosCorte { z_avance: Some(Q64::CERO), ..base },
-        ParametrosCorte { pasadas_z_acabado: 1, paso_z_acabado: q(1, 100_000), ..base },
-    ];
-    for p in otros {
-        assert!(!ya_paso(&p), "{p:?}");
-        assert_eq!(programa(true, figs, &p), programa(false, figs, &p));
-    }
+    // Más niveles de los que se anotan (un paso de una micra en 6 mm).
+    let finos = ParametrosCorte { paso_z: q(1, 1000), ..base };
+    assert!(!ya_paso(&finos));
+    assert_eq!(programa(true, figs, &finos), programa(false, figs, &finos));
     // Una figura que no entra en los lugares también va por allá (lo ve la corrida en seco), con y
     // sin rampa.
     let muchas: Vec<Elemento> = (0..2000).map(|i| linea(pt(n(i), n(0)), pt(n(i + 1), n(0)))).collect();
     for p in [base, ParametrosCorte { rampa: true, ..base }] {
         assert!(ya_paso(&p));
-        assert!(contorno::<fn(&[u8])>(Figuras::Pieza(&muchas), false, None, &p, None).is_err());
+        assert!(contorno::<fn(&[u8])>(Figuras::Pieza(&muchas), false, None, None, &p, None).is_err());
         assert_eq!(programa(true, &muchas, &p), programa(false, &muchas, &p));
     }
 }

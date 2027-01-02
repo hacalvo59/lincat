@@ -16,8 +16,8 @@
 //! puentes, sin entradas ni salidas. Lo demás sigue por `trayectorias` hasta que pase.
 
 use crate::carga::{self, Hoja};
-use crate::generador::{Cortado, ErrorGenerar, Escritor, Lado, ParametrosCorte, Sentido};
-use crate::pasos::{self, ANTIHORARIO, HORARIO, LINEA, RAPIDO, RETIRA, SUBE, ZETA};
+use crate::generador::{Cortado, ErrorGenerar, Escritor, Guia, Lado, ParametrosCorte, Sentido, TipoCompensacion};
+use crate::pasos::{self, ANTIHORARIO, CODIGO, HORARIO, LINEA, RAPIDO, RETIRA, SUBE, ZETA};
 use tabla::flag;
 use tensor::{Tensor, TICKS_POR_MM};
 use dibujo::contorno::{anidar, area, encadenar, invertir, Contorno, Elemento, ErrorOffset, Figura, TOLERANCIA_UNION};
@@ -113,18 +113,7 @@ const MAX_CORTES: usize = 2048;
 
 /// ¿Esta vuelta ya va por el procedimiento (por sus parámetros)? Lo que no, va por `trayectorias`.
 fn ya_paso(p: &ParametrosCorte) -> bool {
-    let radio = p.diametro.mul(Q64::MEDIO);
-    // Una sola pasada, en el borde (las pasadas laterales y el sobremetal todavía no pasaron);
-    // por el centro las pasadas no cuentan.
-    let una_pasada = p.lado == Lado::Centro || radio <= Q64::CERO || (p.pasadas.n == 1 && p.pasadas.extra[0] + p.sobremetal_pared == Q64::CERO);
-    // Los niveles bien separados (si no, el de hoy no escribe la bajada).
-    let mut antes: Option<Q64> = None;
-    let separados = niveles(p).all(|(_, z)| {
-        let ok = antes.is_none_or(|a| (z - a).abs() > DZ);
-        antes = Some(z);
-        ok
-    });
-    !p.entrada_salida.activa() && una_pasada && p.z_avance.is_none_or(|z| z > p.z_superficie) && separados && niveles(p).count() < MAX_NIVELES
+    niveles(p).count() < MAX_NIVELES
 }
 
 /// Dónde está la punta: el lugar y la z (en la carga, medida desde el nivel).
@@ -225,6 +214,108 @@ struct Pedazo {
     arco: Option<(Punto2, Q64, Q64, Q64)>,
 }
 
+/// Una entrada o una salida ya ubicadas: recta y arco tangentes al contorno.
+#[derive(Clone, Copy)]
+struct Guias {
+    recta: Option<Figura>,
+    arco: Option<Figura>,
+    entrada: bool,
+}
+
+impl Guias {
+    /// Entrada que llega a `p` con dirección `dir` (unitaria), o salida que parte de `p`, del
+    /// lado `lado` (+1 izquierda, −1 derecha). `escala` la achica.
+    fn nueva(p: Punto2, dir: Punto2, lado: Q64, g: &Guia, entrada: bool, escala: Q64) -> Guias {
+        let n = dir.izquierda().escalar(lado);
+        let r = g.radio_arco.mul(escala);
+        let th = g.barrido_arco.mul(Q64::PI) / Q64::de_entero(180);
+        let largo = g.largo_recta.mul(escala);
+        let casi = Q64::de_fraccion(1, 1_000_000);
+        let (mut extremo, mut tangente, mut arco) = (p, dir, None);
+        if r > casi && th > casi {
+            let c = p + n.escalar(r);
+            let barrido = th.mul(lado);
+            let a = (p - c).angulo();
+            let f = if entrada { Figura::Arco { c, r, ang: a - barrido, barrido } } else { Figura::Arco { c, r, ang: a, barrido } };
+            extremo = if entrada { f.inicio() } else { f.fin() };
+            tangente = Punto2::new((extremo.x - c.x) / r, (extremo.y - c.y) / r).izquierda().escalar(lado);
+            arco = Some(f);
+        }
+        let recta = (largo > casi).then(|| {
+            if entrada {
+                let d = if g.perpendicular { -n } else { tangente };
+                Figura::Linea { a: extremo - d.escalar(largo), b: extremo }
+            } else {
+                let d = if g.perpendicular { n } else { tangente };
+                Figura::Linea { a: extremo, b: extremo + d.escalar(largo) }
+            }
+        });
+        Guias { recta, arco, entrada }
+    }
+
+    /// Donde baja la fresa: el principio de la entrada (o `p` si no hay).
+    fn inicio(&self, p: Punto2) -> Punto2 {
+        match (self.recta, self.arco) {
+            (Some(f), _) | (None, Some(f)) => f.inicio(),
+            _ => p,
+        }
+    }
+
+    /// ¿La fresa de radio `radio` pasa sin tocar la pieza?
+    fn libre(&self, bordes: &Bordes, radio: Q64) -> bool {
+        let mut ok = true;
+        for f in [self.recta, self.arco].into_iter().flatten() {
+            recorte::cuerdas(&f, &mut |a, b| ok &= bordes.libre(a, b, radio));
+        }
+        ok
+    }
+}
+
+/// La entrada y la salida de una vuelta, y el código de compensación de la entrada (41 o 42 con
+/// su D; 0 sin código).
+struct Entrada {
+    ge: Guias,
+    gs: Guias,
+    pa: Punto2,
+    s_fin: Q64,
+    codigo: (i128, i128),
+}
+
+/// Una figura entera como pedazo.
+fn pedazo_de(f: &Figura) -> Pedazo {
+    let arco = match *f {
+        Figura::Arco { c, r, ang, barrido } => Some((c, r, ang, barrido)),
+        Figura::Linea { .. } => None,
+    };
+    Pedazo { a: f.inicio(), b: f.fin(), arco }
+}
+
+/// Punto y dirección (unitaria) a `s` mm del principio de las figuras (su tick).
+fn punto_y_direccion(figs: Figuras, s: Q64) -> (Punto2, Punto2) {
+    let t = ticks(s).clamp(0, ticks(figs.largo()));
+    let mut res = (figs.figura(0).inicio(), Punto2::new(Q64::UNO, Q64::CERO));
+    let mut acum = Q64::CERO;
+    for i in 0..figs.n() {
+        let f = figs.figura(i);
+        let s0 = ticks(acum);
+        acum += largo_figura(&f);
+        let s1 = ticks(acum);
+        let p = lectura(&f, s0, s1, t);
+        let dir = match f {
+            Figura::Linea { a, b } => (b - a).normalizar(),
+            Figura::Arco { barrido, .. } => {
+                let radial = Punto2::ORIGEN.polar(Q64::UNO, angulo_en(&f, s0, s1, t));
+                if barrido < Q64::CERO { -radial.izquierda() } else { radial.izquierda() }
+            }
+        };
+        res = (p, dir);
+        if t <= s1 {
+            break;
+        }
+    }
+    res
+}
+
 /// La carga de la vuelta: escribe los pasos de la vuelta en la hoja.
 struct Carga<'h, 'l> {
     h: &'h mut Hoja<'l>,
@@ -240,11 +331,26 @@ impl Carga<'_, '_> {
     fn ir(&mut self, q: Punto2, z: Q64) -> Result<Punta, ErrorGenerar> {
         self.h.paso(RETIRA, 0, 0, 0, 0, 0)?;
         self.h.paso(RAPIDO, q.x.0, q.y.0, 0, 0, 0)?;
-        if let Some(za) = self.p.z_avance {
+        // Plano de avance: en rápido hasta ahí, si queda por encima de donde baja (medido con la z
+        // de verdad: la del nivel más lo que se baja desde él).
+        if let Some(za) = self.p.z_avance.filter(|za| *za > z + self.base) {
             self.h.paso(SUBE, 0, 0, 0, za.0, 0)?;
         }
         self.h.paso_con(ZETA, 0, 0, z.0, 0, 0, self.p.avance_z.0, false)?;
         Ok(Punta { p: q, z })
+    }
+
+    /// Una entrada o una salida, a la altura del nivel: la entrada recta y arco; la salida al
+    /// revés. El código (G41/G42 D…, G40) va delante de la recta.
+    fn guia(&mut self, g: &Guias, punta: &mut Punta, codigo: (i128, i128)) -> Result<(), ErrorGenerar> {
+        let orden = if g.entrada { [g.recta, g.arco] } else { [g.arco, g.recta] };
+        for f in orden.into_iter().flatten() {
+            if codigo.0 != 0 && matches!(f, Figura::Linea { .. }) {
+                self.h.paso(CODIGO, 0, 0, 0, codigo.0, codigo.1)?;
+            }
+            self.pedazo(&pedazo_de(&f), Q64::CERO, Q64::CERO, punta)?;
+        }
+        Ok(())
     }
 
     /// Un pedazo con la z de `za` a `zb`: recto, arco o, si con estos decimales el arco no
@@ -537,7 +643,7 @@ fn parte_de(za: Q64, zb: Q64, k: i64, de: i64) -> Q64 {
 /// misma forma (la misma bajada, desde el mismo lugar) son la misma secuencia, guardada una vez, y
 /// el W pone cada una en su nivel. Al final, el remate de la cuña y el retiro. Sin escritor, solo
 /// mira si entra.
-fn contorno<F: FnMut(&[u8])>(figs: Figuras, cerrado: bool, puentes: Option<Puentes>, p: &ParametrosCorte, escribir: Option<&mut Escritor<F>>) -> Result<(), ErrorGenerar> {
+fn contorno<F: FnMut(&[u8])>(figs: Figuras, cerrado: bool, puentes: Option<Puentes>, entrada: Option<&Entrada>, p: &ParametrosCorte, escribir: Option<&mut Escritor<F>>) -> Result<(), ErrorGenerar> {
     let largo = figs.largo();
     let c = Cadena { figs, largo, ticks: ticks(largo), cerrado, puentes };
     if c.ticks < 1 {
@@ -554,6 +660,22 @@ fn contorno<F: FnMut(&[u8])>(figs: Figuras, cerrado: bool, puentes: Option<Puent
         let desde = carga.h.pasos();
         // Todo medido desde el nivel: la z que sigue es 0.
         carga.base = zb;
+        if let Some(e) = entrada {
+            // Con entrada y salida, cada nivel llega por la entrada, da la vuelta entera (y el
+            // solape, si es cerrada) y sale por la salida.
+            let mut q = carga.ir(e.ge.inicio(e.pa), Q64::CERO)?;
+            carga.guia(&e.ge, &mut q, e.codigo)?;
+            carga.tramo(&c, 0, c.ticks, Q64::CERO, Q64::CERO, 0, &mut q)?;
+            let t = ticks(e.s_fin).min(c.ticks);
+            if cerrado && t > 0 {
+                carga.tramo(&c, 0, t, Q64::CERO, Q64::CERO, 0, &mut q)?;
+            }
+            carga.guia(&e.gs, &mut q, if e.codigo.0 != 0 { (40, 0) } else { (0, 0) })?;
+            sim[k] = carga.h.secuencia(desde)? as u8;
+            ultima = (za, zb);
+            n = k + 1;
+            continue;
+        }
         let mut q = match punta {
             Some(q) if cerrado => Punta { p: q.p, z: q.z - zb },
             _ => carga.ir(inicio, if p.rampa { za - zb } else { Q64::CERO })?,
@@ -634,9 +756,11 @@ fn no_cabe(tramo: &[Elemento]) -> ErrorGenerar {
     ErrorGenerar::Offset(ErrorOffset::HerramientaNoCabe { entidad: tramo.first().map_or(0, |e| e.entidad) })
 }
 
-/// Recorre los contornos, de los más anidados al exterior. Los cerrados por fuera o por dentro,
-/// compensados en la computadora, van por el recorte (el offset, una vez por contorno) y cada
-/// recorrido que sale es una vuelta; los demás, sobre la línea. Sin escritor, solo mira si entra.
+/// Recorre los contornos, de los más anidados al exterior. Los cerrados por fuera o por dentro
+/// van por pasadas laterales, de la más lejana a la del borde: las compensadas por el recorte (el
+/// offset, una vez por pasada) y cada recorrido que sale es una vuelta; los demás, sobre la línea.
+/// Con entrada y salida, se prueban achicándolas hasta que no choquen. Sin escritor, solo mira si
+/// entra.
 fn recorrer<F: FnMut(&[u8])>(elementos: &[Elemento], contornos: &[Contorno], p: &ParametrosCorte, mut w: Option<&mut Escritor<F>>, r: &mut Cortado) -> Result<(), ErrorGenerar> {
     let indice = Indice::nuevo(elementos);
     let bordes = Bordes { elementos, contornos, elegidos: None, indice: &indice };
@@ -652,16 +776,17 @@ fn recorrer<F: FnMut(&[u8])>(elementos: &[Elemento], contornos: &[Contorno], p: 
         for c in contornos.iter().filter(|c| c.profundidad == prof) {
             let tramo = &elementos[c.ini as usize..(c.ini + c.n) as usize];
             let perimetro = largo_camino(tramo);
-            let mut sin_puentes = 0;
-            // Una vuelta: sus puentes (un recorrido abierto se los reparte según su largo) y su
-            // carga.
-            let mut hacer = |figs: Figuras, cerrada: bool, pk: &ParametrosCorte| -> Result<(), ErrorGenerar> {
+            let (mut sin_puentes, mut sin_entrada, mut guia_imposible) = (0, 0, false);
+            let guias = p.entrada_salida.activa() && p.lado != Lado::Centro && c.cerrado && radio > Q64::CERO;
+            // Una vuelta: sus puentes (en la última pasada; un recorrido abierto se los reparte
+            // según su largo), su entrada y salida, y su carga.
+            let mut hacer = |figs: Figuras, cerrada: bool, pk: &ParametrosCorte, ultima: bool| -> Result<(), ErrorGenerar> {
                 let largo = figs.largo();
                 if ticks(largo) < 1 {
                     return Ok(());
                 }
                 let mut puentes = None;
-                if suelta && c.cerrado && c.profundidad % 2 == 0 {
+                if ultima && suelta && c.cerrado && c.profundidad % 2 == 0 {
                     let parte = if cerrada { Q64::UNO } else { (largo / perimetro.max(Q64::de_fraccion(1, 1_000_000))).min(Q64::UNO) };
                     let v = Q64::de_entero(p.puentes as i64).mul(parte) - Q64::de_fraccion(1, 100);
                     let cuantos = (-(-v).piso()).max(1).min(p.puentes as i64) as u8;
@@ -670,36 +795,103 @@ fn recorrer<F: FnMut(&[u8])>(elementos: &[Elemento], contornos: &[Contorno], p: 
                         sin_puentes += 1;
                     }
                 }
-                contorno(figs, cerrada, puentes, pk, w.as_deref_mut())
-            };
-            if c.cerrado && p.lado != Lado::Centro && radio > Q64::CERO && !p.compensacion.sobre_geometria() {
-                let mut pk = *p;
-                if p.pasadas.acabado & 1 == 1 && p.pasadas.acabado_solo_al_fondo {
-                    pk.paso_z = Q64::CERO;
-                    pk.pasadas_z_acabado = 0;
-                }
-                let mut error = None;
-                let (faltan, hubo) = camino
-                    .compensado_con(tramo, &bordes, d, p.esquinas, &mut |cm: &Camino| {
-                        for k in 0..cm.n_cadenas {
-                            let rec = cm.cadena(k);
-                            if error.is_none() {
-                                error = hacer(Figuras::Camino(rec), rec.cerrado, &pk).err();
+                if guias {
+                    // Del lado de lo que se descarta, achicándolas si chocan; si ni así entran,
+                    // esta vuelta va sin ellas (y se avisa), salvo con G41/G42.
+                    let es = &p.entrada_salida;
+                    let lado = if d > Q64::CERO { Q64::UNO } else { -Q64::UNO };
+                    let s_fin = if cerrada { es.solape.min(largo) } else { largo };
+                    let ((pa, da), (pb, db)) = (punto_y_direccion(figs, Q64::CERO), punto_y_direccion(figs, s_fin));
+                    let codigo = if p.compensacion.con_codigos() {
+                        let izquierda = (lado > Q64::CERO) != (p.compensacion == TipoCompensacion::DesgasteInverso);
+                        (if izquierda { 41 } else { 42 }, p.herramienta.map_or(1, |h| h.0) as i128)
+                    } else {
+                        (0, 0)
+                    };
+                    // Se revisa lo que de verdad recorre la fresa: en la computadora, la guía tal
+                    // cual; en el control, la que el control corre el radio (recta desplazada,
+                    // arco de radio R·e − r con el mismo centro); sin compensar, nada.
+                    let probar = |e: Q64| -> Option<(Guias, Guias)> {
+                        let (ge, gs) = (Guias::nueva(pa, da, lado, &es.entrada, true, e), Guias::nueva(pb, db, lado, &es.salida, false, e));
+                        let ok = match p.compensacion {
+                            TipoCompensacion::Sin => true,
+                            TipoCompensacion::Control => {
+                                let corrida = |g: &Guia| -> Option<Guia> {
+                                    let (l, r_arco) = (g.largo_recta.mul(e), g.radio_arco.mul(e));
+                                    let hay_arco = g.radio_arco > Q64::CERO && g.barrido_arco > Q64::CERO;
+                                    (l >= radio && (!hay_arco || r_arco > radio)).then(|| Guia { largo_recta: l, radio_arco: if hay_arco { r_arco - radio } else { Q64::CERO }, ..*g })
+                                };
+                                let afuera = |q: Punto2, dir: Punto2| q + dir.izquierda().escalar(lado.mul(radio));
+                                match (corrida(&es.entrada), corrida(&es.salida)) {
+                                    (Some(ce), Some(cs)) => Guias::nueva(afuera(pa, da), da, lado, &ce, true, Q64::UNO).libre(&bordes, radio) && Guias::nueva(afuera(pb, db), db, lado, &cs, false, Q64::UNO).libre(&bordes, radio),
+                                    _ => false,
+                                }
                             }
+                            _ => ge.libre(&bordes, radio) && gs.libre(&bordes, radio),
+                        };
+                        ok.then_some((ge, gs))
+                    };
+                    let escalas = [Q64::UNO, Q64::MEDIO, Q64::de_fraccion(1, 4), Q64::de_fraccion(1, 8)];
+                    match escalas.into_iter().find_map(probar) {
+                        Some((ge, gs)) => return contorno(figs, cerrada, puentes, Some(&Entrada { ge, gs, pa, s_fin, codigo }), pk, w.as_deref_mut()),
+                        None if p.compensacion.con_codigos() => {
+                            guia_imposible = true;
+                            return Ok(());
                         }
-                    })
-                    .map_err(|_| CAMINO_LLENO)?;
-                if let Some(e) = error {
-                    return Err(e);
+                        None => sin_entrada += 1,
+                    }
                 }
-                if !hubo {
-                    return Err(no_cabe(tramo));
+                contorno(figs, cerrada, puentes, None, pk, w.as_deref_mut())
+            };
+            if c.cerrado && p.lado != Lado::Centro && radio > Q64::CERO {
+                // Pasadas laterales, de la más lejana a la del borde. Las que no entran (agujeros
+                // chicos) se saltean; la última tiene que entrar.
+                let n = p.pasadas.n as usize;
+                let geometria = p.compensacion.sobre_geometria();
+                for k in 0..n {
+                    let extra = p.pasadas.extra[k] + p.sobremetal_pared;
+                    let ultima = k == n - 1;
+                    if geometria && extra == Q64::CERO {
+                        // Sobre la línea del dibujo (el control corre el radio, o va sin compensar).
+                        hacer(Figuras::Pieza(tramo), true, p, ultima)?;
+                        continue;
+                    }
+                    let base = if geometria { Q64::CERO } else { radio };
+                    let dk = if extra == Q64::CERO { d } else if d > Q64::CERO { base + extra } else { -(base + extra) };
+                    let mut pk = *p;
+                    if p.pasadas.acabado >> k & 1 == 1 && p.pasadas.acabado_solo_al_fondo {
+                        pk.paso_z = Q64::CERO;
+                        pk.pasadas_z_acabado = 0;
+                    }
+                    let mut error = None;
+                    let (faltan, hubo) = camino
+                        .compensado_con(tramo, &bordes, dk, p.esquinas, &mut |cm: &Camino| {
+                            for kk in 0..cm.n_cadenas {
+                                let rec = cm.cadena(kk);
+                                if error.is_none() {
+                                    error = hacer(Figuras::Camino(rec), rec.cerrado, &pk, ultima).err();
+                                }
+                            }
+                        })
+                        .map_err(|_| CAMINO_LLENO)?;
+                    if let Some(e) = error {
+                        return Err(e);
+                    }
+                    if ultima {
+                        if !hubo {
+                            return Err(no_cabe(tramo));
+                        }
+                        r.sin_alcanzar += faltan;
+                    }
                 }
-                r.sin_alcanzar += faltan;
             } else {
-                hacer(Figuras::Pieza(tramo), c.cerrado, p)?;
+                hacer(Figuras::Pieza(tramo), c.cerrado, p, true)?;
             }
             r.sin_puentes += sin_puentes;
+            r.sin_entrada += sin_entrada;
+            if guia_imposible {
+                return Err(ErrorGenerar::Parametro("la entrada o la salida chocan con la pieza y con G41/G42 no se puede ir sin ellas: achicalas"));
+            }
             r.contornos += 1;
         }
     }
