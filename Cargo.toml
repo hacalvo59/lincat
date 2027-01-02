@@ -7,6 +7,7 @@ members = [
     "rustgraph/entrada_texto", "rustgraph/teclado", "rustgraph/editor", "rustgraph/terminal", "rustgraph/ttf", "rustgraph/interfaz", "rustgraph/arranque", "rustgraph/catalogo", "rustgraph/logica", "rustgraph/portapapeles", "apps/cam/biblioteca", "apps/componentes", "rustgraph/imagen",
     "escritorio/compositor", "escritorio/escritorio", "modulos/croquis", "modulos/relieve", "modulos/funcion-mat", "modulos/tabla", "modulos/tensor",
     "modulos/fijos", "modulos/codigo_g", "modulos/dibujo", "modulos/taller", "modulos/trayectorias", "modulos/fuente", "modulos/barrido", "modulos/maquinado", "modulos/procedimiento",
+    "modulos/recorte",
     "apps/cam/aplicacion", "apps/ide", "apps/hola", "apps/tablero", "apps/robot",
 ]
 # `cargo test` / `cargo build` sin -p solo tocan las librerías (rt y demo son sin libc).

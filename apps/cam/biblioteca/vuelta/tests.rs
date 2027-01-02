@@ -3,7 +3,7 @@
 
 extern crate std;
 use super::*;
-use crate::generador::escritor;
+use crate::generador::{escritor, Esquinas, PasadasXY, TipoCompensacion};
 use fijos::nombre::Nombre;
 use std::string::String;
 use std::vec::Vec;
@@ -54,6 +54,21 @@ fn redondeado(a: Punto2, b: Punto2, r: Q64) -> Vec<Elemento> {
 /// una línea abierta con un arco, un arco chico (que con pocos decimales va en cuerdas o no se
 /// escribe), una figura más chica que la resolución y medidas en tercios.
 fn piezas() -> Vec<(&'static str, Vec<Elemento>)> {
+    // Dos contornos más juntos que la fresa: el offset de cada uno se corta junto al otro y queda
+    // en recorridos abiertos.
+    let mut dos = redondeado(pt(n(0), n(0)), pt(n(20), n(20)), Q64::CERO);
+    dos.extend(redondeado(pt(n(22), n(5)), pt(n(40), n(15)), Q64::CERO));
+    let mut circulo_y_caja = std::vec![arco(pt(n(10), n(10)), n(10), Q64::CERO, Q64::TAU)];
+    circulo_y_caja.extend(redondeado(pt(n(22), n(5)), pt(n(40), n(15)), n(2)));
+    // Una caja con una vecina pegada a cada punta: su offset se corta en dos recorridos abiertos
+    // largos que se reparten los puentes según su largo (la 71 × 55, con 3 puentes, queda justo
+    // en el centésimo).
+    let con_vecinas = |largo: i64, alto: i64| {
+        let mut e = redondeado(pt(n(0), n(0)), pt(n(largo), n(alto)), Q64::CERO);
+        e.extend(redondeado(pt(n(-12), n(5)), pt(n(-2), n(15)), Q64::CERO));
+        e.extend(redondeado(pt(n(largo + 2), n(5)), pt(n(largo + 12), n(15)), Q64::CERO));
+        e
+    };
     let mut isla = redondeado(pt(n(0), n(0)), pt(n(80), n(50)), n(8));
     isla.push(arco(pt(n(40), n(25)), n(10), Q64::CERO, Q64::TAU));
     std::vec![
@@ -77,6 +92,15 @@ fn piezas() -> Vec<(&'static str, Vec<Elemento>)> {
         // Mide justo dos puentes (con la fresa de 19/3), y la cuenta da una nada de menos: los
         // tiene igual.
         ("círculo de dos puentes justos", std::vec![arco(pt(n(40), n(40)), Q64(203_555_074_894_218_751_701), Q64::CERO, Q64::TAU)]),
+        // Compensadas: una muesca más angosta que la fresa (no entra en ella), una punta aguda, y
+        // una más chica que la fresa por dentro (no entra en ningún lado).
+        ("muesca", std::vec![linea(pt(n(0), n(0)), pt(n(40), n(0))), linea(pt(n(40), n(0)), pt(n(40), n(30))), linea(pt(n(40), n(30)), pt(n(22), n(30))), linea(pt(n(22), n(30)), pt(n(22), n(15))), linea(pt(n(22), n(15)), pt(n(18), n(15))), linea(pt(n(18), n(15)), pt(n(18), n(30))), linea(pt(n(18), n(30)), pt(n(0), n(30))), linea(pt(n(0), n(30)), pt(n(0), n(0)))]),
+        ("punta aguda", std::vec![linea(pt(n(0), n(0)), pt(n(50), n(8))), linea(pt(n(50), n(8)), pt(n(0), n(16))), linea(pt(n(0), n(16)), pt(n(0), n(0)))]),
+        ("más chica que la fresa", redondeado(pt(n(0), n(0)), pt(n(4), n(4)), Q64::CERO)),
+        ("dos juntos", dos),
+        ("larga con dos vecinas", con_vecinas(120, 20)),
+        ("alta con dos vecinas", con_vecinas(71, 55)),
+        ("círculo y caja juntos", circulo_y_caja),
         ("círculo chico", std::vec![arco(pt(n(5), n(5)), q(4, 3), Q64::CERO, -Q64::TAU)]),
     ]
 }
@@ -107,6 +131,11 @@ fn parametros() -> Vec<ParametrosCorte> {
         ParametrosCorte { avance_z: q(100, 3), avance: n(1000), ..base },
         // Se suelta: con puentes (los que entran), varios niveles debajo de su punta.
         ParametrosCorte { puentes: 4, espesor: n(6), ..base },
+        ParametrosCorte { puentes: 3, espesor: n(6), ..base },
+        // El offset: esquinas agudas o vivas, otra fresa, el acabado solo al fondo.
+        ParametrosCorte { esquinas: Esquinas::Agudas, diametro: n(10), ..base },
+        ParametrosCorte { esquinas: Esquinas::Ninguna, diametro: q(7, 2), ..base },
+        ParametrosCorte { pasadas: PasadasXY { acabado: 1, acabado_solo_al_fondo: true, ..PasadasXY::UNA }, ..base },
         // El segundo nivel cruza la punta del puente (−4) a un tercio de su rampa, dentro del puente.
         ParametrosCorte { puentes: 2, espesor: n(6), paso_z: n(3), ..base },
         ParametrosCorte { puentes: 2, espesor: n(6), profundidad: q(13, 2), paso_z: q(3, 4), z_avance: Some(n(3)), ..base },
@@ -124,15 +153,10 @@ fn el_contorno_como_el_de_trayectorias() {
     for (nombre, figs) in piezas() {
         for base in parametros() {
             for lado in [Lado::Centro, Lado::Exterior, Lado::Interior] {
-                for compensacion in [TipoCompensacion::Sin, TipoCompensacion::Computadora] {
+                for compensacion in [TipoCompensacion::Sin, TipoCompensacion::Computadora, TipoCompensacion::Control, TipoCompensacion::Desgaste, TipoCompensacion::DesgasteInverso] {
                     for sentido in [Sentido::Concordante, Sentido::Convencional] {
                         for decimales in [1, 2, 3, 4, 6] {
                             let p = ParametrosCorte { lado, compensacion, sentido, decimales, ..base };
-                            // Por fuera o por dentro y compensado en la computadora todavía no pasó.
-                            if lado != Lado::Centro && compensacion == TipoCompensacion::Computadora {
-                                assert!(!ya_paso(&p), "{nombre}");
-                                continue;
-                            }
                             assert!(ya_paso(&p), "{nombre}: {p:?}");
                             let (a, b) = (programa(true, &figs, &p), programa(false, &figs, &p));
                             assert_eq!(a, b, "{nombre}, {lado:?}, {compensacion:?}, {sentido:?}, {decimales} decimales, {p:?}");
@@ -152,7 +176,7 @@ fn lo_que_no_paso_va_por_trayectorias() {
     let figs = &piezas()[1].1;
     let base = ParametrosCorte { profundidad: n(6), paso_z: n(2), z_seguro: n(10), rampa: false, lado: Lado::Centro, ..ParametrosCorte::default() };
     let otros = [
-        ParametrosCorte { lado: Lado::Exterior, compensacion: TipoCompensacion::Computadora, ..base },
+        ParametrosCorte { lado: Lado::Exterior, compensacion: TipoCompensacion::Computadora, pasadas: PasadasXY::nuevas(2, n(2), 0, Q64::CERO, false).unwrap(), ..base },
         ParametrosCorte { lado: Lado::Exterior, compensacion: TipoCompensacion::Sin, sobremetal_pared: q(1, 2), ..base },
         ParametrosCorte { z_avance: Some(Q64::CERO), ..base },
         ParametrosCorte { pasadas_z_acabado: 1, paso_z_acabado: q(1, 100_000), ..base },
@@ -166,7 +190,7 @@ fn lo_que_no_paso_va_por_trayectorias() {
     let muchas: Vec<Elemento> = (0..2000).map(|i| linea(pt(n(i), n(0)), pt(n(i + 1), n(0)))).collect();
     for p in [base, ParametrosCorte { rampa: true, ..base }] {
         assert!(ya_paso(&p));
-        assert!(contorno::<fn(&[u8])>(&muchas, false, None, &p, None).is_err());
+        assert!(contorno::<fn(&[u8])>(Figuras::Pieza(&muchas), false, None, &p, None).is_err());
         assert_eq!(programa(true, &muchas, &p), programa(false, &muchas, &p));
     }
 }
@@ -181,4 +205,6 @@ fn la_z_de_cada_vuelta_es_una_sola_division() {
     assert_eq!(parte_de(za, zb, 3, 3), zb);
     assert_ne!(parte_de(za, zb, 2, 3), za + (zb - za).mul(Q64::de_fraccion(2, 3)));
 }
+
+
 

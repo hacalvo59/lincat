@@ -63,6 +63,7 @@ dependencies = [
  "maquinado",
  "motor",
  "procedimiento",
+ "recorte",
  "relieve",
  "rustgraph-png",
  "rustgraph-render",
@@ -264,6 +265,14 @@ version = "0.1.0"
 [[package]]
 name = "procedimiento"
 version = "0.1.0"
+
+[[package]]
+name = "recorte"
+version = "0.1.0"
+dependencies = [
+ "dibujo",
+ "motor",
+]
 
 [[package]]
 name = "relieve"
@@ -494,6 +503,7 @@ dependencies = [
  "fijos",
  "funcion-mat",
  "motor",
+ "recorte",
  "relieve",
  "tabla",
  "taller",

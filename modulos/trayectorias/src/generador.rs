@@ -181,44 +181,7 @@ impl OpcionesVaciado {
     pub const DE_FABRICA: OpcionesVaciado = OpcionesVaciado { estrategia: EstrategiaCajera::DelMaterial, de_adentro: true, paso: Q64::CERO, acabados: 1, separacion_acabado: Q64::CERO, acabado_solo_al_fondo: false, helice: Q64::CERO, remecanizar: Q64::CERO, solape_abierta: Q64::CERO, angulo: Q64::CERO };
 }
 
-/// Las esquinas de afuera de un contorno compensado (donde el camino abre).
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Esquinas {
-    /// La fresa da la vuelta con un arco en todas (de fábrica).
-    Todas,
-    /// Solo en las agudas (las de 135° o menos: giran 45° o más); las otras, vivas.
-    Agudas,
-    /// Vivas: las rectas siguen hasta cruzarse. Las que giran más de 150° van con
-    /// arco igual (la punta se iría a casi 4 radios de la esquina).
-    Ninguna,
-}
-
-pub const ESQUINAS: [Esquinas; 3] = [Esquinas::Todas, Esquinas::Agudas, Esquinas::Ninguna];
-
-impl Esquinas {
-    pub const fn nombre(self) -> &'static str {
-        match self {
-            Esquinas::Todas => "Redondear todas",
-            Esquinas::Agudas => "Redondear las agudas",
-            Esquinas::Ninguna => "Vivas (sin redondear)",
-        }
-    }
-    pub const fn clave(self) -> &'static str {
-        match self {
-            Esquinas::Todas => "todas",
-            Esquinas::Agudas => "agudas",
-            Esquinas::Ninguna => "ninguna",
-        }
-    }
-    /// ¿Va con arco la esquina que gira `giro` (radianes)?
-    pub fn redondea(self, giro: Q64) -> bool {
-        match self {
-            Esquinas::Todas => true,
-            Esquinas::Agudas => giro.abs() >= Q64::PI_4,
-            Esquinas::Ninguna => giro.abs() > Q64::PI.mul(Q64::de_fraccion(5, 6)),
-        }
-    }
-}
+pub use recorte::{Esquinas, ESQUINAS};
 
 /// Tipo de compensación de radio de un contorno.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

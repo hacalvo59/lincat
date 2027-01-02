@@ -12,5 +12,6 @@ tensor = { path = "../../modulos/tensor" }
 fijos = { path = "../../modulos/fijos" }
 codigo-g = { path = "../../modulos/codigo_g" }
 dibujo = { path = "../../modulos/dibujo" }
+recorte = { path = "../../modulos/recorte" }
 taller = { path = "../../modulos/taller" }
 relieve = { path = "../../modulos/relieve" }

@@ -16,11 +16,13 @@
 //! puentes, sin entradas ni salidas. Lo demás sigue por `trayectorias` hasta que pase.
 
 use crate::carga::{self, Hoja};
-use crate::generador::{Cortado, ErrorGenerar, Escritor, Lado, ParametrosCorte, Sentido, TipoCompensacion};
+use crate::generador::{Cortado, ErrorGenerar, Escritor, Lado, ParametrosCorte, Sentido};
 use crate::pasos::{self, ANTIHORARIO, HORARIO, LINEA, RAPIDO, RETIRA, SUBE, ZETA};
 use tabla::flag;
 use tensor::{Tensor, TICKS_POR_MM};
-use dibujo::contorno::{anidar, area, encadenar, invertir, Contorno, Elemento, Figura, TOLERANCIA_UNION};
+use dibujo::contorno::{anidar, area, encadenar, invertir, Contorno, Elemento, ErrorOffset, Figura, TOLERANCIA_UNION};
+use recorte::camino::{Camino, Recorrido};
+use recorte::{Bordes, Indice};
 use motor::q64::{Ancho, Punto2, Q64};
 use trayectorias::pedido::Perforado;
 
@@ -112,8 +114,9 @@ const MAX_CORTES: usize = 2048;
 /// ¿Esta vuelta ya va por el procedimiento (por sus parámetros)? Lo que no, va por `trayectorias`.
 fn ya_paso(p: &ParametrosCorte) -> bool {
     let radio = p.diametro.mul(Q64::MEDIO);
-    let sin_compensar = p.compensacion == TipoCompensacion::Sin && p.pasadas.n == 1 && p.pasadas.extra[0] + p.sobremetal_pared == Q64::CERO;
-    let sobre_la_linea = p.lado == Lado::Centro || radio <= Q64::CERO || sin_compensar;
+    // Una sola pasada, en el borde (las pasadas laterales y el sobremetal todavía no pasaron);
+    // por el centro las pasadas no cuentan.
+    let una_pasada = p.lado == Lado::Centro || radio <= Q64::CERO || (p.pasadas.n == 1 && p.pasadas.extra[0] + p.sobremetal_pared == Q64::CERO);
     // Los niveles bien separados (si no, el de hoy no escribe la bajada).
     let mut antes: Option<Q64> = None;
     let separados = niveles(p).all(|(_, z)| {
@@ -121,7 +124,7 @@ fn ya_paso(p: &ParametrosCorte) -> bool {
         antes = Some(z);
         ok
     });
-    !p.entrada_salida.activa() && sobre_la_linea && p.z_avance.is_none_or(|z| z > p.z_superficie) && separados && niveles(p).count() < MAX_NIVELES
+    !p.entrada_salida.activa() && una_pasada && p.z_avance.is_none_or(|z| z > p.z_superficie) && separados && niveles(p).count() < MAX_NIVELES
 }
 
 /// Dónde está la punta: el lugar y la z (en la carga, medida desde el nivel).
@@ -133,11 +136,39 @@ struct Punta {
 
 /// La cadena de figuras que recorre la vuelta: su largo y sus ticks (1 µm de camino).
 struct Cadena<'a> {
-    figs: &'a [Elemento],
+    figs: Figuras<'a>,
     largo: Q64,
     ticks: i64,
     cerrado: bool,
     puentes: Option<Puentes>,
+}
+
+/// De dónde salen las figuras de una vuelta: las de la pieza tal cual, o un recorrido del
+/// camino compensado (el offset del recorte).
+#[derive(Clone, Copy)]
+enum Figuras<'a> {
+    Pieza(&'a [Elemento]),
+    Camino(Recorrido<'a>),
+}
+
+impl Figuras<'_> {
+    fn n(&self) -> usize {
+        match self {
+            Figuras::Pieza(e) => e.len(),
+            Figuras::Camino(r) => r.n(),
+        }
+    }
+
+    fn figura(&self, i: usize) -> Figura {
+        match self {
+            Figuras::Pieza(e) => e[i].figura,
+            Figuras::Camino(r) => r.figura(i),
+        }
+    }
+
+    fn largo(&self) -> Q64 {
+        (0..self.n()).fold(Q64::CERO, |s, i| s + largo_figura(&self.figura(i)))
+    }
 }
 
 /// Los puentes de un camino (lo que carga el tope con puentes, en ticks): cuántos, su medio
@@ -431,17 +462,19 @@ impl Carga<'_, '_> {
         };
         if atras {
             let mut acum = c.largo;
-            for e in c.figs.iter().rev() {
+            for i in (0..c.figs.n()).rev() {
+                let f = c.figs.figura(i);
                 let s1 = ticks(acum);
-                acum -= largo_figura(&e.figura);
-                figura(&e.figura, ticks(acum), s1, self, punta)?;
+                acum -= largo_figura(&f);
+                figura(&f, ticks(acum), s1, self, punta)?;
             }
         } else {
             let mut acum = Q64::CERO;
-            for e in c.figs {
+            for i in 0..c.figs.n() {
+                let f = c.figs.figura(i);
                 let s0 = ticks(acum);
-                acum += largo_figura(&e.figura);
-                figura(&e.figura, s0, ticks(acum), self, punta)?;
+                acum += largo_figura(&f);
+                figura(&f, s0, ticks(acum), self, punta)?;
             }
         }
         Ok(())
@@ -504,14 +537,14 @@ fn parte_de(za: Q64, zb: Q64, k: i64, de: i64) -> Q64 {
 /// misma forma (la misma bajada, desde el mismo lugar) son la misma secuencia, guardada una vez, y
 /// el W pone cada una en su nivel. Al final, el remate de la cuña y el retiro. Sin escritor, solo
 /// mira si entra.
-fn contorno<F: FnMut(&[u8])>(figs: &[Elemento], cerrado: bool, puentes: Option<Puentes>, p: &ParametrosCorte, escribir: Option<&mut Escritor<F>>) -> Result<(), ErrorGenerar> {
-    let largo = largo_camino(figs);
+fn contorno<F: FnMut(&[u8])>(figs: Figuras, cerrado: bool, puentes: Option<Puentes>, p: &ParametrosCorte, escribir: Option<&mut Escritor<F>>) -> Result<(), ErrorGenerar> {
+    let largo = figs.largo();
     let c = Cadena { figs, largo, ticks: ticks(largo), cerrado, puentes };
     if c.ticks < 1 {
         return Ok(());
     }
     let dec = p.decimales.min(6);
-    let inicio = figs[0].figura.inicio();
+    let inicio = figs.figura(0).inicio();
     let mut lugares = [0i128; carga::LUGARES];
     let mut h = Hoja::nueva(&mut lugares, NO_ENTRA);
     let mut carga = Carga { h: &mut h, p, dec, resolucion: Q64::de_fraccion(1, 10i64.pow(dec)), base: Q64::CERO };
@@ -560,13 +593,11 @@ pub fn cortar<F: FnMut(&[u8])>(elementos: &mut [Elemento], contornos: &mut [Cont
         r.agujeros += crate::perforado::perforar(puntos, p, &Perforado::DE_FABRICA, false, w)?;
         return Ok(r);
     }
-    let contornos_todos = contornos;
-    let nc = encadenar(elementos, contornos_todos, TOLERANCIA_UNION);
-    if nc > contornos_todos.len() {
+    let nc = encadenar(elementos, contornos, TOLERANCIA_UNION);
+    if nc > contornos.len() {
         return Err(ErrorGenerar::DemasiadosContornos { necesarios: nc });
     }
-    let contornos = &mut contornos_todos[..nc];
-    anidar(elementos, contornos);
+    anidar(elementos, &mut contornos[..nc]);
     let lado_de = |c: &Contorno| match (p.lado, c.profundidad % 2 == 1) {
         // Un contorno anidado un número impar de veces es un agujero del material: se corta del
         // otro lado.
@@ -575,7 +606,7 @@ pub fn cortar<F: FnMut(&[u8])>(elementos: &mut [Elemento], contornos: &mut [Cont
         (l, _) => l,
     };
     if p.lado != Lado::Centro {
-        for c in contornos.iter().filter(|c| c.cerrado) {
+        for c in contornos[..nc].iter().filter(|c| c.cerrado) {
             let tramo = &mut elementos[c.ini as usize..(c.ini + c.n) as usize];
             // Concordante: por fuera en sentido horario, por dentro antihorario.
             let quiero_antihorario = (lado_de(c) == Lado::Interior) == (p.sentido == Sentido::Concordante);
@@ -585,41 +616,94 @@ pub fn cortar<F: FnMut(&[u8])>(elementos: &mut [Elemento], contornos: &mut [Cont
         }
     }
     // Antes de escribir nada, si cada vuelta entra en sus lugares; si alguna no, todo el corte va
-    // por `trayectorias`.
-    // Los puentes van en lo que se suelta, no alrededor de las islas.
-    let suelta = p.puentes > 0 && p.espesor > Q64::CERO && p.profundidad >= p.espesor - Q64::de_fraccion(1, 10_000);
-    let puentes_de = |c: &Contorno, tramo: &[Elemento]| {
-        if suelta && c.cerrado && c.profundidad % 2 == 0 {
-            Some(Puentes::repartir(p.puentes, largo_camino(tramo), p.diametro.mul(Q64::MEDIO), p.espesor - p.z_superficie))
-        } else {
-            None
-        }
-    };
-    let entra = contornos.iter().all(|c| {
-        let tramo = &elementos[c.ini as usize..(c.ini + c.n) as usize];
-        contorno::<F>(tramo, c.cerrado, puentes_de(c, tramo).flatten(), p, None).is_ok()
-    });
-    if !entra {
-        // `trayectorias` encadena y orienta igual: con las figuras ya en orden no cambia nada.
-        return crate::generador::cortar(elementos, contornos_todos, puntos, p, w);
+    // por `trayectorias` (encadena y orienta igual: con las figuras ya en orden no cambia nada).
+    // Otra falla la repite la corrida de verdad, en el mismo lugar.
+    if recorrer::<F>(elementos, &contornos[..nc], p, None, &mut Cortado::default()) == Err(NO_ENTRA) {
+        return crate::generador::cortar(elementos, contornos, puntos, p, w);
     }
     // Los puntos sueltos, en vertical: el picoteo de siempre.
     r.agujeros += crate::perforado::perforar(puntos, p, &Perforado::DE_FABRICA, false, w)?;
-    // De los más anidados al exterior.
+    recorrer(elementos, &contornos[..nc], p, Some(w), &mut r)?;
+    Ok(r)
+}
+
+const CAMINO_LLENO: ErrorGenerar = ErrorGenerar::DemasiadoComplejo("un contorno tiene demasiados tramos");
+
+/// La fresa no entra en ningún lado de este contorno.
+fn no_cabe(tramo: &[Elemento]) -> ErrorGenerar {
+    ErrorGenerar::Offset(ErrorOffset::HerramientaNoCabe { entidad: tramo.first().map_or(0, |e| e.entidad) })
+}
+
+/// Recorre los contornos, de los más anidados al exterior. Los cerrados por fuera o por dentro,
+/// compensados en la computadora, van por el recorte (el offset, una vez por contorno) y cada
+/// recorrido que sale es una vuelta; los demás, sobre la línea. Sin escritor, solo mira si entra.
+fn recorrer<F: FnMut(&[u8])>(elementos: &[Elemento], contornos: &[Contorno], p: &ParametrosCorte, mut w: Option<&mut Escritor<F>>, r: &mut Cortado) -> Result<(), ErrorGenerar> {
+    let indice = Indice::nuevo(elementos);
+    let bordes = Bordes { elementos, contornos, elegidos: None, indice: &indice };
+    // Con esa orientación el lado a cortar queda siempre a la izquierda (concordante) o a la
+    // derecha (convencional).
+    let radio = p.diametro.mul(Q64::MEDIO);
+    let d = if p.sentido == Sentido::Concordante { radio } else { -radio };
+    // Los puentes van en lo que se suelta, no alrededor de las islas.
+    let suelta = p.puentes > 0 && p.espesor > Q64::CERO && p.profundidad >= p.espesor - Q64::de_fraccion(1, 10_000);
+    let mut camino = Camino::nuevo();
     let max_prof = contornos.iter().map(|c| c.profundidad).max().unwrap_or(0);
     for prof in (0..=max_prof).rev() {
         for c in contornos.iter().filter(|c| c.profundidad == prof) {
             let tramo = &elementos[c.ini as usize..(c.ini + c.n) as usize];
-            // Si no le entra ningún puente, se suelta (y se cuenta).
-            let puentes = puentes_de(c, tramo);
-            if puentes == Some(None) {
-                r.sin_puentes += 1;
+            let perimetro = largo_camino(tramo);
+            let mut sin_puentes = 0;
+            // Una vuelta: sus puentes (un recorrido abierto se los reparte según su largo) y su
+            // carga.
+            let mut hacer = |figs: Figuras, cerrada: bool, pk: &ParametrosCorte| -> Result<(), ErrorGenerar> {
+                let largo = figs.largo();
+                if ticks(largo) < 1 {
+                    return Ok(());
+                }
+                let mut puentes = None;
+                if suelta && c.cerrado && c.profundidad % 2 == 0 {
+                    let parte = if cerrada { Q64::UNO } else { (largo / perimetro.max(Q64::de_fraccion(1, 1_000_000))).min(Q64::UNO) };
+                    let v = Q64::de_entero(p.puentes as i64).mul(parte) - Q64::de_fraccion(1, 100);
+                    let cuantos = (-(-v).piso()).max(1).min(p.puentes as i64) as u8;
+                    puentes = Puentes::repartir(cuantos, largo, radio, p.espesor - p.z_superficie);
+                    if puentes.is_none() {
+                        sin_puentes += 1;
+                    }
+                }
+                contorno(figs, cerrada, puentes, pk, w.as_deref_mut())
+            };
+            if c.cerrado && p.lado != Lado::Centro && radio > Q64::CERO && !p.compensacion.sobre_geometria() {
+                let mut pk = *p;
+                if p.pasadas.acabado & 1 == 1 && p.pasadas.acabado_solo_al_fondo {
+                    pk.paso_z = Q64::CERO;
+                    pk.pasadas_z_acabado = 0;
+                }
+                let mut error = None;
+                let (faltan, hubo) = camino
+                    .compensado_con(tramo, &bordes, d, p.esquinas, &mut |cm: &Camino| {
+                        for k in 0..cm.n_cadenas {
+                            let rec = cm.cadena(k);
+                            if error.is_none() {
+                                error = hacer(Figuras::Camino(rec), rec.cerrado, &pk).err();
+                            }
+                        }
+                    })
+                    .map_err(|_| CAMINO_LLENO)?;
+                if let Some(e) = error {
+                    return Err(e);
+                }
+                if !hubo {
+                    return Err(no_cabe(tramo));
+                }
+                r.sin_alcanzar += faltan;
+            } else {
+                hacer(Figuras::Pieza(tramo), c.cerrado, p)?;
             }
-            contorno(tramo, c.cerrado, puentes.flatten(), p, Some(&mut *w))?;
+            r.sin_puentes += sin_puentes;
             r.contornos += 1;
         }
     }
-    Ok(r)
+    Ok(())
 }
 
 #[cfg(test)]
