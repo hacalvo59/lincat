@@ -27,7 +27,7 @@ use motor::q64::{Ancho, Punto2, Q64};
 use trayectorias::pedido::Perforado;
 
 /// Diferencia de Z que ya es un movimiento (mm).
-const DZ: Q64 = Q64::de_fraccion(1, 10_000);
+pub(crate) const DZ: Q64 = Q64::de_fraccion(1, 10_000);
 /// Lo que se perdona al comparar una distancia con la resolución del programa (mm).
 const JUSTO: Q64 = Q64::de_fraccion(1, 1_000_000);
 /// Cuánto se aparta una cuerda del arco que reemplaza (mm).
@@ -40,16 +40,16 @@ const MAX_CUERDAS: i64 = 4096;
 const NO_ENTRA: ErrorGenerar = ErrorGenerar::DemasiadoComplejo("la vuelta del contorno no entra en los lugares del contorno");
 
 /// Mm → ticks (µm) del camino, al más cercano.
-fn ticks(v: Q64) -> i64 {
+pub(crate) fn ticks(v: Q64) -> i64 {
     ((v.0.saturating_mul(1000) + (1 << 63)) >> 64) as i64
 }
 
 /// El largo de un camino: la suma de sus figuras.
-fn largo_camino(figs: &[Elemento]) -> Q64 {
+pub(crate) fn largo_camino(figs: &[Elemento]) -> Q64 {
     figs.iter().fold(Q64::CERO, |s, e| s + largo_figura(&e.figura))
 }
 
-fn largo_figura(f: &Figura) -> Q64 {
+pub(crate) fn largo_figura(f: &Figura) -> Q64 {
     match *f {
         Figura::Linea { a, b } => (b - a).longitud(),
         Figura::Arco { r, barrido, .. } => r.mul(barrido.abs()),
@@ -57,14 +57,14 @@ fn largo_figura(f: &Figura) -> Q64 {
 }
 
 /// ¿Más lejos que `d`? Justo `d` no es más lejos.
-fn lejos(a: Punto2, b: Punto2, d: Q64) -> bool {
+pub(crate) fn lejos(a: Punto2, b: Punto2, d: Q64) -> bool {
     let (dx, dy) = ((a.x - b.x).0, (a.y - b.y).0);
     let d = d + JUSTO;
     Ancho::mul(dx, dx) + Ancho::mul(dy, dy) > Ancho::mul(d.0, d.0)
 }
 
 /// ¿Más cerca que `d`? Justo `d` no es más cerca.
-fn menos_que(a: Punto2, b: Punto2, d: Q64) -> bool {
+pub(crate) fn menos_que(a: Punto2, b: Punto2, d: Q64) -> bool {
     let (dx, dy) = ((a.x - b.x).0, (a.y - b.y).0);
     let d = (d - JUSTO).max(Q64::CERO);
     Ancho::mul(dx, dx) + Ancho::mul(dy, dy) < Ancho::mul(d.0, d.0)
@@ -88,16 +88,16 @@ fn cuerdas(r: Q64, largo: Q64) -> i64 {
     (-(-(largo / cuerda)).piso()).clamp(1, MAX_CUERDAS)
 }
 
-fn niveles(p: &ParametrosCorte) -> funcion_mat::niveles::Niveles {
+pub(crate) fn niveles(p: &ParametrosCorte) -> funcion_mat::niveles::Niveles {
     funcion_mat::niveles::niveles(p.z_superficie, p.profundidad, p.paso_z, p.pasadas_z_acabado, p.paso_z_acabado)
 }
 
 /// Pendiente de la rampa: tangente de 3°.
-const PENDIENTE: Q64 = Q64::de_fraccion(524, 10_000);
+pub(crate) const PENDIENTE: Q64 = Q64::de_fraccion(524, 10_000);
 /// Diferencia de pendiente (en crudo, entre dos ticks) que ya es un quiebre del recorrido.
 const QUIEBRE: i128 = 64 << 32;
 /// Niveles de un contorno, como mucho (cada uno dice qué secuencia lleva).
-const MAX_NIVELES: usize = 4096;
+pub(crate) const MAX_NIVELES: usize = 4096;
 /// Bajada al salir de un puente (mm de z por mm de camino).
 const BAJADA_PUENTE: Q64 = Q64::MEDIO;
 /// Ancho que queda de cada puente (mm).
@@ -112,50 +112,63 @@ const MAX_SALTOS: usize = 256;
 const MAX_CORTES: usize = 2048;
 
 /// ¿Esta vuelta ya va por el procedimiento (por sus parámetros)? Lo que no, va por `trayectorias`.
-fn ya_paso(p: &ParametrosCorte) -> bool {
+pub(crate) fn ya_paso(p: &ParametrosCorte) -> bool {
     niveles(p).count() < MAX_NIVELES
 }
 
 /// Dónde está la punta: el lugar y la z (en la carga, medida desde el nivel).
 #[derive(Clone, Copy)]
-struct Punta {
-    p: Punto2,
-    z: Q64,
+pub(crate) struct Punta {
+    pub(crate) p: Punto2,
+    pub(crate) z: Q64,
 }
 
 /// La cadena de figuras que recorre la vuelta: su largo y sus ticks (1 µm de camino).
-struct Cadena<'a> {
-    figs: Figuras<'a>,
-    largo: Q64,
-    ticks: i64,
-    cerrado: bool,
-    puentes: Option<Puentes>,
+pub(crate) struct Cadena<'a> {
+    pub(crate) figs: Figuras<'a>,
+    pub(crate) largo: Q64,
+    pub(crate) ticks: i64,
+    pub(crate) cerrado: bool,
+    pub(crate) puentes: Option<Puentes>,
+}
+
+impl<'a> Cadena<'a> {
+    /// La cadena de esas figuras, sin puentes (`None` si no llega a un tick).
+    pub(crate) fn nueva(figs: Figuras<'a>, cerrado: bool) -> Option<Cadena<'a>> {
+        let largo = figs.largo();
+        let n = ticks(largo);
+        (n >= 1).then_some(Cadena { figs, largo, ticks: n, cerrado, puentes: None })
+    }
 }
 
 /// De dónde salen las figuras de una vuelta: las de la pieza tal cual, o un recorrido del
 /// camino compensado (el offset del recorte).
 #[derive(Clone, Copy)]
-enum Figuras<'a> {
+pub(crate) enum Figuras<'a> {
     Pieza(&'a [Elemento]),
     Camino(Recorrido<'a>),
+    /// Figuras sueltas (la fila de un vaciado).
+    Lista(&'a [Figura]),
 }
 
 impl Figuras<'_> {
-    fn n(&self) -> usize {
+    pub(crate) fn n(&self) -> usize {
         match self {
             Figuras::Pieza(e) => e.len(),
             Figuras::Camino(r) => r.n(),
+            Figuras::Lista(f) => f.len(),
         }
     }
 
-    fn figura(&self, i: usize) -> Figura {
+    pub(crate) fn figura(&self, i: usize) -> Figura {
         match self {
             Figuras::Pieza(e) => e[i].figura,
             Figuras::Camino(r) => r.figura(i),
+            Figuras::Lista(f) => f[i],
         }
     }
 
-    fn largo(&self) -> Q64 {
+    pub(crate) fn largo(&self) -> Q64 {
         (0..self.n()).fold(Q64::CERO, |s, i| s + largo_figura(&self.figura(i)))
     }
 }
@@ -163,7 +176,7 @@ impl Figuras<'_> {
 /// Los puentes de un camino (lo que carga el tope con puentes, en ticks): cuántos, su medio
 /// ancho (puente + radio) y su punta.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Puentes {
+pub(crate) struct Puentes {
     n: u32,
     medio: u64,
     arriba: Q64,
@@ -184,7 +197,7 @@ impl Puentes {
 
 /// El punto de la figura `f` (que ocupa los ticks `s0`..`s1`) en el tick `t`; las puntas, las
 /// del dibujo.
-fn lectura(f: &Figura, s0: i64, s1: i64, t: i64) -> Punto2 {
+pub(crate) fn lectura(f: &Figura, s0: i64, s1: i64, t: i64) -> Punto2 {
     if t <= s0 {
         return f.inicio();
     }
@@ -199,7 +212,7 @@ fn lectura(f: &Figura, s0: i64, s1: i64, t: i64) -> Punto2 {
 }
 
 /// El ángulo del arco `f` en el tick `t` (los mismos ticks que `lectura`).
-fn angulo_en(f: &Figura, s0: i64, s1: i64, t: i64) -> Q64 {
+pub(crate) fn angulo_en(f: &Figura, s0: i64, s1: i64, t: i64) -> Q64 {
     match *f {
         Figura::Arco { ang, barrido, .. } => ang + barrido.mul_div(Q64((t.clamp(s0, s1) - s0) as i128), Q64((s1 - s0).max(1) as i128)),
         Figura::Linea { .. } => Q64::CERO,
@@ -208,15 +221,15 @@ fn angulo_en(f: &Figura, s0: i64, s1: i64, t: i64) -> Q64 {
 
 /// Un pedazo de figura, del punto `a` al `b`; si es arco, su centro, radio, ángulo de partida y
 /// barrido (con signo).
-struct Pedazo {
-    a: Punto2,
-    b: Punto2,
-    arco: Option<(Punto2, Q64, Q64, Q64)>,
+pub(crate) struct Pedazo {
+    pub(crate) a: Punto2,
+    pub(crate) b: Punto2,
+    pub(crate) arco: Option<(Punto2, Q64, Q64, Q64)>,
 }
 
 /// Una entrada o una salida ya ubicadas: recta y arco tangentes al contorno.
 #[derive(Clone, Copy)]
-struct Guias {
+pub(crate) struct Guias {
     recta: Option<Figura>,
     arco: Option<Figura>,
     entrada: bool,
@@ -273,7 +286,7 @@ impl Guias {
 
 /// La entrada y la salida de una vuelta, y el código de compensación de la entrada (41 o 42 con
 /// su D; 0 sin código).
-struct Entrada {
+pub(crate) struct Entrada {
     ge: Guias,
     gs: Guias,
     pa: Punto2,
@@ -282,7 +295,7 @@ struct Entrada {
 }
 
 /// Una figura entera como pedazo.
-fn pedazo_de(f: &Figura) -> Pedazo {
+pub(crate) fn pedazo_de(f: &Figura) -> Pedazo {
     let arco = match *f {
         Figura::Arco { c, r, ang, barrido } => Some((c, r, ang, barrido)),
         Figura::Linea { .. } => None,
@@ -291,7 +304,7 @@ fn pedazo_de(f: &Figura) -> Pedazo {
 }
 
 /// Punto y dirección (unitaria) a `s` mm del principio de las figuras (su tick).
-fn punto_y_direccion(figs: Figuras, s: Q64) -> (Punto2, Punto2) {
+pub(crate) fn punto_y_direccion(figs: Figuras, s: Q64) -> (Punto2, Punto2) {
     let t = ticks(s).clamp(0, ticks(figs.largo()));
     let mut res = (figs.figura(0).inicio(), Punto2::new(Q64::UNO, Q64::CERO));
     let mut acum = Q64::CERO;
@@ -316,33 +329,64 @@ fn punto_y_direccion(figs: Figuras, s: Q64) -> (Punto2, Punto2) {
     res
 }
 
+/// Entrada en hélice de una cajera: vueltas alrededor de un centro, bajando, que empiezan y
+/// terminan en el punto donde arranca la fila (pendiente de la rampa, 3°).
+#[derive(Clone, Copy)]
+pub(crate) struct Helice {
+    centro: Punto2,
+    radio: Q64,
+    /// Ángulo del punto de arranque visto desde el centro.
+    ang: Q64,
+    antihorario: bool,
+}
+
+impl Helice {
+    /// Hélice que arranca en `a` con el centro corrido `radio` en la dirección `u` (unitaria,
+    /// hacia adentro de la fila). Concordante (por dentro): antihoraria.
+    pub(crate) fn nueva(a: Punto2, u: Punto2, radio: Q64, antihorario: bool) -> Helice {
+        let centro = a + u.escalar(radio);
+        Helice { centro, radio, ang: (a - centro).angulo(), antihorario }
+    }
+
+    fn vuelta(&self) -> Figura {
+        Figura::Arco { c: self.centro, r: self.radio, ang: self.ang, barrido: if self.antihorario { Q64::TAU } else { -Q64::TAU } }
+    }
+
+    /// ¿Entra la fresa (radio `radio`) en toda la vuelta, sin tocar el borde ni las islas?
+    pub(crate) fn libre(&self, bordes: &Bordes, radio: Q64) -> bool {
+        let mut ok = true;
+        recorte::cuerdas(&self.vuelta(), &mut |a, b| ok &= bordes.libre(a, b, radio));
+        ok
+    }
+}
+
 /// La carga de la vuelta: escribe los pasos de la vuelta en la hoja.
-struct Carga<'h, 'l> {
-    h: &'h mut Hoja<'l>,
-    p: &'h ParametrosCorte,
-    dec: u32,
-    resolucion: Q64,
+pub(crate) struct Carga<'h, 'l> {
+    pub(crate) h: &'h mut Hoja<'l>,
+    pub(crate) p: &'h ParametrosCorte,
+    pub(crate) dec: u32,
+    pub(crate) resolucion: Q64,
     /// La z del nivel que se carga (las z de la carga se miden desde ahí).
-    base: Q64,
+    pub(crate) base: Q64,
 }
 
 impl Carga<'_, '_> {
     /// Sube, va arriba de `q` y baja hasta `z` (en rápido al plano de avance, y despacio).
-    fn ir(&mut self, q: Punto2, z: Q64) -> Result<Punta, ErrorGenerar> {
-        self.h.paso(RETIRA, 0, 0, 0, 0, 0)?;
-        self.h.paso(RAPIDO, q.x.0, q.y.0, 0, 0, 0)?;
+    pub(crate) fn ir(&mut self, q: Punto2, z: Q64) -> Punta {
+        let _ = self.h.paso(RETIRA, 0, 0, 0, 0, 0);
+        let _ = self.h.paso(RAPIDO, q.x.0, q.y.0, 0, 0, 0);
         // Plano de avance: en rápido hasta ahí, si queda por encima de donde baja (medido con la z
         // de verdad: la del nivel más lo que se baja desde él).
         if let Some(za) = self.p.z_avance.filter(|za| *za > z + self.base) {
-            self.h.paso(SUBE, 0, 0, 0, za.0, 0)?;
+            let _ = self.h.paso(SUBE, 0, 0, 0, za.0, 0);
         }
-        self.h.paso_con(ZETA, 0, 0, z.0, 0, 0, self.p.avance_z.0, false)?;
-        Ok(Punta { p: q, z })
+        let _ = self.h.paso_con(ZETA, 0, 0, z.0, 0, 0, self.p.avance_z.0, false);
+        Punta { p: q, z }
     }
 
     /// Una entrada o una salida, a la altura del nivel: la entrada recta y arco; la salida al
     /// revés. El código (G41/G42 D…, G40) va delante de la recta.
-    fn guia(&mut self, g: &Guias, punta: &mut Punta, codigo: (i128, i128)) -> Result<(), ErrorGenerar> {
+    pub(crate) fn guia(&mut self, g: &Guias, punta: &mut Punta, codigo: (i128, i128)) -> Result<(), ErrorGenerar> {
         let orden = if g.entrada { [g.recta, g.arco] } else { [g.arco, g.recta] };
         for f in orden.into_iter().flatten() {
             if codigo.0 != 0 && matches!(f, Figura::Linea { .. }) {
@@ -355,7 +399,7 @@ impl Carga<'_, '_> {
 
     /// Un pedazo con la z de `za` a `zb`: recto, arco o, si con estos decimales el arco no
     /// cerraría, en cuerdas (como lo escribe hoy `trayectorias`).
-    fn pedazo(&mut self, t: &Pedazo, za: Q64, zb: Q64, punta: &mut Punta) -> Result<(), ErrorGenerar> {
+    pub(crate) fn pedazo(&mut self, t: &Pedazo, za: Q64, zb: Q64, punta: &mut Punta) -> Result<(), ErrorGenerar> {
         let (p, res) = (self.p, self.resolucion);
         let (a, b) = (t.a, t.b);
         if lejos(a, punta.p, res) {
@@ -420,7 +464,7 @@ impl Carga<'_, '_> {
     /// del tensor en su tick; las figuras se parten donde la lectura se quiebra. Las z van medidas
     /// desde el nivel (`self.base`): lo alto de los puentes también.
     #[allow(clippy::too_many_arguments)]
-    fn tramo(&mut self, c: &Cadena, desde: i64, hasta: i64, z0: Q64, z1: Q64, rampa: i64, punta: &mut Punta) -> Result<(), ErrorGenerar> {
+    pub(crate) fn tramo(&mut self, c: &Cadena, desde: i64, hasta: i64, z0: Q64, z1: Q64, rampa: i64, punta: &mut Punta) -> Result<(), ErrorGenerar> {
         let n = (hasta - desde).abs();
         if n == 0 {
             return Ok(());
@@ -586,15 +630,73 @@ impl Carga<'_, '_> {
         Ok(())
     }
 
+    /// Corta en recto hasta `q` a la altura de ahora.
+    pub(crate) fn recta(&mut self, q: Punto2, punta: &mut Punta) {
+        let _ = self.h.paso_con(LINEA, q.x.0, q.y.0, 0, 0, 0, self.p.avance.0, false);
+        punta.p = q;
+    }
+
+    /// De `s0` a `s1` mm de una vuelta (cerrada, `s1` puede pasar del largo y cruzar la costura):
+    /// la rampa en la parte más larga y después todo plano.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn tramo_cerrado(&mut self, c: &Cadena, s0: Q64, s1: Q64, za: Q64, zb: Q64, punta: &mut Punta) -> Result<(), ErrorGenerar> {
+        let (l, s0, s1) = (c.ticks, ticks(s0), ticks(s1));
+        if s1 <= l {
+            return self.abierto(c, s0, s1, za, zb, punta);
+        }
+        let (antes, despues) = (l - s0, s1 - l);
+        if za > zb {
+            if antes >= despues {
+                self.abierto(c, s0, l, za, zb, punta)?;
+                self.tramo(c, l, s0, zb, zb, 0, punta)?;
+            } else {
+                // Llegar al principio y bajar en rampa ahí; el principio es el final: volver por
+                // el final hasta el inicio del tramo, ya abajo.
+                self.tramo(c, s0, l, za, za, 0, punta)?;
+                self.abierto(c, 0, despues, za, zb, punta)?;
+                self.tramo(c, despues, 0, zb, zb, 0, punta)?;
+                self.tramo(c, l, s0, zb, zb, 0, punta)?;
+            }
+        }
+        self.tramo(c, s0, l, zb, zb, 0, punta)?;
+        self.tramo(c, 0, despues, zb, zb, 0, punta)
+    }
+
+    /// Quita la cuña que dejó la última rampa de un recorrido cerrado.
+    pub(crate) fn rematar(&mut self, c: &Cadena, za: Q64, zb: Q64, punta: &mut Punta) -> Result<(), ErrorGenerar> {
+        if c.cerrado && self.p.rampa {
+            self.tramo(c, 0, ticks((za - zb) / PENDIENTE).min(c.ticks), zb, zb, 0, punta)?;
+        }
+        Ok(())
+    }
+
+    /// Baja por la hélice `h` de `za` a `zb` dando vueltas y da una vuelta más, plana, en el
+    /// fondo.
+    pub(crate) fn helice(&mut self, h: &Helice, za: Q64, zb: Q64) -> Punta {
+        let t = h.vuelta();
+        let mut punta = self.ir(t.inicio(), za);
+        let largo = largo_figura(&t).max(Q64::de_fraccion(1, 1_000_000));
+        let vueltas = (-(-((za - zb) / largo.mul(PENDIENTE))).piso()).clamp(1, 64);
+        let pz = pedazo_de(&t);
+        let mut z = za;
+        for k in 1..=vueltas {
+            let sig = za + Q64((zb.0 - za.0) * k as i128 / vueltas as i128);
+            let _ = self.pedazo(&pz, z, sig, &mut punta);
+            z = sig;
+        }
+        let _ = self.pedazo(&pz, zb, zb, &mut punta);
+        punta
+    }
+
     /// Los ticks de rampa que hacen falta para bajar de `za` a `zb`.
-    fn rampa(&self, za: Q64, zb: Q64) -> i64 {
+    pub(crate) fn rampa(&self, za: Q64, zb: Q64) -> i64 {
         if self.p.rampa { ticks((za - zb) / PENDIENTE).max(0) } else { 0 }
     }
 
     /// Un camino abierto de `s0` a `s1`: entra en rampa (ida y vuelta) si la pide y termina con
     /// una pasada plana a `zb`.
     #[allow(clippy::too_many_arguments)]
-    fn abierto(&mut self, c: &Cadena, s0: i64, s1: i64, za: Q64, zb: Q64, punta: &mut Punta) -> Result<(), ErrorGenerar> {
+    pub(crate) fn abierto(&mut self, c: &Cadena, s0: i64, s1: i64, za: Q64, zb: Q64, punta: &mut Punta) -> Result<(), ErrorGenerar> {
         let l = s1 - s0;
         let rampa = self.rampa(za, zb);
         if rampa > 0 && l > 0 {
@@ -617,7 +719,7 @@ impl Carga<'_, '_> {
 
     /// Baja de `za` a `zb` y deja cortada la vuelta entera. Cerrado: hélice a lo largo del
     /// contorno (la cuña la quita la vuelta siguiente o el remate). Abierto: rampa de ida y vuelta.
-    fn pasada(&mut self, c: &Cadena, za: Q64, zb: Q64, punta: &mut Punta) -> Result<(), ErrorGenerar> {
+    pub(crate) fn pasada(&mut self, c: &Cadena, za: Q64, zb: Q64, punta: &mut Punta) -> Result<(), ErrorGenerar> {
         let l = c.ticks;
         let rampa = self.rampa(za, zb);
         if c.cerrado {
@@ -635,7 +737,7 @@ impl Carga<'_, '_> {
 }
 
 /// La z de la vuelta o ida `k` de `de`, entre `za` y `zb` (una sola división).
-fn parte_de(za: Q64, zb: Q64, k: i64, de: i64) -> Q64 {
+pub(crate) fn parte_de(za: Q64, zb: Q64, k: i64, de: i64) -> Q64 {
     za + Q64((zb.0 - za.0) * k as i128 / de as i128)
 }
 
@@ -663,7 +765,7 @@ fn contorno<F: FnMut(&[u8])>(figs: Figuras, cerrado: bool, puentes: Option<Puent
         if let Some(e) = entrada {
             // Con entrada y salida, cada nivel llega por la entrada, da la vuelta entera (y el
             // solape, si es cerrada) y sale por la salida.
-            let mut q = carga.ir(e.ge.inicio(e.pa), Q64::CERO)?;
+            let mut q = carga.ir(e.ge.inicio(e.pa), Q64::CERO);
             carga.guia(&e.ge, &mut q, e.codigo)?;
             carga.tramo(&c, 0, c.ticks, Q64::CERO, Q64::CERO, 0, &mut q)?;
             let t = ticks(e.s_fin).min(c.ticks);
@@ -678,7 +780,7 @@ fn contorno<F: FnMut(&[u8])>(figs: Figuras, cerrado: bool, puentes: Option<Puent
         }
         let mut q = match punta {
             Some(q) if cerrado => Punta { p: q.p, z: q.z - zb },
-            _ => carga.ir(inicio, if p.rampa { za - zb } else { Q64::CERO })?,
+            _ => carga.ir(inicio, if p.rampa { za - zb } else { Q64::CERO }),
         };
         carga.pasada(&c, za - zb, Q64::CERO, &mut q)?;
         punta = Some(Punta { p: q.p, z: q.z + zb });
@@ -749,10 +851,10 @@ pub fn cortar<F: FnMut(&[u8])>(elementos: &mut [Elemento], contornos: &mut [Cont
     Ok(r)
 }
 
-const CAMINO_LLENO: ErrorGenerar = ErrorGenerar::DemasiadoComplejo("un contorno tiene demasiados tramos");
+pub(crate) const CAMINO_LLENO: ErrorGenerar = ErrorGenerar::DemasiadoComplejo("un contorno tiene demasiados tramos");
 
 /// La fresa no entra en ningún lado de este contorno.
-fn no_cabe(tramo: &[Elemento]) -> ErrorGenerar {
+pub(crate) fn no_cabe(tramo: &[Elemento]) -> ErrorGenerar {
     ErrorGenerar::Offset(ErrorOffset::HerramientaNoCabe { entidad: tramo.first().map_or(0, |e| e.entidad) })
 }
 

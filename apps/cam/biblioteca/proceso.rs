@@ -1695,7 +1695,7 @@ fn generar_trasladado(
             }
         } else {
             let c = if op.tipo == TipoOperacion::Vaciado {
-                crate::generador::vaciar(&mut elementos[..k], contornos, &p, &mut w).map_err(err)?
+                crate::vaciado::vaciar(&mut elementos[..k], contornos, &p, &mut w).map_err(err)?
             } else {
                 cortar(&mut elementos[..k], contornos, &[], &p, &mut w).map_err(err)?
             };

@@ -34,6 +34,7 @@ pub use trayectorias::en_v as generador_en_v;
 pub mod capas;
 pub mod carga;
 pub mod vuelta;
+pub mod vaciado;
 pub mod pasos;
 pub mod perforado;
 pub mod proceso;

@@ -19,19 +19,22 @@ const LLEVA: usize = 3 * MAX_SECUENCIAS + 3;
 const CUENTA: usize = LLEVA + 1;
 const HOJA: usize = CUENTA + 3;
 
-/// La hoja donde la carga escribe las secuencias, paso por paso. Si no entra, lo dice con la
-/// falla de la operación.
+/// La hoja donde la carga escribe las secuencias, paso por paso. Si no entra, lo anota y lo dice
+/// al cerrar la secuencia, con la falla de la operación (así la carga escribe sin revisar cada
+/// paso).
 pub struct Hoja<'a> {
     l: &'a mut [i128],
     n: usize,
     /// Cuántas secuencias distintas hay.
     secuencias: usize,
     falla: ErrorGenerar,
+    /// Un paso no entró.
+    lleno: bool,
 }
 
 impl<'a> Hoja<'a> {
     pub fn nueva(l: &'a mut [i128], falla: ErrorGenerar) -> Hoja<'a> {
-        Hoja { l, n: 0, secuencias: 0, falla }
+        Hoja { l, n: 0, secuencias: 0, falla, lleno: false }
     }
 
     /// Cuántos pasos lleva escritos.
@@ -48,8 +51,13 @@ impl<'a> Hoja<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn paso_con(&mut self, que: i128, x: i128, y: i128, z: i128, a: i128, b: i128, f: i128, con_z: bool) -> Result<(), ErrorGenerar> {
         let d = HOJA + PASO * self.n;
-        self.l.get_mut(d..d + PASO).ok_or(self.falla)?.copy_from_slice(&[que, x, y, z, a, b, f, con_z as i128]);
-        self.n += 1;
+        match self.l.get_mut(d..d + PASO) {
+            Some(l) => {
+                l.copy_from_slice(&[que, x, y, z, a, b, f, con_z as i128]);
+                self.n += 1;
+            }
+            None => self.lleno = true,
+        }
         Ok(())
     }
 
@@ -57,6 +65,9 @@ impl<'a> Hoja<'a> {
     /// a una de antes, no se guarda dos veces: es aquella. Más de [`MAX_SECUENCIAS`] distintas,
     /// no entran.
     pub fn secuencia(&mut self, desde: usize) -> Result<usize, ErrorGenerar> {
+        if self.lleno {
+            return Err(self.falla);
+        }
         let largo = self.n - desde;
         let igual = (1..=self.secuencias).find(|&o| {
             let (i, l) = (self.l[INDICE + 3 * o] as usize, self.l[INDICE + 3 * o + 1] as usize);
@@ -86,7 +97,7 @@ impl Hoja<'_> {
     /// tanda)?
     pub fn entra(&self, partes: usize) -> bool {
         let mas_largo = (1..=MAX_SECUENCIAS).map(|s| self.largo(s)).max().unwrap_or(0);
-        HOJA + PASO * self.n + 1 + partes + PASO * mas_largo <= self.l.len()
+        !self.lleno && HOJA + PASO * self.n + 1 + partes + PASO * mas_largo <= self.l.len()
     }
 }
 
@@ -144,6 +155,9 @@ pub fn desplegar<F: FnMut(&[u8])>(
     w: &mut Escritor<F>,
 ) -> Result<(), ErrorGenerar> {
     let falla = h.falla;
+    if h.lleno {
+        return Err(falla);
+    }
     let mas_largo = (1..=MAX_SECUENCIAS).map(|s| h.largo(s)).max().unwrap_or(0);
     let detras = HOJA + PASO * h.n;
     let l = h.l;
